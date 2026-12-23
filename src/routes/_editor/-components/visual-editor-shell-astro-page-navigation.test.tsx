@@ -810,7 +810,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
     const tab = screen.queryByRole("button", { name: /^Content$/ });
     if (tab) act(() => tab.click());
     const label = await screen.findByText(
-      "文章：hello（集合資料，會影響所有顯示這筆資料的頁面）",
+      "文章: hello (collection item; changes every page that shows it)",
     );
     expect(label).toBeTruthy();
     expect(readCollectionEntry).toHaveBeenCalledWith({

@@ -295,10 +295,10 @@ export const General: CollectionGroup = {
       },
     },
     {
-      title: "私密金鑰",
+      title: "Secrets",
       slug: "secrets",
       icon: "LockKeyhole",
-      label: "私密金鑰",
+      label: "Secrets",
       index: {
         view: lazyView(() => import("@views/settings/secrets")),
         pendingView: SecretsIndexPendingView,
@@ -309,7 +309,7 @@ export const General: CollectionGroup = {
         },
       },
       create: {
-        label: "新增私密金鑰",
+        label: "New secret",
         view: lazyView(() => import("@views/settings/secrets/secret-create")),
         pendingView: SecretCreatePendingView,
       },

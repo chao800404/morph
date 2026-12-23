@@ -60,8 +60,8 @@ async function postBinary(
       status: res.status,
       error: failure?.error,
     });
-    if (refusal) throw new AuthFailure(refusal, "無法上傳：" + what);
-    throw Error("上傳失敗：" + what);
+    if (refusal) throw new AuthFailure(refusal, "Cannot upload: " + what);
+    throw Error("Upload failed: " + what);
   }
   return ((await res.json()) as { data?: unknown }).data;
 }
@@ -73,7 +73,7 @@ async function stage(path: string, bytes: Uint8Array): Promise<string> {
     new Uint8Array(bytes),
     path,
   )) as { digest?: string } | undefined;
-  if (!data?.digest) throw Error("無法確認上傳：" + path);
+  if (!data?.digest) throw Error("Could not confirm the upload: " + path);
   return data.digest;
 }
 
@@ -87,9 +87,10 @@ async function missingDigests(digests: string[]): Promise<Set<string>> {
     { op: "missing" },
     "application/json",
     JSON.stringify({ digests }),
-    "檢查已上傳的檔案",
+    "Checking files already uploaded",
   )) as { missing?: unknown } | undefined;
-  if (!Array.isArray(data?.missing)) throw Error("無法檢查已上傳的檔案");
+  if (!Array.isArray(data?.missing))
+    throw Error("Could not check the files already uploaded");
   return new Set(data.missing as string[]);
 }
 
@@ -119,7 +120,7 @@ export function EditorSourceImport({
   async function inspect(file: File) {
     setPlan(undefined);
     setError("");
-    setBusy("正在讀取 ZIP…");
+    setBusy("Reading the ZIP…");
     try {
       const next = await planImport(
         await zipEntries(await file.arrayBuffer()),
@@ -129,7 +130,7 @@ export function EditorSourceImport({
       const result = await listStorefrontThemeFiles({
         data: { storefrontId, themeId },
       });
-      if (!result.success) throw Error("無法讀取工作區");
+      if (!result.success) throw Error("Could not read the workspace");
       const current = [...result.data.files, ...result.data.binaryFiles].map(
         (f) => f.path,
       );
@@ -142,7 +143,9 @@ export function EditorSourceImport({
         replaced: current.filter((p) => paths.has(p)),
       });
     } catch (e) {
-      setError("無法匯入 ZIP。" + (e instanceof Error ? e.message : ""));
+      setError(
+        "Could not import the ZIP. " + (e instanceof Error ? e.message : ""),
+      );
     } finally {
       setBusy("");
     }
@@ -165,7 +168,12 @@ export function EditorSourceImport({
           continue;
         }
         setBusy(
-          "計算檔案雜湊 " + (i + 1) + " / " + plan.files.length + "　" + f.path,
+          "Hashing file " +
+            (i + 1) +
+            " / " +
+            plan.files.length +
+            " · " +
+            f.path,
         );
         const digest = await sha256Hex(await f.read());
         binaries.push({ path: f.path, digest, read: f.read });
@@ -182,17 +190,23 @@ export function EditorSourceImport({
       for (const [i, b] of toUpload.entries()) {
         if (!missing.has(b.digest)) continue;
         setBusy(
-          "上傳檔案 " + (i + 1) + " / " + toUpload.length + "　" + b.path,
+          "Uploading file " +
+            (i + 1) +
+            " / " +
+            toUpload.length +
+            " · " +
+            b.path,
         );
         const staged = await sendEditorWrite(
           { storefrontId, themeId },
           "theme",
           async () => stage(b.path, await b.read()),
         );
-        if (staged !== b.digest) throw Error("檔案內容在上傳時改變：" + b.path);
+        if (staged !== b.digest)
+          throw Error("The file changed during the upload: " + b.path);
         missing.delete(b.digest);
       }
-      setBusy("正在建立版本…");
+      setBusy("Creating the version…");
       const result = await sendEditorWrite(
         { storefrontId, themeId },
         "theme",
@@ -209,7 +223,11 @@ export function EditorSourceImport({
       if (!result.success) throw Error(result.message);
       window.location.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "匯入失敗，請重新檢查工作區");
+      setError(
+        e instanceof Error
+          ? e.message
+          : "The import failed. Check the workspace again",
+      );
       setBusy("");
       setPlan(undefined);
     }
@@ -222,12 +240,12 @@ export function EditorSourceImport({
         size="sm"
         className={compact ? "size-6 shrink-0 p-0" : "mt-2"}
         disabled={disabled}
-        title="匯入網站原始碼"
-        aria-label="匯入網站原始碼"
+        title="Import site source"
+        aria-label="Import site source"
         onClick={() => setOpen(true)}
       >
         <FileArchive className="size-3.5" />
-        {!compact && "匯入網站原始碼"}
+        {!compact && "Import site source"}
       </Button>
       <Dialog
         open={open}
@@ -241,17 +259,19 @@ export function EditorSourceImport({
       >
         <DialogContent className="max-h-[85vh] overflow-auto">
           <DialogHeader>
-            <DialogTitle>匯入網站原始碼</DialogTitle>
+            <DialogTitle>Import site source</DialogTitle>
             <DialogDescription>
-              請選擇適用於 {framework === "astro" ? "Astro" : "TanStack Start"}{" "}
-              的
-              ZIP。匯入將取代整個工作區，未包含或略過的原有檔案會移除。舊版本保留在歷史紀錄，可回復。請勿包含密鑰或帶有憑證的
-              .npmrc。
+              Choose a ZIP for{" "}
+              {framework === "astro" ? "Astro" : "TanStack Start"}. The import
+              replaces the whole workspace: existing files that are skipped or
+              not in the ZIP are removed. Earlier versions stay in the history
+              and can be restored. Leave out secrets and any .npmrc with
+              credentials.
             </DialogDescription>
           </DialogHeader>
           <Input
             type="file"
-            aria-label="選擇 ZIP"
+            aria-label="Choose a ZIP"
             accept=".zip"
             disabled={!!busy}
             onChange={(e) => {
@@ -263,22 +283,24 @@ export function EditorSourceImport({
           {plan && (
             <div className="space-y-2 text-sm">
               <p>
-                匯入 {plan.files.length} 個檔案，共{" "}
+                Import {plan.files.length}{" "}
+                {plan.files.length === 1 ? "file" : "files"},{" "}
                 {plan.files
                   .reduce((sum, f) => sum + f.size, 0)
                   .toLocaleString()}{" "}
-                位元組
+                bytes
               </p>
               {(
                 [
-                  ["略過", plan.skipped],
-                  ["取代", plan.replaced],
-                  ["移除", plan.removed],
+                  ["Skipped", plan.skipped],
+                  ["Replaced", plan.replaced],
+                  ["Removed", plan.removed],
                 ] as const
               ).map(([label, items]) => (
                 <details key={label}>
                   <summary className="cursor-pointer">
-                    {label} {items.length} 個檔案
+                    {label} {items.length}{" "}
+                    {items.length === 1 ? "file" : "files"}
                   </summary>
                   <ul className="max-h-36 overflow-auto break-all">
                     {items.map((p) => (
@@ -309,14 +331,14 @@ export function EditorSourceImport({
                 setError("");
               }}
             >
-              取消
+              Cancel
             </Button>
             <Button
               variant="destructive"
               disabled={!plan || !!busy || disabled}
               onClick={() => void submit()}
             >
-              確認取代工作區
+              Replace the workspace
             </Button>
           </DialogFooter>
         </DialogContent>

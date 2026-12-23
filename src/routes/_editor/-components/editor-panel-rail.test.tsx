@@ -17,7 +17,7 @@ describe("editor rail", () => {
         />
         <textarea aria-label="輸入" />
         <div role="dialog">
-          <button>取消</button>
+          <button>Cancel</button>
         </div>
       </>,
     );
@@ -30,7 +30,7 @@ describe("editor rail", () => {
       fireEvent.keyDown(window, { ...args, isComposing: true });
       fireEvent.keyDown(window, { ...args, keyCode: 229 });
       fireEvent.keyDown(screen.getByRole("textbox"), args);
-      fireEvent.keyDown(screen.getByText("取消"), args);
+      fireEvent.keyDown(screen.getByText("Cancel"), args);
     }
     expect(select).not.toHaveBeenCalled();
     expect(toggle).not.toHaveBeenCalled();

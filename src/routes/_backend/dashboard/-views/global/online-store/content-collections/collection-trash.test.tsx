@@ -87,18 +87,16 @@ describe("the trash of a collection", () => {
       success: false,
       error: COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
       message: "taken",
-      errors: { slug: ["這個網址代稱已被其他項目使用，請輸入另一個。"] },
+      errors: { slug: ["Another item uses this slug. Enter a different one."] },
     });
     mount();
     fireEvent.click(screen.getByText("restore"));
     const dialog = await screen.findByTestId("collection-restore-slug-dialog");
-    expect(dialog.textContent).toContain("系統不會自動改名");
+    expect(dialog.textContent).toContain("it is never renamed for you");
     expect(
       screen.getByTestId("collection-restore-slug-error").textContent,
-    ).toContain("已被其他項目使用");
-    const input = screen.getByLabelText(
-      "新的網址代稱（Slug）",
-    ) as HTMLInputElement;
+    ).toContain("Another item uses this slug");
+    const input = screen.getByLabelText("New slug") as HTMLInputElement;
     // The old slug is shown to be edited; it is never sent again as it is.
     expect(input.value).toBe("a");
     const confirm = screen.getByTestId(
@@ -137,7 +135,7 @@ describe("the trash of a collection", () => {
     mount();
     fireEvent.click(screen.getByText("restore"));
     await screen.findByTestId("collection-restore-slug-dialog");
-    fireEvent.change(screen.getByLabelText("新的網址代稱（Slug）"), {
+    fireEvent.change(screen.getByLabelText("New slug"), {
       target: { value: "a b" },
     });
     fireEvent.click(screen.getByTestId("collection-restore-slug-confirm"));
@@ -146,9 +144,9 @@ describe("the trash of a collection", () => {
         screen.getByTestId("collection-restore-slug-error").textContent,
       ).toBe("不能有空白"),
     );
-    expect(
-      (screen.getByLabelText("新的網址代稱（Slug）") as HTMLInputElement).value,
-    ).toBe("a b");
+    expect((screen.getByLabelText("New slug") as HTMLInputElement).value).toBe(
+      "a b",
+    );
   });
 
   it("says a conflict and lists again, without asking for a slug", async () => {
@@ -177,8 +175,8 @@ describe("the trash of a collection", () => {
     fireEvent.click(screen.getByText("purge"));
     const dialog = await screen.findByTestId("collection-purge-dialog");
     expect(fns.purgeCollectionItem).not.toHaveBeenCalled();
-    expect(dialog.textContent).toContain("無法還原");
-    expect(dialog.textContent).toContain("仍在線上");
+    expect(dialog.textContent).toContain("This cannot be undone");
+    expect(dialog.textContent).toContain("still live");
     fireEvent.click(screen.getByTestId("collection-purge-confirm"));
     await waitFor(() =>
       expect(fns.purgeCollectionItem).toHaveBeenCalledWith({

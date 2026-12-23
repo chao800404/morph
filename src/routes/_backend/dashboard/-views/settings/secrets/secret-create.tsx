@@ -13,8 +13,8 @@ export default function SecretCreate() {
   const close = useRouteModalClose();
   return (
     <RouteFormPage
-      title="新增私密金鑰"
-      description="值會加密保存，只能寫入、更換或清除，之後畫面上只顯示最後 4 碼。"
+      title="New secret"
+      description="The value is stored encrypted. It can only be written, replaced or cleared, and only the last 4 characters are shown afterwards."
       fields={secretCreateFormFields()}
       action={async (state, form) => {
         const value = await createSecretAction(state, form);

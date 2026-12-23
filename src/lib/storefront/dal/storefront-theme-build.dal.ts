@@ -120,13 +120,13 @@ async function assertCollectionSchemasSealable(input: {
       : first;
     if (!verdict.compatible) {
       refusals.push(
-        `集合「${declared.key}」：${verdict.problems.map((problem) => problem.message).join("")}`,
+        `Collection "${declared.key}": ${verdict.problems.map((problem) => problem.message).join(" ")}`,
       );
     }
   }
   if (refusals.length > 0) {
     throw new Error(
-      `${COLLECTION_SCHEMA_BREAKING}: 這份原始碼的 src/morph/collections.ts 與已儲存的項目不相容。${refusals.join("")}請把宣告改回來，或先在後台修改項目。這次沒有建置。`,
+      `${COLLECTION_SCHEMA_BREAKING}: src/morph/collections.ts in this source does not match the stored items. ${refusals.join(" ")} Change the declaration back, or edit the items in the dashboard first. Nothing was built.`,
     );
   }
 }

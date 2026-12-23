@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { listThemeFilesInputSchema } from "@/lib/validations/storefront-theme-file";
 import {
+  SourceImportRefusal,
   classify,
   refuseLegacyManifestReplace,
   validateImport,
@@ -38,7 +39,7 @@ export async function commitImport(
     files.map((f) => {
       const text = "content" in f;
       if (classify(f.path) !== (text ? "text" : "binary"))
-        throw Error("檔案路徑或類型無效：" + f.path);
+        throw new SourceImportRefusal("Invalid file path or type: " + f.path);
       if (
         text &&
         (f.content.includes("\0") ||
@@ -46,7 +47,9 @@ export async function commitImport(
             new TextEncoder().encode(f.content),
           ) !== f.content)
       )
-        throw Error("需要 UTF-8 文字檔：" + f.path);
+        throw new SourceImportRefusal(
+          "A UTF-8 text file is required: " + f.path,
+        );
       return {
         path: f.path,
         size: text ? new TextEncoder().encode(f.content).length : 0,
@@ -58,7 +61,9 @@ export async function commitImport(
     themeId,
   );
   if (!snapshot || snapshot.sourceGeneration !== expectedSourceGeneration)
-    throw Error("工作區版本已變更，請重新檢查：" + files[0]!.path);
+    throw new SourceImportRefusal(
+      "The workspace changed. Check again: " + files[0]!.path,
+    );
   refuseLegacyManifestReplace(snapshot.entries.map((e) => e.path));
   const remaining = new Map(snapshot.entries.map((e) => [e.path, e]));
   const writes: SaveThemeSourceFilesBatchItem[] = [];
@@ -68,7 +73,9 @@ export async function commitImport(
     remaining.delete(file.path);
     const binary = "digest" in file;
     if (previous && isBinaryThemeFile(previous) !== binary)
-      throw Error("檔案類型與現有檔案不同：" + file.path);
+      throw new SourceImportRefusal(
+        "The file type differs from the existing file: " + file.path,
+      );
     const guard = previous
       ? { expectedFileId: previous.id, expectedVersion: previous.version }
       : { expectMissing: true };
@@ -86,7 +93,7 @@ export async function commitImport(
     expectedSourceGeneration,
     createdBy,
     createRevision: true,
-    revisionMessage: "匯入網站原始碼",
+    revisionMessage: "Import site source",
     workspaceSnapshot: snapshot.entries,
     sourceImport: true,
   });

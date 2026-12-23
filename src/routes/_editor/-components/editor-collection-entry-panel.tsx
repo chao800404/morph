@@ -122,7 +122,7 @@ export function EditorCollectionEntryPanel({
         data-collection-entry-panel={routePath}
         className={cn("px-3 py-3 text-xs text-muted-foreground", className)}
       >
-        正在讀取這個頁面的資料來源…
+        Reading where this page's content comes from…
       </p>
     );
   }
@@ -134,7 +134,8 @@ export function EditorCollectionEntryPanel({
         className={cn("space-y-2 px-3 py-3 text-xs", className)}
       >
         <p className="text-destructive">
-          {answer?.message ?? "無法讀取這個頁面的資料來源。"}
+          {answer?.message ??
+            "Could not read where this page's content comes from."}
         </p>
         <Button
           type="button"
@@ -143,7 +144,7 @@ export function EditorCollectionEntryPanel({
           disabled={query.isFetching}
           onClick={() => void query.refetch()}
         >
-          重試
+          Retry
         </Button>
       </div>
     );
@@ -196,14 +197,16 @@ export function EditorCollectionEntryPanel({
         else data[key] = value;
       }
       setBase({ ...base, data });
-      toast.success("草稿已儲存。網站在下次發布後更新。");
+      toast.success(
+        "Draft saved. The site updates the next time it is published.",
+      );
       await query.refetch();
       onSaved();
     } catch (error) {
       setRefusal(
         isEditorWritePaused(error)
-          ? "目前無法儲存：編輯器的寫入已暫停。重新登入後再儲存。"
-          : "儲存失敗，請再試一次。",
+          ? "Cannot save now: the editor's writes are paused. Sign in again, then save."
+          : "Could not save. Try again.",
       );
     } finally {
       setBusy(false);
@@ -222,7 +225,7 @@ export function EditorCollectionEntryPanel({
             className="text-xs font-medium"
             data-collection-entry-label={entry.collection}
           >
-            {`${entry.label}：${entry.slug}（集合資料，會影響所有顯示這筆資料的頁面）`}
+            {`${entry.label}: ${entry.slug} (collection item; changes every page that shows it)`}
           </h3>
           {entry.readOnlyReason ? (
             <p
@@ -237,19 +240,19 @@ export function EditorCollectionEntryPanel({
               className="text-xs text-muted-foreground"
               data-collection-entry-missing
             >
-              {`「${entry.label}」沒有網址代稱為「${entry.slug}」的資料。請到後台的內容集合新增。`}
+              {`"${entry.label}" has no item with the slug "${entry.slug}". Add it under Content collections in the dashboard.`}
             </p>
           ) : (
             <>
               {item.status === "archived" ? (
                 <p className="text-xs text-muted-foreground">
-                  這筆資料已封存，無法在這裡編輯。
+                  This item is archived and cannot be edited here.
                 </p>
               ) : null}
               {entry.fields.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  這個頁面沒有可以在 Design
-                  編輯的集合欄位。請到後台的內容集合，或在 Code 編輯。
+                  This page has no collection field to edit in Design. Edit it
+                  under Content collections in the dashboard, or in Code.
                 </p>
               ) : null}
               {entry.fields.map(({ key, definition }) =>
@@ -259,7 +262,7 @@ export function EditorCollectionEntryPanel({
                     className="text-xs text-muted-foreground"
                     data-collection-entry-field-unavailable={key}
                   >
-                    {`${definition.label ?? key}：重複欄位請到後台的內容集合編輯。`}
+                    {`${definition.label ?? key}: edit repeating fields under Content collections in the dashboard.`}
                   </p>
                 ) : (
                   <div key={key} data-collection-entry-field={key}>
@@ -285,7 +288,8 @@ export function EditorCollectionEntryPanel({
                   data-collection-entry-stale
                 >
                   <p className="text-destructive">
-                    這筆資料在你編輯時已被更新。載入最新內容後再修改；你輸入的內容不會保留。
+                    This item changed while you were editing. Load the latest
+                    content and edit again; what you typed is not kept.
                   </p>
                   <Button
                     type="button"
@@ -293,7 +297,7 @@ export function EditorCollectionEntryPanel({
                     variant="outline"
                     onClick={() => take(item)}
                   >
-                    載入最新內容
+                    Load the latest content
                   </Button>
                 </div>
               ) : refusal ? (
@@ -315,10 +319,11 @@ export function EditorCollectionEntryPanel({
                   }
                   onClick={() => void save()}
                 >
-                  儲存草稿
+                  Save draft
                 </Button>
                 <span className="text-[11px] text-muted-foreground">
-                  儲存的是草稿；發布請到後台的內容集合。
+                  This saves a draft. Publish it under Content collections in
+                  the dashboard.
                 </span>
               </div>
             </>
@@ -340,7 +345,7 @@ export function EditorCollectionEntryPanel({
           data-collection-json-hint={file}
         >
           <p className="min-w-0 break-words text-muted-foreground">
-            這段內容來自 JSON 檔 <code>{file}</code>
+            This content comes from the JSON file <code>{file}</code>
           </p>
           <Button
             type="button"
@@ -348,7 +353,7 @@ export function EditorCollectionEntryPanel({
             size="xs"
             onClick={() => onOpenInCode(file)}
           >
-            在 Code 開啟
+            Open in Code
           </Button>
         </div>
       ))}
@@ -358,7 +363,7 @@ export function EditorCollectionEntryPanel({
           className="text-xs text-muted-foreground"
           data-collection-code-only
         >
-          {`只能在 Code 改：${reason}`}
+          {`Only editable in Code: ${reason}`}
         </p>
       ))}
     </section>

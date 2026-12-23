@@ -17,11 +17,17 @@ export const SITE_STATE_LABELS: Record<
   CollectionItemSiteState,
   { label: string; color: "green" | "grey" | "amber" | "blue" }
 > = {
-  draft: { label: "草稿", color: "grey" },
-  "pending-publish": { label: "已標記為發布，尚未上線", color: "amber" },
-  live: { label: "已上線", color: "green" },
-  "pending-unpublish": { label: "已標記為下架，尚未生效", color: "amber" },
-  unpublished: { label: "已下架", color: "grey" },
+  draft: { label: "Draft", color: "grey" },
+  "pending-publish": {
+    label: "Marked to publish, not live yet",
+    color: "amber",
+  },
+  live: { label: "Live", color: "green" },
+  "pending-unpublish": {
+    label: "Marked to unpublish, still live",
+    color: "amber",
+  },
+  unpublished: { label: "Unpublished", color: "grey" },
 };
 
 export function CollectionItemSiteBadge({
@@ -69,7 +75,7 @@ export function PublishSiteLink({
         rel="noopener noreferrer"
         data-testid="collection-publish-site"
       >
-        發布整站
+        Publish site
       </Link>
     </Button>
   );
@@ -89,10 +95,12 @@ export function CollectionStateNotice({
 }) {
   if (state.kind === "ready") return null;
   const title = {
-    breaking: "這個集合目前唯讀：Theme 的宣告與已存的項目不相容",
-    invalid: "這個集合目前唯讀：Theme 對它的宣告有誤",
-    removed: "這個集合已不在 Theme 中，目前唯讀",
-    "file-invalid": "這個集合目前唯讀：src/morph/collections.ts 無法解析",
+    breaking:
+      "Read-only: the Theme's declaration does not match the stored items",
+    invalid:
+      "Read-only: the Theme's declaration of this collection has an error",
+    removed: "Read-only: this collection is no longer in the Theme",
+    "file-invalid": "Read-only: src/morph/collections.ts cannot be parsed",
   }[state.kind];
   const lines =
     state.kind === "breaking"
@@ -103,13 +111,15 @@ export function CollectionStateNotice({
           ? [
               `${state.error.message}${
                 state.error.line
-                  ? `（第 ${state.error.line} 行${
-                      state.error.column ? `，第 ${state.error.column} 欄` : ""
-                    }）`
+                  ? ` (line ${state.error.line}${
+                      state.error.column ? `, column ${state.error.column}` : ""
+                    })`
                   : ""
               }`,
             ]
-          : ["在 Theme 重新宣告它即可再次編輯，或以名稱確認刪除整個集合。"];
+          : [
+              "Declare it in the Theme again to edit it, or delete the whole collection by confirming its name.",
+            ];
   return (
     <Alert
       variant={state.kind === "removed" ? "muted" : "destructive"}

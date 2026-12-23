@@ -1088,7 +1088,7 @@ export function getStaticPaths() {
         expect(result.success).toBe(false);
         if (result.success) return;
         expect(result.errorMessage).toContain(
-          "ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站的動態路由最多產生 500 個頁面，本次建置產生 501 頁。",
+          "ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: The dynamic routes of a fully static site can make at most 500 pages, and this build made 501.",
         );
       },
     );

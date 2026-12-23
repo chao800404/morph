@@ -215,7 +215,11 @@ export async function dispatchApi(
         "Service workers are not allowed.",
       );
     if (options.preview)
-      return failure(403, "preview_unavailable", "此功能在發布後的網站使用");
+      return failure(
+        403,
+        "preview_unavailable",
+        "This works on the published site",
+      );
     // A short-lived delivery signature is the sole credential on this
     // non-API path. Cookie presence cannot grant access to a private object.
     if (

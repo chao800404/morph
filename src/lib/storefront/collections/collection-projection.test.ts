@@ -164,7 +164,7 @@ describe("projectCollectionEntries", () => {
       declaration,
     );
     expect(() => assertCollectionPublishLimits(twice)).toThrow(
-      /^COLLECTION_PUBLISH_SLUG_DUPLICATE: 集合「cases」.*「Case-A」/,
+      /^COLLECTION_PUBLISH_SLUG_DUPLICATE: Collection "cases".*"Case-A"/,
     );
     // A tombstone is no entry, so the slug it held is free.
     expect(() =>

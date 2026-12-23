@@ -70,7 +70,7 @@ function cellText(
   if (value === undefined || value === null) return "—";
   switch (definition.type) {
     case "boolean":
-      return value === true ? "是" : "否";
+      return value === true ? "Yes" : "No";
     case "select":
       return (
         definition.options.find((option) => option.value === value)?.label ??
@@ -95,33 +95,34 @@ function CollectionChooser({ unknown }: { unknown?: string }) {
     <div className="flex flex-col gap-4" data-testid="collection-chooser">
       {unknown ? (
         <Alert variant="muted" data-testid="collection-unknown">
-          <AlertTitle>找不到集合「{unknown}」</AlertTitle>
+          <AlertTitle>Collection "{unknown}" was not found</AlertTitle>
           <AlertDescription>
-            Theme 沒有宣告這個集合，資料庫裡也沒有它的項目。
+            The Theme does not declare this collection, and no items are stored
+            for it.
           </AlertDescription>
         </Alert>
       ) : null}
       {overview?.file === "invalid" && overview.fileError ? (
         <Alert variant="destructive" data-testid="collection-file-error">
-          <AlertTitle>src/morph/collections.ts 無法解析</AlertTitle>
+          <AlertTitle>src/morph/collections.ts cannot be parsed</AlertTitle>
           <AlertDescription>
             {overview.fileError.message}
             {overview.fileError.line
-              ? `（第 ${overview.fileError.line} 行）`
+              ? ` (line ${overview.fileError.line})`
               : ""}
           </AlertDescription>
         </Alert>
       ) : null}
       <CardWrapper
-        label="內容集合"
+        label="Content collections"
         description={
           query.isPending
-            ? "載入中…"
+            ? "Loading…"
             : query.data && !query.data.success
               ? query.data.message
               : overview?.collections.length
-                ? "選擇一個集合來管理它的項目。"
-                : "這個 Theme 還沒有宣告任何集合。在 Code 的 src/morph/collections.ts 宣告後，就會出現在這裡。"
+                ? "Choose a collection to manage its items."
+                : "This Theme declares no collections yet. Declare one in src/morph/collections.ts in Code and it appears here."
         }
       >
         {overview?.collections.length ? (
@@ -187,23 +188,23 @@ function CollectionItems() {
       ),
       {
         key: "siteState",
-        header: "狀態",
+        header: "Status",
         cell: (row) => <CollectionItemSiteBadge state={row.siteState} />,
       },
       {
         key: "liveVersion",
-        header: "線上版本",
+        header: "Live version",
         cell: (row) => liveVersionText(row),
       },
       {
         key: "workspaceVersion",
-        header: "工作區版本",
+        header: "Workspace version",
         cell: (row) => `v${row.version}`,
       },
       {
         key: "updatedAt",
         // A deleted item is not written again until it leaves the trash.
-        header: trashed ? "刪除時間" : "更新時間",
+        header: trashed ? "Deleted" : "Updated",
         cell: (row) => new Date(row.updatedAt).toLocaleDateString(),
       },
     ];
@@ -249,10 +250,11 @@ function CollectionItems() {
       {entry ? <CollectionStateNotice state={entry.state} /> : null}
       {pending ? (
         <Alert variant="muted" data-testid="collection-pending-publish">
-          <AlertTitle>有項目已標記，尚未上線</AlertTitle>
+          <AlertTitle>Some items are marked but not live yet</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center gap-3">
             <span>
-              單一項目的發布與下架只是標記；發布整站後才會在線上生效。
+              Publishing or unpublishing one item only marks it; it takes effect
+              when the site is published.
             </span>
             <PublishSiteLink
               storefrontId={listed?.storefrontId ?? null}
@@ -262,13 +264,13 @@ function CollectionItems() {
         </Alert>
       ) : null}
       <DataTableCard
-        label={trashed ? `${label}的垃圾桶` : label}
+        label={trashed ? `${label}: trash` : label}
         description={
           trashed
-            ? "已刪除的項目。可以還原，或永久刪除；它們的網址代稱已釋出，可由其他項目使用。"
+            ? "Deleted items. Restore them or delete them permanently; other items can use their slugs."
             : declaration?.path
-              ? `每個項目顯示在 ${declaration.path}`
-              : "Theme 宣告的內容集合。"
+              ? `Each item is shown at ${declaration.path}`
+              : "A content collection the Theme declares."
         }
         headerActions={
           <div className="flex items-center gap-2">
@@ -290,7 +292,7 @@ function CollectionItems() {
                 ) : (
                   <Trash2 className="size-4" />
                 )}
-                {trashed ? "返回列表" : "垃圾桶"}
+                {trashed ? "Back to list" : "Trash"}
               </Link>
             </Button>
             {entry?.state.kind === "removed" && !trashed ? (
@@ -314,7 +316,7 @@ function CollectionItems() {
                 }
               >
                 <Plus className="size-4" />
-                新增項目
+                New item
               </Button>
             ) : null}
           </div>
@@ -325,39 +327,39 @@ function CollectionItems() {
         isPending={query.isPending}
         errorMessage={result && !result.success ? result.message : null}
         onRetry={invalidate}
-        emptyTitle={trashed ? "垃圾桶是空的" : "還沒有項目"}
+        emptyTitle={trashed ? "The trash is empty" : "No items yet"}
         emptyDescription={
           trashed
-            ? "刪除的項目會先放在這裡。"
+            ? "Deleted items are kept here first."
             : writable
-              ? "新增這個集合的第一個項目。"
-              : "這個集合目前沒有項目。"
+              ? "Add the first item to this collection."
+              : "This collection has no items."
         }
-        searchPlaceholder="以 slug 搜尋"
+        searchPlaceholder="Search by slug"
         sortOptions={[
           { value: "name", label: "Slug" },
-          { value: "createdAt", label: "建立時間" },
-          { value: "updatedAt", label: "更新時間" },
+          { value: "createdAt", label: "Created" },
+          { value: "updatedAt", label: "Updated" },
         ]}
         onRowClick={(row) => openItem(row.id)}
         rowActions={(row) =>
           trashed
             ? [
                 {
-                  label: "檢視",
+                  label: "View",
                   icon: editActionIcon,
                   onSelect: () => openItem(row.id),
                 },
                 ...(writable
                   ? [
                       {
-                        label: "還原",
+                        label: "Restore",
                         icon: <RotateCcw className="size-4" />,
                         disabled: trash.busy,
                         onSelect: () => trash.restore(row),
                       },
                       {
-                        label: "永久刪除",
+                        label: "Delete permanently",
                         destructive: true,
                         disabled: trash.busy,
                         onSelect: () => trash.purge(row),
@@ -367,7 +369,7 @@ function CollectionItems() {
               ]
             : [
                 {
-                  label: writable ? "編輯" : "檢視",
+                  label: writable ? "Edit" : "View",
                   icon: editActionIcon,
                   onSelect: () => openItem(row.id),
                 },
@@ -424,31 +426,31 @@ function DeleteRemovedCollection({
         data-testid="collection-delete"
         onClick={() => setOpen(true)}
       >
-        刪除集合
+        Delete collection
       </Button>
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>刪除集合「{label}」？</AlertDialogTitle>
+            <AlertDialogTitle>Delete collection "{label}"?</AlertDialogTitle>
             <AlertDialogDescription>
-              這會刪除它的所有項目，無法復原。輸入集合名稱{" "}
-              <code>{collection}</code> 以確認。
+              This deletes every item in it and cannot be undone. Type the
+              collection name <code>{collection}</code> to confirm.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Input
             value={typed}
             onChange={(event) => setTyped(event.currentTarget.value)}
-            aria-label="集合名稱"
+            aria-label="Collection name"
             autoComplete="off"
           />
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
               disabled={busy || typed !== collection}
               onClick={() => void submit()}
             >
-              刪除
+              Delete
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

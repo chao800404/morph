@@ -139,13 +139,13 @@ describe("ContentFieldControl", () => {
     // Left as it is, it is said, and the text is not cleared.
     fireEvent.blur(input);
     expect(input.value).toBe("1e");
-    expect(screen.getByRole("alert").textContent).toBe("請輸入數字");
+    expect(screen.getByRole("alert").textContent).toBe("Enter a number");
     expect(input.getAttribute("aria-invalid")).toBe("true");
 
     // Text that can never become a number is said at once.
     fireEvent.change(input, { target: { value: "二〇二六" } });
     expect(input.value).toBe("二〇二六");
-    expect(screen.getByRole("alert").textContent).toBe("請輸入數字");
+    expect(screen.getByRole("alert").textContent).toBe("Enter a number");
 
     // A number again: nothing to say, and the save is no longer held.
     fireEvent.change(input, { target: { value: "2026" } });
@@ -197,7 +197,7 @@ describe("ContentFieldControl", () => {
     control(definition, "home");
     expect(screen.getByRole("combobox").textContent).toContain("住宅");
     control(definition, "gone");
-    expect(screen.getAllByRole("combobox")[1]?.textContent).toContain("請選擇");
+    expect(screen.getAllByRole("combobox")[1]?.textContent).toContain("Choose");
   });
 
   it("edits a link as a typed address, with no route picker", () => {
@@ -225,7 +225,7 @@ describe("ContentFieldControl", () => {
       { name: "a" },
       { name: "b" },
     ]);
-    expect(screen.getByText(/共 2 列/)).toBeTruthy();
+    expect(screen.getByText(/^2 rows\./)).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });

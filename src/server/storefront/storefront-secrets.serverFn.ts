@@ -26,7 +26,7 @@ import { secretsAdminMiddleware } from "../middleware/auth.middleware";
  */
 
 const noStorefront = () =>
-  fail("請先建立網站，再設定私密金鑰", { error: "NOT_FOUND" });
+  fail("Create the site before setting secrets", { error: "NOT_FOUND" });
 
 /**
  * A refused write as the form renders it. Anything unexpected is logged by
@@ -36,7 +36,7 @@ const noStorefront = () =>
 const refusal = (scope: string, error: unknown, code: string) => {
   if (error instanceof SecretsKeyError) {
     return fail(
-      `私密金鑰庫尚未設定加密金鑰，無法儲存。${error.message}`,
+      `The secret store has no encryption key, so nothing can be saved. ${error.message}`,
       { error: error.code },
     );
   }
@@ -50,7 +50,7 @@ const refusal = (scope: string, error: unknown, code: string) => {
     `${scope}:`,
     error instanceof Error ? error.name : "unknown error",
   );
-  return fail("私密金鑰儲存失敗，請稍後再試", { error: code });
+  return fail("Could not save the secret. Try again later", { error: code });
 };
 
 export const listStorefrontSecretsFn = createServerFn({ method: "POST" })
@@ -84,7 +84,7 @@ export const setStorefrontSecretFn = createServerFn({ method: "POST" })
         actorId: context.user.id,
         input: input.data,
       });
-      return ok(saved.action === "replace" ? "已更換私密金鑰" : "已新增私密金鑰", {
+      return ok(saved.action === "replace" ? "Secret replaced" : "Secret added", {
         name: saved.name,
         valueVersion: saved.valueVersion,
       });
@@ -108,7 +108,7 @@ export const clearStorefrontSecretFn = createServerFn({ method: "POST" })
         actorId: context.user.id,
         input: input.data,
       });
-      return ok("已清除私密金鑰", {
+      return ok("Secret cleared", {
         name: cleared.name,
         valueVersion: cleared.valueVersion,
       });

@@ -33,7 +33,7 @@ const textOfNumber = (value: number | undefined) =>
 /** Text a number can still be typed from: "-", "1.", "2e". */
 const NUMBER_TEXT_SO_FAR = /^[+-]?\d*\.?\d*(e[+-]?\d*)?$/i;
 
-export const NUMBER_FIELD_INVALID_MESSAGE = "請輸入數字";
+export const NUMBER_FIELD_INVALID_MESSAGE = "Enter a number";
 
 /**
  * A number typed as text.
@@ -244,7 +244,7 @@ export function ContentFieldControl({
               aria-label={label}
               data-content-field={name}
             >
-              <SelectValue placeholder="請選擇" />
+              <SelectValue placeholder="Choose" />
             </InspectorSelectTrigger>
             <InspectorSelectContent>
               {definition.options.map((option) => (
@@ -295,7 +295,7 @@ export function ContentFieldControl({
       return (
         <InspectorField label={label}>
           <p className={inspectorFieldHintClassName} data-content-field={name}>
-            {`共 ${rows} 列。重複欄位目前無法在這個表單編輯。`}
+            {`${rows} rows. Repeating fields cannot be edited in this form yet.`}
           </p>
         </InspectorField>
       );

@@ -379,7 +379,7 @@ describe("a declaration change against the accepted one (B3)", () => {
     });
     const state = overview.entries[0]!.state;
     expect(state.kind === "breaking" ? state.problems.join(" ") : "").toContain(
-      "欄位「summary」已被移除或改名",
+      'Field "summary" was removed or renamed',
     );
     expect((await refusal(create("b"))).code).toBe(COLLECTION_READ_ONLY);
     // Changing the declaration back restores it.
@@ -429,7 +429,7 @@ describe("a declaration change against the accepted one (B3)", () => {
     const overview = await service.overview(storefrontId);
     const state = overview.entries[0]!.state;
     expect(state.kind === "breaking" ? state.problems.join(" ") : "").toContain(
-      "欄位「summary」已被移除或改名",
+      'Field "summary" was removed or renamed',
     );
 
     // A collection that cannot be written is not purged in, so back first.
