@@ -20,6 +20,8 @@ export const LIVE_PREVIEW_ACCESS_BEGIN_PATH = "/__morph/preview-auth/begin";
 export const LIVE_PREVIEW_ACCESS_BEGIN_MESSAGE = "morph:preview-auth-begin";
 export const LIVE_PREVIEW_ACCESS_CODE_MESSAGE = "morph:preview-auth-code";
 export const LIVE_PREVIEW_ACCESS_FAILED_MESSAGE = "morph:preview-auth-failed";
+/** A held begin page has its grant and stays where it is. */
+export const LIVE_PREVIEW_ACCESS_READY_MESSAGE = "morph:preview-auth-ready";
 /** A preview document refused for want of access tells its editor so. */
 export const LIVE_PREVIEW_ACCESS_ENDED_MESSAGE = "morph:preview-access-ended";
 /** As long as an exchange code lives. */
@@ -42,13 +44,15 @@ export function newLivePreviewAccessFlowId(): string {
 /**
  * The begin page for a framed preview address: on the preview's own origin,
  * returning afterwards to that address's path and query. A tab the editor
- * opens (#214 P3) runs the same flow in `tab` mode, with its own grant.
+ * opens (#214 P3) runs the same flow in `tab` mode, with its own grant. With
+ * `hold` a frame signs in and says so, and does not go on to that address.
  */
 export function livePreviewAccessBeginUrl(args: {
   framedUrl: string;
   flowId: string;
   editorOrigin: string;
   mode?: "iframe" | "tab";
+  hold?: boolean;
 }): string {
   const framed = new URL(args.framedUrl);
   const begin = new URL(LIVE_PREVIEW_ACCESS_BEGIN_PATH, framed.origin);
@@ -56,6 +60,7 @@ export function livePreviewAccessBeginUrl(args: {
   begin.searchParams.set("return", `${framed.pathname}${framed.search}`);
   begin.searchParams.set("editorOrigin", args.editorOrigin);
   if (args.mode === "tab") begin.searchParams.set("mode", "tab");
+  if (args.hold) begin.searchParams.set("hold", "1");
   return begin.toString();
 }
 
@@ -146,6 +151,21 @@ export function isLivePreviewAccessFailure(
   return (
     isRecord(data) &&
     data.type === LIVE_PREVIEW_ACCESS_FAILED_MESSAGE &&
+    data.flowId === flow.flowId
+  );
+}
+
+/** Whether this message is the held flow's own word that it is signed in. */
+export function isLivePreviewAccessReady(
+  flow: LivePreviewAccessFlow | null,
+  message: IncomingMessage,
+  expected: Readonly<{ origin: string; window: unknown }>,
+): boolean {
+  if (!flow || !fromFramedWindow(message, expected)) return false;
+  const data = message.data;
+  return (
+    isRecord(data) &&
+    data.type === LIVE_PREVIEW_ACCESS_READY_MESSAGE &&
     data.flowId === flow.flowId
   );
 }

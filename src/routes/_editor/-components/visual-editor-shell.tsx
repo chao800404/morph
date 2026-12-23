@@ -773,6 +773,7 @@ import { frameBox, pinTop } from "./preview-canvas-session";
 import { useEditorCanvasTransform } from "./use-editor-canvas-transform";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
+import { useEarlyPreviewSignIn } from "./use-early-preview-sign-in";
 import { createPreviewMediaCache } from "@/lib/storefront/editor/preview-media-cache";
 import { EditorSourceConflictNotice } from "./editor-source-conflict-notice";
 import { EditorAstroDesignStatusBar } from "./editor-astro-design-notice";
@@ -6479,7 +6480,19 @@ export function VisualEditorShell({
     issued: boolean;
     /** The flow failed or its access ended: a late answer is for nobody. */
     cancelled: boolean;
+    /** Signed in while the preview started: the frame opens it directly. */
+    early: boolean;
   } | null>(null);
+  const [, setEarlySignInRefusals] = useState(0);
+  const takeEarlyPreviewSignIn = useEarlyPreviewSignIn({
+    // The first start only. Later ones run under a page already signed in.
+    active: previewServer.isFetching && previewServer.data === undefined,
+    previewOrigin: context.previewChannel?.previewOrigin ?? null,
+    editorOrigin: context.previewChannel?.editorOrigin ?? "",
+    previewSession: stablePreviewSession,
+    storefrontId: context.storefront.id,
+    themeId: context.theme.id,
+  });
   // The offers made to the frame's documents (preview-channel-bootstrap.ts);
   // a replaced frame, or a new session, leaves none alive.
   const previewChannelOffersRef = useRef(createPreviewChannelOffers());
@@ -6494,17 +6507,23 @@ export function VisualEditorShell({
     previewAccessFlowRef.current?.key !== previewKey
   ) {
     previewChannelOffersRef.current.clear();
+    const early = takeEarlyPreviewSignIn({
+      origin: previewSource?.origin ?? "",
+      previewSession: stablePreviewSession,
+    });
     previewAccessFlowRef.current = {
       key: previewKey,
-      flow: startLivePreviewAccessFlow(Date.now()),
-      issued: false,
+      flow: early ?? startLivePreviewAccessFlow(Date.now()),
+      issued: early !== null,
       cancelled: false,
+      early: early !== null,
     };
   }
   const framedPreviewSrc =
     previewAccessMode === "pv-exchange" &&
     previewUrl &&
-    previewAccessFlowRef.current
+    previewAccessFlowRef.current &&
+    !previewAccessFlowRef.current.early
       ? livePreviewAccessBeginUrl({
           framedUrl: previewUrl,
           flowId: previewAccessFlowRef.current.flow.flowId,
@@ -6939,6 +6958,20 @@ export function VisualEditorShell({
         return;
       }
       if (isLivePreviewAccessEnded(event, expected)) {
+        if (entry.early) {
+          // The browser did not keep what it was signed in with ahead of
+          // time: this frame signs in itself, as it would have.
+          previewChannelOffersRef.current.clear();
+          previewAccessFlowRef.current = {
+            key: entry.key,
+            flow: startLivePreviewAccessFlow(Date.now()),
+            issued: false,
+            cancelled: false,
+            early: false,
+          };
+          setEarlySignInRefusals((count) => count + 1);
+          return;
+        }
         entry.flow.ended = true;
         entry.issued = false;
         entry.cancelled = true;

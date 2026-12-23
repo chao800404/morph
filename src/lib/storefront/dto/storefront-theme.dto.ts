@@ -57,6 +57,11 @@ export interface StorefrontThemeEditorDTO {
   previewChannel?: {
     editorOrigin: string;
     sessionId: string;
+    /**
+     * The origin this author's preview is framed on, where it is known
+     * before the preview runs; the start's own answer still decides.
+     */
+    previewOrigin?: string;
   };
   /** Read when the editor opens; opening it upgrades nothing. */
   starterUpgrade?: StarterUpgradeStatusDTO | null;

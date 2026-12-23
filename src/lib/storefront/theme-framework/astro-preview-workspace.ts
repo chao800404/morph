@@ -779,6 +779,7 @@ export function planAstroPreviewWorkspace(
         ASTRO_PRERENDER_ENTRY,
         {
           pinRequestSnapshot: true,
+          preloadBridge: true,
           // The site's D1 migrations, applied at the first request
           // (adapter 15; the integration serves them).
           siteD1Migrations: setup === "cloudflare-config",
