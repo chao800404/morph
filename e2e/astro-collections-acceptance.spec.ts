@@ -351,7 +351,7 @@ test.describe("Astro collections", () => {
     );
     await contentTab();
     const jsonHint = page.locator(`[data-collection-json-hint="${SITE_JSON}"]`);
-    await expect(jsonHint).toContainText(`這段內容來自 JSON 檔 ${SITE_JSON}`, {
+    await expect(jsonHint).toContainText(`This content comes from the JSON file ${SITE_JSON}`, {
       timeout: 120_000,
     });
     await expect(
