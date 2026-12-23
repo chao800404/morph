@@ -837,8 +837,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
               return { success: true, exitCode: 0, stdout: "", stderr: "" };
             }
             if (command.includes("/workspace/.vite")) {
-              events.push(command.includes("tar -xzf") ? "place" : "look");
-              const answer = command.includes("tar -xzf")
+              const places = command.includes("; mv ");
+              events.push(places ? "place" : "look");
+              const answer = places
                 ? (given.placed ?? { success: true, stdout: "state-1\n" })
                 : { success: !given.leftover, stdout: "" };
               return { ...answer, exitCode: answer.success ? 0 : 1, stderr: "" };
@@ -869,7 +870,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         return { events, saves, read };
       };
 
-      it("are read before transfers close, and unpacked only after", async () => {
+      it("are read and unpacked before transfers close, and put in place only after", async () => {
         const { events, saves, read } = await start({ stored: true });
         expect(events).toEqual(["pull", "seal", "place", "root-script", "serve"]);
         expect(read).toHaveBeenCalledWith("preview-1", expect.stringMatching(/^[0-9a-f]{64}$/));

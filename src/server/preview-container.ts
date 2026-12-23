@@ -970,9 +970,10 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
 
   async resolveFileTransfer(
     token: string,
-    index: number,
-  ): Promise<ContainerTransferFile | null> {
-    return this.fileTransfers.resolve(token, index, Date.now());
+    first: number,
+    last: number,
+  ): Promise<readonly ContainerTransferFile[] | null> {
+    return this.fileTransfers.resolve(token, first, last, Date.now());
   }
 
   /**
@@ -1018,10 +1019,10 @@ export class PreviewContainerEgress extends WorkerEntrypoint<PreviewContainerBin
     ).props;
     const { PreviewContainer: namespace, R2_BUCKET: bucket } = this.env;
     const answered = await answerContainerFileTransfer(request, {
-      resolve: async (token, index) =>
+      resolve: async (token, first, last) =>
         namespace
           .get(namespace.idFromString(containerId))
-          .resolveFileTransfer(token, index),
+          .resolveFileTransfer(token, first, last),
       get: async (key) => (await bucket?.get(key)) ?? null,
     });
     return answered ?? refusePreviewEgress(request, containerId);

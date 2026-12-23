@@ -201,9 +201,10 @@ export class PreviewSandbox extends Sandbox {
 
   async resolveFileTransfer(
     token: string,
-    index: number,
-  ): Promise<ContainerTransferFile | null> {
-    return this.fileTransfers.resolve(token, index, Date.now());
+    first: number,
+    last: number,
+  ): Promise<readonly ContainerTransferFile[] | null> {
+    return this.fileTransfers.resolve(token, first, last, Date.now());
   }
 
   /** Called before Theme code runs, whether or not a transfer was opened. */
@@ -239,10 +240,10 @@ PreviewSandbox.outbound = async (request, env, ctx) => {
     env as unknown as TransferBindings;
   const answered = await answerContainerFileTransfer(request, {
     // The object of the container that asks, never one the request names.
-    resolve: async (token, index) =>
+    resolve: async (token, first, last) =>
       namespace
         .get(namespace.idFromString(ctx.containerId))
-        .resolveFileTransfer(token, index),
+        .resolveFileTransfer(token, first, last),
     get: async (key) => (await bucket?.get(key)) ?? null,
   });
   return answered ?? refusePreviewEgress(request, ctx.containerId);

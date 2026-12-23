@@ -219,17 +219,17 @@ const stateCommand = (directory: string) =>
 const inBash = (script: string) => `bash -c ${quoted(script)}`;
 
 /**
- * Unpacks the parts (each already checked against its digest) into Vite's
- * cache directory and prints its state. Fails, and leaves that directory as
- * it is, where there is one already. The parts are gone either way.
+ * Moves the unpacked cache (its parts each checked against their digest)
+ * to Vite's cache directory and prints its state. Fails, and leaves that
+ * directory as it is, where there is one already. What was unpacked is gone
+ * either way.
  */
 export function placePreviewViteCacheCommand(input: {
-  parts: string;
+  unpacked: string;
   directory: string;
 }): string {
-  const beside = `${input.directory}.restore`;
   return inBash(
-    `trap ${quoted(`rm -rf ${quoted(input.parts)} ${quoted(beside)}`)} EXIT; set -e -o pipefail; [ ! -e ${quoted(input.directory)} ]; rm -rf ${quoted(beside)}; mkdir -p ${quoted(beside)}; cat ${quoted(input.parts)}/part-* | tar -xzf - -C ${quoted(beside)}; mv ${quoted(beside)}/${quoted(baseName(input.directory))} ${quoted(input.directory)}; ${stateCommand(input.directory)}`,
+    `trap ${quoted(`rm -rf ${quoted(input.unpacked)}`)} EXIT; set -e; [ ! -e ${quoted(input.directory)} ]; mkdir -p ${quoted(parentOf(input.directory))}; mv ${quoted(input.unpacked)}/${quoted(baseName(input.directory))} ${quoted(input.directory)}; ${stateCommand(input.directory)}`,
   );
 }
 
