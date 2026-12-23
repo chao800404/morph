@@ -420,7 +420,24 @@ if (process.env.FAKE_SIDECAR_ROOT_FILE) {
 setInterval(() => {}, 1000);
 `;
 
-function freePort() {
+/**
+ * Every port this file has given out. The system may offer a port again while
+ * nothing listens on it yet, and one run needs several: a fake parser once got
+ * the port its own run's dev server was about to take.
+ */
+const givenPorts = new Set();
+
+async function freePort() {
+  for (;;) {
+    const port = await offeredPort();
+    if (givenPorts.has(port)) continue;
+    givenPorts.add(port);
+    return port;
+  }
+}
+
+/** @returns {Promise<number>} */
+function offeredPort() {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once("error", reject);
@@ -1002,16 +1019,19 @@ describe("the e2e runner's .astro parser", () => {
   }
 
   /**
-   * The first of `count` consecutive free ports, none of them in `taken`:
-   * the runner starts one parser per compiler version on base, base + 1, ...
+   * The first of `count` consecutive free ports, none of them given out
+   * before: the runner starts one parser per compiler version on base,
+   * base + 1, ...
    */
-  async function freePortRun(count, taken = new Set()) {
+  async function freePortRun(count) {
     for (let attempt = 0; attempt < 50; attempt += 1) {
       const base = await freePort();
-      const run = Array.from({ length: count }, (_, index) => base + index);
-      if (run.some((port) => taken.has(port) || port > 65_535)) continue;
-      const free = await Promise.all(run.map(portIsFree));
-      if (free.every(Boolean)) return base;
+      const rest = Array.from({ length: count - 1 }, (_, i) => base + 1 + i);
+      if (rest.some((port) => givenPorts.has(port) || port > 65_535)) continue;
+      const free = await Promise.all(rest.map(portIsFree));
+      if (!free.every(Boolean)) continue;
+      for (const port of rest) givenPorts.add(port);
+      return base;
     }
     throw new Error(`no ${count} consecutive free ports`);
   }
@@ -1019,8 +1039,7 @@ describe("the e2e runner's .astro parser", () => {
   async function parserPorts() {
     const count = PARSER_VERSIONS.length;
     const port = await freePortRun(count);
-    const taken = new Set(Array.from({ length: count }, (_, index) => port + index));
-    const inspector = await freePortRun(count, taken);
+    const inspector = await freePortRun(count);
     return {
       MORPH_E2E_ASTRO_PARSER_PORT: String(port),
       MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT: String(inspector),
