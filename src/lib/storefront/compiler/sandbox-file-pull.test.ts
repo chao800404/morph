@@ -152,6 +152,28 @@ describe("the container's own file reads", () => {
     expect(asked.length).toBeGreaterThan(0);
   });
 
+  // What overlayfs answers for a directory of a lower layer: a snapshot in
+  // Docker (2026-12-23).
+  it("copies an unpacked archive that cannot be moved", async () => {
+    const plan = archive();
+    const kept = path.join(root, "kept-archive");
+    mkdirSync(path.join(kept, "deps"), { recursive: true });
+    writeFileSync(path.join(kept, "deps", "held"), "held");
+    const refuse = path.join(root, "refuse.cjs");
+    writeFileSync(
+      refuse,
+      'require("node:fs").renameSync = () => { throw new Error("EXDEV"); };',
+    );
+    const directory = path.join(root, "new", "place");
+    const ran = await run({ archive: { ...plan, directory, kept } }, TOKEN, {
+      ...process.env,
+      NODE_OPTIONS: `--require=${refuse}`,
+    });
+    expect(ran).toMatchObject({ code: 0, stdout: '{"keptArchive":1}' });
+    expect(readFileSync(path.join(directory, "deps", "held"), "utf8")).toBe("held");
+    expect(asked).toEqual([]);
+  });
+
   // One answer takes about 0.2 s on Cloudflare: 737 of a site's 971 files
   // were under 100 kB and took most of the time (2026-12-23).
   it("asks for small files that follow each other together, each checked", async () => {

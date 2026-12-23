@@ -176,13 +176,20 @@ const pullFiles = async (listed) => {
   }));
 };
 const pullArchive = async (archive) => {
-  if (archive.kept) {
+  if (archive.kept && fs.existsSync(archive.kept)) {
     try {
       fs.mkdirSync(path.dirname(archive.directory), { recursive: true });
-      fs.renameSync(archive.kept, archive.directory);
+      try {
+        fs.renameSync(archive.kept, archive.directory);
+      } catch {
+        // An overlay refuses to move a directory of a lower layer.
+        fs.cpSync(archive.kept, archive.directory, { recursive: true, preserveTimestamps: true });
+      }
       said.keptArchive = 1;
       return;
-    } catch {}
+    } catch {
+      fs.rmSync(archive.directory, { recursive: true, force: true });
+    }
   }
   fs.mkdirSync(archive.directory, { recursive: true });
   const zstd = archive.compression === "zstd";
