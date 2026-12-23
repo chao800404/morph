@@ -4,7 +4,10 @@ import type {
   StorefrontThemeBuildInput,
   ThemeBuildContentSnapshot,
 } from "../dto/storefront-theme-build.dto";
-import { buildFromPublicFiles } from "./theme-build-public-files";
+import {
+  buildFromPublicFiles,
+  onlyCopiedPublicFilesDiffer,
+} from "./theme-build-public-files";
 import { ThemeBuildService } from "./theme-build.service";
 
 const scope = { storefrontId: "store-1", themeId: "theme-1" };
@@ -330,6 +333,48 @@ describe("a build whose only change is a public file the last build merely copie
   });
 });
 
+describe("what two revisions name", () => {
+  const index = (a: string, others: Record<string, string> = {}) => ({
+    files: Object.entries({
+      "src/pages/index.astro": sha("1"),
+      "public/a.png": sha(a),
+      "public/logo.png": sha("c"),
+      ...others,
+    }).map(([path, digest]) => ({
+      path,
+      digest,
+      ...(path.startsWith("public/") ? { encoding: "binary" } : {}),
+    })),
+  });
+
+  it.each([
+    ["another copy", index("b"), true],
+    ["nothing", index("a"), false],
+    ["a source too", index("b", { "src/pages/index.astro": sha("2") }), false],
+    [
+      "a file the build read",
+      index("a", { "public/logo.png": sha("d") }),
+      false,
+    ],
+    ["a new file", index("b", { "public/new.png": sha("d") }), false],
+    ["unknown files", null, false],
+  ])("differ in %s", (_name, after, expected) => {
+    expect(onlyCopiedPublicFilesDiffer(makePrevious(), index("a"), after)).toBe(
+      expected,
+    );
+  });
+
+  it("are not compared without the build's own record", () => {
+    expect(
+      onlyCopiedPublicFilesDiffer(
+        makePrevious({ manifestJson: null }),
+        index("a"),
+        index("b"),
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("ThemeBuildService with only a static file changed", () => {
   const setup = (sources: { page: string; digest: string }) => {
     const row = {
@@ -426,6 +471,24 @@ describe("ThemeBuildService with only a static file changed", () => {
         },
       })),
     };
+    const materializeRevision = vi.fn(async () => revision);
+    // What the revisions name, without reading a file.
+    const getRevision = vi.fn(async (_s, _t, id: string) => ({
+      sourceManifest: {
+        files: [
+          {
+            path: page.path,
+            digest: id === "rev-old" ? page.content : sources.page,
+          },
+          {
+            path: "public/a.png",
+            encoding: "binary",
+            digest: id === "rev-old" ? sha("a") : sources.digest,
+          },
+          { path: "public/logo.png", encoding: "binary", digest: sha("c") },
+        ],
+      },
+    }));
     const planner = vi.fn(async () => ({
       ok: true as const,
       guarded: new Map<string, string>(),
@@ -435,7 +498,7 @@ describe("ThemeBuildService with only a static file changed", () => {
       runner as any,
       materializer as any,
       store as any,
-      { materializeRevision: async () => revision } as any,
+      { materializeRevision, getRevision } as any,
       undefined,
       async () => bytes("new"),
       planner as any,
@@ -446,7 +509,21 @@ describe("ThemeBuildService with only a static file changed", () => {
         buildId: "build-new",
         runner: runner as any,
       });
-    return { build, runner, store, planner, dal };
+    const buildHere = () =>
+      service.executeBuildFromPublicFiles({
+        ...scope,
+        buildId: "build-new",
+        sourceRevisionId: "rev-new",
+      });
+    return {
+      build,
+      buildHere,
+      runner,
+      store,
+      planner,
+      dal,
+      materializeRevision,
+    };
   };
 
   it("stores the artifact without starting a container or planning a compile", async () => {
@@ -467,6 +544,66 @@ describe("ThemeBuildService with only a static file changed", () => {
     expect(dal.markBuildSucceeded.mock.calls[0]![3]).toMatchObject({
       contentDependency: "independent",
     });
+  });
+
+  it("is built at once, where it was asked for", async () => {
+    const { buildHere, runner, store, dal } = setup({
+      page: page.content,
+      digest: sha("b"),
+    });
+    expect(await buildHere()).toMatchObject({ status: "succeeded" });
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(store.persistBuildArtifacts).toHaveBeenCalledTimes(1);
+    expect(dal.listBuilds).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves every other build queued, without reading its source", async () => {
+    const { buildHere, runner, dal, materializeRevision } = setup({
+      page: "<h1>Bye</h1>",
+      digest: sha("b"),
+    });
+    expect(await buildHere()).toBeNull();
+    expect(materializeRevision).not.toHaveBeenCalled();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(dal.markBuildStarted).not.toHaveBeenCalled();
+    expect(dal.markBuildFailed).not.toHaveBeenCalled();
+  });
+
+  it("leaves a build queued that only its sources show to need the compiler", async () => {
+    const { buildHere, runner, dal } = setup({
+      page: page.content,
+      digest: sha("b"),
+    });
+    // Built by another compiler: the names alone do not say so.
+    dal.listBuilds.mockResolvedValue([makePrevious({ compilerVersion: "0" })]);
+    expect(await buildHere()).toBeNull();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(dal.markBuildStarted).not.toHaveBeenCalled();
+    expect(dal.markBuildFailed).not.toHaveBeenCalled();
+  });
+
+  it("looks up what it can reuse while the source is still being read", async () => {
+    const { build, store, dal, materializeRevision } = setup({
+      page: page.content,
+      digest: sha("b"),
+    });
+    const reuse = { reusableOf: "build-new" };
+    const findReusableArtifacts = vi.fn(
+      async (params: { previous?: Promise<unknown> }) => {
+        expect(await params.previous).toMatchObject({ id: "build-old" });
+        return reuse;
+      },
+    );
+    Object.assign(store, { findReusableArtifacts });
+    const revision = await materializeRevision();
+    materializeRevision.mockImplementation(async () => {
+      expect(findReusableArtifacts).toHaveBeenCalledTimes(1);
+      return revision;
+    });
+    expect((await build()).status).toBe("succeeded");
+    expect(dal.listBuilds).toHaveBeenCalledTimes(1);
+    const stored = store.persistBuildArtifacts.mock.calls[0]![0];
+    expect(await stored.reuse).toBe(reuse);
   });
 
   it("runs the compiler for any other change, and when the last build cannot be read", async () => {

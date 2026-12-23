@@ -57,6 +57,49 @@ function sameContent(
   );
 }
 
+/** What a revision names of each of its files, whatever stores them. */
+type SourceIndex = Readonly<{
+  files: readonly Readonly<{
+    path: string;
+    digest: string;
+    encoding?: string | null;
+  }>[];
+}>;
+
+/**
+ * Whether two revisions name the same files, and other bytes only for
+ * `public/` files the build of the first merely copied. Read from what the
+ * revisions name alone, so asking costs no file. It rules the build below
+ * out, never in: that one proves it again from the sources themselves.
+ */
+export function onlyCopiedPublicFilesDiffer(
+  build: Pick<StorefrontThemeBuildDTO, "manifestJson">,
+  before: SourceIndex | null | undefined,
+  after: SourceIndex | null | undefined,
+): boolean {
+  const manifest = build.manifestJson as
+    CanonicalThemeBuildManifest | null | undefined;
+  if (!before || !after || !Array.isArray(manifest?.files)) return false;
+  if (before.files.length !== after.files.length) return false;
+  const digests = new Map(before.files.map((file) => [file.path, file.digest]));
+  const changed: string[] = [];
+  for (const file of after.files) {
+    const digest = digests.get(file.path);
+    if (digest === undefined) return false;
+    if (digest === file.digest) continue;
+    if (file.encoding !== "binary") return false;
+    changed.push(file.path);
+  }
+  if (changed.length === 0) return false;
+  const directories = publicCopyDirectories(manifest.runtime);
+  const copied = new Set(
+    manifest.files.map((file) =>
+      file.publicCopy ? publicSourcePath(file.path, directories) : null,
+    ),
+  );
+  return changed.every((path) => copied.has(path));
+}
+
 export async function buildFromPublicFiles(options: {
   /** The new build's input, as materialized: before any plan rewrites it. */
   input: StorefrontThemeBuildInput;

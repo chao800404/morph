@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { failure, ok, parseInput } from "@/lib/db/server-result";
 import {
   generatePreviewCapabilityToken,
@@ -68,7 +68,7 @@ export const createPreviewBuild = createServerFn({ method: "POST" })
             })
           ).id
         : data.contentPublicationId;
-      const build = await service.requestPreviewBuild({
+      let build = await service.requestPreviewBuild({
         storefrontId: data.storefrontId,
         themeId: data.themeId,
         sourceRevisionId: data.sourceRevisionId,
@@ -81,13 +81,10 @@ export const createPreviewBuild = createServerFn({ method: "POST" })
 
       if (queue && build.status === "queued") {
         try {
-          await queue.send(
-            createThemeBuildQueueMessage({
-              storefrontId: build.storefrontId,
-              themeId: build.themeId,
-              buildId: build.id,
-            }),
+          const { dispatchThemeBuild } = await import(
+            "@/server/theme-build-queue"
           );
+          build = await dispatchThemeBuild({ build, queue, service, waitUntil });
         } catch (queueError) {
           const message =
             queueError instanceof Error

@@ -20,9 +20,11 @@ vi.mock("@/lib/storefront/dal/storefront-theme-dependency.dal", () => ({
 const runReleasePreviewCapture = vi.fn();
 vi.mock("./release-preview-capture", () => ({ runReleasePreviewCapture }));
 
-const { processThemeBuildQueue, sweepAbandonedThemeBuilds } = await import(
-  "./theme-build-queue"
-);
+const {
+  dispatchThemeBuild,
+  processThemeBuildQueue,
+  sweepAbandonedThemeBuilds,
+} = await import("./theme-build-queue");
 
 const BUILD_ID = "3f1a2b4c-5d6e-4f70-8192-a3b4c5d6e7f8";
 
@@ -174,5 +176,66 @@ describe("the cron's sweep of abandoned builds", () => {
     failAbandonedBuilds.mockResolvedValueOnce([]);
     await expect(sweepAbandonedThemeBuilds()).resolves.toBe(0);
     expect(markBuildResult).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatchThemeBuild", () => {
+  const build = {
+    id: BUILD_ID,
+    storefrontId: "11111111-2222-4333-8444-555555555555",
+    themeId: "66666666-7777-4888-8999-aaaaaaaaaaaa",
+    sourceRevisionId: "rev-1",
+    status: "queued",
+  } as any;
+
+  const dispatch = async (options: { here: unknown; send?: () => Promise<void> }) => {
+    markBuildResult.mockClear();
+    const send = vi.fn(options.send ?? (async () => undefined));
+    const waitUntil = vi.fn();
+    const executeBuildFromPublicFiles = vi.fn(async () => {
+      if (options.here instanceof Error) throw options.here;
+      return options.here as any;
+    });
+    const answer = dispatchThemeBuild({
+      build,
+      queue: { send } as any,
+      service: { executeBuildFromPublicFiles },
+      waitUntil,
+    });
+    const result = await answer.catch((error: unknown) => error);
+    return { result, send, waitUntil, executeBuildFromPublicFiles };
+  };
+
+  it("answers a build done here as done, and queues it all the same", async () => {
+    const done = { ...build, status: "succeeded" };
+    const { result, send, waitUntil } = await dispatch({ here: done });
+    expect(result).toBe(done);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(markBuildResult).toHaveBeenCalledWith(BUILD_ID, "ready");
+  });
+
+  it("answers a build that needs a container as queued", async () => {
+    const { result, send } = await dispatch({ here: null });
+    expect(result).toBe(build);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(markBuildResult).not.toHaveBeenCalled();
+  });
+
+  it("leaves the build to the queue when trying it here fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { result } = await dispatch({ here: new Error("D1") });
+    warn.mockRestore();
+    expect(result).toBe(build);
+  });
+
+  it("fails only when nobody has the build", async () => {
+    const lost = new Error("queue unavailable");
+    const send = async () => {
+      throw lost;
+    };
+    expect((await dispatch({ here: null, send })).result).toBe(lost);
+    const done = { ...build, status: "succeeded" };
+    expect((await dispatch({ here: done, send })).result).toBe(done);
   });
 });
