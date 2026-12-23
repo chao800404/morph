@@ -214,6 +214,41 @@ those means). Projected, not measured, test seconds per shard: editor
 editor shard, since the 480 s budget is below what the suite needs; it is a
 warning, not a failure.
 
+## Which jobs start first, and what `main` runs (2026-12-24)
+
+Seven green runs of 2026-12-22 and 12-23 took 33 to 49 minutes with 38 jobs
+and about 370 machine minutes. GitHub runs 20 jobs of this repository at once,
+so 370 minutes need at least 19, and the longest job (container publish
+acceptance, 24 minutes) sets the real floor. The rest was waiting:
+
+- The 12 Astro container jobs (5 to 8 minutes each) waited for the whole of
+  validation, so they began 24 to 32 minutes in, five at a time.
+- Editor shards 5 and 6 waited for one of the first four to end, 18 to 21
+  minutes in.
+- `Validation tests` shard 1 took 20 minutes against 12 for the others, and
+  held the Astro jobs back with it.
+
+Now the jobs that start at once are exactly 20 and include every long one. The
+short ones (Astro, presentation-ack, the prerender smoke) wait for the
+typecheck, about two minutes, and then take runners as they come free. No job
+has a `max-parallel`. `scripts/ci-workflow.test.mjs` counts the 20: a new long
+job has to replace something or be merged into an existing one.
+
+Both shard plans were refreshed from runs 51331058944, 51331227549,
+51353295942 and 51360239167: Vitest projects 791 s per shard (measured before:
+584 to 1376 s), the editor shards 695 to 829 s of test bodies (before: 642 to
+1015 s). Projections, to be compared with the first runs on the new plan.
+
+A push to `main` runs `.github/workflows/main.yml`, which calls ci.yml unless a
+pull request's run already passed on exactly the merged files. A pull request
+run tests the merge with `main`; its Architecture guards job records the tree
+it checked out as an artifact named `tested-tree-<tree>`, and
+`scripts/ci-tested-tree.mjs` accepts it only when the pushed commit has the
+same tree, merged that run's head, and every check in
+`scripts/ci-required-checks.mjs` succeeded in it. Anything else, a failed
+lookup included, runs the whole suite. ci.yml itself has no such condition, so
+a pull request always runs everything.
+
 Typecheck, Vitest, and Build are split into parallel validation jobs by #293.
 Wall-clock savings and runner-minute costs must be measured on the new CI;
 more runners are not a guarantee of a proportional speedup.

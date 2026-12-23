@@ -1,0 +1,86 @@
+name: Main
+
+# What reaches `main` has normally just been tested: a pull request's CI runs
+# on the merge of its head with `main`, and when `main` has not moved since,
+# the merge commit holds exactly the files that run passed on. Running all of
+# it again on the same files says nothing new and takes the runners the next
+# pull request is waiting for.
+#
+# So the first job looks for that run, and the suite (ci.yml, whole) runs
+# unless it is found. Not finding it is the default: a direct push, files that
+# differ in any way, a run that is missing, unfinished or not green, a check
+# that did not report, and a lookup that fails all run everything.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tested-tree:
+    name: Already tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reads the runs, their jobs and their artifact names; changes nothing.
+      actions: read
+    outputs:
+      proven: ${{ steps.lookup.outputs.proven }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Look for a pull request run that passed on exactly these files
+        id: lookup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci-tested-tree.mjs
+
+  # `!cancelled()`, so a failed lookup runs the suite instead of skipping it.
+  suite:
+    name: Suite
+    needs: tested-tree
+    if: ${{ !cancelled() && needs.tested-tree.outputs.proven != 'true' }}
+    uses: ./.github/workflows/ci.yml
+
+  # A pull request can read `main`'s caches but not another pull request's, so
+  # `main` has to keep the package cache of its current lockfile itself when
+  # the suite, which used to do that, is not run. With the cache in place this
+  # is under a minute.
+  package-cache:
+    name: Keep the package cache
+    needs: tested-tree
+    if: ${{ needs.tested-tree.outputs.proven == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
