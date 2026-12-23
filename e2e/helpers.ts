@@ -326,27 +326,12 @@ export async function enableSelection(page: Page) {
 }
 
 /**
- * Clicks the first candidate the canvas actually exposes, at a point that hits
- * the element itself. Returns its source position, or null if none is exposed.
- *
- * Two things can go wrong otherwise, and both did while these tests were
- * written: the editor's own panels overlap part of the frame, so a click can
- * press a panel instead of the page; and a point over a child selects the
- * child, which is matched by a different rule and would pass regardless of the
- * behaviour under test.
- *
- * It first waits for the canvas to accept input. Until the preview is ready
- * the editor keeps the frame transparent and `pointer-events: none`, so every
- * point passes through it to the editor below. Playwright counts an
- * `opacity: 0` element as visible, so text inside can already pass
- * `toBeVisible()` then. The clicks here go through `page.mouse`, which gets
- * none of a locator click's waiting for the target to receive events.
+ * Waits for the canvas to accept input. Until the preview is ready the editor
+ * keeps the frame transparent and `pointer-events: none`, so a click passes
+ * through it to the editor below, a frame locator's too: that one checks the
+ * target inside the frame, where nothing is in the way.
  */
-export async function clickExposedElement(
-  page: Page,
-  candidates: Locator,
-  skip = 0,
-): Promise<string | null> {
+export async function canvasAcceptsInput(page: Page): Promise<void> {
   await expect
     .poll(
       () =>
@@ -358,6 +343,29 @@ export async function clickExposedElement(
       { message: "the canvas never accepted input", timeout: 60_000 },
     )
     .not.toBe("none");
+}
+
+/**
+ * Clicks the first candidate the canvas actually exposes, at a point that hits
+ * the element itself. Returns its source position, or null if none is exposed.
+ *
+ * Two things can go wrong otherwise, and both did while these tests were
+ * written: the editor's own panels overlap part of the frame, so a click can
+ * press a panel instead of the page; and a point over a child selects the
+ * child, which is matched by a different rule and would pass regardless of the
+ * behaviour under test.
+ *
+ * It first waits for the canvas to accept input (`canvasAcceptsInput`).
+ * Playwright counts an `opacity: 0` element as visible, so text inside can already pass
+ * `toBeVisible()` then. The clicks here go through `page.mouse`, which gets
+ * none of a locator click's waiting for the target to receive events.
+ */
+export async function clickExposedElement(
+  page: Page,
+  candidates: Locator,
+  skip = 0,
+): Promise<string | null> {
+  await canvasAcceptsInput(page);
   const frameBox = await page.locator("iframe").first().boundingBox();
   if (!frameBox) return null;
   const total = await candidates.count();

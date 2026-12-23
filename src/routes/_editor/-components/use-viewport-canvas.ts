@@ -13,18 +13,25 @@ import type {
 } from "@/lib/storefront/editor/preview-protocol";
 import { createCanvasSession, type CanvasMode } from "./preview-canvas-session";
 
+/** How the frame sits in the canvas, as its page last reported it. */
+export type ViewportCanvasLayout = {
+  active: boolean;
+  legacy: boolean;
+  timedOut?: boolean;
+  root?: PreviewScrollMetrics["root"];
+  height: number;
+};
+
 export function useViewportCanvas(
   key: string | null,
   send: (m: EditorToPreviewMessage) => void,
 ) {
   const [mode, setMode] = useState<CanvasMode>("canvas");
-  const [layout, setLayout] = useState<{
-    active: boolean;
-    legacy: boolean;
-    timedOut?: boolean;
-    root?: PreviewScrollMetrics["root"];
-    height: number;
-  }>({ active: false, legacy: false, height: 0 });
+  const [layout, setLayout] = useState<ViewportCanvasLayout>({
+    active: false,
+    legacy: false,
+    height: 0,
+  });
   // What was last set, to skip repeats. Reset with the layout on a new key:
   // an old bridge reports the same legacy state again after a reload.
   const last = useRef("");

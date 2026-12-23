@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
-import { EDITOR_PATH } from "./helpers";
+import { canvasAcceptsInput, EDITOR_PATH } from "./helpers";
 import { editAndSave, nextFileSave, readSource } from "./helpers/editor-writes-paused";
 import { reactIslandHydrated } from "./helpers/react-island";
 import { previewRuntimeSql } from "./helpers/recorded-preview-runtime";
@@ -214,6 +214,8 @@ test.describe("an Astro island edited in Code", () => {
     const button = frame.locator("#island .counter");
     await expect(button).toHaveText("count 0");
 
+    // The island can be hydrated before the editor shows its frame.
+    await canvasAcceptsInput(page);
     // State the edit must not reset: a count other than the initial one.
     for (let click = 0; click < 3; click++) await button.click();
     await expect(button).toHaveText("count 3");
