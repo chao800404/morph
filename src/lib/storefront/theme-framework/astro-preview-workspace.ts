@@ -185,6 +185,24 @@ documentPreviewRuntimeChannel();
 // router is handed to it: an Astro page navigates as a document, and the
 // bridge is told so before it loads (theme-preview-navigation.ts).
 globalThis.${PREVIEW_NAVIGATION_GLOBAL} = ${JSON.stringify(THEME_FRAMEWORK_PREVIEW_NAVIGATION.astro)};
+
+// Astro's <ClientRouter /> would swap the next page into this document, whose
+// own navigation entry (the content snapshot the editor is told it shows)
+// still names the page it was loaded as. So that every page is its own
+// document, links and forms are given Astro's own opt-out before its
+// listeners read them, and navigate() is handed back to the browser. A
+// navigate() that carries form fields is left to Astro: the browser would
+// load the page without them.
+const loadAsDocument = (element) => element?.setAttribute?.("data-astro-reload", "");
+document.addEventListener(
+  "click",
+  (event) => loadAsDocument(event.composedPath()[0]?.closest?.("a, area")),
+  { capture: true },
+);
+document.addEventListener("submit", (event) => loadAsDocument(event.target), { capture: true });
+document.addEventListener("astro:before-preparation", (event) => {
+  if (!event.formData) event.preventDefault();
+});
 if (document.readyState === "loading") {
   await new Promise((resolve) =>
     document.addEventListener("DOMContentLoaded", resolve, { once: true }),
@@ -491,6 +509,17 @@ const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce
 `
     : ""
 }
+// The module behind astro:i18n, which @astrojs/cloudflare leaves out of the
+// server modules it bundles before the first request. Found only when a page
+// imports it, it makes Vite start its server modules again, and that page's
+// first request answers 500.
+const i18nPrebundlePlugin = {
+  name: "morph:astro-i18n-prebundle",
+  configEnvironment(name) {
+    if (name !== "ssr" && name !== "prerender") return;
+    return { optimizeDeps: { include: ["astro/virtual-modules/i18n.js"] } };
+  },
+};
 export function morphAstroPreview() {
   return {
     name: "morph:astro-preview",
@@ -509,7 +538,8 @@ export function morphAstroPreview() {
               previewServerSourcePlugin,
               previewSvgIsolationPlugin,
               previewContentPlugin,
-              previewHttpHmrPlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
+              previewHttpHmrPlugin,
+              i18nPrebundlePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
             server: {

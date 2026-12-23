@@ -425,3 +425,52 @@ export function themePreviewSsrRouteDeletePluginSource(
   },
 }`;
 }
+
+/**
+ * Source of the plugin that keeps a draft content write from evaluating a
+ * Start Live Preview's server modules again.
+ *
+ * Tailwind registers every file it scans as one the stylesheet depends on,
+ * and it scans the workspace, so the two files Core writes a draft's content
+ * to are among them. The root route imports the stylesheet, and on a file
+ * change Vite drops the server's result for every importer in turn, before
+ * any `hotUpdate` hook is asked: a content write dropped the whole server
+ * graph. A request arriving while it was evaluated again could be handed a
+ * half-evaluated module (vitejs/vite#24157) and answered 500.
+ *
+ * So the stylesheet's watch entry (`id === null`) for such a file leaves the
+ * server graph in `watchChange`, which Vite awaits before that. A module that
+ * imports one of the files keeps its own entry and is updated as Vite would
+ * update it: the preview Worker reads the newest content. The browser's graph
+ * is left alone, where a stylesheet accepts its own update.
+ */
+export function themePreviewContentWritePluginSource(
+  hostWorkspaceRoot: string,
+  contentPaths: readonly string[],
+): string {
+  const normalizedRoot =
+    hostWorkspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  const basePrefix = normalizedRoot === "/" ? "" : normalizedRoot;
+  const files = contentPaths.map((file) => `${basePrefix}/${file}`);
+  return `{
+  name: "morph-preview-content-write",
+  enforce: "pre",
+  // Without it Vite calls watchChange for the browser environment only.
+  perEnvironmentWatchChangeDuringDev: true,
+  watchChange(id) {
+    if (this.environment.name === "client") return;
+    const file = String(id).replace(/\\\\/g, "/");
+    if (!${JSON.stringify(files)}.includes(file)) return;
+    const entries = this.environment.moduleGraph.getModulesByFile(file);
+    for (const entry of [...(entries ?? [])]) {
+      if (entry.id !== null) continue;
+      for (const importer of [...entry.importers]) {
+        if (!importer.file?.endsWith(".css")) continue;
+        importer.importedModules.delete(entry);
+        entry.importers.delete(importer);
+      }
+      if (entry.importers.size === 0) entries.delete(entry);
+    }
+  },
+}`;
+}

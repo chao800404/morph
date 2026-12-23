@@ -16,11 +16,15 @@ import {
   SANDBOX_TOOLCHAIN_ROOT,
   THEME_PREVIEW_SERVER_HMR_PATH,
   previewHttpHmrPluginSource,
+  themePreviewContentWritePluginSource,
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
   themePreviewSsrRouteDeletePluginSource,
 } from "../compiler/theme-preview-dev-server";
-import { themePreviewContentPluginSource } from "../compiler/theme-preview-content";
+import {
+  THEME_PREVIEW_CONTENT_FILE_PATHS,
+  themePreviewContentPluginSource,
+} from "../compiler/theme-preview-content";
 import { themePreviewRequestTracePluginSource } from "../compiler/theme-preview-request-trace";
 import { themePreviewKeepIdleConnectionsPluginSource } from "../compiler/theme-preview-keep-idle-connections";
 import { previewRouteEvidenceTokenPluginSource } from "../compiler/theme-preview-route-evidence";
@@ -402,6 +406,7 @@ const previewSvgIsolationPlugin = ${svgIsolationVitePluginSource()};
 const previewContentPlugin = ${themePreviewContentPluginSource()};
 const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
 const previewSsrRouteDeletePlugin = ${themePreviewSsrRouteDeletePluginSource(options.hostWorkspaceRoot)};
+const previewContentWritePlugin = ${themePreviewContentWritePluginSource(options.hostWorkspaceRoot, THEME_PREVIEW_CONTENT_FILE_PATHS)};
 const previewRouteEvidenceTokenPlugin = ${previewRouteEvidenceTokenPluginSource(options.hostWorkspaceRoot)};
 ${
   options.siteD1
@@ -438,6 +443,7 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
       previewContentPlugin,
       previewHttpHmrPlugin,
       previewSsrRouteDeletePlugin,
+      previewContentWritePlugin,
       previewRouteEvidenceTokenPlugin,${options.siteD1 ? "\n      siteD1MigrationsPlugin," : ""}
       ...(merged.plugins ?? []),
     ],

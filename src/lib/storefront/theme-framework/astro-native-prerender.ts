@@ -598,6 +598,13 @@ export function morphAstroBuild(options = {}) {
     },
   };
 
+  // The route manifest of the routes this build resolved, beside its
+  // artifact (route-manifest-container.ts). Never fails the build.
+  const routeManifestHooks = {
+    ${astroRouteManifestHookSource("root")},
+  };
+  let endpoints = new Set();
+
   return {
     name: "morph:astro-build",
     hooks: {
@@ -681,9 +688,10 @@ export function morphAstroBuild(options = {}) {
         }
         route.prerender = true;
       },
-      // The route manifest of the routes this build resolved, beside its
-      // artifact (route-manifest-container.ts). Never fails the build.
-      ${astroRouteManifestHookSource("root")},
+      "astro:routes:resolved": async (resolved) => {
+        endpoints = new Set(resolved.routes.filter((route) => route.type === "endpoint").map((route) => route.pattern));
+        await routeManifestHooks["astro:routes:resolved"](resolved);
+      },
       "astro:build:start": async () => {
         try {
           import.meta.resolve(ADAPTER_ENTRY);
@@ -725,10 +733,19 @@ export function morphAstroBuild(options = {}) {
             ". Every collection loaded with morphLoader must be read whole before pages are built.");
         }
       },
-      "astro:build:done": async ({ pages }) => {
+      "astro:build:done": async ({ pages, dir, assets }) => {
         for (const page of pages ?? []) {
           const name = typeof page === "string" ? page : page.pathname;
           record(PAGES, { path: pageKey("/" + String(name).replace(/^\\/+/, "")) });
+        }
+        // Astro lists only pages there. A prerendered endpoint (rss.xml.ts)
+        // is rendered, and read content, the same way; it is written to a
+        // file of its own path.
+        for (const [pattern, files] of assets ?? []) {
+          if (!endpoints.has(pattern)) continue;
+          for (const file of files) {
+            record(PAGES, { path: pageKey("/" + file.href.slice(dir.href.length)) });
+          }
         }
         record(PAGES, { done: true });
         if (server) await new Promise((resolve) => server.close(resolve));

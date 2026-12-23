@@ -51,6 +51,32 @@ describe("the sealed Astro build mode", () => {
   });
 });
 
+describe("a static Astro config with a page rendered on demand", () => {
+  const config = astroConfig().replace('"server"', '"static"');
+  const isStatic = (path: string, content: string) =>
+    staticAstroConfig([
+      { path: "astro.config.mjs", content: config },
+      { path: "src/pages/index.astro", content: "<p>home</p>" },
+      { path, content },
+    ]);
+  const onDemand = "export const prerender = false;\n";
+
+  it.each([
+    ["src/pages/search.astro", `---\n${onDemand}---\n<p>search</p>`],
+    ["src/pages/api/contact.ts", `${onDemand}export const POST = () => new Response();`],
+  ])("is a Worker build, as Astro builds it: %s", (path, content) => {
+    expect(isStatic(path, content)).toBe(false);
+  });
+
+  it.each([
+    ["src/pages/about.astro", "---\nexport const prerender = true;\n---\n<p>about</p>"],
+    ["src/pages/_parts/draft.astro", `---\n${onDemand}---\n<p>not a route</p>`],
+    ["src/lib/notes.ts", onDemand],
+  ])("stays a static build with %s", (path, content) => {
+    expect(isStatic(path, content)).toBe(true);
+  });
+});
+
 describe("static page frontmatter", () => {
   it.each([
     "export const prerender=false",

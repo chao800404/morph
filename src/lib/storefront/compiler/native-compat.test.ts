@@ -15,6 +15,8 @@ import {
 } from "@/lib/storefront/compat/native-compat-theme";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import { assertNativeRoutes } from "../compat/assert-native-routes";
+import { assertNativeSyntax } from "../compat/assert-native-syntax";
+import { NATIVE_COMPAT_SYNTAX_FILES } from "../compat/native-compat-syntax";
 import {
   assertCustomServerEntry,
   assertSelectiveRendering,
@@ -125,6 +127,7 @@ const THEME_FILES = [
   ...STARTER_THEME_FILES,
   ...NATIVE_COMPAT_FILES,
   ...NATIVE_COMPAT_SERVER_HELPER_FILES,
+  ...NATIVE_COMPAT_SYNTAX_FILES,
 ];
 
 describe("a Theme's TanStack Start routes, as Code mode reads them", () => {
@@ -321,6 +324,9 @@ describe(
     });
     it("supports dynamic and splat routes with route and method middleware", async () => {
       await assertNativeRoutes(transportRequest);
+    });
+    it("supports optional locale params, route groups, search, lazy routes, notFound and CSS modules", async () => {
+      await assertNativeSyntax(transportRequest);
     });
     it("delivers a server function's first stream bytes before the gated remainder", async () => {
       await assertByteStreaming(transportRequest);
