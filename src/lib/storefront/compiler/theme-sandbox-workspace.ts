@@ -36,6 +36,7 @@ import {
   THEME_PREVIEW_SERVER_BASE_PATH,
   THEME_PREVIEW_SERVER_HMR_PATH,
   previewHttpHmrPluginSource,
+  themePreviewContentWritePluginSource,
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
   themePreviewSsrRouteDeletePluginSource,
@@ -94,6 +95,7 @@ import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dt
 import type { AstroHidePreviewPlan } from "../theme-framework/astro-hide-plan";
 import {
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
+  THEME_PREVIEW_CONTENT_FILE_PATHS,
   THEME_PREVIEW_CONTENT_MODULE_PATH,
   THEME_PREVIEW_CONTENT_SNAPSHOT_MODULE_PATH,
   themePreviewContentDataSource,
@@ -1072,6 +1074,14 @@ const previewSsrRouteDeletePlugin = ${
       ? themePreviewSsrRouteDeletePluginSource(hostWorkspaceRoot)
       : "null"
   };
+const previewContentWritePlugin = ${
+    mode === "preview-server" && startPreview
+      ? themePreviewContentWritePluginSource(
+          hostWorkspaceRoot,
+          THEME_PREVIEW_CONTENT_FILE_PATHS,
+        )
+      : "null"
+  };
 // The dev server's token for its route evidence, kept outside this workspace
 // and handed to the server graph only; see theme-preview-route-evidence.ts.
 const previewRouteEvidenceTokenPlugin = ${
@@ -1308,6 +1318,7 @@ export default defineConfig({
     ...(previewContentPlugin ? [previewContentPlugin] : []),
     ...(previewHttpHmrPlugin ? [previewHttpHmrPlugin] : []),
     ...(previewSsrRouteDeletePlugin ? [previewSsrRouteDeletePlugin] : []),
+    ...(previewContentWritePlugin ? [previewContentWritePlugin] : []),
     ...(previewRouteEvidenceTokenPlugin ? [previewRouteEvidenceTokenPlugin] : []),
     cloudflare({
       viteEnvironment: { name: "ssr" },

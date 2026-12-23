@@ -32,6 +32,12 @@ export const THEME_PREVIEW_CONTENT_MODULE_PATH = "src/morph/preview-content.ts";
  */
 export const THEME_PREVIEW_CONTENT_SNAPSHOT_MODULE_PATH =
   "src/morph/preview-content-snapshot.ts";
+
+/** The workspace files a draft's content is written to, and nothing else is. */
+export const THEME_PREVIEW_CONTENT_FILE_PATHS: readonly string[] = [
+  THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
+  THEME_PREVIEW_CONTENT_SNAPSHOT_MODULE_PATH,
+];
 /**
  * The same snapshot for the dev server's own content endpoint, read on each
  * request. Outside the module graph, so rewriting it reloads nothing; and not
