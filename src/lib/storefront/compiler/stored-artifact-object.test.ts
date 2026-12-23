@@ -202,7 +202,13 @@ function listingBucket(keys: readonly string[], pageSize = 1000) {
   let waiting = 0;
   let mostAtOnce = 0;
   const bucket = {
-    async list(options: { prefix: string; cursor?: string; startAfter?: string }) {
+    async list(options: {
+      prefix: string;
+      cursor?: string;
+      startAfter?: string;
+      limit?: number;
+    }) {
+      const size = Math.min(pageSize, options.limit ?? pageSize);
       asked.push(options.cursor ?? options.startAfter ?? "");
       waiting += 1;
       mostAtOnce = Math.max(mostAtOnce, waiting);
@@ -215,7 +221,7 @@ function listingBucket(keys: readonly string[], pageSize = 1000) {
           (after === undefined ||
             Buffer.compare(Buffer.from(key), Buffer.from(after)) > 0),
       );
-      const objects = under.slice(0, pageSize).map((key) => ({
+      const objects = under.slice(0, size).map((key) => ({
         key,
         size: 3,
         httpEtag: `"${key.length}"`,
@@ -223,8 +229,8 @@ function listingBucket(keys: readonly string[], pageSize = 1000) {
       }));
       return {
         objects,
-        truncated: under.length > pageSize,
-        ...(under.length > pageSize ? { cursor: objects.at(-1)!.key } : {}),
+        truncated: under.length > size,
+        ...(under.length > size ? { cursor: objects.at(-1)!.key } : {}),
       };
     },
   } as unknown as R2BucketLike;
@@ -251,6 +257,22 @@ describe("a build's stored files, listed", () => {
     // As many requests as runs: none of them reads on into the next one's,
     // and as many as the pages of the listing read in order.
     expect(known.asked).toHaveLength(3);
+  });
+
+  it("reads nothing before the first file it is asked for, nor after the last", async () => {
+    // A build that later ones took over the middle of: what comes before and
+    // after is many pages nobody asks for.
+    const others = ["client/a", "client/z"].flatMap((directory) =>
+      Array.from({ length: 3000 }, (_, index) => `${directory}/${index}.js`),
+    );
+    const wanted = Array.from({ length: 5 }, (_, index) => `client/m/${index}.js`);
+    const listing = listingBucket(
+      [...others, ...wanted].map((path) => `b/${path}`),
+    );
+    const records = await listStoredArtifactRecords(listing.bucket, "b", wanted);
+    for (const path of wanted) expect(records!.get(path)?.size).toBe(3);
+    expect(listing.asked).toHaveLength(1);
+    expect(records!.size).toBeLessThan(110);
   });
 
   it("follows a run whose files are more than one page away", async () => {

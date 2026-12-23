@@ -816,6 +816,33 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 staged.skipped = true;
                 return;
               }
+              const sitePorts = serverReleaseSiteBindingPorts();
+              const siteMigrations = createPublishSiteMigrationStep({
+                // The D1 target is the one the approved plan binds
+                // (resolved below, before planning).
+                readRevisionFiles: async (sourceRevisionId, needed) =>
+                  (
+                    await themeRevisionStore.materializeRevision(
+                      data.storefrontId,
+                      data.themeId,
+                      sourceRevisionId,
+                      needed,
+                    )
+                  ).snapshot.map((file) => ({
+                    path: file.path,
+                    content: file.encoding === "binary" ? null : file.content,
+                  })),
+                createRunner: createSiteMigrationRunnerFactory(
+                  cloudflareEnv as unknown as Record<string, unknown>,
+                ),
+                ledger: storefrontSiteMigrationRunDal,
+                confirmation: confirmDestructiveSiteMigrations
+                  ? {
+                      token: confirmDestructiveSiteMigrations,
+                      confirmedBy: context.user.id,
+                    }
+                  : null,
+              });
               const outcome = await stageReleaseArtifact({
                 release: {
                   id: target.releaseId,
@@ -834,37 +861,16 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   // The site's own resources: resolved (and provisioned
                   // the first time) before planning, then held against
                   // Morph's own resources by the plan.
-                  ...serverReleaseSiteBindingPorts(),
+                  ...sitePorts,
+                  resolveSiteBindings: (args) =>
+                    timings.phase("siteBindings", () =>
+                      sitePorts.resolveSiteBindings(args),
+                    ),
                 },
                 // The site's own D1 migrations, before the switch. Only
                 // publish runs them; a rollback never does.
-                siteMigrations: createPublishSiteMigrationStep({
-                  // The D1 target is the one the approved plan binds
-                  // (resolved above, before planning).
-                  readRevisionFiles: async (sourceRevisionId, needed) =>
-                    (
-                      await themeRevisionStore.materializeRevision(
-                        data.storefrontId,
-                        data.themeId,
-                        sourceRevisionId,
-                        needed,
-                      )
-                    ).snapshot.map((file) => ({
-                      path: file.path,
-                      content:
-                        file.encoding === "binary" ? null : file.content,
-                    })),
-                  createRunner: createSiteMigrationRunnerFactory(
-                    cloudflareEnv as unknown as Record<string, unknown>,
-                  ),
-                  ledger: storefrontSiteMigrationRunDal,
-                  confirmation: confirmDestructiveSiteMigrations
-                    ? {
-                        token: confirmDestructiveSiteMigrations,
-                        confirmedBy: context.user.id,
-                      }
-                    : null,
-                }),
+                siteMigrations: (step) =>
+                  timings.phase("siteMigrations", () => siteMigrations(step)),
               });
               if (!outcome.success) throw new PublishStageRefused(outcome);
               staged.activate = outcome.activate;

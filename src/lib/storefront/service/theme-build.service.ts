@@ -26,6 +26,7 @@ import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-b
 import type {
   StorefrontThemeBuildDTO,
   StorefrontThemeBuildInput,
+  ThemeBuildContentSnapshot,
 } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import {
   themeRevisionStore,
@@ -51,7 +52,10 @@ import {
 import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
 import { buildTakesAnyContent } from "@/lib/storefront/theme-framework/build-content-independence";
 import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
-import { buildFromPublicFiles } from "./theme-build-public-files";
+import {
+  buildFromPublicFiles,
+  onlyCopiedPublicFilesDiffer,
+} from "./theme-build-public-files";
 
 /**
  * The text of a source revision's collection declaration, or null when the
@@ -445,6 +449,57 @@ export class ThemeBuildService {
   }
 
   /**
+   * Runs a queued build here and now when it needs no compiler: only
+   * `public/` files the Theme's last build merely copied have changed
+   * (theme-build-public-files.ts). Null when it does, or once somebody else
+   * took the build; it is then the queue consumer's, untouched.
+   *
+   * The same orchestration as the consumer's, so the start transition still
+   * decides which of the two builds it.
+   */
+  async executeBuildFromPublicFiles(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    sourceRevisionId: string;
+  }): Promise<StorefrontThemeBuildDTO | null> {
+    const { storefrontId, themeId, buildId, sourceRevisionId } = params;
+    if (!this.defaultRunner) return null;
+    const [[previous], revision] = await Promise.all([
+      this.dal.listBuilds(storefrontId, themeId, {
+        limit: 1,
+        succeededOnly: true,
+      }),
+      this.revisionStore.getRevision(storefrontId, themeId, sourceRevisionId),
+    ]);
+    if (!previous || !revision?.sourceManifest) return null;
+    const before = await this.revisionStore.getRevision(
+      storefrontId,
+      themeId,
+      previous.sourceRevisionId,
+    );
+    if (
+      !onlyCopiedPublicFilesDiffer(
+        previous,
+        before?.sourceManifest,
+        revision.sourceManifest,
+      )
+    ) {
+      return null;
+    }
+    const build = await this.executeBuildOrchestration({
+      storefrontId,
+      themeId,
+      buildId,
+      runner: this.defaultRunner,
+      artifactStore: this.defaultArtifactStore,
+      publicFilesOnly: true,
+      previous: Promise.resolve(previous),
+    });
+    return build.status === "queued" ? null : build;
+  }
+
+  /**
    * Fails every build left "building" by a consumer that was cut: started
    * longer ago than any consumer can run (`THEME_BUILD_ABANDONED_AFTER_MS`),
    * and so marked by no one. Without this such a build stays "building" for
@@ -564,6 +619,10 @@ export class ThemeBuildService {
     compilerIdentity?: { compilerId?: string; compilerVersion?: string };
     runner: ThemeBuildRunner;
     artifactStore?: ThemeBuildArtifactStore;
+    /** Leave the build queued, and answer it so, if it needs the runner. */
+    publicFilesOnly?: boolean;
+    /** The Theme's latest succeeded build, if the caller has it already. */
+    previous?: Promise<StorefrontThemeBuildDTO | null>;
   }): Promise<StorefrontThemeBuildDTO> {
     const { runner } = params;
     const artifactStore = params.artifactStore ?? this.defaultArtifactStore;
@@ -608,6 +667,27 @@ export class ThemeBuildService {
       return build;
     }
 
+    // The last build is asked for once, now: its stored files are looked up
+    // while this build is prepared and run, so storing it need not wait.
+    const scope = { storefrontId: params.storefrontId, themeId: params.themeId };
+    let latest = params.previous;
+    const previous = () =>
+      (latest ??= this.dal
+        .listBuilds(scope.storefrontId, scope.themeId, {
+          limit: 1,
+          succeededOnly: true,
+        })
+        .then(([found]) => found ?? null));
+    const reuse = artifactStore?.findReusableArtifacts?.({
+      ...scope,
+      buildId: params.buildId,
+      previous: previous(),
+    });
+    // A failure is told where the answer is used: the store then looks for
+    // itself, and a build from public files runs in full.
+    reuse?.catch(() => undefined);
+    latest?.catch(() => undefined);
+
     const revisionStartedAt = Date.now();
     // Stage 1b: Materialize the immutable bound revision through the storage
     // abstraction. There is deliberately no fallback to mutable working files.
@@ -646,6 +726,17 @@ export class ThemeBuildService {
     const createdToOrchestrationMs = Number.isFinite(Date.parse(build.createdAt))
       ? Math.max(0, orchestrationStartedAt - Date.parse(build.createdAt))
       : null;
+    // What the last build was sealed with, which a build from public files is
+    // compared with, is read beside this build's own content.
+    const boundContent = params.publicFilesOnly
+      ? previous().then((last) =>
+          last?.contentPublicationId &&
+          last.contentPublicationId !== build.contentPublicationId
+            ? this.readBoundContent(build, revision, last.contentPublicationId)
+            : undefined,
+        )
+      : undefined;
+    boundContent?.catch(() => undefined);
     let contentSnapshotMs = 0;
     let materializeMs = 0;
     let guardMs = 0;
@@ -713,8 +804,11 @@ export class ThemeBuildService {
       revision,
       compilerIdentity: params.compilerIdentity,
       artifactStore,
+      previous,
+      boundContent,
     });
     const publicFilesMs = Date.now() - publicFilesStartedAt;
+    if (!fromPublicFiles && params.publicFilesOnly) return build;
 
     // Stage 2b (D3): an Astro build carries the Hide guards its identity
     // names. Planned after the input hash, which names the source the plan
@@ -904,6 +998,7 @@ export class ThemeBuildService {
           buildInput,
           artifacts: runnerResult.artifacts ?? [],
           runnerManifest: runnerResult.manifestJson,
+          ...(reuse ? { reuse } : {}),
         });
         assertNoPlatformRoutes(storeResult.manifest);
         stored = true;
@@ -1009,6 +1104,20 @@ export class ThemeBuildService {
     return outcome;
   }
 
+  /** The content an earlier build was sealed with, by its publication. */
+  private readBoundContent(
+    build: StorefrontThemeBuildDTO,
+    revision: Parameters<typeof collectionsDeclarationSourceOf>[0],
+    contentPublicationId: string,
+  ) {
+    return this.dal.readBuildContentSnapshot({
+      storefrontId: build.storefrontId,
+      themeId: build.themeId,
+      contentPublicationId,
+      collectionsDeclarationSource: collectionsDeclarationSourceOf(revision),
+    });
+  }
+
   /** A failure here only means the build runs in full. */
   private async fromPublicFiles(params: {
     build: StorefrontThemeBuildDTO;
@@ -1016,26 +1125,20 @@ export class ThemeBuildService {
     revision: Parameters<typeof materializeThemeBuildInput>[0]["revision"];
     compilerIdentity?: { compilerId?: string; compilerVersion?: string };
     artifactStore: ThemeBuildArtifactStore | undefined;
+    previous(): Promise<StorefrontThemeBuildDTO | null>;
+    /** The last build's content, if it is being read already. */
+    boundContent?: Promise<ThemeBuildContentSnapshot | undefined>;
   }) {
     const { build, buildInput, revision } = params;
     if (!buildInput.binaryFiles?.length) return null;
     try {
-      const [previous] = await this.dal.listBuilds(
-        build.storefrontId,
-        build.themeId,
-        { limit: 1, succeededOnly: true },
-      );
+      const previous = await params.previous();
       return await buildFromPublicFiles({
         input: buildInput,
-        previous: previous ?? null,
+        previous,
         readContentSnapshot: (contentPublicationId) =>
-          this.dal.readBuildContentSnapshot({
-            storefrontId: build.storefrontId,
-            themeId: build.themeId,
-            contentPublicationId,
-            collectionsDeclarationSource:
-              collectionsDeclarationSourceOf(revision),
-          }),
+          params.boundContent ??
+          this.readBoundContent(build, revision, contentPublicationId),
         inputHashWith: (binaryFiles, contentSnapshot) => {
           const byPath = new Map(binaryFiles.map((file) => [file.path, file]));
           return this.materializer({

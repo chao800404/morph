@@ -13,6 +13,7 @@ import type {
 import type {
   CanonicalThemeBuildManifest,
   CanonicalThemeBuildManifestFile,
+  ThemeBuildArtifactReuse,
   ThemeBuildArtifactStore,
   ThemeBuildArtifactStoreResult,
 } from "./theme-build-artifact-store.types";
@@ -296,6 +297,28 @@ export function buildThemeArtifactPrefix(
 }
 
 /**
+ * Origin listings one build may request. A build whose last one refers to
+ * more origins than this refers to the ones holding most of its files and
+ * writes the rest again; correctness never depends on a listing.
+ */
+const MAX_REUSABLE_ARTIFACT_ORIGINS = 16;
+
+type ReusableArtifactRecords = Promise<Map<string, StoredArtifactRecord> | null>;
+
+/** `findReusableArtifacts`' answer, as this store reads it back. */
+class ReusableArtifacts implements ThemeBuildArtifactReuse {
+  constructor(
+    readonly reusableOf: string,
+    readonly hits: ReadonlyMap<
+      string,
+      Readonly<{ storedBuildId: string; file: CanonicalThemeBuildManifestFile }>
+    > = new Map(),
+    /** What the storage holds under each origin, by the origin's build. */
+    readonly records: ReadonlyMap<string, ReusableArtifactRecords> = new Map(),
+  ) {}
+}
+
+/**
  * Cloudflare R2 Theme Build Artifact Store.
  * Handles atomic immutable R2 persistence via conditional creates, deterministic SHA-256 verification,
  * and authoritative canonical manifest commitment.
@@ -331,39 +354,64 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
    * skipped, upload() also checks the object's storage-recorded SHA-256, size,
    * MIME type and ETag against the listed origin object.
    */
-  private async reusableArtifacts(bucket: R2BucketLike, input: StorefrontThemeBuildInput) {
-    const hits = new Map<string, Readonly<{
-      storedBuildId: string;
-      file: CanonicalThemeBuildManifestFile;
-    }>>();
-    if (!this.previousBuild || !bucket.list) return hits;
-    const { storefrontId, themeId } = input;
-    const prior = await this.previousBuild(storefrontId, themeId);
-    if (!prior || prior.status !== "succeeded" || prior.id === input.buildId ||
-        prior.storefrontId !== storefrontId || prior.themeId !== themeId) return hits;
+  async findReusableArtifacts(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    previous?: Promise<StorefrontThemeBuildDTO | null>;
+  }): Promise<ReusableArtifacts> {
+    const { storefrontId, themeId, buildId } = params;
+    const none = new ReusableArtifacts(buildId);
+    const bucket = this.r2Bucket;
+    if (!this.previousBuild || !bucket?.list) return none;
+    const prior = await (params.previous ?? this.previousBuild(storefrontId, themeId));
+    if (!prior || prior.status !== "succeeded" || prior.id === buildId ||
+        prior.storefrontId !== storefrontId || prior.themeId !== themeId) return none;
     const prefix = buildThemeArtifactPrefix(storefrontId, themeId, prior.id);
     const m: CanonicalThemeBuildManifest = prior.manifestJson;
     if (prior.artifactPrefix !== prefix || m?.buildId !== prior.id ||
         m.storefrontId !== storefrontId || m.themeId !== themeId ||
-        !Array.isArray(m.files) || m.filesCount !== m.files.length) return hits;
-    const canonical = await bucket.get(prefix + "/manifest.json");
-    if (!canonical || await canonical.text() !== JSON.stringify(m, null, 2)) return hits;
+        !Array.isArray(m.files) || m.filesCount !== m.files.length) return none;
 
+    const hits = new Map<string, Readonly<{
+      storedBuildId: string;
+      file: CanonicalThemeBuildManifestFile;
+    }>>();
+    const paths = new Map<string, string[]>();
     for (const file of m.files) {
       if (!file || typeof file.path !== "string" || typeof file.sha256 !== "string" ||
           !Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 0 ||
           typeof file.contentType !== "string" || typeof file.r2Etag !== "string" ||
           file.r2Etag.length === 0) continue;
       const id = file.storedBuildId ?? prior.id;
-      if (id === input.buildId) continue;
+      if (id === buildId) continue;
       try {
         artifactStorageKey(prefix, file.path, id);
       } catch {
         continue;
       }
       hits.set(file.path, { storedBuildId: id, file });
+      const stored = paths.get(id);
+      if (stored) stored.push(file.path);
+      else paths.set(id, [file.path]);
     }
-    return hits;
+    // Every listing is asked for at once, and beside the canonical manifest:
+    // without that one none of them is used.
+    const records = new Map<string, ReusableArtifactRecords>();
+    const origins = [...paths].sort((left, right) => right[1].length - left[1].length);
+    for (const [id, stored] of origins.slice(0, MAX_REUSABLE_ARTIFACT_ORIGINS)) {
+      const listed = listStoredArtifactRecords(
+        bucket,
+        buildThemeArtifactPrefix(storefrontId, themeId, id),
+        stored,
+      );
+      // A listing that fails is told to the first file that needs it.
+      listed.catch(() => undefined);
+      records.set(id, listed);
+    }
+    const canonical = await bucket.get(prefix + "/manifest.json");
+    if (!canonical || await canonical.text() !== JSON.stringify(m, null, 2)) return none;
+    return new ReusableArtifacts(buildId, hits, records);
   }
 
   /**
@@ -396,6 +444,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     buildInput: StorefrontThemeBuildInput;
     artifacts: ThemeBuildArtifactFile[];
     runnerManifest?: any;
+    reuse?: Promise<ThemeBuildArtifactReuse>;
   }): Promise<ThemeBuildArtifactStoreResult> {
     const { build, buildInput, artifacts, runnerManifest } = params;
 
@@ -636,39 +685,21 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     type Item = (typeof validatedFiles)[number];
     const bucket = this.r2Bucket;
     const lookupStart = Date.now();
-    const candidates = await this.reusableArtifacts(bucket, buildInput);
-    // Bound the number of origin listings one build may request. A build that
-    // has grown many origins falls back to writing for any beyond this cap;
-    // correctness never depends on a listing.
-    const MAX_REUSABLE_ARTIFACT_ORIGINS = 16;
-    const origins = new Map<string, Promise<Map<string, StoredArtifactRecord> | null>>();
+    // Looked up ahead of time for this very build, or now. A lookup that
+    // failed then says nothing about now.
+    const ahead = await params.reuse?.catch(() => undefined);
+    const candidates =
+      ahead instanceof ReusableArtifacts && ahead.reusableOf === buildInput.buildId
+        ? ahead
+        : await this.findReusableArtifacts(buildInput);
     const reusable = (item: Item) => {
-      const hit = candidates.get(item.relPath);
-      return hit && hit.storedBuildId && hit.file.sha256 === item.sha256 &&
+      const hit = candidates.hits.get(item.relPath);
+      return hit && hit.file.sha256 === item.sha256 &&
           hit.file.sizeBytes === item.actualSizeBytes &&
           hit.file.contentType === item.mimeType
-        ? {
-            hit,
-            origin: artifactStorageKey(artifactPrefix, item.relPath, hit.storedBuildId)
-              .slice(0, -item.relPath.length - 1),
-          }
+        ? hit
         : null;
     };
-    // Every listing this build needs is asked for at once.
-    const wanted = new Map<string, string[]>();
-    for (const item of validatedFiles) {
-      const origin = reusable(item)?.origin;
-      if (origin === undefined) continue;
-      const paths = wanted.get(origin);
-      if (paths) paths.push(item.relPath);
-      else if (wanted.size < MAX_REUSABLE_ARTIFACT_ORIGINS) wanted.set(origin, [item.relPath]);
-    }
-    for (const [origin, paths] of wanted) {
-      const records = listStoredArtifactRecords(bucket, origin, paths);
-      // A listing that fails is told to the first file that needs it.
-      records.catch(() => undefined);
-      origins.set(origin, records);
-    }
     const transferStart = Date.now();
     let readVerifyCumulativeMs = 0;
     let putCumulativeMs = 0;
@@ -676,10 +707,9 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     let putFiles = 0;
     const reused = new Map<string, string>();
     const upload = async (item: Item) => {
-      const candidate = reusable(item);
-      if (candidate) {
-        const { hit, origin } = candidate;
-        const records = origins.get(origin);
+      const hit = reusable(item);
+      if (hit) {
+        const records = candidates.records.get(hit.storedBuildId);
         const record = records ? (await records)?.get(item.relPath) : undefined;
         // Reuse only an object the storage itself still records with exactly
         // the described digest, size, type and immutable ETag. A missing or
