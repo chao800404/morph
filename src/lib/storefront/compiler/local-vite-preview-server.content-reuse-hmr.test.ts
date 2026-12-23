@@ -288,6 +288,34 @@ export const Route = createFileRoute("/isolation")({
 `,
 };
 
+/** Counts how often the dev server evaluated this route on the server. */
+const COUNTING_ROUTE = {
+  path: "src/routes/evaluations.tsx",
+  content: `import { createFileRoute } from "@tanstack/react-router";
+import { createServerFn } from "@tanstack/react-start";
+import { morph } from "@morph/sdk/start";
+
+const counter = globalThis as { __evaluations?: number };
+counter.__evaluations = (counter.__evaluations ?? 0) + 1;
+
+const readHome = createServerFn().handler(async () => {
+  const home = await morph.pages.get("/");
+  return String((home["isolation"] ?? {}).marker ?? "");
+});
+
+export const Route = createFileRoute("/evaluations")({
+  loader: () => readHome(),
+  component: function Evaluations() {
+    return (
+      <p>
+        {\`marker=\${Route.useLoaderData()};evaluations=\${counter.__evaluations};\`}
+      </p>
+    );
+  },
+});
+`,
+};
+
 const ASTRO_PAGE = `---
 import Hero from "../components/Hero.astro";
 import { heroHeadline } from "../morph/content";
@@ -342,6 +370,74 @@ describe(
       });
       expectReusedWithoutReload(record, { dataFileReload: false });
       expect(record.renderedAfterHasLoaded).toBe(true);
+    });
+
+    // Tailwind watches every file it scans, the content files among them, so a
+    // draft written there reached the stylesheet, and from it the root route:
+    // the whole server graph was dropped and evaluated again on every content
+    // sync. A request arriving meanwhile could be handed a half-evaluated
+    // module and answered 500.
+    it("Start: a content write does not evaluate the server's modules again", async () => {
+      const server = new LocalVitePreviewServer({
+        workspacesRoot: path.join(WORKSPACES_ROOT, "start-evaluations"),
+        toolchainRoot: process.cwd(),
+        approvedDependencies: DEFAULT_APPROVED_DEPENDENCIES,
+        readyTimeoutMs: 120_000,
+      });
+      const previewId = `start-evaluations-${RUN}`;
+      const startWith = async (marker: string, ticket: number) => {
+        const started = await server.start({
+          previewId,
+          files: [...STARTER_THEME_FILES, COUNTING_ROUTE] as never,
+          entry: "src/routes/index.tsx",
+          previewHostname: "127.0.0.1",
+          platformHostEnv: {},
+          previewRuntime: "start",
+          previewContent: await snapshot(marker, ticket),
+        });
+        if (!started.ok) throw new Error(started.errorMessage);
+        return started.url;
+      };
+      try {
+        const url = await startWith(`E1-${RUN}`, 1);
+        const origin = new URL(url).origin;
+        const read = async () => {
+          const response = await fetch(`${origin}/evaluations`);
+          const body = await response.text();
+          return {
+            status: response.status,
+            marker: /marker=([^;]*);/.exec(body)?.[1],
+            evaluations: /evaluations=(\d+);/.exec(body)?.[1],
+          };
+        };
+        await read();
+        await relayedAfter(url, await relayCursor(url), 2_000);
+        const before = await read();
+        expect(before).toMatchObject({ status: 200, marker: `E1-${RUN}` });
+        expect(Number(before.evaluations)).toBeGreaterThan(0);
+
+        // The content sync path: the data file alone.
+        const synced = await server.writeContent(
+          previewId,
+          JSON.stringify(await snapshot(`E2-${RUN}`, 2)),
+        );
+        expect(synced).toMatchObject({ applied: true, ticket: 2 });
+        // Past the watcher's interval, so what the write caused has happened.
+        await relayedAfter(url, await relayCursor(url), 2_000);
+        const afterSync = await read();
+
+        // A content-only start: the data file and the snapshot module.
+        expect(await startWith(`E3-${RUN}`, 3)).toBe(url);
+        await relayedAfter(url, await relayCursor(url), 2_000);
+        const afterStart = await read();
+
+        expect({ afterSync, afterStart }).toEqual({
+          afterSync: { ...before, marker: `E2-${RUN}` },
+          afterStart: { ...before, marker: `E3-${RUN}` },
+        });
+      } finally {
+        await server.stop(previewId).catch(() => undefined);
+      }
     });
 
     // Where the one full reload an Astro dev server relays comes from: the
