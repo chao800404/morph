@@ -15,6 +15,7 @@ import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto"
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
 import { noisyPng } from "../theme-image.test-support";
 import {
+  VALUE_SEALED,
   astroConfig,
   astroThemeFiles,
   sealedSnapshot,
@@ -819,6 +820,67 @@ const { title, area } = Astro.props;
         expect(planned.plan.mainModule).toBe("entry.mjs");
         expect(artifactText(result, "runtime/client/about/index.html")).toContain(
           "HYBRID-STATIC-PAGE",
+        );
+      },
+    );
+  },
+);
+
+/**
+ * The config `astro add cloudflare` leaves: `output` at its default "static",
+ * the adapter's own defaults, and options beside them, so no literal static
+ * config (astro-static-worker.ts). Every page is prerendered.
+ */
+describe.skipIf(!astroToolchainInstalled)(
+  "a static Astro project with the Cloudflare adapter and other options",
+  () => {
+    it(
+      "publishes as a Worker with every page a file, holding the build's sealed content",
+      BUILD,
+      async () => {
+        const input = astroInput(
+          "static-adapter-options",
+          stripSsr(
+            astroThemeFiles({
+              config: `import { defineConfig } from "astro/config";
+import cloudflare from "@astrojs/cloudflare";
+import react from "@astrojs/react";
+export default defineConfig({
+  site: "https://shop.example",
+  adapter: cloudflare(),
+  integrations: [react()],
+  redirects: { "/old": "/about", "/away": "https://elsewhere.example/there" },
+});
+`,
+              extra: [
+                {
+                  path: "src/pages/feed.xml.ts",
+                  content: 'export const GET = () => new Response("<feed>FEED</feed>");\n',
+                },
+              ],
+            }),
+          ),
+          ["/about"],
+        );
+        const result = await runBuild(input);
+        const { planned } = await persistAndPlanWorker(input, result);
+        expect(planned.success, planned.success ? undefined : planned.message).toBe(true);
+        if (!planned.success || !result.success) return;
+        // The first pass had no content and was refused it; the second had
+        // the sealed content.
+        expect(result.contentDependency).toBe("dependent");
+        for (const page of ["index.html", "about/index.html"]) {
+          expect(artifactText(result, `runtime/client/${page}`)).toContain(VALUE_SEALED);
+        }
+        expect(planned.plan.mainModule).toBe("entry.mjs");
+        const served = planned.plan.assets.map((asset) => asset.servedPath);
+        expect(served).toEqual(
+          expect.arrayContaining([
+            "/index.html",
+            "/about/index.html",
+            "/feed.xml",
+            "/away/index.html",
+          ]),
         );
       },
     );

@@ -10,6 +10,10 @@ import {
 } from "../compiler/theme-build-outputs";
 import { staticAstroConfig } from "./astro-static-output";
 import {
+  ASTRO_STATIC_WORKER_ROUTE_PATH,
+  planAstroStaticWorker,
+} from "./astro-static-worker";
+import {
   astroNonCollectionDynamicTemplates,
   astroStaticPagePaths,
 } from "../compiler/astro-static-page-paths";
@@ -178,6 +182,7 @@ const MORPH_OWNED = new Set<string>([
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   NATIVE_PRERENDER_STAMPS_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
+  ASTRO_STATIC_WORKER_ROUTE_PATH,
 ]);
 
 export function planNativeAstroBuild(
@@ -321,8 +326,10 @@ export function planNativeAstroBuild(
     (file) => !MORPH_OWNED.has(file.path),
   );
   if (wrangler) workspaceFiles.push(wrangler.file);
+  const staticWorker = planAstroStaticWorker(authoredFiles);
   workspaceFiles.push(
     ...astroPrerenderWorkspaceFiles({
+      staticWorker,
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),
@@ -341,7 +348,7 @@ export function planNativeAstroBuild(
   });
   workspaceFiles.push({
     path: NATIVE_BUILD_LOADER_PATH,
-    content: nativeBuildLoaderSource(),
+    content: nativeBuildLoaderSource({ astroStaticWorker: staticWorker !== null }),
   });
 
   const proxy = configDeclaresViteProxy(config);

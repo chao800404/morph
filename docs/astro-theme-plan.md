@@ -206,7 +206,7 @@ A2b（2026-10-09）把工具鏈的 `@astrojs/cloudflare` 升到 14.3.4（7.2.1�
 
 | 包含                                                  | 不包含（之後另案）                                |
 | ----------------------------------------------------- | ------------------------------------------------- |
-| `astro` + `@astrojs/cloudflare`，`output: "server"`   | `output: "static"` 而沒有 Worker 的整站靜態輸出   |
+| `astro` + `@astrojs/cloudflare`，`output: "server"` 或 `"static"`（2.3） | 不讀成字面值、又沒有 Worker 的靜態產物 |
 | `.astro` 元件，加上 React 元件（island 或伺服器渲染） | Vue 的 Design 支援（第一版 Vue 只有來源位置）     |
 | 頁面以 `export const prerender = true` 預先渲染       | `getStaticPaths` 產生的動態頁讀 Morph 內容（4.3） |
 | Live Preview、原生建置、Build Preview、發布、回滾     | Astro 的 Content Collections 接 Morph 內容        |
@@ -550,7 +550,17 @@ Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有�
 - `cloudflare({ configPath })`：與 Start 的 `NATIVE_CUSTOM_CONFIG_PATH` 相同，因為 Morph 的設定副本
   會被它蓋過；
 - `wrangler.json(c)` 宣告了 Morph 尚無法對應的綁定（`NATIVE_BINDINGS_UNMAPPED`，與 Start 共用同一份清單）；
-- `output` 不是 `"server"` 而且寫了 adapter 的非字面設定（沒有 Worker 的產物只接受字面設定，見 `astro-static-output.ts`）。
+
+寫了 `@astrojs/cloudflare`、`output: "static"`，另外還有其他設定（`site`、`integrations`、`redirects`、`i18n`）
+而且每一頁都預先渲染的專案，也以 Worker 發布（`astro-static-worker.ts`，測試
+`astro-native-static-adapter.build.test.ts`）。adapter 在沒有任何隨需路由時不寫 Worker，所以建置加上一條
+Morph 自己的隨需路由（`/_morph/theme-worker`，Core 不會把這個前綴轉給 Theme），走 Astro 自己的混合模式；
+專案的 `output`、頁面與 integration 都不變。每一頁都是檔案時，adapter 為隨需頁面預設加上的 SESSION 與
+IMAGES 綁定用不到，不寫進 Worker 設定；只要有一條隨需路由、`server:defer` 或使用 session 的 middleware，就照舊拒絕並說明。
+只有可以讀成字面值的最小設定仍是沒有 Worker 的封存靜態產物（`astro-static-output.ts`）。
+
+`redirects` 由 Worker 回應（保留狀態碼）；轉到外部網址與語系的 fallback 轉址寫成 Astro 自己的轉址頁，
+因為 Morph 不部署 `_redirects`。`i18n.fallback` 產生的頁面 Astro 不列在任何清單，由寫出的檔案對回 fallback 路由。
 
 沒有寫 adapter 的專案（Astro 預設的靜態網站）不拒絕：建置的包裝設定替它補上平台工具鏈的
 `@astrojs/cloudflare`、`output: "server"` 與「每一頁都預先渲染」，產物與其他 Astro Theme 相同
@@ -1957,4 +1967,3 @@ Live Preview，可能做完才發現 Astro 的預先渲染沒辦法安全地讀�
 - 6.2 的「applied 帶寫入路徑」是否要做，以及 Vite payload 能不能提供觸發檔。
 - 建立網站時的框架選擇介面（multi-runtime 計畫第 5 步），以及 Astro starter Theme 的內容讀取函式放在哪裡、
   叫什麼名字。
-- `output: "static"`（沒有 Worker）的 Astro 網站要不要支援，以及支援時對應到哪一種產物。

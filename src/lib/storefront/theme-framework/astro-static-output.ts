@@ -14,7 +14,7 @@ const ON_DEMAND = /^\s*export\s+const\s+prerender\s*=\s*false;?/m;
  * Whether a file of `src/pages` asks to be rendered on demand. With one, a
  * project with an adapter builds a Worker under `output: "static"` too.
  */
-const rendersOnDemand = ({
+export const astroRendersOnDemand = ({
   path,
   content,
 }: {
@@ -39,7 +39,7 @@ export function staticAstroConfig(
     !/^astro\.config\.(?:m?[jt]s)$/.test(configs[0]!.path)
   )
     return false;
-  if (files.some(rendersOnDemand)) return false;
+  if (files.some(astroRendersOnDemand)) return false;
   try {
     const { body } = parse(configs[0]!.content, {
       sourceType: "module",

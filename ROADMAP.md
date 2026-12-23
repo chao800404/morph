@@ -953,7 +953,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 | 模式 | 能執行（預覽） | 能發布 | Design 能編輯 |
 |---|---|---|---|
 | SSR（按需渲染） | S：`/ssr` 回應每次請求的參數（`d2-render-modes-d07f744`） | S：發布 A → B → 回滾 A 都正確服務 | S：文字編輯；清單（新增、刪除、排序、Undo/Redo）、圖片位置、程式碼預設值；Hide／Show（預覽與發布都不出現標記與預設文字）。容器已驗證 A 隱藏 → B 顯示 → 回滾 A 隱藏 |
-| 全站 `output: "static"` | 未驗證 | 未驗證 | 未驗證 |
+| 全站 `output: "static"` | 有 adapter 與其他設定：未驗證 | S（本機建置與發布登記，Astro 7.4、7.5）：最小字面設定為無 Worker 的封存產物，其他設定以 Worker 發布（`astro-native-static-adapter.build.test.ts`） | 未驗證 |
 | 逐路由 prerender | S | S：靜態 HTML 帶發布的標題，A、B、回滾 A 都正確 | S：文字編輯並寫進靜態 HTML；Hide 在容器已驗證 A 隱藏 → B 顯示 → 回滾 A 隱藏 |
 | 動態路由 `[slug]` | S | S | 依設計不可編輯（沒有 Document）：頁面清單顯示停用的「Pattern」列，可開原始碼 |
 | Client Islands | S：hydrate 並回應點擊 | S | S：island 旁的標題可編輯，編輯後 island 仍正常；island 的 HMR 未重跑 |

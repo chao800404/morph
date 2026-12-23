@@ -1,3 +1,4 @@
+import { ASTRO_ALL_PRERENDERED_KEY } from "./astro-static-worker";
 import {
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   themePrerenderContentPluginSource,
@@ -270,11 +271,16 @@ export function cloudflarePluginMarkCheckSource(configFile: string): string {
  * tanstack-start-native-preview.ts), it also forces `persistState: false`,
  * as the platform's Start preview does: a preview keeps no Miniflare state
  * between restarts.
+ *
+ * With `astroStaticWorker` (astro-static-worker.ts), the bindings the Astro
+ * adapter's own config customiser adds are left out of the Worker config when
+ * every page of the site turned out to be prerendered.
  */
 export function nativeBuildLoaderSource(
   options: Readonly<{
     adapterOptions?: Readonly<{ configFile: string; nonce: string }>;
     livePreview?: boolean;
+    astroStaticWorker?: boolean;
   }> = {},
 ): string {
   if (options.adapterOptions) {
@@ -304,7 +310,7 @@ export async function resolve(specifier, context, nextResolve) {
     "import { cloudflare as projectCloudflare } from " + plugin + ";",
     "export * from " + plugin + ";",
     "export function cloudflare(options) {",
-    "  return projectCloudflare({ ...options, inspectorPort: false });",
+${options.astroStaticWorker ? astroUnusedBindingsShimLines() : ""}    "  return projectCloudflare({ ...options, inspectorPort: false });",
     "}",
   ].join("\\n");
   return {
@@ -313,6 +319,36 @@ export async function resolve(specifier, context, nextResolve) {
   };
 }
 `;
+}
+
+/**
+ * Lines of the shim above, inside its `cloudflare(options)`: the adapter's
+ * `config` customiser, held to what the project declares once Morph's
+ * integration has found every page prerendered. The adapter adds a KV
+ * namespace for sessions and an Images binding for pages rendered on demand;
+ * a declaration of the project's own is not touched, and is refused as
+ * before. The adapter's prerender Worker names its Images binding itself, so
+ * images are still made while the pages are.
+ *
+ * `@astrojs/cloudflare` 14 returns only what it adds, by Wrangler key; 15
+ * returns the whole Worker, bindings by name under `env`.
+ */
+function astroUnusedBindingsShimLines(): string {
+  const lines = [
+    '  const customise = options && typeof options.config === "function" ? options.config : null;',
+    "  if (customise) options = { ...options, config: (config, ...rest) => {",
+    "    const added = customise(config, ...rest);",
+    `    if (!added || globalThis[Symbol.for(${JSON.stringify(ASTRO_ALL_PRERENDERED_KEY)})] !== true) return added;`,
+    "    if (added.worker) {",
+    "      const declared = config?.worker?.env ?? {};",
+    "      const env = Object.fromEntries(Object.entries(added.worker.env ?? {}).filter(([name, binding]) => name in declared || !['kv', 'images'].includes(binding?.type)));",
+    "      return { ...added, worker: { ...added.worker, env } };",
+    "    }",
+    "    const own = (section) => section && { ...section, kv_namespaces: undefined, images: undefined };",
+    "    return { ...own(added), previews: own(added.previews) };",
+    "  } };",
+  ];
+  return lines.map((line) => `    ${JSON.stringify(line)},\n`).join("");
 }
 
 /**
