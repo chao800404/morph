@@ -9,6 +9,7 @@
  */
 
 import {
+  CONTAINER_TRANSFER_GROUP,
   CONTAINER_TRANSFER_ORIGIN,
   type ContainerTransferFile,
 } from "@/lib/storefront/service/container-file-transfer";
@@ -32,7 +33,8 @@ export type SandboxFilePullPlan = Readonly<{
     /** Made by the script, and unpacked into. */
     directory: string;
     compression: "gzip" | "zstd";
-    sha256: string;
+    /** Of the whole archive, where one is recorded beside its parts'. */
+    sha256?: string;
     parts: readonly Readonly<{ index: number; sizeBytes: number; sha256: string }>[];
   }>;
 }>;
@@ -60,8 +62,8 @@ fs.rmSync(process.argv[1]);
 const READS = plan.from ? 8 : 24;
 const PARTS_AHEAD = 10;
 const agent = new http.Agent({ keepAlive: true, maxSockets: READS });
-const read = (index) => new Promise((resolve, reject) => {
-  const request = http.get(plan.origin + "/" + index, {
+const read = (named) => new Promise((resolve, reject) => {
+  const request = http.get(plan.origin + "/" + named, {
     agent, timeout: 60000, headers: { "x-morph-transfer": plan.token },
   }, (response) => {
     if (response.statusCode === 200) return resolve(response);
@@ -90,6 +92,36 @@ const checked = (expected) => {
     },
   });
 };
+// Files listed one after another that together fit in one request.
+const takeGroup = (files, from) => {
+  const group = [files[from]];
+  let bytes = files[from].sizeBytes;
+  while (!plan.from && group.length < ${CONTAINER_TRANSFER_GROUP.files}) {
+    const file = files[from + group.length];
+    if (!file || file.index !== group[0].index + group.length) break;
+    bytes += file.sizeBytes;
+    if (bytes > ${CONTAINER_TRANSFER_GROUP.bytes}) break;
+    group.push(file);
+  }
+  return group;
+};
+const pullGroup = async (group) => {
+  const chunks = [];
+  const response = await read(group[0].index + "-" + group[group.length - 1].index);
+  for await (const chunk of response) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  if (bytes.length !== group.reduce((sum, file) => sum + file.sizeBytes, 0)) {
+    throw new Error("MORPH_PULL_SIZE");
+  }
+  let offset = 0;
+  for (const file of group) {
+    const own = bytes.subarray(offset, offset += file.sizeBytes);
+    if (crypto.createHash("sha256").update(own).digest("hex") !== file.sha256) {
+      throw new Error("MORPH_PULL_DIGEST");
+    }
+    await fs.promises.writeFile(file.path, own);
+  }
+};
 const pullFiles = async (files) => {
   for (const directory of new Set(files.map((file) => path.dirname(file.path)))) {
     fs.mkdirSync(directory, { recursive: true });
@@ -97,7 +129,13 @@ const pullFiles = async (files) => {
   let next = 0;
   await Promise.all(Array.from({ length: READS }, async () => {
     while (next < files.length) {
-      const file = files[next++];
+      const group = takeGroup(files, next);
+      next += group.length;
+      if (group.length > 1) {
+        await pullGroup(group);
+        continue;
+      }
+      const file = group[0];
       await pipeline(await open(file), checked(file), fs.createWriteStream(file.path));
     }
   }));
@@ -154,7 +192,7 @@ const pullArchive = async (archive) => {
   const [code] = await closed;
   unpackWaitMs += Date.now() - last;
   if (failure || code !== 0) throw new Error("MORPH_PULL_TAR_" + code);
-  if (whole.digest("hex") !== archive.sha256) throw new Error("MORPH_PULL_ARCHIVE_DIGEST");
+  if (archive.sha256 && whole.digest("hex") !== archive.sha256) throw new Error("MORPH_PULL_ARCHIVE_DIGEST");
   process.stdout.write(JSON.stringify({ readWaitMs, unpackWaitMs }));
 };
 (async () => {
@@ -188,7 +226,7 @@ export type SandboxPullRequest = Readonly<{
   archive?: Readonly<{
     directory: string;
     compression: "gzip" | "zstd";
-    sha256: string;
+    sha256?: string;
     parts: readonly StoredFile[];
   }>;
 }>;
@@ -204,7 +242,10 @@ export async function pullSandboxFiles(
   request: SandboxPullRequest,
 ): Promise<boolean> {
   if (typeof session.openFileTransfer !== "function") return false;
-  const files = request.files ?? [];
+  // By size, so small ones follow each other and are read in groups.
+  const files = [...(request.files ?? [])].sort(
+    (a, b) => a.sizeBytes - b.sizeBytes,
+  );
   const parts = request.archive?.parts ?? [];
   const listed = [...files, ...parts];
   const startedAt = Date.now();

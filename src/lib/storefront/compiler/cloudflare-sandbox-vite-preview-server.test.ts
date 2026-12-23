@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PREVIEW_IDLE_BACKGROUND_MS } from "@/routes/_editor/-components/preview-idle-guard";
+import { parseSleepAfterMs } from "@/server/preview-idle";
 import type { PreviewViteCacheSavePlan } from "./preview-vite-cache";
 import {
   countedSandbox,
@@ -837,8 +839,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
               return { success: true, exitCode: 0, stdout: "", stderr: "" };
             }
             if (command.includes("/workspace/.vite")) {
-              events.push(command.includes("tar -xzf") ? "place" : "look");
-              const answer = command.includes("tar -xzf")
+              const places = command.includes("; mv ");
+              events.push(places ? "place" : "look");
+              const answer = places
                 ? (given.placed ?? { success: true, stdout: "state-1\n" })
                 : { success: !given.leftover, stdout: "" };
               return { ...answer, exitCode: answer.success ? 0 : 1, stderr: "" };
@@ -869,7 +872,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         return { events, saves, read };
       };
 
-      it("are read before transfers close, and unpacked only after", async () => {
+      it("are read and unpacked before transfers close, and put in place only after", async () => {
         const { events, saves, read } = await start({ stored: true });
         expect(events).toEqual(["pull", "seal", "place", "root-script", "serve"]);
         expect(read).toHaveBeenCalledWith("preview-1", expect.stringMatching(/^[0-9a-f]{64}$/));
@@ -1460,6 +1463,17 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     await startWith(harness, {}, { sleepAfter: "5m" });
 
     expect(harness.sleepAfter).toEqual(["5m"]);
+  });
+
+  it("outlasts the time an editor in the background still counts on it", async () => {
+    const harness = createSession("ready");
+    await startWith(harness);
+
+    // Its last renewal can be a whole minute older than its going there.
+    expect(harness.sleepAfter).toEqual(["7m"]);
+    expect(parseSleepAfterMs(harness.sleepAfter[0])).toBeGreaterThan(
+      PREVIEW_IDLE_BACKGROUND_MS + 60_000,
+    );
   });
 
   it("does not attach streaming callbacks to startProcess so sleepAfter can expire", async () => {

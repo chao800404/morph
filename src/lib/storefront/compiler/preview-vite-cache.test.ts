@@ -340,8 +340,17 @@ describe("a Vite cache kept for the next cold start", () => {
       return file;
     });
     expect(parts.length).toBeGreaterThan(1);
+    // As the container unpacks them while they arrive (sandbox-file-pull.ts).
+    mkdirSync(at("unpacked"));
+    const unpacked = await exec(
+      `cat ${at("pulled")}/part-* | tar -xzf - -C ${at("unpacked")}`,
+    );
+    expect(unpacked.exitCode).toBe(0);
     return exec(
-      placePreviewViteCacheCommand({ parts: at("pulled"), directory: target }),
+      placePreviewViteCacheCommand({
+        unpacked: at("unpacked"),
+        directory: target,
+      }),
     );
   };
 
@@ -359,7 +368,7 @@ describe("a Vite cache kept for the next cold start", () => {
         at("next/.morph/vite-cache/node_modules/.vite/deps/react.js"),
       ),
     ).toEqual(readFileSync(at("workspace/.vite/deps/react.js")));
-    expect(existsSync(at("pulled"))).toBe(false);
+    expect(existsSync(at("unpacked"))).toBe(false);
     expect(readdirSync(at("next/.morph/vite-cache/node_modules"))).toEqual([
       ".vite",
     ]);
@@ -380,7 +389,7 @@ describe("a Vite cache kept for the next cold start", () => {
     expect((await place(at("next/.vite"))).exitCode).not.toBe(0);
     expect(readdirSync(at("next/.vite"))).toEqual(["own"]);
     expect(readdirSync(at("next"))).toEqual([".vite"]);
-    expect(existsSync(at("pulled"))).toBe(false);
+    expect(existsSync(at("unpacked"))).toBe(false);
   });
 
   it.each([

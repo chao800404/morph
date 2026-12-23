@@ -760,7 +760,8 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       4 * 1024 * 1024,
       validatedFiles.reduce((max, item) => Math.max(max, item.actualSizeBytes), 0),
     );
-    // Four slots share this byte cap. Let a completed put
+    // Six slots, as many requests as one invocation may have waiting for an
+    // answer, share this byte cap. Let a completed put
     // release its slot immediately. Pause on a conflict so readback has
     // exclusive use of the byte budget. Preserve input order for the manifest.
     type PutResult = Awaited<ReturnType<typeof upload>>;
@@ -790,7 +791,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       const start = cursor;
       paused = false;
       do {
-        while (!paused && cursor < validatedFiles.length && running.size < 4) {
+        while (!paused && cursor < validatedFiles.length && running.size < 6) {
           const item = validatedFiles[cursor]!;
           if (running.size && pendingBytes + item.actualSizeBytes > batchLimit) break;
           schedule(cursor++, item);

@@ -28,6 +28,9 @@ vi.mock("@/lib/storefront/compiler/r2-theme-dependency-archive-store", () => ({
       packages.archive ? { manifest: packages.archive } : null,
   }),
 }));
+vi.mock("@/lib/storefront/service/preview-access/preview-access", () => ({
+  reverifyPreviewAccessGrant: async () => ({ ok: true }),
+}));
 
 // The repo's own JSONC reader for wrangler.jsonc; a plain .mjs with no types.
 // @ts-expect-error TS7016
@@ -237,7 +240,7 @@ describe("starting a Live Preview container", () => {
     expect(container.starts[0]).toMatchObject({
       image: IMAGE,
       enableInternet: false,
-      instance: "standard-2",
+      instance: { vcpu: 2, memoryMib: 6144, diskMb: 12000 },
     });
   });
 
@@ -288,7 +291,7 @@ describe("starting with the packages in place", () => {
     expect(container.starts[0]).toMatchObject({
       containerSnapshot: { id: "snapshot-1" },
       enableInternet: false,
-      instance: "standard-2",
+      instance: { vcpu: 2, memoryMib: 6144, diskMb: 12000 },
     });
     // The interception is set before a snapshot's processes run as well.
     expect(container.asked.slice(0, 3)).toEqual([...GUARD, "start"]);
@@ -605,6 +608,101 @@ describe("stopping a container nobody uses", () => {
     await object.setSleepAfter("5m");
     await object.exec("true");
     expect(container.asked.at(-1)).toBe(`inactivity ${10 * 60_000}`);
+  });
+
+  // A page's own WebSocket (a chat, a live price) would otherwise keep a
+  // container open for as long as someone leaves its tab open.
+  describe("with a page's socket open", () => {
+    const START = 1_000_000;
+    const MINUTE = 60_000;
+    const socket = () => {
+      const listeners: Array<(event: unknown) => void> = [];
+      return {
+        accept() {},
+        close() {},
+        sent: [] as unknown[],
+        send(data: unknown) {
+          this.sent.push(data);
+        },
+        addEventListener(type: string, listener: (event: unknown) => void) {
+          if (type === "message") listeners.push(listener);
+        },
+        message: (data: string) => listeners.forEach((l) => l({ data })),
+      };
+    };
+
+    async function withSocket() {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(START);
+      const { object, container } = setUp();
+      const { token } = await object.exposePort(PORT);
+      const inside = socket();
+      const browser = socket();
+      vi.stubGlobal(
+        "WebSocketPair",
+        class {
+          0 = socket();
+          1 = browser;
+        },
+      );
+      const RealResponse = Response;
+      // Node's Response refuses 101; the Workers one carries a socket.
+      vi.stubGlobal(
+        "Response",
+        class {
+          constructor(body: BodyInit | null, init: ResponseInit = {}) {
+            if (init.status !== 101) return new RealResponse(body, init);
+            return { ...init, headers: new Headers(init.headers) } as never;
+          }
+        },
+      );
+      container.port = async () =>
+        ({ status: 101, headers: new Headers(), webSocket: inside }) as never;
+      await object.setSleepAfter("7m");
+      const answer = await object.fetch(
+        new Request("https://preview.example/live", {
+          headers: {
+            upgrade: "websocket",
+            "x-morph-preview-grant": "grant-1",
+            "x-morph-preview-host": "preview.example",
+            [PREVIEW_CONTAINER_PORT_HEADER]: String(PORT),
+            [PREVIEW_CONTAINER_TOKEN_HEADER]: token,
+          },
+        }),
+      );
+      expect(answer.status).toBe(101);
+      return { object, container, browser, inside };
+    }
+    afterEach(() => void vi.unstubAllGlobals());
+
+    it("keeps it past its sleep time, and stops it after half an hour", async () => {
+      const { object, container } = await withSocket();
+      vi.setSystemTime(START + 29 * MINUTE);
+      await object.alarm();
+      expect(container.running).toBe(true);
+      vi.setSystemTime(START + 30 * MINUTE);
+      await object.alarm();
+      expect(container.running).toBe(false);
+    });
+
+    it("does not take what the socket carries for use", async () => {
+      const { object, container, browser, inside } = await withSocket();
+      vi.setSystemTime(START + 5_000);
+      browser.message('{"type":"ping"}');
+      await vi.waitFor(() => expect(inside.sent).toHaveLength(1));
+      vi.setSystemTime(START + 30 * MINUTE);
+      await object.alarm();
+      expect(container.running).toBe(false);
+    });
+
+    it("counts again from what an author does", async () => {
+      const { object, container } = await withSocket();
+      vi.setSystemTime(START + 20 * MINUTE);
+      await object.exec("true");
+      vi.setSystemTime(START + 49 * MINUTE);
+      await object.alarm();
+      expect(container.running).toBe(true);
+    });
   });
 });
 

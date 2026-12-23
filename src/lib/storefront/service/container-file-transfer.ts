@@ -11,8 +11,9 @@
  * a build container has its network besides. What is opened is narrow on
  * purpose:
  *
- * - The Worker lists the files; a request names one by its index. No key,
- *   prefix or path comes from the container.
+ * - The Worker lists the files; a request names one by its index, or small
+ *   ones that follow each other by the first and the last. No key, prefix or
+ *   path comes from the container.
  * - Transfers open only until `seal`, which is called before any Theme code
  *   runs. After it, nothing opens again in that container, so nothing a Theme
  *   left running can ever use one.
@@ -23,6 +24,8 @@
  * The digest of each file is checked in the container, where the bytes end.
  */
 
+import { runWithConcurrency } from "../compiler/run-with-concurrency";
+
 export const CONTAINER_TRANSFER_ORIGIN = "http://files.morph.internal";
 export const CONTAINER_TRANSFER_TOKEN_HEADER = "x-morph-transfer";
 /** Longer than a start may take, so a slow start is never cut off by it. */
@@ -31,7 +34,20 @@ export const CONTAINER_TRANSFER_TTL_MS = 5 * 60_000;
 export type ContainerTransferFile = Readonly<{ key: string; sizeBytes: number }>;
 
 const TOKEN = /^[0-9a-f]{64}$/;
-const FILE_PATH = /^\/(0|[1-9][0-9]{0,5})$/;
+const FILE_PATH = /^\/(0|[1-9][0-9]{0,5})(?:-([1-9][0-9]{0,5}))?$/;
+
+/**
+ * Files one request may name. A read waits about 0.2 s for its answer
+ * whatever its size, so a site's hundreds of small files are read in groups.
+ * A group is held whole while it is answered, and a container has up to 24
+ * requests waiting, so its bytes are few beside a Worker's 128 MB.
+ */
+export const CONTAINER_TRANSFER_GROUP = {
+  files: 32,
+  bytes: 1024 * 1024,
+} as const;
+/** What one invocation may have waiting for an answer at once. */
+const GROUP_READS = 6;
 
 function newToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
@@ -70,16 +86,30 @@ export class ContainerFileTransfers {
     this.transfers.clear();
   }
 
-  resolve(token: string, index: number, now: number): ContainerTransferFile | null {
+  /** The files from `first` to `last`, or null unless each of them is listed. */
+  resolve(
+    token: string,
+    first: number,
+    last: number,
+    now: number,
+  ): readonly ContainerTransferFile[] | null {
     const transfer = this.transfers.get(token);
     if (!transfer || now >= transfer.expiresAt) return null;
-    return transfer.files[index] ?? null;
+    const files = transfer.files.slice(first, last + 1);
+    return Number.isInteger(first) && first >= 0 && last >= first &&
+      files.length === last - first + 1
+      ? files
+      : null;
   }
 }
 
 export type ContainerTransferDeps = Readonly<{
   /** Asked of the Durable Object of the container that made the request. */
-  resolve(token: string, index: number): Promise<ContainerTransferFile | null>;
+  resolve(
+    token: string,
+    first: number,
+    last: number,
+  ): Promise<readonly ContainerTransferFile[] | null>;
   get(
     key: string,
   ): Promise<{ size: number; body: ReadableStream<Uint8Array> } | null>;
@@ -90,6 +120,45 @@ function refuse(status: 403 | 404): Response {
     status,
     headers: { "cache-control": "no-store" },
   });
+}
+
+const answer = (body: BodyInit, sizeBytes: number) =>
+  new Response(body, {
+    headers: {
+      "cache-control": "no-store",
+      "content-length": String(sizeBytes),
+      "content-type": "application/octet-stream",
+    },
+  });
+
+/** The files one after another, or null where one is not as it was listed. */
+async function readGroup(
+  files: readonly ContainerTransferFile[],
+  get: ContainerTransferDeps["get"],
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const offsets: number[] = [];
+  let total = 0;
+  for (const file of files) {
+    offsets.push(total);
+    total += file.sizeBytes;
+  }
+  const group = new Uint8Array(total);
+  let complete = true;
+  await runWithConcurrency([...files.keys()], GROUP_READS, async (index) => {
+    if (!complete) return;
+    const { key, sizeBytes } = files[index]!;
+    const object = await get(key);
+    if (!object || object.size !== sizeBytes) {
+      complete = false;
+      await object?.body.cancel().catch(() => undefined);
+      return;
+    }
+    group.set(
+      new Uint8Array(await new Response(object.body).arrayBuffer()),
+      offsets[index]!,
+    );
+  });
+  return complete ? group : null;
 }
 
 /** The answer to a file read, or null for any other request. */
@@ -105,28 +174,34 @@ export async function answerContainerFileTransfer(
   }
   if (url.origin !== CONTAINER_TRANSFER_ORIGIN) return null;
   const token = request.headers.get(CONTAINER_TRANSFER_TOKEN_HEADER) ?? "";
-  const index = FILE_PATH.exec(url.pathname)?.[1];
+  const named = FILE_PATH.exec(url.pathname);
   if (
     request.method !== "GET" ||
     url.search !== "" ||
-    index === undefined ||
+    !named ||
     !TOKEN.test(token)
   ) {
     return refuse(403);
   }
-  const file = await deps.resolve(token, Number(index));
-  if (!file) return refuse(403);
+  const first = Number(named[1]);
+  const last = Number(named[2] ?? named[1]);
+  if (last < first || last - first >= CONTAINER_TRANSFER_GROUP.files) {
+    return refuse(403);
+  }
+  const files = await deps.resolve(token, first, last);
+  const file = files?.[0];
+  if (!files || !file) return refuse(403);
+  if (named[2] !== undefined) {
+    const bytes = files.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0);
+    if (bytes > CONTAINER_TRANSFER_GROUP.bytes) return refuse(403);
+    const group = await readGroup(files, deps.get);
+    return group ? answer(group, bytes) : refuse(404);
+  }
   const object = await deps.get(file.key);
   if (!object) return refuse(404);
   if (object.size !== file.sizeBytes) {
     await object.body.cancel().catch(() => undefined);
     return refuse(404);
   }
-  return new Response(object.body, {
-    headers: {
-      "cache-control": "no-store",
-      "content-length": String(object.size),
-      "content-type": "application/octet-stream",
-    },
-  });
+  return answer(object.body, object.size);
 }

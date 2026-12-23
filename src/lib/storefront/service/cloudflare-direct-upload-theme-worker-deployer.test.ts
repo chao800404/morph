@@ -461,6 +461,98 @@ describe("createStreamingBase64MultipartBody (pull-based backpressure)", () => {
     expect(openSecond).not.toHaveBeenCalled();
   });
 
+  // One R2 answer takes about 0.2 s. Asked for one after another, the 599
+  // files of a package change took 123 s of a publish (staging, 2026-12-23).
+  describe("with a look-ahead", () => {
+    const manyParts = (sizes: readonly number[], failAt = -1) => {
+      let waiting = 0;
+      let peakWaiting = 0;
+      const opened: number[] = [];
+      const parts = sizes.map((sizeBytes, index) => {
+        const bytes = new Uint8Array(sizeBytes).fill(index % 251);
+        return {
+          name: `part-${index}`,
+          contentType: "application/octet-stream",
+          sizeBytes,
+          expectedSha256: sha256Hex(bytes),
+          openBody: async () => {
+            opened.push(index);
+            peakWaiting = Math.max(peakWaiting, ++waiting);
+            // The first of each group answers last: order must not depend on it.
+            await new Promise((resolve) => setTimeout(resolve, index % 4 === 0 ? 6 : 1));
+            waiting -= 1;
+            if (index === failAt) throw new Error("R2 answered 503");
+            return new Response(bytes).body!;
+          },
+        };
+      });
+      return { parts, opened, peak: () => peakWaiting };
+    };
+
+    it("asks for the next small parts early, a bounded number at once, and sends them in order", async () => {
+      const sizes = Array.from({ length: 23 }, (_, index) => 100 + index);
+      const { parts, opened, peak } = manyParts(sizes);
+      const multipart = createStreamingBase64MultipartBody(parts, "morph-ahead", {
+        parts: 5,
+        bytes: 4096,
+      });
+      expect(opened).toEqual([]);
+      const raw = await new Response(multipart.body).arrayBuffer();
+      expect(raw.byteLength).toBe(multipart.contentLength);
+      expect(peak()).toBe(5);
+      expect([...opened].sort((a, b) => a - b)).toEqual(sizes.map((_, index) => index));
+      const form = await new Response(raw, {
+        headers: { "Content-Type": multipart.contentType },
+      }).formData();
+      expect([...form.keys()]).toEqual(parts.map((part) => part.name));
+      for (const [index, part] of parts.entries()) {
+        const sent = Buffer.from(await (form.get(part.name) as File).text(), "base64");
+        expect(sent.byteLength).toBe(sizes[index]);
+        expect(sha256Hex(new Uint8Array(sent))).toBe(part.expectedSha256);
+      }
+    });
+
+    it("holds no more than its byte budget and never holds a part larger than it", async () => {
+      const { parts, opened } = manyParts([10, 600, 600, 5000, 10, 10]);
+      const multipart = createStreamingBase64MultipartBody(parts, "morph-budget", {
+        parts: 5,
+        bytes: 1000,
+      });
+      const reader = multipart.body.getReader();
+      await reader.read(); // part 0's header
+      await reader.read(); // part 0's bytes
+      // Part 2 would pass the budget beside part 1; part 3 passes it alone.
+      expect(opened).toEqual([0, 1]);
+      while (!(await reader.read()).done);
+      expect([...opened].sort()).toEqual([0, 1, 2, 3, 4, 5]);
+    });
+
+    it("fails on a part that could not be read, and asks for nothing after a cancel", async () => {
+      const failing = manyParts([10, 10, 10, 10], 2);
+      await expect(
+        new Response(
+          createStreamingBase64MultipartBody(failing.parts, "morph-fail", {
+            parts: 5,
+            bytes: 4096,
+          }).body,
+        ).arrayBuffer(),
+      ).rejects.toThrow("R2 answered 503");
+
+      const cancelled = manyParts(Array.from({ length: 20 }, () => 10), 3);
+      const reader = createStreamingBase64MultipartBody(cancelled.parts, "morph-stop", {
+        parts: 5,
+        bytes: 4096,
+      }).body.getReader();
+      await reader.read();
+      await reader.read();
+      await reader.cancel("client aborted");
+      const asked = cancelled.opened.length;
+      expect(asked).toBeLessThanOrEqual(6);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(cancelled.opened).toHaveLength(asked);
+    });
+  });
+
   it("fails the stream if streamed bytes fail full SHA-256 verification", async () => {
     const multipart = createStreamingBase64MultipartBody(
       [

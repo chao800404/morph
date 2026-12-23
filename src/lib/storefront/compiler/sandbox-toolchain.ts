@@ -1,4 +1,5 @@
 import { isContainerStartFailure } from "./container-start-failure";
+import { runWithConcurrency } from "./run-with-concurrency";
 import type { SandboxPullRequest } from "./sandbox-file-pull";
 import {
   shortToolchainId,
@@ -17,6 +18,8 @@ import {
   type ThemeBuildDeadline,
 } from "./theme-build-deadline";
 import {
+  THEME_BUILD_DEPENDENCY_ROOT,
+  THEME_DEPENDENCY_ROOT,
   THEME_DEPS_INTEGRITY_MISMATCH,
   THEME_DEPS_NOT_INSTALLED,
   themeRootScriptRuns,
@@ -105,6 +108,12 @@ export function themeInstallEnvironment(
 export const THEME_DEPENDENCY_ARCHIVE_PART_BYTES = SANDBOX_WRITE_PART_BYTES;
 /** At most 1200 MiB of archive; each part is one read and one write. */
 const MAX_ARCHIVE_PARTS = 400;
+
+/**
+ * Parts read out of the container and stored at once. Each is held whole
+ * (`THEME_DEPENDENCY_ARCHIVE_PART_BYTES`) in an isolate of 128 MB.
+ */
+const ARCHIVE_PART_STORE_CONCURRENCY = 4;
 /**
  * How long `npm ci` may run before it is taken for hung. A real site's
  * install took about 5 minutes in a local container (2026-12-17 trial: git
@@ -539,7 +548,11 @@ async function installWithinDeadline(
   metrics: MutableDependencyInstallTimings,
 ): Promise<ThemeDependencyInstallResult> {
   const { root, installKey } = set;
-  if (!/^\/opt\/morph-deps\/[0-9a-f]{64}$/.test(root) || !root.endsWith(installKey)) {
+  const keyedRoot = `${THEME_DEPENDENCY_ROOT}/${installKey}`;
+  // The one directory every build uses is a build's only: the starts of a
+  // Live Preview share a container, and one may still run on another set.
+  const buildRoot = root === THEME_BUILD_DEPENDENCY_ROOT && options.install;
+  if (!/^[0-9a-f]{64}$/.test(installKey) || (root !== keyedRoot && !buildRoot)) {
     return {
       ok: false,
       code: "THEME_DEPS_ROOT_INVALID",
@@ -573,8 +586,12 @@ async function installWithinDeadline(
   const preparedStartedAt = Date.now();
   // A marker is believed only with a set beside it.
   const readMarkerCommand = `[ ! -d ${root}/node_modules ] || cat ${root}/${INSTALLED_MARKER} 2>/dev/null || true`;
+  // A package's install script may have written down where it was run. A set
+  // installed by a build is restored by a preview under its key, and sets
+  // stored earlier the other way round: each finds the other's name.
+  const elsewhere = buildRoot ? keyedRoot : THEME_BUILD_DEPENDENCY_ROOT;
   const prepared = await run(
-    `mkdir -p ${root}/.home && { ${readMarkerCommand}; }`,
+    `mkdir -p ${root}/.home && { ln -sfn ${root} ${elsewhere} || :; } && { ${readMarkerCommand}; }`,
     30_000,
     "/",
   );
@@ -1248,18 +1265,24 @@ async function archiveThemeDependencies(
   // same time writes none of these objects.
   const attempt = crypto.randomUUID();
   try {
-    for (let index = 0; index < parts.length; index += 1) {
-      // Between parts too: the store's writes are not commands with a timeout.
-      deadline?.bound(1);
-      const bytes = await readSandboxBytes(session, `${root}/.parts/${partName(index)}`);
-      if (
-        bytes.byteLength !== parts[index]!.sizeBytes ||
-        (await sha256Hex(bytes)) !== parts[index]!.sha256
-      ) {
-        throw new Error(`part ${index + 1} was not read as the container wrote it`);
-      }
-      await store.writePart(installKey, attempt, index, bytes);
-    }
+    await runWithConcurrency(
+      [...parts.keys()],
+      ARCHIVE_PART_STORE_CONCURRENCY,
+      async (index) => {
+        // Between parts too: the store's writes are not commands with a timeout.
+        deadline?.bound(1);
+        const bytes = await readSandboxBytes(session, `${root}/.parts/${partName(index)}`);
+        if (
+          bytes.byteLength !== parts[index]!.sizeBytes ||
+          (await sha256Hex(bytes)) !== parts[index]!.sha256
+        ) {
+          throw new Error(`part ${index + 1} was not read as the container wrote it`);
+        }
+        await store.writePart(installKey, attempt, index, bytes);
+      },
+    );
+    // The parts stored last ran side by side, with no check after them.
+    deadline?.bound(1);
     const own: ThemeDependencyArchiveManifest = {
       format: 2,
       installKey,

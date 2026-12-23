@@ -185,14 +185,27 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 
 /**
+ * With the upload itself, as many requests as one invocation may have
+ * waiting for an answer (six).
+ */
+const ASSET_LOOK_AHEAD = { parts: 5, bytes: 4 * 1024 * 1024 };
+
+/**
  * Pull-based, backpressure-aware multipart/form-data stream that Base64-encodes
  * each part lazily in bounded 48 KiB input chunks (~64 KiB output), verifies
  * byte length and full SHA-256 on the streamed bytes, and computes exact
  * `Content-Length` upfront.
+ *
+ * With `lookAhead`, reaching a part also asks for the ones after it: at most
+ * `parts` at once, the part reached included, holding at most `bytes` of
+ * them. These are read whole, so no opened body waits unread; a part that
+ * does not fit is opened when it is reached. Every part is still checked as
+ * it is sent, in its place.
  */
 export function createStreamingBase64MultipartBody(
   parts: readonly StreamingMultipartPart[],
   boundary: string,
+  lookAhead: Readonly<{ parts: number; bytes: number }> = { parts: 1, bytes: 0 },
 ): {
   body: ReadableStream<Uint8Array>;
   contentLength: number;
@@ -239,6 +252,37 @@ export function createStreamingBase64MultipartBody(
   let bytesRead = 0;
   let partHasher: crypto.Hash | null = null;
 
+  type Ahead = Promise<{ bytes: Uint8Array } | { error: unknown }>;
+  const ahead = new Map<number, Ahead>();
+  let nextAhead = 0;
+  let aheadBytes = 0;
+  const askAhead = () => {
+    nextAhead = Math.max(nextAhead, partIndex + 1);
+    while (nextAhead < Math.min(partIndex + lookAhead.parts, prepared.length)) {
+      const { part } = prepared[nextAhead]!;
+      if (part.sizeBytes > lookAhead.bytes) {
+        nextAhead += 1;
+        continue;
+      }
+      if (aheadBytes + part.sizeBytes > lookAhead.bytes) return;
+      aheadBytes += part.sizeBytes;
+      // Settled either way: one that failed fails the stream at its place.
+      ahead.set(
+        nextAhead,
+        Promise.resolve()
+          .then(() => part.openBody())
+          .then(async (opened) => ({
+            bytes:
+              opened instanceof Uint8Array
+                ? opened
+                : new Uint8Array(await new Response(opened).arrayBuffer()),
+          }))
+          .catch((error: unknown) => ({ error })),
+      );
+      nextAhead += 1;
+    }
+  };
+
   const releaseReader = () => {
     if (activeReader) {
       const reader = activeReader;
@@ -276,8 +320,22 @@ export function createStreamingBase64MultipartBody(
           }
 
           if (phase === "opening") {
-            const opened = await entry.part.openBody();
-            if (cancelled) return;
+            const early = ahead.get(partIndex);
+            if (early) {
+              ahead.delete(partIndex);
+              aheadBytes -= entry.part.sizeBytes;
+            }
+            askAhead();
+            let opened: Uint8Array | ReadableStream<Uint8Array>;
+            if (early) {
+              const settled = await early;
+              if (cancelled) return;
+              if ("error" in settled) throw settled.error;
+              opened = settled.bytes;
+            } else {
+              opened = await entry.part.openBody();
+              if (cancelled) return;
+            }
             if (opened instanceof Uint8Array) {
               currentBuffer = opened;
               currentOffset = 0;
@@ -385,6 +443,7 @@ export function createStreamingBase64MultipartBody(
         cancelled = true;
         phase = "done";
         partHasher = null;
+        ahead.clear();
         if (activeReader) {
           const reader = activeReader;
           activeReader = null;
@@ -1528,6 +1587,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
                 };
               }),
               randomBoundary(),
+              ASSET_LOOK_AHEAD,
             );
             const uploaded = await apiCall<{ jwt?: unknown }>(
               "/assets/upload?base64=true",

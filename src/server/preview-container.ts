@@ -48,8 +48,13 @@ import { PreviewViteCacheSaver } from "./preview-vite-cache-saver";
 
 /** The name wrangler.jsonc gives this class's image. */
 const IMAGE = "sandbox";
-/** 1 vCPU, 6 GiB: what `PreviewSandbox` was measured at (wrangler.jsonc). */
-const INSTANCE = "standard-2";
+/**
+ * `standard-2` with a second vCPU. A dev server is two processes while it
+ * starts (Node and workerd): an Astro site's opened its first page after
+ * 18.0 s on one, 13.7 s on two and 12.4 s on four (Docker, 2026-12-23), with
+ * the same CPU time used, which is what is billed.
+ */
+const INSTANCE = { vcpu: 2, memoryMib: 6144, diskMb: 12000 } as const;
 const WORKSPACE = "/workspace";
 const CA = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 /**
@@ -71,6 +76,12 @@ const START_LIMIT_MS = 120_000;
 /** Past this a snapshot start costs more than the packages' own restore. */
 const SNAPSHOT_START_LIMIT_MS = 60_000;
 const IDLE_CHECK_MS = 60_000;
+/**
+ * How long a page's open socket alone keeps a container, counted from its
+ * last use. A tab left open would otherwise be paid for until it is closed;
+ * an editor in use renews its preview every minute by itself.
+ */
+const SOCKET_HOLD_MS = 30 * 60_000;
 /** The platform's own stop, should this object's alarm ever not run. */
 const INACTIVITY_MARGIN_MS = 5 * 60_000;
 const SNAPSHOT_JOB_LIMIT_MS = 10 * 60_000;
@@ -201,8 +212,10 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
   private packagesToKeep: string | null = null;
   /** The packages `wake` started the container for, until a start has it. */
   private wokenFor: string | null = null;
-  private readonly socketGrants = new PreviewSocketGrants(() =>
-    this.markActivity(),
+  private readonly socketGrants = new PreviewSocketGrants(
+    () => this.markActivity(),
+    // What a socket carries goes on with nobody there; see SOCKET_HOLD_MS.
+    () => undefined,
   );
   private readonly viteCache = new PreviewViteCacheSaver(this, {
     bucket: () => this.env.R2_BUCKET,
@@ -494,8 +507,9 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
   }
 
   /**
-   * Stops a container nobody used for its sleep time. A request, a command
-   * and a relayed frame are use, and so is a relayed socket while it is open.
+   * Stops a container nobody used for its sleep time. A request and a command
+   * are use. A relayed socket is not, but one that is open keeps the container
+   * for up to `SOCKET_HOLD_MS` after the last.
    */
   override async alarm(): Promise<void> {
     const job = await this.ctx.storage.get<string>(SNAPSHOT_JOB);
@@ -506,10 +520,15 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
       return this.keepPackages(job);
     }
     if (!this.container.running) return;
-    if (this.socketGrants.open || this.starting) this.markActivity();
+    if (this.starting) this.markActivity();
     const idleMs = Date.now() - this.lastActivityAt;
-    if (idleMs >= (await this.sleepAfterMs())) {
-      log("idle", { idleMs });
+    const socketOpen = this.socketGrants.open;
+    const sleepAfterMs = await this.sleepAfterMs();
+    if (
+      idleMs >=
+      (socketOpen ? Math.max(sleepAfterMs, SOCKET_HOLD_MS) : sleepAfterMs)
+    ) {
+      log("idle", { idleMs, socketOpen });
       return this.destroy();
     }
     await this.keepRunning();
@@ -970,9 +989,10 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
 
   async resolveFileTransfer(
     token: string,
-    index: number,
-  ): Promise<ContainerTransferFile | null> {
-    return this.fileTransfers.resolve(token, index, Date.now());
+    first: number,
+    last: number,
+  ): Promise<readonly ContainerTransferFile[] | null> {
+    return this.fileTransfers.resolve(token, first, last, Date.now());
   }
 
   /**
@@ -1018,10 +1038,10 @@ export class PreviewContainerEgress extends WorkerEntrypoint<PreviewContainerBin
     ).props;
     const { PreviewContainer: namespace, R2_BUCKET: bucket } = this.env;
     const answered = await answerContainerFileTransfer(request, {
-      resolve: async (token, index) =>
+      resolve: async (token, first, last) =>
         namespace
           .get(namespace.idFromString(containerId))
-          .resolveFileTransfer(token, index),
+          .resolveFileTransfer(token, first, last),
       get: async (key) => (await bucket?.get(key)) ?? null,
     });
     return answered ?? refusePreviewEgress(request, containerId);
