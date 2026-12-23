@@ -173,16 +173,6 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
 
   const refusals: [string, Record<string, unknown>, string][] = [
     [
-      "a SESSION KV binding",
-      { kv_namespaces: [{ binding: "SESSION" }] },
-      "ASTRO_SESSION_BINDING_UNSUPPORTED",
-    ],
-    [
-      "a SESSION KV binding under previews",
-      { previews: { kv_namespaces: [{ binding: "SESSION" }] } },
-      "ASTRO_SESSION_BINDING_UNSUPPORTED",
-    ],
-    [
       "an Images binding",
       { images: { binding: "IMAGES" } },
       "ASTRO_IMAGES_BINDING_UNSUPPORTED",
@@ -205,6 +195,18 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
       );
     });
   }
+
+  it("declares the store Astro sessions need as the site's own KV, by the name the project gave it", async () => {
+    for (const binding of ["SESSION", "VISITORS"]) {
+      const kv = { kv_namespaces: [{ binding }] };
+      const artifact = await collectNativeAstroArtifact(
+        astroOutputs({ ...kv, previews: kv }),
+      );
+      expect(artifact).toMatchObject({
+        metadata: { siteBindings: { bindings: [{ name: binding, type: "kv" }] } },
+      });
+    }
+  });
 
   it("accepts the settings the plan names as the way out", async () => {
     await expect(

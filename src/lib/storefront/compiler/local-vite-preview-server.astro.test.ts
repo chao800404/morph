@@ -4,7 +4,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtures";
+import { astroConfig, astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtures";
 import { LocalVitePreviewServer } from "./local-vite-preview-server";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { THEME_PREVIEW_START_CLIENT_PATH } from "./theme-preview-start-runtime";
@@ -54,6 +54,14 @@ const headline = await heroHeadline(Astro.request, "/");
 `;
 
 /** ROADMAP 1.2's Astro pattern: the platform's SDK, nothing else wired. */
+const SESSION_PAGE = `---
+export const prerender = false;
+const step = Astro.url.searchParams.get("step");
+if (step) await Astro.session?.set("step", step);
+---
+<html><head></head><body><p>step={(await Astro.session?.get("step")) ?? "none"}</p></body></html>
+`;
+
 const SDK_PAGE = `---
 import { morph } from "@morph/sdk/astro";
 import Hero from "../components/Hero.astro";
@@ -65,7 +73,10 @@ const { hero } = home;
 `;
 
 const files = astroThemeFiles({
+  // The adapter's default: sessions on.
+  config: astroConfig().replace("  session: false,\n", ""),
   extra: [
+    { path: "src/pages/session.astro", content: SESSION_PAGE },
     { path: "src/pages/live.astro", content: PAGE("live-v1") },
     { path: "src/pages/sdk.astro", content: SDK_PAGE },
   ],
@@ -253,6 +264,17 @@ describe.skipIf(!available)(
       if (judged?.status !== "ok") return;
       expect(judged.inputDigest).not.toBe(startedRouteManifest.inputDigest);
       expect(judged.pages).toEqual(startedRouteManifest.pages);
+    });
+
+    it("keeps a visitor's Astro session, in a store of the preview's own", async () => {
+      const set = await fetch(`${origin}/session?step=address`);
+      expect(await set.text()).toContain("step=address");
+      const cookie = set.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+      const again = await fetch(`${origin}/session`, { headers: { cookie } });
+      expect(await again.text()).toContain("step=address");
+      expect(await (await fetch(`${origin}/session`)).text()).toContain(
+        "step=none",
+      );
     });
 
     it("keeps Miniflare state out of the workspace", () => {

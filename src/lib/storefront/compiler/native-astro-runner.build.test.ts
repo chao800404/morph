@@ -560,7 +560,7 @@ const { entry } = Astro.props;
   );
 
   it(
-    "is refused for the adapter's default SESSION binding, by name",
+    "declares the adapter's default SESSION store as the site's own KV",
     BUILD,
     async () => {
       // The adapter's defaults, as an official example ships them: no
@@ -577,13 +577,10 @@ export default defineConfig({
       const result = await run(
         astroInput("astro-runner-session", astroThemeFiles({ config, pages: [], plain: true }), null),
       );
-      expect(result).toMatchObject({
-        success: false,
-        diagnosticsJson: { stage: "output-collection" },
-      });
-      if (!result.success) {
-        expect(result.errorMessage).toMatch(/^ASTRO_SESSION_BINDING_UNSUPPORTED: /);
-      }
+      if (!result.success) throw new Error(result.errorMessage);
+        expect(result.manifestJson).toMatchObject({
+          metadata: { siteBindings: { bindings: [{ name: "SESSION", type: "kv" }] } },
+        });
     },
   );
 
@@ -1413,7 +1410,7 @@ void bindings;
     );
 
     it(
-      "is refused for the adapter's default SESSION binding, by name",
+      "declares the adapter's default SESSION store as the site's own KV",
       BUILD,
       async () => {
         const config = `import { defineConfig } from "astro/config";
@@ -1428,13 +1425,10 @@ export default defineConfig({
         const result = await run(
           input75("astro75-session", project({ config, pages: [], plain: true }), null),
         );
-        expect(result).toMatchObject({
-          success: false,
-          diagnosticsJson: { stage: "output-collection" },
+        if (!result.success) throw new Error(result.errorMessage);
+        expect(result.manifestJson).toMatchObject({
+          metadata: { siteBindings: { bindings: [{ name: "SESSION", type: "kv" }] } },
         });
-        if (!result.success) {
-          expect(result.errorMessage).toMatch(/^ASTRO_SESSION_BINDING_UNSUPPORTED: /);
-        }
       },
     );
 

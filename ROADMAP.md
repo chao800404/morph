@@ -44,7 +44,8 @@
 
 Astro 與 TanStack Start 官方寫法在預覽與發布大多可用；編輯器的驗證最少。主要缺口：
 
-- Astro 圖片處理與 Session 的預設設定。
+- Astro 圖片處理的預設設定。
+- Astro Sessions：程式完成，staging 實測待做。
 - 靜態輸出加上 Cloudflare 套件與其他選項，且所有頁面都是靜態時。
 - ISR（頁面快取）：程式完成，staging 實測待做。
 
@@ -52,7 +53,7 @@ Astro 與 TanStack Start 官方寫法在預覽與發布大多可用；編輯器�
 
 1. staging 重測：更換套件、冷啟動、4 GiB 預覽容器。
 2. 以守拙的詢價流程驗收通用能力。
-3. 頁面快取（ISR）與 Astro Session（設計已核准）。
+3. 頁面快取（ISR）與 Astro Session 的 staging 實測（程式已完成）。
 4. 圖片最佳化（先設計；Astro 與 CMS 圖片可以先做）。
 5. 通用頁面與區塊模板，第一個是表單（先設計）。
 

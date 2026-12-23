@@ -4,7 +4,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtures";
+import { astroConfig, astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtures";
 import { ASTRO_PREVIEW_WRANGLER_PATH } from "../theme-framework/astro-preview-workspace";
 import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 import type { RouteManifestCapture } from "../theme-framework/route-manifest-container";
@@ -43,6 +43,14 @@ const headline = await heroHeadline(Astro.request, "/");
 <html><head><title>${marker}</title></head><body><Hero headline={headline} /><p data-marker>${marker}</p></body></html>
 `;
 
+const SESSION_PAGE = `---
+export const prerender = false;
+const step = Astro.url.searchParams.get("step");
+if (step) await Astro.session?.set("step", step);
+---
+<html><head></head><body><p>step={(await Astro.session?.get("step")) ?? "none"}</p></body></html>
+`;
+
 const SDK_PAGE = `---
 import { morph } from "@morph/sdk/astro";
 import Hero from "../components/Hero.astro";
@@ -56,7 +64,10 @@ const { hero } = home;
 /** The fixture project on the new adapter's official setup. */
 const files = [
   ...astroThemeFiles({
+    // The adapter's default: sessions on.
+    config: astroConfig().replace("  session: false,\n", ""),
     extra: [
+      { path: "src/pages/session.astro", content: SESSION_PAGE },
       { path: "src/pages/live.astro", content: PAGE("live-v1") },
       { path: "src/pages/sdk.astro", content: SDK_PAGE },
     ],
@@ -187,6 +198,17 @@ describe.skipIf(!available)(
       if (startedRouteManifest?.status !== "ok") return;
       expect(startedRouteManifest.pages).toEqual(
         expect.arrayContaining(["/", "/live", "/sdk"]),
+      );
+    });
+
+    it("keeps a visitor's Astro session, in a store of the preview's own", async () => {
+      const set = await fetch(`${origin}/session?step=address`);
+      expect(await set.text()).toContain("step=address");
+      const cookie = set.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+      const again = await fetch(`${origin}/session`, { headers: { cookie } });
+      expect(await again.text()).toContain("step=address");
+      expect(await (await fetch(`${origin}/session`)).text()).toContain(
+        "step=none",
       );
     });
 

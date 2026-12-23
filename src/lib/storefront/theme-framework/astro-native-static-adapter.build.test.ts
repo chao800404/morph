@@ -248,7 +248,7 @@ describe.each(TOOLCHAINS)(
         expect(run.exitCode, run.output).toBe(0);
         await expect(
           collectNativeAstroArtifact(run.outputs, run.nonce, source),
-        ).rejects.toThrow("ASTRO_SESSION_BINDING_UNSUPPORTED");
+        ).rejects.toThrow("ASTRO_IMAGES_BINDING_UNSUPPORTED");
       },
     );
 

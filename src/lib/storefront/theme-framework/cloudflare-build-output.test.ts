@@ -260,14 +260,20 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
   it("names Astro's own settings for the adapter's default bindings, before the generic refusal", async () => {
     await expect(
       collectNativeAstroArtifact(
-        built({ env: { ASSETS: { type: "assets" }, SESSION: { type: "kv" } } }),
-      ),
-    ).rejects.toThrow(/^ASTRO_SESSION_BINDING_UNSUPPORTED: .*session: false/);
-    await expect(
-      collectNativeAstroArtifact(
         built({ env: { ASSETS: { type: "assets" }, IMAGES: { type: "images" } } }),
       ),
     ).rejects.toThrow(/^ASTRO_IMAGES_BINDING_UNSUPPORTED: /);
+  });
+
+  it("declares the store Astro sessions need as the site's own KV, by the name the project gave it", async () => {
+    for (const name of ["SESSION", "VISITORS"]) {
+      const artifact = await collectNativeAstroArtifact(
+        built({ env: { ASSETS: { type: "assets" }, [name]: { type: "kv" } } }),
+      );
+      expect(artifact).toMatchObject({
+        metadata: { siteBindings: { bindings: [{ name, type: "kv" }] } },
+      });
+    }
   });
 
   it("keeps the Worker's own cache when the project turns it on, and no other cache setting", async () => {

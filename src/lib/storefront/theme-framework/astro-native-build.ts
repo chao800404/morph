@@ -4,6 +4,7 @@ import type { StorefrontCollectionsContent } from "../collections/collection-rea
 import type { NativeStaticArtifact } from "./theme-framework.types";
 import {
   asThemeBuildOutputs,
+  heldThemeBuildOutputFile,
   readThemeBuildOutputText,
   type ThemeBuildOutputFile,
   type ThemeBuildOutputsInput,
@@ -31,6 +32,7 @@ import {
   NATIVE_DEPLOY_CONFIG_PATH,
   NATIVE_WRANGLER_CONFIG_PATH,
   collectNativeCloudflareArtifact,
+  declareNativeWranglerSiteBindings,
   isIgnoredNativeProjectFile,
   nativeProjectFileWarnings,
   planNativeWranglerConfig,
@@ -63,6 +65,8 @@ import {
   nativeBuildLoaderSource,
 } from "./tanstack-start-native-wrapper";
 import { parseJsonc } from "./jsonc";
+import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
+import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import {
   astroCloudflareSetup,
   themeToolchainForFramework,
@@ -398,19 +402,6 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
       : []),
   ];
   for (const section of sections) {
-    const kv = Array.isArray(section.kv_namespaces) ? section.kv_namespaces : [];
-    if (
-      kv.some(
-        (namespace) =>
-          namespace &&
-          typeof namespace === "object" &&
-          (namespace as { binding?: unknown }).binding === "SESSION",
-      )
-    ) {
-      throw new Error(
-        "ASTRO_SESSION_BINDING_UNSUPPORTED: The build adds a SESSION KV binding for Astro sessions, which Morph cannot provide yet. Set `session: false` in astro.config if the Theme does not use sessions.",
-      );
-    }
     if (section.images !== undefined && section.images !== null) {
       throw new Error(
         'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
@@ -426,6 +417,37 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
       );
     }
   }
+}
+
+/**
+ * The KV store Astro's sessions use, which `@astrojs/cloudflare` 14 adds to
+ * the Worker config it writes for a site with pages rendered on demand, by
+ * the name the project gave it (`sessionKVBindingName`). It is the site's own
+ * store, made and kept by Morph like one the project declared itself, so it
+ * moves from the config to the build's declaration. A KV the project writes in
+ * its own Wrangler file was refused before the build.
+ */
+function astroSessionStore(worker: WorkerConfig): {
+  worker: WorkerConfig;
+  siteBindings: SiteBindingDeclaration | null;
+} {
+  const { kv_namespaces: _own, previews, ...rest } = worker;
+  const { kv_namespaces: _previews, ...previewRest } = previews ?? {};
+  const site = declareNativeWranglerSiteBindings(
+    {
+      kv_namespaces: worker.kv_namespaces,
+      assets: worker.assets,
+      vars: worker.vars,
+    },
+    "The Worker config the build wrote",
+  );
+  if (!site.ok) throw new Error(site.message);
+  return {
+    worker: { ...rest, ...(previews ? { previews: previewRest } : {}) },
+    siteBindings: isEmptySiteBindingDeclaration(site.declaration)
+      ? null
+      : site.declaration,
+  };
 }
 
 /**
@@ -465,6 +487,7 @@ export async function collectNativeAstroArtifact(
       nonce,
     );
   }
+  let siteBindings: SiteBindingDeclaration | null = null;
   if (deploy !== undefined) {
     const configPath = (JSON.parse(deploy) as { configPath?: unknown })
       .configPath;
@@ -489,7 +512,11 @@ export async function collectNativeAstroArtifact(
         // when there is none — the Worker config the build produced declares
         // no binding Morph cannot map. Checked here, on the build's output,
         // because the adapter can add bindings the project never wrote.
-        const bindings = unmappedBindings(worker as WorkerConfig);
+        const store = isStatic
+          ? { worker: worker as WorkerConfig, siteBindings: null }
+          : astroSessionStore(worker as WorkerConfig);
+        siteBindings = store.siteBindings;
+        const bindings = unmappedBindings(store.worker);
         if (bindings.length > 0) {
           throw new Error(
             `NATIVE_BINDINGS_UNMAPPED: The Worker config the build wrote declares ${bindings.join(", ")}, which Morph cannot map to its own resources yet.`,
@@ -550,13 +577,29 @@ export async function collectNativeAstroArtifact(
   }
   const artifact = await collectNativeCloudflareArtifact(outputs);
   await refuseBuildMachineryInArtifact(artifact);
-  return artifact;
+  if (!siteBindings) return artifact;
+  const path = "runtime/server/wrangler.json";
+  const config = JSON.parse(
+    await readThemeBuildOutputText(artifact.files.get(path)!),
+  ) as WorkerConfig;
+  return {
+    ...artifact,
+    files: new Map(artifact.files).set(
+      path,
+      heldThemeBuildOutputFile(
+        path,
+        `${JSON.stringify(astroSessionStore(config).worker, null, 2)}\n`,
+      ),
+    ),
+    metadata: { ...artifact.metadata, siteBindings },
+  };
 }
 
 /**
  * The 5.2 refusals, read from the Worker config `@astrojs/cloudflare` 15
- * wrote: the same three settings, named the same way, where that config
- * lists a binding by name under `env`.
+ * wrote: the same setting, named the same way, where that config lists a
+ * binding by name under `env`. The KV its sessions use needs nothing here:
+ * like every binding of that config it is the site's own.
  */
 function refuseAstroBuildOutputWorker(
   worker: Readonly<Record<string, unknown>>,
@@ -569,11 +612,6 @@ function refuseAstroBuildOutputWorker(
     binding && typeof binding === "object"
       ? (binding as { type?: unknown }).type
       : undefined;
-  if (typeOf(env.SESSION) === "kv") {
-    throw new Error(
-      "ASTRO_SESSION_BINDING_UNSUPPORTED: The build adds a SESSION KV binding for Astro sessions, which Morph cannot provide yet. Set `session: false` in astro.config if the Theme does not use sessions.",
-    );
-  }
   if (Object.values(env).some((binding) => typeOf(binding) === "images")) {
     throw new Error(
       'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
