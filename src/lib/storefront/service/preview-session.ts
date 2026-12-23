@@ -119,6 +119,7 @@ function containerSession(
     openFileTransfer: (files) => stub.openFileTransfer(files),
     sealFileTransfers: () => stub.sealFileTransfers(),
     savePreviewViteCacheSoon: (plan) => stub.savePreviewViteCacheSoon(plan),
+    keepSiteSoon: (plan) => stub.keepSiteSoon(plan),
     closePreviewGrants: (grantIds) => stub.closePreviewGrants(grantIds),
     getState: () => stub.getState(),
     destroy: () => stub.destroy(),
