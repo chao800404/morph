@@ -475,7 +475,7 @@ describe("installing a Theme's packages in a build container", () => {
     // manifest that records them and names the attempt.
     const attempt = store.manifests.get(INSTALL.installKey)?.attempt;
     expect(attempt).toMatch(/^[0-9a-f-]{36}$/);
-    expect([...store.parts.keys()]).toEqual([
+    expect([...store.parts.keys()].sort()).toEqual([
       `${INSTALL.installKey}/${attempt}/0`,
       `${INSTALL.installKey}/${attempt}/1`,
     ]);
