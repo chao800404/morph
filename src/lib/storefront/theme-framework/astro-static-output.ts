@@ -14,7 +14,13 @@ const ON_DEMAND = /^\s*export\s+const\s+prerender\s*=\s*false;?/m;
  * Whether a file of `src/pages` asks to be rendered on demand. With one, a
  * project with an adapter builds a Worker under `output: "static"` too.
  */
-const rendersOnDemand = ({ path, content }: { path: string; content: string }) =>
+const rendersOnDemand = ({
+  path,
+  content,
+}: {
+  path: string;
+  content: string;
+}) =>
   path.startsWith("src/pages/") &&
   !path.split("/").some((segment) => segment.startsWith("_")) &&
   ON_DEMAND.test(content);

@@ -88,10 +88,16 @@ export const collections = {
   }),
 };
 `,
-  "src/pages/target.astro": page("", `<p id="target">TARGET {Astro.locals.tag}</p>`),
+  "src/pages/target.astro": page(
+    "",
+    `<p id="target">TARGET {Astro.locals.tag}</p>`,
+  ),
   "src/pages/guarded.astro": page("", `<p>GUARDED-PAGE</p>`),
   "src/pages/post/[slug].astro": page("", `<p>POST {Astro.params.slug}</p>`),
-  "src/pages/docs/[...path].astro": page("", `<p>DOCS [{Astro.params.path ?? "ROOT"}]</p>`),
+  "src/pages/docs/[...path].astro": page(
+    "",
+    `<p>DOCS [{Astro.params.path ?? "ROOT"}]</p>`,
+  ),
   "src/pages/guides/[...path].astro": page(
     `export const prerender = true;
 export function getStaticPaths() {
@@ -100,9 +106,15 @@ export function getStaticPaths() {
     `<p>GUIDE [{Astro.params.path ?? "ROOT"}]</p>`,
   ),
   "src/pages/rewrite.astro": `---\nreturn Astro.rewrite("/target");\n---\n`,
-  "src/pages/404.astro": page("export const prerender = true;", `<p>CUSTOM-404</p>`),
+  "src/pages/404.astro": page(
+    "export const prerender = true;",
+    `<p>CUSTOM-404</p>`,
+  ),
   "src/pages/500.astro": page("", `<p>CUSTOM-500</p>`),
-  "src/pages/broken.astro": page(`throw new Error("compat-broken");`, `<p>never</p>`),
+  "src/pages/broken.astro": page(
+    `throw new Error("compat-broken");`,
+    `<p>never</p>`,
+  ),
   "src/pages/gone.astro": page(
     `Astro.response.status = 410;\nAstro.response.headers.set("x-compat-page", "gone");`,
     `<p>GONE</p>`,
@@ -137,7 +149,10 @@ if (error || !entry) return new Response("LIVE-MISSING", { status: 404 });`,
     `<p>{entry.data.title} OF {all.entries?.length}</p>`,
   ),
   "src/pages/note.md": `---\nlayout: ../layouts/Note.astro\ntitle: NOTE-TITLE\n---\n\n## Note heading\n\nA **bold note**.\n`,
-  "src/layouts/Note.astro": page("const { frontmatter } = Astro.props;", `<h1>{frontmatter.title}</h1><slot />`),
+  "src/layouts/Note.astro": page(
+    "const { frontmatter } = Astro.props;",
+    `<h1>{frontmatter.title}</h1><slot />`,
+  ),
   "src/pages/partial.astro": `---\nexport const partial = true;\n---\n<li>PARTIAL-ROW</li>\n`,
   "src/pages/islands.astro": page(
     `import Counter from "../islands/Counter.jsx";`,
@@ -358,7 +373,10 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
     read: async (get, origin) =>
       text("/action?_action=subscribe", {
         method: "POST",
-        headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          origin,
+          "content-type": "application/x-www-form-urlencoded",
+        },
         body: "email=a%40b.co",
       })(get, origin),
     expected: { status: 200, text: "ACTION-OK a@b.co CALLED 3" },
@@ -368,7 +386,10 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
     read: async (get, origin) =>
       text("/action?_action=subscribe", {
         method: "POST",
-        headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          origin,
+          "content-type": "application/x-www-form-urlencoded",
+        },
         body: "email=nope",
       })(get, origin),
     expected: { status: 400, text: "ACTION-ERROR BAD_REQUEST CALLED 3" },
@@ -477,7 +498,9 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
       const { status, body } = await answer(await get("/note"));
       return {
         status,
-        title: body.includes("<h1>NOTE-TITLE</h1>") || /<h1[^>]*>NOTE-TITLE</.test(body),
+        title:
+          body.includes("<h1>NOTE-TITLE</h1>") ||
+          /<h1[^>]*>NOTE-TITLE</.test(body),
         heading: /<h2 id="note-heading"[^>]*>/.test(body),
         bold: /<strong[^>]*>bold note<\/strong>/.test(body),
       };
@@ -508,7 +531,9 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
       );
       return {
         status,
-        directives: islands.map((island) => /client="([^"]+)"/.exec(island)?.[1]),
+        directives: islands.map(
+          (island) => /client="([^"]+)"/.exec(island)?.[1],
+        ),
         scripts,
         text: visible(body.replace(/<template\b[\s\S]*?<\/template>/g, "")),
       };
@@ -524,7 +549,9 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
     name: "a server island: its fallback, then its own request with props and slot",
     read: async (get) => {
       const { body } = await answer(await get("/deferred"));
-      const url = /["'](\/_server-islands\/Greeting\?[^"']+)["']/.exec(body)?.[1];
+      const url = /["'](\/_server-islands\/Greeting\?[^"']+)["']/.exec(
+        body,
+      )?.[1];
       const island = url
         ? await answer(await get(url.replaceAll("&amp;", "&")))
         : null;
@@ -556,7 +583,9 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
     read: async (get) => {
       const { status, body } = await answer(await get("/styled"));
       const linked = await Promise.all(
-        [...body.matchAll(/<(?:link|script)[^>]+(?:href|src)="(\/[^"]+)"/g)].map(
+        [
+          ...body.matchAll(/<(?:link|script)[^>]+(?:href|src)="(\/[^"]+)"/g),
+        ].map(
           async (match) =>
             (await answer(await get(match[1]!.replaceAll("&amp;", "&")))).body,
         ),
@@ -635,7 +664,10 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
     read: async (get) => {
       const feed = await answer(await get("/rss.xml"));
       const json = await answer(await get("/feeds/new.json"));
-      return { feed: `${feed.status} ${feed.body}`, json: `${json.status} ${json.body}` };
+      return {
+        feed: `${feed.status} ${feed.body}`,
+        json: `${json.status} ${json.body}`,
+      };
     },
     expected: {
       feed: "200 <rss><channel><link>https://shop.example/</link></channel></rss>",

@@ -6,7 +6,10 @@ export async function assertNativeSyntax(
   const page = async (path: string) => {
     const response = await request(path);
     // The Live Preview names each element's source in its attributes.
-    const html = (await response.text()).replace(/ data-morph-[a-z-]+="[^"]*"/g, "");
+    const html = (await response.text()).replace(
+      / data-morph-[a-z-]+="[^"]*"/g,
+      "",
+    );
     return { response, html };
   };
 
