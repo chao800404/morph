@@ -149,6 +149,7 @@ describe("the session PreviewSandbox offers", () => {
       "openFileTransfer",
       "sealFileTransfers",
       "savePreviewViteCacheSoon",
+      "keepSiteSoon",
       "claimPreviewStart",
       "checkPreviewStart",
       "endPreviewStarts",

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { PREVIEW_IDLE_BACKGROUND_MS } from "@/routes/_editor/-components/preview-idle-guard";
 import { parseSleepAfterMs } from "@/server/preview-idle";
 import type { PreviewViteCacheSavePlan } from "./preview-vite-cache";
+import type { PreviewSitePlan } from "./r2-preview-package-snapshots";
 import {
   countedSandbox,
   sandboxPackAware,
@@ -497,6 +498,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
       expect(events).toEqual([`open theme-source/${digest}`, "seal", "serve"]);
       expect(plans[0]!.files[0]!.path.startsWith(PREVIEW_START_STAGING_PREFIX)).toBe(true);
+      expect(plans[0]).toMatchObject({ kept: "/opt/morph-site/files" });
       expect(loadBinary).not.toHaveBeenCalled();
       expect(harness.written.get("/workspace/public/hero.png")).toBe(
         Buffer.from(hero).toString("base64"),
@@ -826,6 +828,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         dependencyArchiveStore.parts.set(`${install.installKey}/${attempt}/0`, bytes);
         const events: string[] = [];
         const saves: PreviewViteCacheSavePlan[] = [];
+        const sites: PreviewSitePlan[] = [];
         const base = sandboxPackAware(harness.session, { text: true });
         const session = {
           ...base,
@@ -833,6 +836,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
             given.pulls !== false && listed[0]?.key.startsWith("cache/") ? "a".repeat(64) : null,
           sealFileTransfers: async () => void events.push("seal"),
           savePreviewViteCacheSoon: async (plan: PreviewViteCacheSavePlan) => void saves.push(plan),
+          keepSiteSoon: async (plan: PreviewSitePlan) => void sites.push(plan),
           exec: async (command: string, ...rest: []) => {
             if (command.startsWith("node /tmp/morph-pull-")) {
               events.push("pull");
@@ -863,13 +867,17 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         const result = await startWith(harness, input, {
           dependencyArchiveStore,
           sandboxProvider: { getSandbox: async () => session },
+          sourceBlobKey: (digest) => `theme-source/${digest}`,
           viteCacheStore: {
             read,
             partKey: (scope, key, _manifest, index) => `cache/${scope}/${key}/${index}`,
           },
         });
         expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
-        return { events, saves, read };
+        const plans = [...harness.written]
+          .filter(([path]) => /^\/tmp\/morph-pull-.*\.json$/.test(path))
+          .map(([, plan]) => JSON.parse(plan));
+        return { events, saves, sites, plans, read };
       };
 
       it("are read and unpacked before transfers close, and put in place only after", async () => {
@@ -884,6 +892,22 @@ describe("CloudflareSandboxVitePreviewServer", () => {
             fingerprintPath: expect.stringMatching(/^\/workspace\//),
             fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
             restored: "state-1",
+          },
+        ]);
+      });
+
+      it("are taken from what the container was started with, for the very save that is stored", async () => {
+        const { plans, sites, saves } = await start({ stored: true });
+        expect(plans).toMatchObject([
+          { archive: { kept: "/opt/morph-site/vite/11111111-1111-4111-8111-111111111111" } },
+        ]);
+        // What this start read is told, for the next one to start with.
+        expect(sites).toEqual([
+          {
+            format: 1,
+            installKey: install.installKey,
+            files: [],
+            viteCache: { scope: "preview-1", key: saves[0]!.key },
           },
         ]);
       });

@@ -6,7 +6,14 @@ import {
   endPreviewStartAttempts,
   type PreviewStartAttemptStatus,
 } from "@/lib/storefront/compiler/preview-start-attempt-guard";
-import { r2PreviewPackageSnapshots } from "@/lib/storefront/compiler/r2-preview-package-snapshots";
+import {
+  PREVIEW_KEPT_SITE,
+  r2PreviewPackageSnapshots,
+  r2PreviewSiteSnapshots,
+  type PreviewPackageSnapshot,
+  type PreviewSitePlan,
+} from "@/lib/storefront/compiler/r2-preview-package-snapshots";
+import { r2PreviewViteCacheStore } from "@/lib/storefront/compiler/r2-preview-vite-cache-store";
 import { r2ThemeDependencyArchiveStore } from "@/lib/storefront/compiler/r2-theme-dependency-archive-store";
 import { pullSandboxFiles } from "@/lib/storefront/compiler/sandbox-file-pull";
 import {
@@ -55,6 +62,14 @@ const IMAGE = "sandbox";
  * the same CPU time used, which is what is billed.
  */
 const INSTANCE = { vcpu: 2, memoryMib: 6144, diskMb: 12000 } as const;
+/**
+ * For a start whose packages are in place already. Memory is billed as
+ * provided, not as used, for as long as the container runs. Measured on an
+ * Astro site (2026-12-23): 1.9 GiB at most while it was edited. Packages
+ * changed while it runs are unpacked in it: a 1.5 GB set, beside 2 GiB in
+ * use, fits (Docker, limited to 4 GiB); all but 0.1 GiB of that is page cache.
+ */
+const PACKAGES_IN_PLACE_INSTANCE = { ...INSTANCE, memoryMib: 4096 } as const;
 const WORKSPACE = "/workspace";
 const CA = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 /**
@@ -73,7 +88,10 @@ const CONTAINER_ENV = {
 };
 
 const START_LIMIT_MS = 120_000;
-/** Past this a snapshot start costs more than the packages' own restore. */
+/**
+ * For every snapshot a start tries, together. Past this they cost more than
+ * the packages' own restore.
+ */
 const SNAPSHOT_START_LIMIT_MS = 60_000;
 const IDLE_CHECK_MS = 60_000;
 /**
@@ -85,6 +103,12 @@ const SOCKET_HOLD_MS = 30 * 60_000;
 /** The platform's own stop, should this object's alarm ever not run. */
 const INACTIVITY_MARGIN_MS = 5 * 60_000;
 const SNAPSHOT_JOB_LIMIT_MS = 10 * 60_000;
+/** The preview's Vite cache is stored within about a minute of its start. */
+const SITE_SNAPSHOT_DELAY_MS = 3 * 60_000;
+/** Less than this a start reads in about a second, beside its text files. */
+const SITE_SNAPSHOT_MIN_BYTES = 16 * 1024 * 1024;
+/** The disk also holds the packages, the workspace and the dev server's own. */
+const SITE_FILES_LIMIT_BYTES = 4 * 1024 ** 3;
 const PORT_WAIT_LIMIT_S = 600;
 /** Far more than reading, writing or listing files takes. */
 const FILE_COMMAND_LIMIT_MS = 15_000;
@@ -97,6 +121,16 @@ const RUNTIME = "morph:container-runtime";
 const PORTS = "morph:container-ports";
 const SLEEP_AFTER = "morph:container-sleep-after";
 const SNAPSHOT_JOB = "morph:package-snapshot-job";
+/** Set while the container has less memory than one of the image's. */
+const LESS_MEMORY = "morph:container-less-memory";
+/** Set for good once that was too little for this preview. */
+const NEEDS_MEMORY = "morph:container-needs-memory";
+/**
+ * How many processes were killed for want of memory: the container's own
+ * count, or, where it is a machine of its own and has none, the kernel's.
+ */
+const MEMORY_KILLS_COMMAND =
+  "cat /sys/fs/cgroup/memory.events 2>/dev/null | grep '^oom_kill ' || grep '^oom_kill ' /proc/vmstat";
 /** The packages this preview's last start asked for. */
 const PACKAGES = "morph:container-packages";
 
@@ -108,6 +142,9 @@ export type PreviewContainerBindings = Readonly<{
   PreviewContainer: DurableObjectNamespace<PreviewContainer>;
   R2_BUCKET?: R2Bucket;
 }>;
+
+/** The packages of an install key, or what one preview's start reads. */
+type SnapshotJob = string | Readonly<{ site: string }>;
 
 type ExposedPort = Readonly<{ token: string; runtime: string }>;
 
@@ -301,6 +338,10 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
     try {
       // A port exposed in the container before this one is not this one's.
       await this.ctx.storage.delete(RUNTIME);
+      const lessMemory =
+        "containerSnapshot" in source &&
+        !(await this.ctx.storage.get<boolean>(NEEDS_MEMORY));
+      await this.ctx.storage.put(LESS_MEMORY, lessMemory);
       await this.guardEgress();
       if (stops !== this.stops) throw new Error("it was stopped meanwhile");
       const options: ContainerStart = {
@@ -314,7 +355,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
         ],
         enableInternet: false,
         env: CONTAINER_ENV,
-        instance: INSTANCE,
+        instance: lessMemory ? PACKAGES_IN_PLACE_INSTANCE : INSTANCE,
       };
       this.container.start(options);
       reservePreviewTunnelSlots(this.ctx.container);
@@ -441,36 +482,67 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
     );
   }
 
-  private beginWithPackages(installKey: string): Promise<void> {
+  /**
+   * `site` names a preview whose own snapshot is tried first: it holds what
+   * the packages' does, and the files its start reads.
+   */
+  private beginWithPackages(
+    installKey: string,
+    site: string | null = this.ctx.id.toString(),
+  ): Promise<void> {
     return this.begin(async (stops) => {
       const startedAt = Date.now();
       const bucket = this.env.R2_BUCKET;
       let miss = "no-store";
       this.packagesToKeep = null;
       if (bucket) {
-        const records = r2PreviewPackageSnapshots(
-          bucket,
-          this.container.images[IMAGE]!,
-        );
-        const [record, archive] = await Promise.all([
-          records.read(installKey),
+        const image = this.container.images[IMAGE]!;
+        const packages = r2PreviewPackageSnapshots(bucket, image);
+        const sites = r2PreviewSiteSnapshots(bucket, image);
+        const [own, record, archive] = await Promise.all([
+          site ? sites.read(site).catch(() => null) : null,
+          packages.read(installKey),
           r2ThemeDependencyArchiveStore(bucket).readManifest(installKey),
-        ]).catch(() => [null, null] as const);
+        ]).catch(() => [null, null, null] as const);
+        const held = [
+          {
+            from: "site-snapshot",
+            record: own?.installKey === installKey ? own : null,
+            forget: async (id: string) => {
+              if ((await sites.read(site!))?.id === id)
+                await sites.forget(site!);
+            },
+          },
+          {
+            from: "snapshot",
+            record,
+            forget: async (id: string) => {
+              if ((await packages.read(installKey))?.id === id)
+                await packages.forget(installKey);
+            },
+          },
+        ];
         miss = "none";
-        if (record && record.archiveSha256 !== archive?.manifest?.sha256) {
-          miss = "other-archive";
-        } else if (record) {
+        const until = Date.now() + SNAPSHOT_START_LIMIT_MS;
+        for (const { from, record: found, forget } of held) {
+          if (!found) continue;
+          if (found.archiveSha256 !== archive?.manifest?.sha256) {
+            miss = "other-archive";
+            continue;
+          }
+          const limitMs = until - Date.now();
+          if (limitMs <= 0) break;
           try {
             await this.startFrom(
-              { containerSnapshot: { id: record.id } },
-              SNAPSHOT_START_LIMIT_MS,
+              { containerSnapshot: { id: found.id } },
+              limitMs,
               stops,
             );
-            log("start", { from: "snapshot", ms: Date.now() - startedAt });
+            log("start", { from, ms: Date.now() - startedAt });
             return;
           } catch (error) {
             // Neither a stop nor a full platform says anything about the
-            // snapshot, and neither is answered by starting the image.
+            // snapshot, and neither is answered by starting another.
             if (
               stops !== this.stops ||
               ADMISSION_REFUSED.test(message(error))
@@ -478,7 +550,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
               throw error;
             }
             miss = `failed: ${message(error).slice(0, 200)}`;
-            await records.forget(installKey).catch(() => undefined);
+            await forget(found.id).catch(() => undefined);
           }
         }
         this.packagesToKeep = installKey;
@@ -512,12 +584,12 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
    * for up to `SOCKET_HOLD_MS` after the last.
    */
   override async alarm(): Promise<void> {
-    const job = await this.ctx.storage.get<string>(SNAPSHOT_JOB);
+    const job = await this.ctx.storage.get<SnapshotJob>(SNAPSHOT_JOB);
     if (job) {
       // Removed first: a job that fails is asked for again by a later start,
       // never repeated by itself.
       await this.ctx.storage.delete(SNAPSHOT_JOB);
-      return this.keepPackages(job);
+      return this.runSnapshotJob(job);
     }
     if (!this.container.running) return;
     if (this.starting) this.markActivity();
@@ -531,10 +603,28 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
       log("idle", { idleMs, socketOpen });
       return this.destroy();
     }
+    if (!this.starting && (await this.ranOutOfMemory())) {
+      // What was killed is most often the dev server: the editor starts the
+      // preview again, in a container of the image's size.
+      await this.ctx.storage.put(NEEDS_MEMORY, true);
+      log("out-of-memory", { memoryMib: PACKAGES_IN_PLACE_INSTANCE.memoryMib });
+      return this.destroy();
+    }
     await this.keepRunning();
   }
 
-  // --- the packages' snapshot ------------------------------------------
+  /** Asked only of a container that could be given more. */
+  private async ranOutOfMemory(): Promise<boolean> {
+    if (!(await this.ctx.storage.get<boolean>(LESS_MEMORY))) return false;
+    const ran = await this.run(["bash", "-c", MEMORY_KILLS_COMMAND], {
+      limitMs: FILE_COMMAND_LIMIT_MS,
+    }).catch(() => null);
+    return (
+      ran?.exitCode === 0 && Number(/\d+/.exec(text(ran.stdout))?.[0] ?? 0) > 0
+    );
+  }
+
+  // --- making snapshots ------------------------------------------------
 
   /**
    * Asked of an object of its own, never a preview's: makes the snapshot of
@@ -547,16 +637,22 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
   }
 
   /**
-   * Starts the image, restores the packages from their archive, every digest
-   * checked, and keeps that. No Theme file and no Theme code is ever in this
-   * container, and what the restore used is removed first.
+   * The same for what one preview's cold start reads (`PreviewSitePlan`,
+   * stored under `site`), once its Vite cache has been stored.
    */
-  private async keepPackages(installKey: string): Promise<void> {
+  async makeSiteSnapshotSoon(site: string): Promise<void> {
+    if (this.container.running || this.starting) return;
+    await this.ctx.storage.put(SNAPSHOT_JOB, { site });
+    await this.ctx.storage.setAlarm(Date.now() + SITE_SNAPSHOT_DELAY_MS);
+  }
+
+  private async runSnapshotJob(job: SnapshotJob): Promise<void> {
     const startedAt = Date.now();
+    const site = typeof job === "string" ? null : job.site;
     this.jobOver = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
-      this.makePackageSnapshot(installKey),
+      site ? this.makeSiteSnapshot(site) : this.makePackageSnapshot(`${job}`),
       new Promise<string>((resolve) => {
         timer = setTimeout(() => resolve("timeout"), SNAPSHOT_JOB_LIMIT_MS);
       }),
@@ -564,55 +660,179 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
     clearTimeout(timer);
     this.jobOver = true;
     await this.destroy().catch(() => undefined);
-    log("package-snapshot", {
-      installKey: installKey.slice(0, 12),
+    log(site ? "site-snapshot" : "package-snapshot", {
+      ...(site
+        ? { site: site.slice(0, 12) }
+        : { installKey: `${job}`.slice(0, 12) }),
       outcome,
       ms: Date.now() - startedAt,
     });
   }
 
-  private async makePackageSnapshot(installKey: string): Promise<string> {
-    const bucket = this.env.R2_BUCKET;
-    if (!bucket) return "no-store";
-    const image = this.container.images[IMAGE]!;
-    const records = r2PreviewPackageSnapshots(bucket, image);
-    const store = r2ThemeDependencyArchiveStore(bucket);
-    const [record, archive] = await Promise.all([
-      records.read(installKey),
-      store.readManifest(installKey),
-    ]);
-    if (!archive?.manifest) return "no-archive";
-    if (record?.archiveSha256 === archive.manifest.sha256) return "present";
-    await this.ensureStarted();
-    const root = `${THEME_DEPENDENCY_ROOT}/${installKey}`;
-    const restored = await installThemeDependencies(
+  /**
+   * Restores the packages from their archive, every digest checked. No Theme
+   * code ever runs in a snapshot job's container.
+   */
+  private restorePackages(installKey: string, bucket: R2Bucket) {
+    return installThemeDependencies(
       this,
       // Never installed here, so neither file is read.
-      { installKey, root, installManifest: "", lockfile: "" },
+      {
+        installKey,
+        root: `${THEME_DEPENDENCY_ROOT}/${installKey}`,
+        installManifest: "",
+        lockfile: "",
+      },
       {
         install: false,
-        store,
+        store: r2ThemeDependencyArchiveStore(bucket),
         link: false,
         addLog: () => undefined,
         pullArchive: (parts) => pullSandboxFiles(this, { archive: parts }),
       },
     );
+  }
+
+  /**
+   * Removes what filling the container used and keeps the rest. Null where
+   * the packages in it are of another archive than the store's.
+   */
+  private async takeSnapshot(
+    name: string,
+    installKey: string,
+    archiveSha256: string,
+  ): Promise<PreviewPackageSnapshot | null> {
     this.fileTransfers.seal();
-    if (!restored.ok) return restored.message.slice(0, 200);
     const settled = await this.exec(
-      `find /tmp /run/morph-processes -mindepth 1 -delete 2>/dev/null; sync; sed -n 2p ${root}/${THEME_DEPENDENCY_INSTALLED_MARKER}`,
+      `find /tmp /run/morph-processes -mindepth 1 -delete 2>/dev/null; sync; sed -n 2p ${THEME_DEPENDENCY_ROOT}/${installKey}/${THEME_DEPENDENCY_INSTALLED_MARKER}`,
     );
-    const archiveSha256 = settled.stdout.trim();
-    if (archiveSha256 !== archive.manifest.sha256) return "other-archive";
-    const snapshot = await this.container.snapshotContainer({
-      name: `morph-packages-${installKey.slice(0, 12)}`,
-    });
-    await records.write(installKey, {
+    if (settled.stdout.trim() !== archiveSha256) return null;
+    const snapshot = await this.container.snapshotContainer({ name });
+    return {
       format: 1,
       id: snapshot.id,
       sizeBytes: Number(snapshot.size),
       archiveSha256,
       createdAt: new Date().toISOString(),
+    };
+  }
+
+  /** Starts the image, restores the packages, and keeps that. */
+  private async makePackageSnapshot(installKey: string): Promise<string> {
+    const bucket = this.env.R2_BUCKET;
+    if (!bucket) return "no-store";
+    const image = this.container.images[IMAGE]!;
+    const records = r2PreviewPackageSnapshots(bucket, image);
+    const [record, archive] = await Promise.all([
+      records.read(installKey),
+      r2ThemeDependencyArchiveStore(bucket).readManifest(installKey),
+    ]);
+    if (!archive?.manifest) return "no-archive";
+    if (record?.archiveSha256 === archive.manifest.sha256) return "present";
+    await this.ensureStarted();
+    const restored = await this.restorePackages(installKey, bucket);
+    if (!restored.ok) return restored.message.slice(0, 200);
+    const made = await this.takeSnapshot(
+      `morph-packages-${installKey.slice(0, 12)}`,
+      installKey,
+      archive.manifest.sha256,
+    );
+    if (!made) return "other-archive";
+    await records.write(installKey, made);
+    return "made";
+  }
+
+  /**
+   * Starts with the packages, reads the site's files and its stored Vite
+   * cache beside them, every digest checked, and keeps that for this preview
+   * alone. Nothing where its snapshot has them, or so few are missing that a
+   * start soon reads those itself.
+   */
+  private async makeSiteSnapshot(site: string): Promise<string> {
+    const bucket = this.env.R2_BUCKET;
+    if (!bucket) return "no-store";
+    const records = r2PreviewSiteSnapshots(
+      bucket,
+      this.container.images[IMAGE]!,
+    );
+    const plan = await records.readPlan(site);
+    if (!plan) return "no-plan";
+    const { installKey } = plan;
+    const caches = r2PreviewViteCacheStore(bucket);
+    const [record, archive, cache] = await Promise.all([
+      records.read(site),
+      r2ThemeDependencyArchiveStore(bucket).readManifest(installKey),
+      plan.viteCache
+        ? caches.read(plan.viteCache.scope, plan.viteCache.key)
+        : null,
+    ]);
+    if (!archive?.manifest) return "no-archive";
+    const current =
+      record?.installKey === installKey &&
+      record.archiveSha256 === archive.manifest.sha256
+        ? record
+        : null;
+    let room = SITE_FILES_LIMIT_BYTES;
+    const files = [
+      ...new Map(plan.files.map((file) => [file.sha256, file])).values(),
+    ]
+      .sort((a, b) => a.sizeBytes - b.sizeBytes)
+      .filter(({ sizeBytes }) => (room -= sizeBytes) >= 0);
+    const held = new Set(current?.files);
+    const missing = files
+      .filter(({ sha256 }) => !held.has(sha256))
+      .reduce((sum, { sizeBytes }) => sum + sizeBytes, 0);
+    if (
+      missing < SITE_SNAPSHOT_MIN_BYTES &&
+      (cache === null || cache.attempt === current?.viteCacheAttempt)
+    ) {
+      return "present";
+    }
+
+    await this.beginWithPackages(installKey, null);
+    const restored = await this.restorePackages(installKey, bucket);
+    if (!restored.ok) return restored.message.slice(0, 200);
+    if (
+      files.length > 0 &&
+      !(await pullSandboxFiles(this, {
+        files: files.map((file) => ({
+          ...file,
+          path: `${PREVIEW_KEPT_SITE.files}/${file.sha256}`,
+        })),
+      }))
+    ) {
+      return "files-not-read";
+    }
+    let viteCacheAttempt: string | null = null;
+    if (cache && plan.viteCache) {
+      const { scope, key } = plan.viteCache;
+      const directory = `${PREVIEW_KEPT_SITE.viteCache}/${cache.attempt}`;
+      const read = await pullSandboxFiles(this, {
+        archive: {
+          directory,
+          compression: "gzip",
+          parts: cache.parts.map((part, index) => ({
+            key: caches.partKey(scope, key, cache, index),
+            sizeBytes: part.sizeBytes,
+            sha256: part.sha256,
+          })),
+        },
+      });
+      // A newer save replaced it meanwhile: a start reads that one itself.
+      if (!read) return "cache-not-read";
+      viteCacheAttempt = cache.attempt;
+    }
+    const made = await this.takeSnapshot(
+      `morph-site-${site.slice(0, 12)}`,
+      installKey,
+      archive.manifest.sha256,
+    );
+    if (!made) return "other-archive";
+    await records.write(site, {
+      ...made,
+      installKey,
+      files: files.map(({ sha256 }) => sha256),
+      viteCacheAttempt,
     });
     return "made";
   }
@@ -1021,6 +1241,25 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
     plan: PreviewViteCacheSavePlan,
   ): Promise<void> {
     this.ctx.waitUntil(this.viteCache.save(plan));
+  }
+
+  /** Has this preview's snapshot made, later. Answers at once. */
+  async keepSiteSoon(plan: PreviewSitePlan): Promise<void> {
+    const { PreviewContainer: namespace, R2_BUCKET: bucket } = this.env;
+    if (!bucket) return;
+    const site = this.ctx.id.toString();
+    this.ctx.waitUntil(
+      r2PreviewSiteSnapshots(bucket, this.container.images[IMAGE]!)
+        .writePlan(site, plan)
+        .then(() =>
+          namespace
+            .get(namespace.idFromName(`site-${site}`))
+            .makeSiteSnapshotSoon(site),
+        )
+        .catch((error: unknown) =>
+          log("site-snapshot", { outcome: message(error).slice(0, 200) }),
+        ),
+    );
   }
 }
 

@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { r2PreviewPackageSnapshots } from "./r2-preview-package-snapshots";
+import {
+  r2PreviewPackageSnapshots,
+  r2PreviewSiteSnapshots,
+} from "./r2-preview-package-snapshots";
 
 const KEY = "a".repeat(64);
 const RECORD = {
@@ -61,5 +64,47 @@ describe("the record of which snapshot holds which packages", () => {
     await expect(records.read("../x")).rejects.toThrow(
       "THEME_DEPS_KEY_INVALID",
     );
+  });
+});
+
+describe("the record of one preview's own snapshot", () => {
+  const SITE = {
+    ...RECORD,
+    installKey: KEY,
+    files: ["c".repeat(64)],
+    viteCacheAttempt: null,
+  };
+
+  it("is that preview's and that image's alone, beside the packages'", async () => {
+    const store = bucket();
+    const sites = r2PreviewSiteSnapshots(store, "image-1");
+    await sites.write("one", SITE);
+    expect(await sites.read("one")).toEqual(SITE);
+    expect(await sites.read("two")).toBeNull();
+    expect(
+      await r2PreviewSiteSnapshots(store, "image-2").read("one"),
+    ).toBeNull();
+    expect(
+      await r2PreviewPackageSnapshots(store, "image-1").read(KEY),
+    ).toBeNull();
+    await sites.forget("one");
+    expect(await sites.read("one")).toBeNull();
+  });
+
+  it("is no record when it does not say what it holds", async () => {
+    const store = bucket();
+    const sites = r2PreviewSiteSnapshots(store, "image-1");
+    await sites.write("one", SITE);
+    const [key] = store.values.keys();
+    for (const part of [
+      { installKey: undefined },
+      { files: undefined },
+      { viteCacheAttempt: undefined },
+      { archiveSha256: "x" },
+    ]) {
+      store.values.set(key!, JSON.stringify({ ...SITE, ...part }));
+      expect(await sites.read("one")).toBeNull();
+    }
+    await expect(sites.read("../one")).rejects.toThrow();
   });
 });

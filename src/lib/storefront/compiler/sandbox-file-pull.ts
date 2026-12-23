@@ -23,6 +23,12 @@ export type SandboxFilePullPlan = Readonly<{
    * its digest, and they are copied from it, not asked for.
    */
   from?: string;
+  /**
+   * Files the container was started with, each under its digest, checked when
+   * they were put there and out of reach of any code since. One that is there
+   * is moved into place; the others are asked for.
+   */
+  kept?: string;
   files?: readonly Readonly<{
     index: number;
     path: string;
@@ -32,6 +38,8 @@ export type SandboxFilePullPlan = Readonly<{
   archive?: Readonly<{
     /** Made by the script, and unpacked into. */
     directory: string;
+    /** The same archive, unpacked in the container already: moved instead. */
+    kept?: string;
     compression: "gzip" | "zstd";
     /** Of the whole archive, where one is recorded beside its parts'. */
     sha256?: string;
@@ -122,10 +130,37 @@ const pullGroup = async (group) => {
     await fs.promises.writeFile(file.path, own);
   }
 };
-const pullFiles = async (files) => {
-  for (const directory of new Set(files.map((file) => path.dirname(file.path)))) {
+const said = {};
+// Not read again: what the container was started with is loaded as it is read.
+const moveKept = (files) => {
+  const startedAt = Date.now();
+  const moved = new Map();
+  const missing = files.filter((file) => {
+    try {
+      const first = moved.get(file.sha256);
+      if (first) {
+        fs.copyFileSync(first, file.path);
+        return false;
+      }
+      const kept = path.join(plan.kept, file.sha256);
+      const found = fs.lstatSync(kept);
+      if (!found.isFile() || found.size !== file.sizeBytes) return true;
+      fs.renameSync(kept, file.path);
+      moved.set(file.sha256, file.path);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  said.keptFiles = files.length - missing.length;
+  said.keptMs = Date.now() - startedAt;
+  return missing;
+};
+const pullFiles = async (listed) => {
+  for (const directory of new Set(listed.map((file) => path.dirname(file.path)))) {
     fs.mkdirSync(directory, { recursive: true });
   }
+  const files = plan.kept ? moveKept(listed) : listed;
   let next = 0;
   await Promise.all(Array.from({ length: READS }, async () => {
     while (next < files.length) {
@@ -141,6 +176,21 @@ const pullFiles = async (files) => {
   }));
 };
 const pullArchive = async (archive) => {
+  if (archive.kept && fs.existsSync(archive.kept)) {
+    try {
+      fs.mkdirSync(path.dirname(archive.directory), { recursive: true });
+      try {
+        fs.renameSync(archive.kept, archive.directory);
+      } catch {
+        // An overlay refuses to move a directory of a lower layer.
+        fs.cpSync(archive.kept, archive.directory, { recursive: true, preserveTimestamps: true });
+      }
+      said.keptArchive = 1;
+      return;
+    } catch {
+      fs.rmSync(archive.directory, { recursive: true, force: true });
+    }
+  }
   fs.mkdirSync(archive.directory, { recursive: true });
   const zstd = archive.compression === "zstd";
   const tar = spawn("tar", [zstd ? "-xf" : "-xzf", "-", "-C", archive.directory], { stdio: ["pipe", "ignore", "pipe"] });
@@ -193,11 +243,12 @@ const pullArchive = async (archive) => {
   unpackWaitMs += Date.now() - last;
   if (failure || code !== 0) throw new Error("MORPH_PULL_TAR_" + code);
   if (archive.sha256 && whole.digest("hex") !== archive.sha256) throw new Error("MORPH_PULL_ARCHIVE_DIGEST");
-  process.stdout.write(JSON.stringify({ readWaitMs, unpackWaitMs }));
+  Object.assign(said, { readWaitMs, unpackWaitMs });
 };
 (async () => {
   if (plan.files) await pullFiles(plan.files);
   if (plan.archive) await pullArchive(plan.archive);
+  if (Object.keys(said).length > 0) process.stdout.write(JSON.stringify(said));
 })().then(() => process.exit(0), (error) => {
   process.stderr.write(String((error && error.message) || error) + "\n");
   process.exit(1);
@@ -223,8 +274,15 @@ type StoredFile = Readonly<{ key: string; sizeBytes: number; sha256: string }>;
 
 export type SandboxPullRequest = Readonly<{
   files?: readonly (StoredFile & Readonly<{ path: string }>)[];
+  /**
+   * Where the container may hold some of them from its start on
+   * (`SandboxFilePullPlan`). Only ever used here, where a transfer opened:
+   * none does once Theme code may have run and changed what is there.
+   */
+  kept?: string;
   archive?: Readonly<{
     directory: string;
+    kept?: string;
     compression: "gzip" | "zstd";
     sha256?: string;
     parts: readonly StoredFile[];
@@ -258,6 +316,7 @@ export async function pullSandboxFiles(
   const plan: SandboxFilePullPlan = {
     origin: CONTAINER_TRANSFER_ORIGIN,
     token,
+    ...(request.kept ? { kept: request.kept } : {}),
     ...(request.files
       ? {
           files: files.map(({ path, sizeBytes, sha256 }, index) => ({
@@ -272,6 +331,7 @@ export async function pullSandboxFiles(
       ? {
           archive: {
             directory: request.archive.directory,
+            ...(request.archive.kept ? { kept: request.archive.kept } : {}),
             compression: request.archive.compression,
             sha256: request.archive.sha256,
             parts: parts.map(({ sizeBytes, sha256 }, index) => ({
@@ -305,12 +365,18 @@ export async function placeSandboxFiles(
   return runPlan(session, plan, files, Date.now());
 }
 
-/** What bounded an archive: its reads or its unpacking. Two numbers only. */
-function archiveWaits(stdout = ""): Record<string, number> {
+/** What the time went to, and what was there already. Numbers only. */
+function pullDetails(stdout = ""): Record<string, number> {
   try {
     const said = JSON.parse(stdout) as Record<string, unknown>;
     return Object.fromEntries(
-      ["readWaitMs", "unpackWaitMs"].flatMap((name) =>
+      [
+        "readWaitMs",
+        "unpackWaitMs",
+        "keptFiles",
+        "keptMs",
+        "keptArchive",
+      ].flatMap((name) =>
         typeof said[name] === "number" ? [[name, said[name]]] : [],
       ),
     );
@@ -339,7 +405,7 @@ async function runPlan(
       archiveParts: plan.archive?.parts.length ?? 0,
       bytes: listed.reduce((sum, file) => sum + file.sizeBytes, 0),
       ms: Date.now() - startedAt,
-      ...archiveWaits(ran.stdout),
+      ...pullDetails(ran.stdout),
       ...(ok ? {} : { reason: (ran.stderr ?? "").trim().slice(-300) }),
     }),
   );

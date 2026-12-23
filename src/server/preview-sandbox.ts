@@ -156,11 +156,12 @@ export class PreviewSandbox extends Sandbox {
   }
 
   /**
-   * `PreviewContainer`'s. Here because a session is asked for it by name and
+   * These three are `PreviewContainer`'s. Here because a session is asked for it by name and
    * an RPC stub has every method until it is called.
    */
   async startWithPackages(_installKey: string): Promise<void> {}
   async wake(): Promise<void> {}
+  async keepSiteSoon(): Promise<void> {}
 
   /**
    * A start request for this preview claims it (auto-retry v2, §3): from

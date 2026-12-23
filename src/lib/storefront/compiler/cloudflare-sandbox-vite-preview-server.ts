@@ -1,4 +1,8 @@
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
+import {
+  PREVIEW_KEPT_SITE,
+  type PreviewSitePlan,
+} from "./r2-preview-package-snapshots";
 import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
   noPreviewViteCacheCommand,
@@ -357,6 +361,11 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
     startWithPackages?(installKey: string): Promise<void>;
     /** `PreviewSandbox`'s: keeps this dev server's Vite cache, later. */
     savePreviewViteCacheSoon?(plan: PreviewViteCacheSavePlan): Promise<void>;
+    /**
+     * `PreviewContainer`'s: has a snapshot made, later, of what this cold
+     * start read, for the next one to start with.
+     */
+    keepSiteSoon?(plan: PreviewSitePlan): Promise<void>;
     /**
      * Runs a command to completion. Every write to the workspace — a sync's,
      * and a start's — is applied through it, under the container's lock.
@@ -2042,6 +2051,7 @@ export class CloudflareSandboxVitePreviewServer {
           let pulled = false;
           await settleStagingBatch([
             pullSandboxFiles(session, {
+              kept: PREVIEW_KEPT_SITE.files,
               files: binaries.map((file) => ({
                 key: sourceBlobKey(file.binary.digest),
                 path: toStaging(file.path),
@@ -2220,6 +2230,7 @@ export class CloudflareSandboxVitePreviewServer {
       const pulled = await pullSandboxFiles(session, {
         archive: {
           directory: unpacked,
+          kept: `${PREVIEW_KEPT_SITE.viteCache}/${stored.attempt}`,
           compression: "gzip",
           parts: stored.parts.map((part, index) => ({
             key: store.partKey(scope, key, stored, index),
@@ -4416,6 +4427,25 @@ export class CloudflareSandboxVitePreviewServer {
             fingerprintPath: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
             fingerprint: prepared.workspaceFingerprint,
             restored: restoredViteCache,
+          })
+          .catch(() => undefined);
+      }
+      if (coldStaged && dependencyInstall && this.sourceBlobKey) {
+        const { sourceBlobKey } = this;
+        await session
+          .keepSiteSoon?.({
+            format: 1,
+            installKey: dependencyInstall.installKey,
+            files: prepared.workspaceFiles
+              .filter(isBinaryWorkspaceFile)
+              .map(({ binary }) => ({
+                key: sourceBlobKey(binary.digest),
+                sizeBytes: binary.sizeBytes,
+                sha256: binary.digest,
+              })),
+            viteCache: viteCache
+              ? { scope: input.previewId, key: viteCache.key }
+              : null,
           })
           .catch(() => undefined);
       }
