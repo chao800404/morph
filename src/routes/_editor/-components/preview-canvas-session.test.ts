@@ -110,6 +110,63 @@ it("restores only a reachable position on a verified same-page replacement", () 
   );
   s.dispose();
 });
+it("keeps the position through reloads that follow each other before it is restored", () => {
+  const { s, send } = setup();
+  const replace = (id: string) => {
+    s.ready(id.repeat(32), true);
+    s.structure(1, "/");
+    const { requestId } = send.mock.lastCall![0] as { requestId: number };
+    s.receive({ ...ack, requestId });
+  };
+  s.ready(doc, true);
+  s.structure(1, "/");
+  s.receive(ack);
+  s.receive(metrics);
+  // Replaced before it reported anything.
+  replace("b");
+  // Replaced while still too short to scroll that far.
+  replace("c");
+  s.receive({ ...metrics, y: 0, scrollHeight: 800, canRestore: true });
+  // Replaced after the restore was sent and before the page answered it.
+  replace("d");
+  s.receive({ ...metrics, y: 0, canRestore: true });
+  s.flush();
+  replace("e");
+  s.receive({ ...metrics, y: 0, canRestore: true });
+  s.flush();
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      previewDocument: "e".repeat(32),
+      reason: "restore",
+      y: 400,
+    }),
+  );
+  s.dispose();
+});
+it("does not bring back a position the author left before the next reload", () => {
+  const { s, send } = setup();
+  s.ready(doc, true);
+  s.structure(1, "/");
+  s.receive(ack);
+  s.receive(metrics);
+  s.ready("b".repeat(32), true);
+  s.structure(1, "/");
+  s.receive({ ...ack, requestId: 2 });
+  s.receive({ ...metrics, y: 0, canRestore: true });
+  s.to(0, "outer");
+  s.flush();
+  s.ready("c".repeat(32), true);
+  s.structure(1, "/");
+  s.receive({
+    ...ack,
+    requestId: (send.mock.lastCall![0] as { requestId: number }).requestId,
+  });
+  send.mockClear();
+  s.receive({ ...metrics, y: 0, canRestore: true });
+  s.flush();
+  expect(send).not.toHaveBeenCalled();
+  s.dispose();
+});
 it("uses committed zoom and page geometry for a stable device and a bounded visible frame", () => {
   expect(frameBox("canvas", 816, 900, 0.5)).toBe(1600);
   expect(frameBox("canvas", 816, 900, 2)).toBe(400);

@@ -62,6 +62,9 @@ export function createCanvasSession(
   // reach the editor before that epoch's structure. Held until it arrives.
   let early: PreviewScrollMetrics | null = null;
   let previous: { route: string; y: number } | null = null;
+  // A position sent to the page that it has not answered yet. An Astro page
+  // reloads on every edit, so the next document can come before the answer.
+  let restoring: typeof previous = null;
   let attempts = 0;
   let pending: { rootGeneration: number; y: number; reason: Reason } | null =
     null;
@@ -105,6 +108,7 @@ export function createCanvasSession(
   }
   function to(y: number, reason: Reason) {
     previous = null;
+    restoring = null;
     if (!metrics || metrics.root === "unavailable" || !Number.isFinite(y))
       return;
     pending = {
@@ -136,7 +140,9 @@ export function createCanvasSession(
   function detach() {
     if (route && metrics && metrics.root !== "unavailable" && metrics.y > 0)
       previous = { route, y: metrics.y };
-    else if (route) previous = null;
+    else if (restoring) previous = restoring;
+    // Otherwise a position still waiting for a tall enough page waits on.
+    restoring = null;
     cancel();
     doc = null;
     epoch = null;
@@ -179,15 +185,22 @@ export function createCanvasSession(
         pending = null;
         sent = null;
         previous = null;
+        restoring = null;
         pin = null;
       }
-      if (sent && m.intentId !== undefined && m.intentId >= sent.id)
+      if (sent && m.intentId !== undefined && m.intentId >= sent.id) {
         sent = null;
+        restoring = null;
+      }
       metrics = m;
       paint(m);
-      if (!m.canRestore || m.y !== 0 || m.cause === "nav") previous = null;
-      if (previous && m.scrollHeight - m.innerHeight >= previous.y)
-        to(previous.y, "restore");
+      if (!m.canRestore || m.y !== 0 || m.cause === "nav")
+        previous = restoring = null;
+      if (previous && m.scrollHeight - m.innerHeight >= previous.y) {
+        const target = previous;
+        to(target.y, "restore");
+        restoring = target;
+      }
     } else if (
       active &&
       m.type === "morph:storefront-preview-pin-sample" &&
@@ -234,6 +247,7 @@ export function createCanvasSession(
         path.includes("$")
       )
         previous = null;
+      restoring = null;
       cancel();
       epoch = next;
       route = path;

@@ -256,8 +256,16 @@ export function startViewportFrame(options: {
       { ...opts, capture: true },
     );
     window.addEventListener("resize", () => schedule("resize"), opts);
-    for (const name of ["popstate", "hashchange", "pageshow"])
+    for (const name of ["popstate", "hashchange"])
       window.addEventListener(name, navigation, opts);
+    // Every first load ends with a `pageshow` too, and the editor may have
+    // activated the frame before it. Only a page the browser kept is a
+    // navigation, with a position of its own.
+    window.addEventListener(
+      "pageshow",
+      (event) => (event.persisted ? navigation() : schedule("content")),
+      opts,
+    );
     for (const name of ["wheel", "touchstart", "pointerdown", "keydown"])
       window.addEventListener(
         name,

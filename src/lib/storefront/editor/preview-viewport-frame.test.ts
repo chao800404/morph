@@ -171,6 +171,39 @@ it("stays legacy until targeted activation, retries safely and drops pending wor
     frame.dispose();
   }
 });
+it("lets the editor restore the position when the page finishes loading after activation", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  const pageshow = (persisted: boolean) => {
+    window.dispatchEvent(
+      Object.assign(new Event("pageshow"), { persisted }),
+    );
+    tick();
+  };
+  try {
+    frame.handle(activate);
+    tick();
+    // The end of every first load.
+    pageshow(false);
+    expect(sent.at(-1)).toMatchObject({ canRestore: true });
+    expect(sent.at(-1)).not.toMatchObject({ cause: "nav" });
+    // Back out of the browser's page cache, at the position it had.
+    pageshow(true);
+    expect(sent.at(-1)).toMatchObject({ canRestore: false, cause: "nav" });
+  } finally {
+    frame.dispose();
+  }
+});
 it("samples again once a new epoch's structure is posted, so the editor never waits for a scroll", () => {
   const frames: FrameRequestCallback[] = [];
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
