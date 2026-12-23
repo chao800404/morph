@@ -237,7 +237,7 @@ describe("starting a Live Preview container", () => {
     expect(container.starts[0]).toMatchObject({
       image: IMAGE,
       enableInternet: false,
-      instance: "standard-2",
+      instance: { vcpu: 2, memoryMib: 6144, diskMb: 12000 },
     });
   });
 
@@ -288,7 +288,7 @@ describe("starting with the packages in place", () => {
     expect(container.starts[0]).toMatchObject({
       containerSnapshot: { id: "snapshot-1" },
       enableInternet: false,
-      instance: "standard-2",
+      instance: { vcpu: 2, memoryMib: 6144, diskMb: 12000 },
     });
     // The interception is set before a snapshot's processes run as well.
     expect(container.asked.slice(0, 3)).toEqual([...GUARD, "start"]);

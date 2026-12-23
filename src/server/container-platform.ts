@@ -21,7 +21,7 @@ export type ContainerStart = ContainerImageSource &
     enableInternet: boolean;
     env?: Record<string, string>;
     /** Never omitted: the platform's default is `lite` (256 MiB). */
-    instance: "standard-2";
+    instance: Readonly<{ vcpu: number; memoryMib: number; diskMb: number }>;
   }>;
 
 export type ContainerExecProcess = Readonly<{

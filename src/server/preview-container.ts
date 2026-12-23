@@ -48,8 +48,13 @@ import { PreviewViteCacheSaver } from "./preview-vite-cache-saver";
 
 /** The name wrangler.jsonc gives this class's image. */
 const IMAGE = "sandbox";
-/** 1 vCPU, 6 GiB: what `PreviewSandbox` was measured at (wrangler.jsonc). */
-const INSTANCE = "standard-2";
+/**
+ * `standard-2` with a second vCPU. A dev server is two processes while it
+ * starts (Node and workerd): an Astro site's opened its first page after
+ * 18.0 s on one, 13.7 s on two and 12.4 s on four (Docker, 2026-12-23), with
+ * the same CPU time used, which is what is billed.
+ */
+const INSTANCE = { vcpu: 2, memoryMib: 6144, diskMb: 12000 } as const;
 const WORKSPACE = "/workspace";
 const CA = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 /**
