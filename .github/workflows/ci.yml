@@ -1,9 +1,12 @@
 name: CI
 
 on:
-  # `push` covers the merged state on `main`; `pull_request` covers every branch
-  # under review, which is what a migration branch needs — and it is why no
-  # branch name has to be listed here at all.
+  # `pull_request` covers every branch under review, which is what a migration
+  # branch needs — and it is why no branch name has to be listed here at all.
+  # The merged state on `main` is main.yml's: it calls this workflow, whole,
+  # unless a pull request's run already passed on exactly the merged files.
+  # Nothing in this file can skip a job for that reason, so a pull request
+  # always runs everything.
   #
   # `feat/theme-storage-abstraction` was listed until it merged and was deleted.
   # The entry could then never match again, and it stayed in the file anyway: a
@@ -12,10 +15,8 @@ on:
   # request over adding a branch here — a pull request already means "a branch
   # under review", so the general rule covers the specific case, and there is
   # nothing left to go stale.
-  push:
-    branches:
-      - main
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -309,6 +310,28 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Names the exact files this run tests, so main.yml can recognise them
+      # after the merge. Every job of a run checks out the same commit, so one
+      # job can say it for all of them; the run only counts once all have
+      # passed (scripts/ci-tested-tree.mjs).
+      - name: Record which files this run tests
+        id: tested-tree
+        if: github.event_name == 'pull_request'
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "name=tested-tree-$tree" >> "$GITHUB_OUTPUT"
+          echo "$tree" > "$RUNNER_TEMP/tested-tree.txt"
+
+      - name: Keep the record for main
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.tested-tree.outputs.name }}
+          path: ${{ runner.temp }}/tested-tree.txt
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
       # Two commands in one script: the scanner's own tests run first, so a
       # scanner that has stopped telling the shapes apart fails as itself rather
       # than reporting a clean repo. An empty result and compliance look the same
@@ -322,7 +345,7 @@ jobs:
       # here, and nothing in CI ships anything.
       - name: Check the ship gate
         run: |
-          node --test scripts/ci-workflow.test.mjs
+          node --test scripts/ci-workflow.test.mjs scripts/ci-tested-tree.test.mjs
           pnpm check:ship
 
       # `pnpm run deploy` refuses while the remote D1 database and `drizzle/`
@@ -383,9 +406,6 @@ jobs:
     timeout-minutes: 34
     strategy:
       fail-fast: false
-      # Leave room for the three full Start shards, six container jobs,
-      # architecture, smoke and the five validation or Astro jobs (20 total).
-      max-parallel: 4
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
 
@@ -1133,6 +1153,8 @@ jobs:
   # sidecar coverage.
   editor-e2e-container-presentation-ack:
     name: Editor E2E container presentation-ack acceptance
+    # Short, so it waits; see editor-e2e-container-astro.
+    needs: validate-typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 33
     steps:
@@ -1418,16 +1440,21 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Validation uses up to five runners. Once its aggregate passes, the
-  # same five slots can run Astro. Each job has its own Docker daemon.
+  # GitHub runs 20 jobs of this repository at once, so what a run costs in time
+  # is decided by which 20 come first. The jobs without `needs` are exactly
+  # those 20 and hold every long one; these short ones (5 to 8 minutes each)
+  # wait for the typecheck, two minutes in, and then fill the runners as they
+  # come free. Waiting for the whole of validation, as they used to, left them
+  # to start when everything else was nearly done.
+  # scripts/ci-workflow.test.mjs counts the 20. Each job has its own Docker
+  # daemon.
   editor-e2e-container-astro:
     name: Editor E2E container ${{ matrix.astro }}
-    needs: validate
+    needs: validate-typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 63
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
         astro: [astro-basis-ack, astro-collections, astro-design-release, astro-hide, astro-inspector-write, astro-island-hmr, astro-layout-inline, astro-list-parity, astro-preview-container, astro-publish-acceptance, astro-render-modes, astro-static-output]
         include:
@@ -3866,6 +3893,8 @@ jobs:
   # have their own timeouts, inside this job's.
   sandbox-prerender-smoke:
     name: Sandbox prerender smoke
+    # Short, so it waits; see editor-e2e-container-astro.
+    needs: validate-typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

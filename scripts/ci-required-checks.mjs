@@ -25,8 +25,10 @@ import {
 export const REQUIRED_CHECK = "Architecture guards";
 
 export const VALIDATE_CHECK = "Typecheck, test, build";
+/** The short jobs wait for this one (`needs:`), so the long ones start first. */
+export const VALIDATION_TYPECHECK_CHECK = "Validation typecheck";
 export const VALIDATION_CHECKS = [
-  "Validation typecheck",
+  VALIDATION_TYPECHECK_CHECK,
   "Validation tests",
   "Validation build",
 ];
@@ -116,10 +118,11 @@ export const EXPECTED_CI_CHECKS = [
  */
 export const CHECK_DEPENDENCIES = {
   ...Object.fromEntries(
-    ASTRO_CONTAINER_CHECKS.map((name) => [
-      name,
-      [VALIDATE_CHECK, ...VALIDATION_CHECKS, ...VITEST_SHARD_CHECKS],
-    ]),
+    [
+      ...ASTRO_CONTAINER_CHECKS,
+      CONTAINER_PRESENTATION_ACK_CHECK,
+      SANDBOX_PRERENDER_SMOKE_CHECK,
+    ].map((name) => [name, [VALIDATION_TYPECHECK_CHECK]]),
   ),
   [VALIDATE_CHECK]: VALIDATION_CHECKS,
   [VALIDATION_TEST_CHECK]: VITEST_SHARD_CHECKS,
