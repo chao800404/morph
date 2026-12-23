@@ -64,7 +64,7 @@ export function createCanvasSession(
   let previous: { route: string; y: number } | null = null;
   // A position sent to the page that it has not answered yet. An Astro page
   // reloads on every edit, so the next document can come before the answer.
-  let restoring: typeof previous = null;
+  let restoring: { route: string; y: number } | null = null;
   let attempts = 0;
   let pending: { rootGeneration: number; y: number; reason: Reason } | null =
     null;
