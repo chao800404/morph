@@ -88,7 +88,10 @@ const CONTAINER_ENV = {
 };
 
 const START_LIMIT_MS = 120_000;
-/** Past this a snapshot start costs more than the packages' own restore. */
+/**
+ * For every snapshot a start tries, together. Past this they cost more than
+ * the packages' own restore.
+ */
 const SNAPSHOT_START_LIMIT_MS = 60_000;
 const IDLE_CHECK_MS = 60_000;
 /**
@@ -118,6 +121,16 @@ const RUNTIME = "morph:container-runtime";
 const PORTS = "morph:container-ports";
 const SLEEP_AFTER = "morph:container-sleep-after";
 const SNAPSHOT_JOB = "morph:package-snapshot-job";
+/** Set while the container has less memory than one of the image's. */
+const LESS_MEMORY = "morph:container-less-memory";
+/** Set for good once that was too little for this preview. */
+const NEEDS_MEMORY = "morph:container-needs-memory";
+/**
+ * How many processes were killed for want of memory: the container's own
+ * count, or, where it is a machine of its own and has none, the kernel's.
+ */
+const MEMORY_KILLS_COMMAND =
+  "cat /sys/fs/cgroup/memory.events 2>/dev/null | grep '^oom_kill ' || grep '^oom_kill ' /proc/vmstat";
 /** The packages this preview's last start asked for. */
 const PACKAGES = "morph:container-packages";
 
@@ -325,6 +338,10 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
     try {
       // A port exposed in the container before this one is not this one's.
       await this.ctx.storage.delete(RUNTIME);
+      const lessMemory =
+        "containerSnapshot" in source &&
+        !(await this.ctx.storage.get<boolean>(NEEDS_MEMORY));
+      await this.ctx.storage.put(LESS_MEMORY, lessMemory);
       await this.guardEgress();
       if (stops !== this.stops) throw new Error("it was stopped meanwhile");
       const options: ContainerStart = {
@@ -338,8 +355,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
         ],
         enableInternet: false,
         env: CONTAINER_ENV,
-        instance:
-          "containerSnapshot" in source ? PACKAGES_IN_PLACE_INSTANCE : INSTANCE,
+        instance: lessMemory ? PACKAGES_IN_PLACE_INSTANCE : INSTANCE,
       };
       this.container.start(options);
       reservePreviewTunnelSlots(this.ctx.container);
@@ -492,25 +508,34 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
           {
             from: "site-snapshot",
             record: own?.installKey === installKey ? own : null,
-            forget: () => sites.forget(site!),
+            forget: async (id: string) => {
+              if ((await sites.read(site!))?.id === id)
+                await sites.forget(site!);
+            },
           },
           {
             from: "snapshot",
             record,
-            forget: () => packages.forget(installKey),
+            forget: async (id: string) => {
+              if ((await packages.read(installKey))?.id === id)
+                await packages.forget(installKey);
+            },
           },
         ];
         miss = "none";
+        const until = Date.now() + SNAPSHOT_START_LIMIT_MS;
         for (const { from, record: found, forget } of held) {
           if (!found) continue;
           if (found.archiveSha256 !== archive?.manifest?.sha256) {
             miss = "other-archive";
             continue;
           }
+          const limitMs = until - Date.now();
+          if (limitMs <= 0) break;
           try {
             await this.startFrom(
               { containerSnapshot: { id: found.id } },
-              SNAPSHOT_START_LIMIT_MS,
+              limitMs,
               stops,
             );
             log("start", { from, ms: Date.now() - startedAt });
@@ -525,7 +550,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
               throw error;
             }
             miss = `failed: ${message(error).slice(0, 200)}`;
-            await forget().catch(() => undefined);
+            await forget(found.id).catch(() => undefined);
           }
         }
         this.packagesToKeep = installKey;
@@ -578,7 +603,25 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
       log("idle", { idleMs, socketOpen });
       return this.destroy();
     }
+    if (!this.starting && (await this.ranOutOfMemory())) {
+      // What was killed is most often the dev server: the editor starts the
+      // preview again, in a container of the image's size.
+      await this.ctx.storage.put(NEEDS_MEMORY, true);
+      log("out-of-memory", { memoryMib: PACKAGES_IN_PLACE_INSTANCE.memoryMib });
+      return this.destroy();
+    }
     await this.keepRunning();
+  }
+
+  /** Asked only of a container that could be given more. */
+  private async ranOutOfMemory(): Promise<boolean> {
+    if (!(await this.ctx.storage.get<boolean>(LESS_MEMORY))) return false;
+    const ran = await this.run(["bash", "-c", MEMORY_KILLS_COMMAND], {
+      limitMs: FILE_COMMAND_LIMIT_MS,
+    }).catch(() => null);
+    return (
+      ran?.exitCode === 0 && Number(/\d+/.exec(text(ran.stdout))?.[0] ?? 0) > 0
+    );
   }
 
   // --- making snapshots ------------------------------------------------

@@ -689,6 +689,40 @@ describe("a preview's own snapshot", () => {
     });
   });
 
+  it("shares one wait with the packages' own, and the image is next", async () => {
+    vi.useFakeTimers();
+    const { object, container, records, sites } = setUp();
+    await records.write(KEY, record("packages"));
+    await sites.write("object-1", siteRecord("site"));
+    // Snapshots that never come up, and an image that does.
+    container.answer = () =>
+      container.starts.at(-1)?.containerSnapshot
+        ? new Promise<Ran>(() => undefined)
+        : {};
+    const starting = object.startWithPackages(KEY);
+    await vi.waitFor(() => expect(container.starts).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await starting;
+    expect(container.starts).toMatchObject([
+      { containerSnapshot: { id: "site" } },
+      { image: IMAGE },
+    ]);
+    // Never tried, so nothing is known against it.
+    expect(await records.read(KEY)).toMatchObject({ id: "packages" });
+  });
+
+  it("does not take a newer record away with the one that did not start", async () => {
+    const { object, container, sites } = setUp();
+    await sites.write("object-1", siteRecord("old"));
+    container.refuse = (options) => {
+      if (!options.containerSnapshot) return null;
+      void sites.write("object-1", siteRecord("new"));
+      return "SNAPSHOT_NOT_FOUND";
+    };
+    await object.startWithPackages(KEY);
+    expect(await sites.read("object-1")).toMatchObject({ id: "new" });
+  });
+
   describe("when it is made", () => {
     it("is asked of an object of its own, with what the start read", async () => {
       const made = setUp();
@@ -811,6 +845,45 @@ describe("stopping a container nobody uses", () => {
     vi.setSystemTime(1_000_000 + 300_000);
     await object.alarm();
     expect(container.running).toBe(false);
+  });
+
+  describe("whose memory ran out", () => {
+    const killed = (container: FakeContainer, count: number) => {
+      container.answer = (argv) =>
+        argv.at(-1)?.includes("oom_kill") ? { stdout: `${count}\n` } : {};
+    };
+
+    it("stops one a snapshot started, and gives the next the image's memory", async () => {
+      const { object, container, records } = setUp();
+      await records.write(KEY, record("packages"));
+      await object.startWithPackages(KEY);
+      killed(container, 0);
+      await object.alarm();
+      expect(container.running).toBe(true);
+      killed(container, 1);
+      await object.alarm();
+      expect(container.running).toBe(false);
+      await object.startWithPackages(KEY);
+      expect(container.starts).toMatchObject([
+        { instance: { memoryMib: 4096 } },
+        {
+          containerSnapshot: { id: "packages" },
+          instance: { memoryMib: 6144 },
+        },
+      ]);
+      // It has all there is: stopping it again would help nobody.
+      await object.alarm();
+      expect(container.running).toBe(true);
+    });
+
+    it("leaves it alone when that cannot be told", async () => {
+      const { object, container, records } = setUp();
+      await records.write(KEY, record("packages"));
+      await object.startWithPackages(KEY);
+      container.answer = () => ({ exitCode: 1 });
+      await object.alarm();
+      expect(container.running).toBe(true);
+    });
   });
 
   it("asks the platform for longer than its own limit, never for less", async () => {
