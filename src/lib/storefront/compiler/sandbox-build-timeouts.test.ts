@@ -95,14 +95,14 @@ describe("the deadline of a whole build", () => {
     expect(THEME_BUILD_ABANDONED_AFTER_MS).toBeGreaterThan(THEME_BUILD_DEADLINE_MS);
     expect(THEME_BUILD_ABANDONED).toBe("THEME_BUILD_ABANDONED");
     expect(themeBuildAbandonedMessage()).toMatch(/^THEME_BUILD_ABANDONED: /);
-    expect(themeBuildAbandonedMessage()).toContain("重新建置");
+    expect(themeBuildAbandonedMessage()).toContain("Build again");
   });
 
-  it("says so in Chinese, under its own code", () => {
+  it("says so, under its own code", () => {
     expect(THEME_BUILD_DEADLINE_EXCEEDED).toBe("THEME_BUILD_DEADLINE_EXCEEDED");
     const message = themeBuildDeadlineMessage(THEME_BUILD_DEADLINE_MS);
     expect(message).toMatch(/^THEME_BUILD_DEADLINE_EXCEEDED: /);
-    expect(message).toContain("12 分鐘");
-    expect(message).toContain("重新建置");
+    expect(message).toContain("12-minute");
+    expect(message).toContain("Build again");
   });
 });
