@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { NativePrerenderContent } from "../compiler/theme-prerender-content";
+import { planAstroStaticWorker } from "./astro-static-worker";
 import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import {
@@ -145,6 +146,7 @@ export async function runAstroPrerenderBuild(options: {
   const nonce = options.nonce ?? newNonce();
   // As a native build plans it (astro-native-build.ts).
   const loaders = astroCollectionLoaders(options.files);
+  const staticWorker = planAstroStaticWorker(options.files);
   if (!loaders.ok) throw new Error(loaders.message);
   const workspace = options.workspace
     ? (fs.mkdirSync(options.workspace, { recursive: true }), options.workspace)
@@ -154,6 +156,7 @@ export async function runAstroPrerenderBuild(options: {
       ...options.files,
       ...(options.before ?? []),
       ...astroPrerenderWorkspaceFiles({
+        staticWorker,
         themeConfigPath: "astro.config.mjs",
         prerenderContent: options.prerenderContent,
         nonce,
@@ -170,7 +173,7 @@ export async function runAstroPrerenderBuild(options: {
       ...(options.inspectorHook
         ? [
             { path: NATIVE_BUILD_HOOKS_PATH, content: nativeBuildHooksSource() },
-            { path: NATIVE_BUILD_LOADER_PATH, content: nativeBuildLoaderSource() },
+            { path: NATIVE_BUILD_LOADER_PATH, content: nativeBuildLoaderSource({ astroStaticWorker: staticWorker !== null }) },
           ]
         : []),
     ];

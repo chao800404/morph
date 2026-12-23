@@ -1,4 +1,11 @@
 import {
+  ASTRO_ALL_PRERENDERED_KEY,
+  ASTRO_STATIC_WORKER_ROUTE,
+  ASTRO_STATIC_WORKER_ROUTE_PATH,
+  astroStaticWorkerRouteSource,
+  type AstroStaticWorkerPlan,
+} from "./astro-static-worker";
+import {
   THEME_MORPH_SDK_ASTRO_MIDDLEWARE,
   themeMorphSdkAliasesSource,
   themeMorphSdkAstroMiddlewareFile,
@@ -146,6 +153,8 @@ export function astroPrerenderWorkspaceFiles(options: {
     loaderCalls?: Readonly<Record<string, number>>;
     declarationSource: string | null;
   }>;
+  /** Set for a project that may need Morph's route to get its Worker (`planAstroStaticWorker`). */
+  staticWorker?: AstroStaticWorkerPlan | null;
   testFaults?: AstroPrerenderTestFaults;
 }): readonly Readonly<{ path: string; content: string }>[] {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(options.nonce)) {
@@ -154,8 +163,19 @@ export function astroPrerenderWorkspaceFiles(options: {
   return [
     {
       path: ASTRO_WRAPPER_CONFIG_PATH,
-      content: astroWrapperConfigSource(options.themeConfigPath),
+      content: astroWrapperConfigSource(
+        options.themeConfigPath,
+        options.staticWorker,
+      ),
     },
+    ...(options.staticWorker
+      ? [
+          {
+            path: ASTRO_STATIC_WORKER_ROUTE_PATH,
+            content: astroStaticWorkerRouteSource(),
+          },
+        ]
+      : []),
     {
       path: ASTRO_BUILD_INTEGRATION_PATH,
       content: astroBuildIntegrationSource({
@@ -222,10 +242,15 @@ export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = { imageService: "compile" } as con
  *   would otherwise add a SESSION KV binding nothing in the project asked
  *   for.
  *
- * A project that names an adapter, or asks for `output: "server"`, is built
- * as written.
+ * A project that names an adapter and keeps `output: "static"` is built as
+ * written, plus one route of Morph's when nothing else would make the adapter
+ * write a Worker (astro-static-worker.ts). A project that asks for
+ * `output: "server"` is built as written.
  */
-export function astroWrapperConfigSource(themeConfigPath: string): string {
+export function astroWrapperConfigSource(
+  themeConfigPath: string,
+  staticWorker?: AstroStaticWorkerPlan | null,
+): string {
   return `// Written by Morph for this build (astro-native-prerender.ts). The
 // project's own config is imported unchanged; Morph adds only its
 // integration, last, and the Cloudflare adapter when the project names none.
@@ -236,6 +261,11 @@ import { morphAstroBuild } from ${JSON.stringify(`./${ASTRO_BUILD_INTEGRATION_PA
 const own = (await themeConfig) ?? {};
 // Astro's default project: no adapter, a static site.
 const adapterless = own.adapter === undefined && (own.output ?? "static") === "static";
+// A static site with an adapter and no route rendered on demand: given one
+// of Morph's, so the adapter writes the Worker it is published as.
+const staticWorker = own.adapter !== undefined && (own.output ?? "static") === "static"
+  ? ${JSON.stringify(staticWorker ?? null)}
+  : null;
 const supplied = adapterless
   ? {
       adapter: (await import("@astrojs/cloudflare")).default(${JSON.stringify(ASTRO_SUPPLIED_ADAPTER_OPTIONS)}),
@@ -248,7 +278,7 @@ export default {
   ...own,
   ...supplied,
   root: own.root ?? fileURLToPath(new URL("..", import.meta.url)),
-  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless })],
+  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, staticWorker })],
 };
 `;
 }
@@ -506,6 +536,8 @@ export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
   // prerendered, as \`astro build\` prerenders it outside Morph.
   const prerenderEveryRoute = options.prerenderEveryRoute === true;
+  // A static site that gets its Worker through Morph's route (astro-static-worker.ts).
+  const staticWorker = options.staticWorker ?? null;
   let server = null;
   let origin = null;
   let entryHits = 0;
@@ -604,11 +636,20 @@ export function morphAstroBuild(options = {}) {
     ${astroRouteManifestHookSource("root")},
   };
   let endpoints = new Set();
+  let redirects = new Set();
+  let fallbacks = [];
 
   return {
     name: "morph:astro-build",
     hooks: {
-      "astro:config:setup": async ({ updateConfig, addMiddleware, command }) => {
+      "astro:config:setup": async ({ updateConfig, addMiddleware, injectRoute, command }) => {
+        if (staticWorker) {
+          injectRoute({
+            pattern: ${JSON.stringify(ASTRO_STATIC_WORKER_ROUTE)},
+            entrypoint: path.join(root, ${JSON.stringify(ASTRO_STATIC_WORKER_ROUTE_PATH)}),
+            prerender: false,
+          });
+        }
         if (command === "build" && !server) {
           // Before Astro's content sync, which runs the content loaders and
           // comes before astro:build:start. Never holds the process open.
@@ -644,6 +685,11 @@ export function morphAstroBuild(options = {}) {
         // author's own middleware.
         addMiddleware({ order: "pre", entrypoint: path.join(root, MORPH_SDK_MIDDLEWARE) });
         updateConfig({
+          // A redirect Astro prerenders (one to another site, a locale's
+          // fallback) is written as Astro's own redirect page. The adapter
+          // turns those pages off for a _redirects file, which Morph never
+          // deploys.
+          build: { redirects: true },
           // Astro's own cache, where a build keeps the entries its loaders
           // loaded (data-store.json): this build's, in its own workspace,
           // never the toolchain's node_modules/.astro, which every build on
@@ -672,6 +718,12 @@ export function morphAstroBuild(options = {}) {
         }
       },
       "astro:route:setup": ({ route }) => {
+        // A configured redirect is the Worker's to answer, with its status.
+        // Prerendered, it would be a line of a _redirects file.
+        if (route.type === "redirect") {
+          route.prerender = false;
+          return;
+        }
         if (!prerenderEveryRoute) return;
         // With the adapter Morph supplied, Astro would render this page on
         // demand; without one, as the project is written, Astro refuses it
@@ -690,6 +742,23 @@ export function morphAstroBuild(options = {}) {
       },
       "astro:routes:resolved": async (resolved) => {
         endpoints = new Set(resolved.routes.filter((route) => route.type === "endpoint").map((route) => route.pattern));
+        redirects = new Set(resolved.routes.filter((route) => route.type === "redirect").map((route) => route.pattern));
+        fallbacks = resolved.routes.flatMap((route) => route.fallbackRoutes ?? []);
+        // Decided from the routes Astro resolved, an integration's included:
+        // the Worker of a site whose every page is a file renders none of the
+        // project's code, so it needs none of the bindings the adapter adds
+        // for pages rendered on demand (sessions, images).
+        globalThis[Symbol.for(${JSON.stringify(ASTRO_ALL_PRERENDERED_KEY)})] = Boolean(
+          staticWorker &&
+            !staticWorker.keepsBindings &&
+            resolved.routes.every(
+              (route) =>
+                route.isPrerendered ||
+                route.origin === "internal" ||
+                route.type === "redirect" ||
+                route.pattern === ${JSON.stringify(ASTRO_STATIC_WORKER_ROUTE)},
+            ),
+        );
         await routeManifestHooks["astro:routes:resolved"](resolved);
       },
       "astro:build:start": async () => {
@@ -734,17 +803,40 @@ export function morphAstroBuild(options = {}) {
         }
       },
       "astro:build:done": async ({ pages, dir, assets }) => {
+        const recorded = new Set();
+        const recordPage = (page) => {
+          recorded.add(page);
+          record(PAGES, { path: page });
+        };
         for (const page of pages ?? []) {
           const name = typeof page === "string" ? page : page.pathname;
-          record(PAGES, { path: pageKey("/" + String(name).replace(/^\\/+/, "")) });
+          recordPage(pageKey("/" + String(name).replace(/^\\/+/, "")));
         }
         // Astro lists only pages there. A prerendered endpoint (rss.xml.ts)
         // is rendered, and read content, the same way; it is written to a
         // file of its own path.
+        // So is a prerendered redirect, whose file is the redirect page.
         for (const [pattern, files] of assets ?? []) {
-          if (!endpoints.has(pattern)) continue;
+          const redirect = redirects.has(pattern);
+          if (!redirect && !endpoints.has(pattern)) continue;
           for (const file of files) {
-            record(PAGES, { path: pageKey("/" + file.href.slice(dir.href.length)) });
+            const name = "/" + file.href.slice(dir.href.length);
+            recordPage(pageKey(redirect ? name.replace(/index\\.html$/, "") : name));
+          }
+        }
+        // Astro names a locale's fallback pages nowhere: they are the pages
+        // it wrote on a fallback route's address that nothing above listed.
+        if (fallbacks.length > 0) {
+          for (const file of fs.readdirSync(dir, { recursive: true })) {
+            const name = "/" + String(file).split(path.sep).join("/");
+            if (!name.endsWith("/index.html")) continue;
+            const written = name.slice(0, -"index.html".length);
+            const page = pageKey(written);
+            if (recorded.has(page)) continue;
+            const addresses = [written, written.slice(0, -1), encodeURI(written), encodeURI(written).slice(0, -1)];
+            if (fallbacks.some((route) => addresses.some((address) => route.patternRegex.test(address)))) {
+              recordPage(page);
+            }
           }
         }
         record(PAGES, { done: true });

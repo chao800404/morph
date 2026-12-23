@@ -94,7 +94,9 @@ describe.skipIf(!astroToolchainInstalled)(
       "builds every page, the getStaticPaths ones included, into the artifact a Theme Worker is deployed from",
       BUILD,
       async () => {
-        const source = files();
+        const source = files({
+          config: CONFIG('redirects: { "/old": "/member" },'),
+        });
         const run = await runAstroPrerenderBuild({ files: source, inspectorHook: true });
         expect(run.exitCode, run.output).toBe(0);
         expect((await astroPrerenderRecordsFailure(run.outputs, run.nonce))).toBeNull();
@@ -110,6 +112,14 @@ describe.skipIf(!astroToolchainInstalled)(
         expect(page("works/case-01/index.html")).toContain("ADAPTERLESS-CASE-TWO");
         expect(page("works/案例/index.html")).toContain("ADAPTERLESS-CASE-TWO");
         expect(page("member/index.html")).toContain("astro-island");
+        // A configured redirect is the Worker's to answer, not a page.
+        expect([...held.keys()].filter((name) => name.includes("/old"))).toEqual([]);
+        expect(
+          [...held].some(
+            ([name, content]) =>
+              name.startsWith("runtime/server/") && text(content)?.includes('"/old"'),
+          ),
+        ).toBe(true);
         // public/ is served as it is.
         expect(artifact.files.has("runtime/client/brand/mark.svg")).toBe(true);
         // A Worker is there to answer what is not a file, as for every
