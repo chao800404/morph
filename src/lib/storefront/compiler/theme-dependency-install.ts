@@ -49,6 +49,16 @@ export const THEME_DEPENDENCY_INSTALL_POLICY_VERSION = 1;
 /** Where a container holds installed dependency sets, one directory per key. */
 export const THEME_DEPENDENCY_ROOT = "/opt/morph-deps";
 
+/**
+ * Where a build holds its set, whatever its key: a build has its container
+ * to itself. The bundler writes a package's path into what it builds and
+ * names files by their content, so with the key in the path any change of
+ * the lockfile renamed every file with a package in it, and those that
+ * import them. Adding a package nothing uses renamed 624 of 1950 files
+ * (2026-12-23), each stored and uploaded again.
+ */
+export const THEME_BUILD_DEPENDENCY_ROOT = `${THEME_DEPENDENCY_ROOT}/build`;
+
 export const THEME_PACKAGE_MANIFEST_PATH = "package.json";
 export const THEME_PACKAGE_LOCK_PATH = "package-lock.json";
 
