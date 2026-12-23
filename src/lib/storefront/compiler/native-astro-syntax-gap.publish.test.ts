@@ -1,6 +1,15 @@
 // @vitest-environment node
-import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { unstable_startWorker } from "wrangler";
+import {
+  NATIVE_COMPAT_ASTRO_CASES,
+  NATIVE_COMPAT_ASTRO_FILES,
+} from "../compat/native-compat-astro-theme";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
 import { noisyPng } from "../theme-image.test-support";
@@ -15,7 +24,9 @@ import {
   CloudflareR2ThemeBuildArtifactStore,
   type R2BucketLike,
 } from "./cloudflare-r2-theme-build-artifact-store";
+import { LocalVitePreviewServer } from "./local-vite-preview-server";
 import { LocalViteThemeBuildRunner } from "./local-vite-theme-build-runner";
+import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 import {
   heldThemeBuildResult,
@@ -24,6 +35,11 @@ import {
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 import { verifyStaticAstroRelease } from "../service/astro-static-release";
 import { serveStaticAstro } from "../service/astro-static-response";
+import {
+  startCorePublicEntry,
+  type CorePublicEntry,
+} from "../service/core-public-entry.test-support";
+import { wranglerDeployConfig } from "../service/sandbox-wrangler-theme-worker-deployer";
 import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 
 /**
@@ -970,5 +986,145 @@ export function getStaticPaths() {
         );
       },
     );
+  },
+);
+
+/**
+ * Astro's own server and routing features, in the Worker Morph deploys and
+ * in the Live Preview, held to one list of what each feature answers
+ * (`native-compat-astro-theme.ts`).
+ */
+describe.skipIf(!astroToolchainInstalled)(
+  "Astro's native features in the built Worker, behind Core's public entry",
+  { timeout: 60_000 },
+  () => {
+    let directory = "";
+    let worker: Awaited<ReturnType<typeof unstable_startWorker>> | null = null;
+    let core: CorePublicEntry | null = null;
+
+    beforeAll(async () => {
+      const input = astroInput("compat-astro", NATIVE_COMPAT_ASTRO_FILES, null);
+      const result = await runBuild(input);
+      const { planned } = await persistAndPlanWorker(input, result);
+      if (!planned.success) throw new Error(planned.message);
+      if (!result.success) throw new Error(result.errorMessage);
+      const bytes = new Map(
+        result.artifacts.map((artifact) => [artifact.path, artifact.content]),
+      );
+      // What the plan deploys, under the config the deployer writes for it.
+      directory = await mkdtemp(path.join(tmpdir(), "native-compat-astro-"));
+      const write = async (file: string, content: string | Uint8Array) => {
+        const target = path.join(directory, file);
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, content);
+      };
+      for (const { modulePath, artifactPath } of planned.plan.modules) {
+        await write(`server/${modulePath}`, bytes.get(artifactPath)!);
+      }
+      for (const { servedPath, artifactPath } of planned.plan.assets) {
+        await write(`client${servedPath}`, bytes.get(artifactPath)!);
+      }
+      await write(
+        "server/wrangler.json",
+        JSON.stringify(wranglerDeployConfig(planned.plan)),
+      );
+      worker = await unstable_startWorker({
+        config: path.join(directory, "server/wrangler.json"),
+        dev: { server: { port: 0 }, inspector: false, logLevel: "error" },
+      });
+      await worker.ready;
+      core = await startCorePublicEntry({
+        fetch: async (forwarded) => {
+          // Dispatched with the request's own URL, as a service binding is:
+          // the Worker sees the visitor's host.
+          const headers = new Headers(forwarded.headers);
+          for (const name of ["connection", "content-length"]) headers.delete(name);
+          const hasBody = !["GET", "HEAD"].includes(forwarded.method);
+          return (await worker!.fetch(forwarded.url, {
+            method: forwarded.method,
+            headers,
+            redirect: "manual",
+            ...(hasBody ? { body: forwarded.body, duplex: "half" } : {}),
+          } as never)) as unknown as Response;
+        },
+      });
+    }, 360_000);
+
+    afterAll(async () => {
+      core?.close();
+      await worker?.dispose();
+      if (directory) await rm(directory, { recursive: true, force: true });
+    }, 60_000);
+
+    it.each(NATIVE_COMPAT_ASTRO_CASES)("$name", async ({ read, expected }) => {
+      const { origin } = core!;
+      expect(
+        await read(
+          (pathname, init) =>
+            fetch(origin + pathname, { redirect: "manual", ...init }),
+          origin,
+        ),
+      ).toEqual(expected);
+    });
+  },
+);
+
+describe.skipIf(!astroToolchainInstalled)(
+  "Astro's native features in the Live Preview",
+  { timeout: 60_000 },
+  () => {
+    const PREVIEW_ID = "native-compat-astro";
+    const workspacesRoot = path.join(
+      process.cwd(),
+      ".morph-previews-astro-test",
+      `run-${randomUUID()}`,
+    );
+    let server: LocalVitePreviewServer;
+    let origin = "";
+
+    beforeAll(async () => {
+      await mkdir(workspacesRoot, { recursive: true });
+      server = new LocalVitePreviewServer({
+        workspacesRoot,
+        toolchainRoot: process.cwd(),
+        approvedDependencies: DEFAULT_APPROVED_DEPENDENCIES,
+        readyTimeoutMs: 120_000,
+      });
+      const started = await server.start({
+        previewId: PREVIEW_ID,
+        files: NATIVE_COMPAT_ASTRO_FILES,
+        entry: "",
+        previewHostname: "127.0.0.1",
+        platformHostEnv: {},
+        framework: "astro",
+        astroThemes: true,
+      });
+      if (!started.ok) {
+        throw new Error(
+          [
+            `${started.stage}: ${started.errorMessage}`,
+            ...(started.logs ?? []).slice(-40),
+          ].join("\n"),
+        );
+      }
+      origin = new URL(started.url).origin;
+    }, 180_000);
+
+    afterAll(async () => {
+      await server?.stop(PREVIEW_ID).catch(() => {});
+      if (existsSync(workspacesRoot)) {
+        await rm(workspacesRoot, { recursive: true, force: true });
+      }
+    }, 60_000);
+
+    it.each(NATIVE_COMPAT_ASTRO_CASES)("$name", async ({ read, expected }) => {
+      expect(
+        await read(
+          (pathname, init) =>
+            fetch(origin + pathname, { redirect: "manual", ...init }),
+          origin,
+        ),
+      ).toEqual(expected);
+    });
   },
 );
