@@ -25,6 +25,10 @@ import path from "node:path";
 // three whole files, keeping split fixtures together. Using the recorded
 // durations from 50770007258, the heaviest shard drops from 1033 to 810 s
 // of test bodies. Startup and runner variance are additional.
+// Four green runs of 2026-12-23 (51331058944, 51331227549, 51353295942,
+// 51360239167) measured 1015 s on shard 2 against 642 s on shard 5. Moving two
+// whole files off it projects 807 / 829 / 747 / 695 / 744 / 745 s on the same
+// means. A projection, not a measured run.
 // New tests/files must still pass check-e2e-shards' full-suite ID comparison.
 // The number of shards is this array's length; the CI matrix, the job names
 // and `pnpm ship`'s required checks are checked against it.
@@ -59,11 +63,8 @@ export const EDITOR_SHARDS = [
     "selection-field-frame-navigated.spec.ts",
     "lost-editor-writes.spec.ts",
     // Added after the duration measurement above; not in its projection.
-    "preview-document-reload.spec.ts",
-    // Added after the duration measurement above; not in its projection.
     "spread-override-binding.spec.ts",
     "preview-instance-reattach.spec.ts",
-    "local-code-sync.spec.ts",
   ],
   [
     "editor-writes-auth.spec.ts",
@@ -76,6 +77,7 @@ export const EDITOR_SHARDS = [
     "code-tree-context-menu.spec.ts",
     "route-capabilities.spec.ts",
     "leave-before-save.spec.ts",
+    "preview-document-reload.spec.ts",
   ],
   [
     "public-root-url.spec.ts",
@@ -110,6 +112,7 @@ export const EDITOR_SHARDS = [
     "author-pick-supersedes-follow.spec.ts",
     // Added after the duration measurement above; not in its projection.
     "code-editor-local-monaco.spec.ts",
+    "local-code-sync.spec.ts",
     // The files below measured zero seconds: every test in them is gated on
     // an environment the shards do not have (the container transport,
     // MORPH_ASTRO_THEMES=1 or the full Start preview), so they skip on every
