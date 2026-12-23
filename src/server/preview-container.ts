@@ -76,6 +76,12 @@ const START_LIMIT_MS = 120_000;
 /** Past this a snapshot start costs more than the packages' own restore. */
 const SNAPSHOT_START_LIMIT_MS = 60_000;
 const IDLE_CHECK_MS = 60_000;
+/**
+ * How long a page's open socket alone keeps a container, counted from its
+ * last use. A tab left open would otherwise be paid for until it is closed;
+ * an editor in use renews its preview every minute by itself.
+ */
+const SOCKET_HOLD_MS = 30 * 60_000;
 /** The platform's own stop, should this object's alarm ever not run. */
 const INACTIVITY_MARGIN_MS = 5 * 60_000;
 const SNAPSHOT_JOB_LIMIT_MS = 10 * 60_000;
@@ -206,8 +212,10 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
   private packagesToKeep: string | null = null;
   /** The packages `wake` started the container for, until a start has it. */
   private wokenFor: string | null = null;
-  private readonly socketGrants = new PreviewSocketGrants(() =>
-    this.markActivity(),
+  private readonly socketGrants = new PreviewSocketGrants(
+    () => this.markActivity(),
+    // What a socket carries goes on with nobody there; see SOCKET_HOLD_MS.
+    () => undefined,
   );
   private readonly viteCache = new PreviewViteCacheSaver(this, {
     bucket: () => this.env.R2_BUCKET,
@@ -499,8 +507,9 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
   }
 
   /**
-   * Stops a container nobody used for its sleep time. A request, a command
-   * and a relayed frame are use, and so is a relayed socket while it is open.
+   * Stops a container nobody used for its sleep time. A request and a command
+   * are use. A relayed socket is not, but one that is open keeps the container
+   * for up to `SOCKET_HOLD_MS` after the last.
    */
   override async alarm(): Promise<void> {
     const job = await this.ctx.storage.get<string>(SNAPSHOT_JOB);
@@ -511,10 +520,15 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
       return this.keepPackages(job);
     }
     if (!this.container.running) return;
-    if (this.socketGrants.open || this.starting) this.markActivity();
+    if (this.starting) this.markActivity();
     const idleMs = Date.now() - this.lastActivityAt;
-    if (idleMs >= (await this.sleepAfterMs())) {
-      log("idle", { idleMs });
+    const socketOpen = this.socketGrants.open;
+    const sleepAfterMs = await this.sleepAfterMs();
+    if (
+      idleMs >=
+      (socketOpen ? Math.max(sleepAfterMs, SOCKET_HOLD_MS) : sleepAfterMs)
+    ) {
+      log("idle", { idleMs, socketOpen });
       return this.destroy();
     }
     await this.keepRunning();

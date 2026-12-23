@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PREVIEW_IDLE_BACKGROUND_MS } from "@/routes/_editor/-components/preview-idle-guard";
+import { parseSleepAfterMs } from "@/server/preview-idle";
 import type { PreviewViteCacheSavePlan } from "./preview-vite-cache";
 import {
   countedSandbox,
@@ -1461,6 +1463,17 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     await startWith(harness, {}, { sleepAfter: "5m" });
 
     expect(harness.sleepAfter).toEqual(["5m"]);
+  });
+
+  it("outlasts the time an editor in the background still counts on it", async () => {
+    const harness = createSession("ready");
+    await startWith(harness);
+
+    // Its last renewal can be a whole minute older than its going there.
+    expect(harness.sleepAfter).toEqual(["7m"]);
+    expect(parseSleepAfterMs(harness.sleepAfter[0])).toBeGreaterThan(
+      PREVIEW_IDLE_BACKGROUND_MS + 60_000,
+    );
   });
 
   it("does not attach streaming callbacks to startProcess so sleepAfter can expire", async () => {

@@ -68,7 +68,8 @@ These are inputs for the decision, not the decision.
   `memory.peak`). **basic** leaves about 2.2× headroom; ready in 18 s at
   ¼ vCPU. lite does not start.
 - **Sleep timeouts.** Both previews sleep 10 minutes after their last renewal
-  or request. On basic that tail costs about $0.0023 per session; waking a
+  or request (since 2026-12-23 a Live Preview sleeps after 7, and a page's own
+  open WebSocket holds it for at most 30). On basic that tail costs about $0.0023 per session; waking a
   Live Preview again costs 12–21 CPU-s (≈ $0.0004), and the author waits
   for the dev server: about 9 s unconstrained, 22 s at ¼ vCPU.
   Builds are destroyed when they finish and have no tail.
@@ -91,7 +92,7 @@ These are inputs for the decision, not the decision.
   default), and the start phase has 90 s (`SANDBOX_START_BUDGET_MS`). A
   platform build runs two `vite build` commands (runtime, then preview); a
   native build of a content-dependent Theme runs two passes.
-- Live Preview: `sleepAfter` defaults to `"10m"`
+- Live Preview: `sleepAfter` defaults to `"10m"` (`"7m"` since 2026-12-23)
   (`cloudflare-sandbox-vite-preview-server.ts`); the open editor renews it
   (`isServing`, observed as a `renew` once a minute), so a Live Preview is
   billed for as long as an editor is open, plus up to 10 minutes.

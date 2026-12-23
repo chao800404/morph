@@ -1409,7 +1409,10 @@ export class CloudflareSandboxVitePreviewServer {
     this.viteCacheStore = options.viteCacheStore;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 180_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
-    this.sleepAfter = options.sleepAfter ?? "10m";
+    // An editor in a background tab stops renewing and lets go of its preview
+    // after 5 minutes (preview-idle-guard.ts). Until then the preview has to be
+    // there when the author returns: longer than that and one renewal.
+    this.sleepAfter = options.sleepAfter ?? "7m";
     this.maxLogLines = options.maxLogLines ?? 200;
     this.requestTrace = options.requestTrace === true;
     this.failureDiagnosticsTimeoutMs =
