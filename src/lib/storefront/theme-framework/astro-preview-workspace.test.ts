@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import { ATOMIC_WRITE_TEMP_PATTERN } from "../compiler/atomic-write-temp";
@@ -130,6 +131,77 @@ describe("an Astro Live Preview workspace", () => {
     expect(declared).toBeLessThan(
       client.indexOf(`import("/${THEME_PREVIEW_BRIDGE_PATH}")`),
     );
+  });
+
+  // The bridge reads which snapshot a page shows from the document's own
+  // navigation entry, and the editor waits for a new document after each
+  // navigation. Astro's <ClientRouter /> swaps the next page into the
+  // document in hand, whose entry still names the first page's snapshot.
+  describe("a page with Astro's <ClientRouter />", () => {
+    type Listener = (event: Record<string, unknown>) => void;
+    const listeners = () => {
+      const heard = new Map<string, { listener: Listener; capture: boolean }>();
+      const client = planned(astroThemeFiles())
+        .file(THEME_PREVIEW_START_CLIENT_PATH)!
+        .replace(/^import .*;\n/, "")
+        .replace(/await import\([^)]*\);/g, "");
+      runInNewContext(`(async () => { ${client} })()`, {
+        document: {
+          readyState: "complete",
+          addEventListener: (
+            type: string,
+            listener: Listener,
+            options?: { capture?: boolean },
+          ) => heard.set(type, { listener, capture: options?.capture === true }),
+        },
+        documentPreviewRuntimeChannel: () => ({}),
+      });
+      return heard;
+    };
+    const element = () => {
+      const attributes = new Map<string, string>();
+      return {
+        attributes,
+        setAttribute: (name: string, value: string) =>
+          attributes.set(name, value),
+      };
+    };
+
+    it("follows a link as a document: Astro's own data-astro-reload, set before its listener", () => {
+      const click = listeners().get("click");
+      const link = element();
+      expect(click?.capture).toBe(true);
+      click!.listener({
+        composedPath: () => [{ closest: () => link }],
+      });
+      expect(link.attributes.get("data-astro-reload")).toBe("");
+      // A click on no link is nobody's navigation.
+      click!.listener({ composedPath: () => [{ closest: () => null }] });
+    });
+
+    it("sends a form as a document, its fields with it", () => {
+      const submit = listeners().get("submit");
+      const form = element();
+      expect(submit?.capture).toBe(true);
+      submit!.listener({ target: form });
+      expect(form.attributes.get("data-astro-reload")).toBe("");
+    });
+
+    it("has navigate() load the page, but never drops the fields it was given", () => {
+      const prepare = listeners().get("astro:before-preparation");
+      const prevented = (formData?: unknown) => {
+        let refused = false;
+        prepare!.listener({
+          formData,
+          preventDefault: () => {
+            refused = true;
+          },
+        });
+        return refused;
+      };
+      expect(prevented()).toBe(true);
+      expect(prevented({})).toBe(false);
+    });
   });
 
   it("guards imports, relays HMR over HTTP and states what the dev server may read", () => {
