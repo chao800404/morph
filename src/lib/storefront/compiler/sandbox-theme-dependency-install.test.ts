@@ -32,7 +32,10 @@ import {
 import { answerToolchainCommand } from "./sandbox-toolchain.test-support";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 import { themeBuildDeadline } from "./theme-build-deadline";
-import { planThemeDependencyInstall } from "./theme-dependency-install";
+import {
+  THEME_BUILD_DEPENDENCY_ROOT,
+  planThemeDependencyInstall,
+} from "./theme-dependency-install";
 import {
   editedLockfile,
   memoryDependencyArchiveStore,
@@ -314,7 +317,7 @@ describe("a stored archive that fails its check", () => {
     // One install, one write, no loop.
     expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
     expect(writes).toBe(1);
-    expect(ran(calls, /ln -s/)).toEqual([]);
+    expect(ran(calls, /ln -s /)).toEqual([]);
   });
 
   // The first writer of a key can meet the same thing: its manifest loses to
@@ -626,7 +629,159 @@ describe("installing a Theme's packages in a build container", () => {
     });
     expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_INSTALL_FAILED" });
     if (!result.ok) expect(result.message).toContain("E404");
-    expect(ran(calls, /ln -s/)).toEqual([]);
+    expect(ran(calls, /ln -s /)).toEqual([]);
+  });
+
+  // 103 parts stored one after another took 115 s of a build (staging,
+  // 2026-12-23).
+  describe("an archive of many parts", () => {
+    const PARTS = Array.from({ length: 11 }, (_, index) =>
+      new Uint8Array(Buffer.from(`archive-part-${index}`)),
+    );
+    const packing = () => {
+      const whole = new Uint8Array(Buffer.concat(PARTS));
+      const { session, calls } = standIn((command) =>
+        command.includes("split -b")
+          ? {
+              exitCode: 0,
+              stdout: [sha(whole), whole.byteLength, ...PARTS.map((part) => `${sha(part)} ${part.byteLength}`)].join("\n"),
+            }
+          : null,
+      );
+      const read = vi.fn(async (path: string) => PARTS[Number(path.slice(-5))]!);
+      return { session: { ...session, readFile: read }, calls, read };
+    };
+
+    it("is stored a bounded number of parts at a time, the manifest last", async () => {
+      const { session } = packing();
+      const store = memoryDependencyArchiveStore();
+      const events: string[] = [];
+      const { writePart, writeManifest } = store;
+      let active = 0;
+      let peak = 0;
+      store.writePart = async (key, attempt, index, bytes) => {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, index % 4 === 0 ? 6 : 1));
+        await writePart(key, attempt, index, bytes);
+        active -= 1;
+        events.push("part");
+      };
+      store.writeManifest = async (...args) => {
+        events.push("manifest");
+        return writeManifest(...args);
+      };
+      const result = await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toEqual({ ok: true, source: "installed" });
+      expect(peak).toBe(4);
+      expect(events).toEqual([...PARTS.map(() => "part"), "manifest"]);
+      const manifest = store.manifests.get(INSTALL.installKey)!;
+      expect(manifest.parts.map((part) => part.sha256)).toEqual(PARTS.map(sha));
+      PARTS.forEach((part, index) => {
+        expect(store.parts.get(`${INSTALL.installKey}/${manifest.attempt}/${index}`)).toEqual(part);
+      });
+    });
+
+    it("stops at a part that fails, and clears the parts only once nothing is read", async () => {
+      const { session, calls, read } = packing();
+      const store = memoryDependencyArchiveStore();
+      let active = 0;
+      let activeAtCleanup: number | null = null;
+      store.writePart = async (_key, _attempt, index) => {
+        active += 1;
+        await new Promise((resolve) => setTimeout(resolve, index === 1 ? 1 : 8));
+        active -= 1;
+        if (index === 1) throw new Error("R2 answered 503");
+      };
+      const exec = session.exec;
+      session.exec = async (command, options) => {
+        if (command === "rm -rf .parts") activeAtCleanup = active;
+        return exec(command, options);
+      };
+      const result = await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
+      expect(activeAtCleanup).toBe(0);
+      expect(read.mock.calls.length).toBeLessThan(PARTS.length);
+      expect(store.manifests.size).toBe(0);
+      expect(ran(calls, MARKED)).toEqual([]);
+    });
+  });
+
+  // The bundler writes the path of a package into what it builds, and names
+  // files by their content. With the lockfile's digest in that path, adding
+  // a package nothing uses renamed 624 files (staging, 2026-12-23).
+  describe("a build's own directory", () => {
+    const inBuild = { ...INSTALL, root: THEME_BUILD_DEPENDENCY_ROOT };
+
+    it("is the same for every lockfile, and holds the set whose key it records", async () => {
+      expect(THEME_BUILD_DEPENDENCY_ROOT).toBe("/opt/morph-deps/build");
+      const { session, calls } = standIn((command) =>
+        command.includes("cat ") && command.includes(".morph-installed 2>")
+          ? { exitCode: 0, stdout: `${"b".repeat(64)}\n${sha(WHOLE)}` }
+          : null,
+      );
+      session.readFile = async (path) =>
+        path.endsWith("part-00000") ? PART_A : PART_B;
+      const result = await installThemeDependencies(session, inBuild, {
+        install: true,
+        store: memoryDependencyArchiveStore(),
+        addLog: logs().addLog,
+      });
+      // Another lockfile's set is there: not this one's, so it is replaced.
+      expect(result).toEqual({ ok: true, source: "installed" });
+      const installs = ran(calls, /\bnpm ci\b/);
+      expect(installs).toHaveLength(1);
+      expect(installs[0]!.command).toMatch(/^rm -rf \.morph-installed node_modules && /);
+      expect(installs[0]!.cwd).toBe(THEME_BUILD_DEPENDENCY_ROOT);
+      expect(calls.at(-1)!.command).toContain(
+        `ln -s ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`,
+      );
+    });
+
+    it("is refused to a Live Preview, whose starts share a container", async () => {
+      const { session, calls } = standIn();
+      expect(
+        await installThemeDependencies(session, inBuild, {
+          install: false,
+          store: storedArchive(),
+          addLog: logs().addLog,
+        }),
+      ).toMatchObject({ ok: false, code: "THEME_DEPS_ROOT_INVALID" });
+      expect(calls).toEqual([]);
+    });
+
+    // An install script may write down where its package is. A set installed
+    // under one name is restored under the other, so each finds the other's.
+    it("answers to the name the set has elsewhere, both ways", async () => {
+      const building = standIn();
+      building.session.readFile = async (path) =>
+        path.endsWith("part-00000") ? PART_A : PART_B;
+      await installThemeDependencies(building.session, inBuild, {
+        install: true,
+        store: memoryDependencyArchiveStore(),
+        addLog: logs().addLog,
+      });
+      expect(building.calls[0]!.command).toContain(
+        `ln -sfn ${THEME_BUILD_DEPENDENCY_ROOT} ${ROOT}`,
+      );
+      const previewing = standIn();
+      await installThemeDependencies(previewing.session, INSTALL, {
+        install: false,
+        store: storedArchive(),
+        addLog: logs().addLog,
+        link: false,
+      });
+      expect(previewing.calls[0]!.command).toContain(
+        `ln -sfn ${ROOT} ${THEME_BUILD_DEPENDENCY_ROOT}`,
+      );
+    });
   });
 
   // A build that used packages no archive records would publish what the
@@ -657,7 +812,7 @@ describe("installing a Theme's packages in a build container", () => {
         });
         if (!result.ok) expect(result.message).toContain("R2 answered 503");
         expect(log.lines.at(-1)).toMatchObject({ level: "error" });
-        expect(ran(calls, /ln -s/)).toEqual([]);
+        expect(ran(calls, /ln -s /)).toEqual([]);
         // Not recorded as installed: a later build in this container must
         // not read the set as whole and skip the archive.
         expect(ran(calls, MARKED)).toEqual([]);
@@ -680,7 +835,7 @@ describe("installing a Theme's packages in a build container", () => {
         code: "THEME_DEPS_ARCHIVE_FAILED",
       });
       expect(ran(calls, MARKED)).toEqual([]);
-      expect(ran(calls, /ln -s/)).toEqual([]);
+      expect(ran(calls, /ln -s /)).toEqual([]);
     });
 
     it("records the install only once the archive's manifest is stored", async () => {
@@ -731,7 +886,7 @@ describe("installing a Theme's packages in a build container", () => {
           addLog: logs().addLog,
         }),
       ).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
-      expect(ran(failing.calls, /ln -s/)).toEqual([]);
+      expect(ran(failing.calls, /ln -s /)).toEqual([]);
 
       // With the archive the held set was recorded against stored, the set
       // is used as it is: nothing packed, nothing restored.
@@ -984,7 +1139,7 @@ describe("a container without a network gets the set the build side produced", (
     );
     expect(ran(calls, /\bnpm\b/)).toEqual([]);
     // The caller links the workspace itself.
-    expect(ran(calls, /ln -s/)).toEqual([]);
+    expect(ran(calls, /ln -s /)).toEqual([]);
   });
 
   it("is refused, and fetches nothing, when no archive is stored", async () => {
@@ -996,7 +1151,7 @@ describe("a container without a network gets the set the build side produced", (
     });
     expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_NOT_INSTALLED" });
     expect(ran(calls, /\bnpm\b|curl|wget|git /)).toEqual([]);
-    expect(ran(calls, /ln -s/)).toEqual([]);
+    expect(ran(calls, /ln -s /)).toEqual([]);
   });
 
   it("refuses an archive whose part is not the one its manifest records", async () => {
@@ -1016,7 +1171,7 @@ describe("a container without a network gets the set the build side produced", (
       code: "THEME_DEPS_INTEGRITY_MISMATCH",
     });
     expect(ran(calls, /tar -x/)).toEqual([]);
-    expect(ran(calls, /ln -s/)).toEqual([]);
+    expect(ran(calls, /ln -s /)).toEqual([]);
   });
 
   it("refuses an archive the container did not receive whole", async () => {
@@ -1034,7 +1189,7 @@ describe("a container without a network gets the set the build side produced", (
       ok: false,
       code: "THEME_DEPS_INTEGRITY_MISMATCH",
     });
-    expect(ran(calls, /ln -s/)).toEqual([]);
+    expect(ran(calls, /ln -s /)).toEqual([]);
   });
 
   it("uses the set a container already holds", async () => {
@@ -1590,9 +1745,9 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     const at = (pattern: RegExp) => order.findIndex((command) => pattern.test(command));
     const manifestCheck = at(/^sha256sum .*toolchain\.manifest\.json$/);
     const installed = at(/\bnpm ci\b/);
-    const linked = at(new RegExp(`ln -s ${ROOT}/node_modules /workspace/node_modules`));
+    const linked = at(new RegExp(`ln -s ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`));
     const postinstall = at(/^npm run postinstall/);
-    const built = at(new RegExp(`^${ROOT}/node_modules/\\.bin/astro build `));
+    const built = at(new RegExp(`^${THEME_BUILD_DEPENDENCY_ROOT}/node_modules/\\.bin/astro build `));
     expect(manifestCheck).toBeGreaterThanOrEqual(0);
     expect(installed).toBeGreaterThan(manifestCheck);
     expect(linked).toBeGreaterThan(installed);

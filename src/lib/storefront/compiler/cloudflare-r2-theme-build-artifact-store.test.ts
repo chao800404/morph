@@ -1071,8 +1071,9 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       };
     };
 
-    it("overlaps at most four small files within the largest file budget and keeps manifest order", async () => {
-      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 20, 100]);
+    // Six is what one invocation may have waiting for an answer at once.
+    it("overlaps at most six small files within the largest file budget and keeps manifest order", async () => {
+      const { r2Bucket, artifacts, measured } = lazyBuild([10, 10, 10, 10, 10, 10, 10, 10, 100]);
       const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
       const put = r2Bucket.put;
       let active = 0;
@@ -1089,7 +1090,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         buildInput: createDummyBuildInput(),
         artifacts,
       });
-      expect(peak).toBe(4);
+      expect(peak).toBe(6);
       expect(measured().peakHeld).toBe(100);
       expect(result.manifest.files.map((file) => file.path)).toEqual(artifacts.map((file) => file.path));
     });
