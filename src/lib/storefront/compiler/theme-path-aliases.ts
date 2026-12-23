@@ -233,6 +233,13 @@ function resolveExtendedConfigPath(
   return candidates.find((candidate) => byPath.has(candidate)) ?? null;
 }
 
+/**
+ * The presets the astro package ships, which every new Astro project extends.
+ * They set neither `baseUrl` nor `paths`, so there is nothing to read in them.
+ */
+const ASTRO_TSCONFIG_PRESET =
+  /^astro\/tsconfigs\/(?:base|strict|strictest)(?:\.json)?$/;
+
 function resolveThemePathOptions(
   configPath: string,
   byPath: ReadonlyMap<string, ThemeCompilerFile>,
@@ -278,7 +285,9 @@ function resolveThemePathOptions(
         rawExtends,
         byPath,
       );
-      if (!extendedPath) {
+      if (ASTRO_TSCONFIG_PRESET.test(rawExtends)) {
+        // Nothing to inherit.
+      } else if (!extendedPath) {
         diagnostics.push(
           diagnostic(
             configPath,

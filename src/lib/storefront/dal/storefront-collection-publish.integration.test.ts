@@ -749,7 +749,7 @@ describe("a publication's collection items", () => {
       });
       await expect(typeChanged).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
       await expect(typeChanged).rejects.toThrow(
-        "欄位「title」的型別從 text 改成了",
+        'Field "title" changed type from text to',
       );
 
       // `cover` holds a value in an item's current revisions.
@@ -758,7 +758,7 @@ describe("a publication's collection items", () => {
         sealSourceGeneration: 1,
       });
       await expect(removedInUse).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
-      await expect(removedInUse).rejects.toThrow("欄位「cover」已被移除或改名");
+      await expect(removedInUse).rejects.toThrow('Field "cover" was removed or renamed');
     });
 
     it("seals a source that removes a field nothing in use holds, or adds one", async () => {
@@ -802,7 +802,7 @@ describe("a publication's collection items", () => {
       // Only the trashed item's draft holds `cover`.
       await expect(withoutCover()).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
       await expect(withoutCover()).rejects.toThrow(
-        "欄位「cover」已被移除或改名",
+        'Field "cover" was removed or renamed',
       );
 
       await itemDal.purgeItem({
@@ -1379,7 +1379,7 @@ describe("rollback and collection items", () => {
     ).rejects.toThrow("COLLECTION_PUBLISH_SLUG_DUPLICATE");
     // …and so does the publish, with nothing written.
     await expect(publish(site, sealed.buildId)).rejects.toThrow(
-      /COLLECTION_PUBLISH_SLUG_DUPLICATE: 集合「cases」.*「a」/,
+      /COLLECTION_PUBLISH_SLUG_DUPLICATE: Collection "cases".*"a"/,
     );
     expect(await liveState(site)).toEqual(live);
     expect(await liveCases(site)).toEqual(liveA);

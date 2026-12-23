@@ -351,11 +351,11 @@ test.describe("Astro collections", () => {
     );
     await contentTab();
     const jsonHint = page.locator(`[data-collection-json-hint="${SITE_JSON}"]`);
-    await expect(jsonHint).toContainText(`這段內容來自 JSON 檔 ${SITE_JSON}`, {
+    await expect(jsonHint).toContainText(`This content comes from the JSON file ${SITE_JSON}`, {
       timeout: 120_000,
     });
     await expect(
-      jsonHint.getByRole("button", { name: "在 Code 開啟" }),
+      jsonHint.getByRole("button", { name: "Open in Code" }),
     ).toBeVisible();
     await expect(
       page.locator('[data-collection-entry-panel="/"]').getByRole("textbox"),
@@ -403,7 +403,7 @@ test.describe("Astro collections", () => {
     const entryPanel = page.locator('[data-collection-entry-panel="/works/a"]');
     await expect(
       entryPanel.locator('[data-collection-entry-label="cases"]'),
-    ).toHaveText("案例：a（集合資料，會影響所有顯示這筆資料的頁面）", {
+    ).toHaveText("案例: a (collection item; changes every page that shows it)", {
       timeout: 120_000,
     });
     const titleField = entryPanel.getByRole("textbox", {

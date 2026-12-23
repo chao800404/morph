@@ -127,7 +127,7 @@ export async function authorizeStaff(
   );
   if (request.method === "GET") {
     return new Response(
-      `<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>Morph 登入確認</title><h1>確認登入 ${escapeHtml(host)}</h1><p>以 ${escapeHtml(row.name)} 的管理員身分進入此網站，最長 4 小時。此網站可在授權範圍內存取資料及使用付費功能。</p><form method="post"><input type="hidden" name="proof" value="${proof}"><button>確認登入</button></form></html>`,
+      `<!doctype html><html lang="en"><meta charset="utf-8"><title>Morph sign-in</title><h1>Sign in to ${escapeHtml(host)}</h1><p>You enter this site as an administrator of ${escapeHtml(row.name)}, for up to 4 hours. Within that access the site can read data and use paid features.</p><form method="post"><input type="hidden" name="proof" value="${proof}"><button>Sign in</button></form></html>`,
       {
         headers: {
           ...privateHeaders,

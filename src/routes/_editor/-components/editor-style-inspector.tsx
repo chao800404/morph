@@ -1030,8 +1030,8 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   const activeComputedStyle = selection?.computed;
   const activeSectionComputedStyle = selection?.sectionComputed;
 
-  const [paddingExpanded, setPaddingExpanded] = useState(false);
-  const [marginExpanded, setMarginExpanded] = useState(false);
+  const [paddingExpanded, setPaddingExpanded] = useState(true);
+  const [marginExpanded, setMarginExpanded] = useState(true);
   const [sectionsExpanded, setSectionsExpanded] = useState({
     design: true,
     content: true,

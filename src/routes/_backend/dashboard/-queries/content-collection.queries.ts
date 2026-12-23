@@ -58,7 +58,7 @@ export const contentCollectionSidebarTitle = (collection: {
   state: string;
 }) =>
   collection.state === "removed"
-    ? `${collection.label}（已不在 Theme 中）`
+    ? `${collection.label} (no longer in the Theme)`
     : collection.label;
 
 export const contentCollectionQueries = {

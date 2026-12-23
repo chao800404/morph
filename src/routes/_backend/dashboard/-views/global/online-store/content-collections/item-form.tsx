@@ -322,7 +322,7 @@ export function CollectionItemForm({
 
   const marked = item?.published && !item.published.removed;
   const live = item?.live && !item.live.removed;
-  const title = item ? `編輯${entry.label}` : `新增${entry.label}`;
+  const title = item ? `Edit ${entry.label}` : `New ${entry.label}`;
   const blocked = busy || stale !== null;
   const unsavable = blocked || invalidFields.any;
   const fieldLabel = (key: string) =>
@@ -346,7 +346,7 @@ export function CollectionItemForm({
                 data-testid="collection-item-delete"
                 onClick={() => setConfirmingDelete(true)}
               >
-                刪除
+                Delete
               </Button>
             ) : null}
             {item && writable && marked ? (
@@ -358,7 +358,7 @@ export function CollectionItemForm({
                 data-testid="collection-item-unpublish"
                 onClick={() => void act("unpublish")}
               >
-                下架
+                Unpublish
               </Button>
             ) : null}
           </div>
@@ -370,7 +370,7 @@ export function CollectionItemForm({
               disabled={busy}
               onClick={close}
             >
-              {writable ? "取消" : "關閉"}
+              {writable ? "Cancel" : "Close"}
             </Button>
             {writable ? (
               <>
@@ -382,7 +382,7 @@ export function CollectionItemForm({
                   data-testid="collection-item-save"
                   onClick={() => void save(false)}
                 >
-                  儲存草稿
+                  Save draft
                 </Button>
                 <Button
                   type="button"
@@ -392,7 +392,7 @@ export function CollectionItemForm({
                   data-testid="collection-item-publish"
                   onClick={() => void save(true)}
                 >
-                  發布
+                  Publish
                 </Button>
               </>
             ) : null}
@@ -403,7 +403,8 @@ export function CollectionItemForm({
       <div className={createSurface.content} data-testid="collection-item-form">
         <h2 className="text-md font-medium">{title}</h2>
         <p className="text-base text-muted-foreground">
-          儲存會寫入新的草稿版本；發布只是標記，發布整站後才會上線。
+          Saving writes a new draft version. Publishing only marks it; it goes
+          live when the site is published.
         </p>
 
         <div className="mt-6 flex flex-col gap-4">
@@ -415,17 +416,18 @@ export function CollectionItemForm({
               data-testid="collection-item-stale"
             >
               <AlertTitle>
-                這個項目已在別處更新為 v{stale.latest.version}，儲存已暫停
+                Changed elsewhere to v{stale.latest.version}; saving is paused
               </AlertTitle>
               <AlertDescription className="flex flex-col gap-3">
                 <span>
-                  這份表單是從 v{stale.base.version}{" "}
-                  開啟的，而且有尚未儲存的修改。直接儲存會蓋掉對方的修改，所以請先選擇要怎麼處理你的修改。
+                  This form was opened from v{stale.base.version} and has
+                  unsaved changes. Saving now would overwrite the other change,
+                  so choose what to do with yours first.
                 </span>
                 {overlap.length > 0 ? (
                   <span data-testid="collection-item-stale-overlap">
-                    你和對方都改了：{overlap.map(fieldLabel).join("、")}
-                    。保留你的修改時，這些欄位會以你的內容為準。
+                    Changed on both sides: {overlap.map(fieldLabel).join(", ")}.
+                    If you keep your changes, these fields use your content.
                   </span>
                 ) : null}
                 <span className="flex flex-wrap gap-2">
@@ -447,7 +449,7 @@ export function CollectionItemForm({
                       )
                     }
                   >
-                    保留我的修改，套用到最新版本
+                    Keep my changes on the latest version
                   </Button>
                   <Button
                     type="button"
@@ -462,20 +464,23 @@ export function CollectionItemForm({
                       })
                     }
                   >
-                    放棄我的修改，載入最新版本
+                    Discard my changes and load the latest
                   </Button>
                 </span>
                 <span>
-                  兩者都不會立刻儲存：表單會顯示之後將存下的內容，確認後再按儲存。
+                  Neither saves right away: the form shows what will be stored,
+                  and you save when it looks right.
                 </span>
               </AlertDescription>
             </Alert>
           ) : null}
           {item?.status === "archived" ? (
             <Alert variant="muted">
-              <AlertTitle>這個項目在垃圾桶中</AlertTitle>
+              <AlertTitle>This item is in the trash</AlertTitle>
               <AlertDescription>
-                它只能檢視，不能編輯。到這個集合的垃圾桶可以還原或永久刪除它。它的網址代稱已釋出，可由其他項目使用。
+                It can be viewed but not edited. Restore it or delete it
+                permanently from this collection's trash. Other items can use
+                its slug.
               </AlertDescription>
             </Alert>
           ) : null}
@@ -484,19 +489,19 @@ export function CollectionItemForm({
               className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm"
               data-testid="collection-item-status"
             >
-              <dt className="text-muted-foreground">狀態</dt>
+              <dt className="text-muted-foreground">Status</dt>
               <dd>
                 <CollectionItemSiteBadge state={item.siteState} />
               </dd>
-              <dt className="text-muted-foreground">線上版本</dt>
+              <dt className="text-muted-foreground">Live version</dt>
               <dd data-testid="collection-item-live-version">
                 {liveVersionText(item)}
               </dd>
-              <dt className="text-muted-foreground">工作區版本</dt>
+              <dt className="text-muted-foreground">Workspace version</dt>
               <dd data-testid="collection-item-workspace-version">
                 v{item.version}
                 {item.hasUnpublishedChanges && marked
-                  ? `（已標記發布的是 v${item.published?.version}）`
+                  ? ` (v${item.published?.version} is marked to publish)`
                   : ""}
               </dd>
             </dl>
@@ -505,11 +510,11 @@ export function CollectionItemForm({
             <Alert variant="muted" data-testid="collection-item-pending">
               <AlertTitle>
                 {item.siteState === "pending-publish"
-                  ? "已標記為發布，尚未上線"
-                  : "已標記為下架，尚未生效"}
+                  ? "Marked to publish, not live yet"
+                  : "Marked to unpublish, still live"}
               </AlertTitle>
               <AlertDescription className="flex flex-wrap items-center gap-3">
-                <span>發布整站後才會在線上生效。</span>
+                <span>This takes effect when the site is published.</span>
                 <PublishSiteLink
                   storefrontId={storefrontId}
                   themeId={themeId}
@@ -536,7 +541,7 @@ export function CollectionItemForm({
               aria-invalid={errors.slug ? true : undefined}
             />
             {url ? (
-              <p className="text-[11px] text-muted-foreground">網址：{url}</p>
+              <p className="text-[11px] text-muted-foreground">URL: {url}</p>
             ) : null}
             <FieldErrors errors={errors.slug} />
           </div>
@@ -569,20 +574,20 @@ export function CollectionItemForm({
       >
         <AlertDialogContent data-testid="collection-slug-change">
           <AlertDialogHeader>
-            <AlertDialogTitle>確認變更網址？</AlertDialogTitle>
+            <AlertDialogTitle>Change the URL?</AlertDialogTitle>
             <AlertDialogDescription>
-              這個項目已發布。變更 slug
-              會改變它的網址；發布整站後，舊網址將不再顯示這個項目。
+              This item is published. Changing the slug changes its URL; once
+              the site is published, the old URL no longer shows this item.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-muted-foreground">舊網址</dt>
+            <dt className="text-muted-foreground">Old URL</dt>
             <dd data-testid="collection-slug-old">{slugChange?.oldUrl}</dd>
-            <dt className="text-muted-foreground">新網址</dt>
+            <dt className="text-muted-foreground">New URL</dt>
             <dd data-testid="collection-slug-new">{slugChange?.newUrl}</dd>
           </dl>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
               variant="form"
               data-testid="collection-slug-confirm"
@@ -592,7 +597,7 @@ export function CollectionItemForm({
                 void save(publish, true);
               }}
             >
-              確認變更
+              Change URL
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -602,26 +607,28 @@ export function CollectionItemForm({
         <AlertDialogContent data-testid="collection-item-delete-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              刪除{entry.label}「{base?.slug}」？
+              Delete {entry.label} "{base?.slug}"?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              項目會移到垃圾桶，之後可以從垃圾桶還原或永久刪除。
+              The item moves to the trash, where you can restore it or delete it
+              permanently.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
             <li>
-              網址代稱「{base?.slug}
-              」會立刻釋出，其他項目可以使用。還原時若已被使用，需要為這個項目輸入新的網址代稱。
+              The slug "{base?.slug}" is freed at once for other items. If it is
+              taken when you restore this item, you enter a new one.
             </li>
             {marked || live ? (
               <li>
-                這個項目{live ? "目前在線上" : "已標記為發布"}
-                ：刪除只是標記，發布整站後才會從線上移除。還原後也需要重新發布。
+                This item is {live ? "live" : "marked to publish"}: deleting
+                only marks it, and it leaves the live site when the site is
+                published. After a restore it has to be published again.
               </li>
             ) : null}
           </ul>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
               data-testid="collection-item-delete-confirm"
@@ -630,7 +637,7 @@ export function CollectionItemForm({
                 void act("delete");
               }}
             >
-              刪除
+              Delete
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

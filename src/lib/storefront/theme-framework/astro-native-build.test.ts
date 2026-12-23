@@ -173,11 +173,18 @@ describe("an Astro config's options", () => {
         extra: [
           { path: ".env.example", content: "SECRET=example" },
           { path: ".npmrc", content: "//registry/:_authToken=secret-token" },
+          { path: "src/pages/api/auth/[...all].ts", content: "" },
         ],
       }),
     );
     if (!plan.ok) throw new Error(plan.message);
     const paths = plan.workspaceFiles.map((file) => file.path);
+    expect(plan.warnings).toContainEqual(
+      expect.objectContaining({
+        code: "NATIVE_ROUTE_SERVED_BY_MORPH",
+        path: "src/pages/api/auth/[...all].ts",
+      }),
+    );
     expect(paths).not.toContain(".env.example");
     expect(paths).not.toContain(".npmrc");
     expect(plan.warnings).toEqual(

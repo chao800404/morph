@@ -113,7 +113,7 @@ describe("EditorCollectionEntryPanel", () => {
     read.mockResolvedValue(answerOf(entryRead()));
     mount();
     const label = await screen.findByText(
-      "案例：a（集合資料，會影響所有顯示這筆資料的頁面）",
+      "案例: a (collection item; changes every page that shows it)",
     );
     expect(label.getAttribute("data-collection-entry-label")).toBe("cases");
     expect(
@@ -131,7 +131,7 @@ describe("EditorCollectionEntryPanel", () => {
     });
     // Nothing typed: nothing to save.
     expect(
-      (screen.getByRole("button", { name: "儲存草稿" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
   });
@@ -152,7 +152,7 @@ describe("EditorCollectionEntryPanel", () => {
         entryRead({}, { version: 4, data: { title: "新標題", year: 2024 } }),
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "儲存草稿" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expect(update).toHaveBeenCalledTimes(1);
     // No collection, slug or item id: the server takes them from the page.
@@ -168,8 +168,11 @@ describe("EditorCollectionEntryPanel", () => {
     // The form follows the draft the save left.
     await waitFor(() =>
       expect(
-        (screen.getByRole("button", { name: "儲存草稿" }) as HTMLButtonElement)
-          .disabled,
+        (
+          screen.getByRole("button", {
+            name: "Save draft",
+          }) as HTMLButtonElement
+        ).disabled,
       ).toBe(true),
     );
     expect(
@@ -189,9 +192,9 @@ describe("EditorCollectionEntryPanel", () => {
     expect(year.value).toBe("abc");
     expect(
       document.querySelector('[data-content-field-error="year"]')?.textContent,
-    ).toBe("請輸入數字");
+    ).toBe("Enter a number");
     const save = screen.getByRole("button", {
-      name: "儲存草稿",
+      name: "Save draft",
     }) as HTMLButtonElement;
     // The control reported the field as cleared; that is not what is saved.
     expect(save.disabled).toBe(true);
@@ -216,7 +219,7 @@ describe("EditorCollectionEntryPanel", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: "標題" }), {
       target: { value: "我的標題" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "儲存草稿" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(
       "Someone else saved this item. Reload it.",
@@ -244,10 +247,12 @@ describe("EditorCollectionEntryPanel", () => {
         entryRead({}, { version: 5, data: { title: "別人的", year: 2025 } }),
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "儲存草稿" }));
-    const reload = await screen.findByRole("button", { name: "載入最新內容" });
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    const reload = await screen.findByRole("button", {
+      name: "Load the latest content",
+    });
     expect(
-      (screen.getByRole("button", { name: "儲存草稿" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
     expect(update).toHaveBeenCalledTimes(1);
@@ -255,7 +260,9 @@ describe("EditorCollectionEntryPanel", () => {
     expect(
       (screen.getByRole("textbox", { name: "標題" }) as HTMLInputElement).value,
     ).toBe("別人的");
-    expect(screen.queryByRole("button", { name: "載入最新內容" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Load the latest content" }),
+    ).toBeNull();
   });
 
   it("offers no input for a collection that is read-only, an entry with no item, or a repeated field", async () => {
@@ -302,10 +309,10 @@ describe("EditorCollectionEntryPanel", () => {
     read.mockResolvedValue(answerOf(entryRead({}, null)));
     mount();
     expect(
-      (await screen.findByText(/沒有網址代稱為「a」的資料/)).textContent,
+      (await screen.findByText(/has no item with the slug "a"/)).textContent,
     ).toContain("案例");
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "儲存草稿" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
   });
 
   it("says a value comes from a JSON file, with a way to Code and no input", async () => {
@@ -327,10 +334,10 @@ describe("EditorCollectionEntryPanel", () => {
       return node!;
     });
     expect(hint.textContent).toContain(
-      "這段內容來自 JSON 檔 src/data/cases.json",
+      "This content comes from the JSON file src/data/cases.json",
     );
     expect(screen.queryByRole("textbox")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "在 Code 開啟" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open in Code" }));
     expect(onOpenInCode).toHaveBeenCalledWith("src/data/cases.json");
     expect(
       screen.getByText(
@@ -367,7 +374,7 @@ describe("EditorCollectionEntryPanel", () => {
       "This page's source could not be confirmed now. Try again.",
     );
     read.mockResolvedValue(answerOf(entryRead()));
-    fireEvent.click(screen.getByRole("button", { name: "重試" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("textbox", { name: "標題" })).toBeTruthy();
   });
 });

@@ -55,17 +55,3 @@ export function describeReleaseHistory(
     };
   });
 }
-
-/**
- * The release the next activation must expect to replace.
- *
- * Activation is a compare-and-set: sending the pointer this view was built from
- * is what makes a second person's activation lose instead of silently
- * overwriting the first.
- */
-export function expectedActiveReleaseId(
-  rows: readonly ReleaseHistoryRow[],
-  activeReleaseId: string | null,
-): string | null {
-  return rows.some((row) => row.id === activeReleaseId) ? activeReleaseId : null;
-}

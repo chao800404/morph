@@ -163,7 +163,7 @@ async function judgeAgainstRow(
       compatible: false,
       code: COLLECTION_SCHEMA_BREAKING,
       problems: [],
-      message: `${COLLECTION_SCHEMA_BREAKING}: 無法讀取集合「${row.key}」已儲存的宣告。`,
+      message: `${COLLECTION_SCHEMA_BREAKING}: the stored declaration of collection "${row.key}" cannot be read.`,
     };
   }
   let asked = false;
@@ -303,11 +303,13 @@ export const COLLECTION_READ_ONLY_REASONS: Readonly<
   Record<Exclude<CollectionAdminState["kind"], "ready">, string>
 > = {
   breaking:
-    "Theme 對這個集合的宣告與已儲存的項目不相容。把宣告改回來才能編輯項目。",
-  invalid: "Theme 對這個集合的宣告有誤。請在 Code 修正後再編輯項目。",
-  removed: "這個集合已不在 Theme 中。重新宣告後才能編輯項目。",
+    "The Theme's declaration of this collection does not match the stored items. Change it back to edit items.",
+  invalid:
+    "The Theme's declaration of this collection has an error. Fix it in Code before editing items.",
+  removed:
+    "This collection is no longer in the Theme. Declare it again to edit items.",
   "file-invalid":
-    "src/morph/collections.ts 無法解析。請在 Code 修正後再編輯項目。",
+    "src/morph/collections.ts cannot be parsed. Fix it in Code before editing items.",
 };
 
 /**
@@ -326,7 +328,10 @@ async function writable(
   const resolved = await resolve(storefrontId);
   const entry = resolved.overview.entries.find((item) => item.key === key);
   if (!entry) {
-    throw new CollectionRefusal(COLLECTION_NOT_FOUND, "找不到這個集合。");
+    throw new CollectionRefusal(
+      COLLECTION_NOT_FOUND,
+      "This collection was not found.",
+    );
   }
   if (
     entry.state.kind !== "ready" ||
@@ -336,7 +341,7 @@ async function writable(
     throw new CollectionRefusal(
       COLLECTION_READ_ONLY,
       entry.state.kind === "ready"
-        ? "這個集合目前無法編輯。"
+        ? "This collection cannot be edited now."
         : COLLECTION_READ_ONLY_REASONS[entry.state.kind],
     );
   }
@@ -398,8 +403,8 @@ export function mergeCollectionItemData(
     if (!definition) {
       throw new CollectionRefusal(
         "INVALID_FIELD",
-        `「${fieldKey}」不是這個集合的欄位。`,
-        { [fieldKey]: ["Theme 沒有宣告這個欄位。"] },
+        `"${fieldKey}" is not a field of this collection.`,
+        { [fieldKey]: ["The Theme does not declare this field."] },
       );
     }
     if (value === null) {
@@ -423,12 +428,12 @@ export function mergeCollectionItemData(
       const label = definition.label ?? fieldKey;
       throw new CollectionRefusal(
         "INVALID_FIELD",
-        `「${label}」的值不符合欄位的設定。`,
+        `The value of "${label}" does not fit the field.`,
         {
           [fieldKey]: [
             rejected.reason
-              ? `欄位不接受這個值：${rejected.reason}`
-              : "欄位不接受這個值。",
+              ? `The field does not accept this value: ${rejected.reason}`
+              : "The field does not accept this value.",
           ],
         },
       );
@@ -454,8 +459,8 @@ function slugOf(input: string) {
 const slugTaken = () =>
   new CollectionRefusal(
     COLLECTION_ITEM_SLUG_TAKEN,
-    "這個集合已有其他項目使用這個網址代稱。",
-    { slug: ["請輸入這個集合裡沒有其他項目使用的網址代稱。"] },
+    "Another item in this collection already uses this slug.",
+    { slug: ["Enter a slug no other item in this collection uses."] },
   );
 
 /**
@@ -465,12 +470,15 @@ const slugTaken = () =>
 const restoreSlugTaken = (slug: string) =>
   new CollectionRefusal(
     COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
-    `另一個項目已經使用網址代稱「${slug}」。請為要還原的項目輸入新的網址代稱。`,
-    { slug: ["這個網址代稱已被其他項目使用，請輸入另一個。"] },
+    `Another item already uses the slug "${slug}". Enter a new slug for the item to restore.`,
+    { slug: ["Another item uses this slug. Enter a different one."] },
   );
 
 const notTrashed = () =>
-  new CollectionRefusal(COLLECTION_ITEM_NOT_TRASHED, "這個項目不在垃圾桶中。");
+  new CollectionRefusal(
+    COLLECTION_ITEM_NOT_TRASHED,
+    "This item is not in the trash.",
+  );
 
 /** The site path of one item, when the declaration names where it is shown. */
 export function collectionItemPath(
@@ -485,7 +493,8 @@ async function ownedItem(
   id: string,
 ): Promise<StorefrontCollectionItemDTO> {
   const item = await storefrontCollectionItemDal.findItem(id, storefrontId);
-  if (!item) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+  if (!item)
+    throw new CollectionRefusal("NOT_FOUND", "This item was not found.");
   return item;
 }
 
@@ -495,7 +504,7 @@ export type CollectionDesignPorts = Readonly<{
 }>;
 
 export const COLLECTION_THEME_NOT_ACTIVE_MESSAGE =
-  "集合由商店啟用中的 Theme 宣告。請開啟那個 Theme 來編輯這筆資料。";
+  "Collections are declared by the store's active Theme. Open that Theme to edit this item.";
 
 type DesignRouteInput = Readonly<{
   themeId: string;
@@ -631,7 +640,7 @@ export const storefrontCollectionService = {
       return {
         ...base,
         entry: null,
-        entryNotice: `這個頁面讀取集合「${analysis.entry.collection}」，但 Theme 沒有宣告它（src/morph/collections.ts）。`,
+        entryNotice: `This page reads the collection "${analysis.entry.collection}", but the Theme does not declare it (src/morph/collections.ts).`,
       };
     }
     const proven = new Set(analysis.fields);
@@ -708,7 +717,7 @@ export const storefrontCollectionService = {
       expectedSourceGeneration: input.expectedSourceGeneration,
     });
     if (reading.status === "not-found") {
-      throw new CollectionRefusal("NOT_FOUND", "找不到這個 Theme。");
+      throw new CollectionRefusal("NOT_FOUND", "This Theme was not found.");
     }
     if (reading.status === "stale") {
       throw new CollectionRefusal(
@@ -722,8 +731,8 @@ export const storefrontCollectionService = {
         reading.status === "unsupported"
           ? reading.reason
           : reading.status === "unconfirmable"
-            ? "目前無法確認這個頁面的原始碼，沒有儲存任何內容。請再試一次。"
-            : "這個頁面的原始碼無法確定顯示的是哪一筆集合資料，沒有儲存任何內容。",
+            ? "This page's source cannot be confirmed now, so nothing was saved. Try again."
+            : "This page's source does not prove which collection item it shows, so nothing was saved.",
       );
     }
     const proven = reading.analysis.entry;
@@ -733,9 +742,12 @@ export const storefrontCollectionService = {
     if (unproven.length > 0) {
       throw new CollectionRefusal(
         COLLECTION_FIELD_UNPROVEN,
-        "這個頁面的原始碼無法確定它顯示了送出的每個欄位，沒有儲存任何內容。",
+        "This page's source does not prove it shows every field you sent, so nothing was saved.",
         Object.fromEntries(
-          unproven.map((key) => [key, ["無法確定這個頁面顯示了這個欄位。"]]),
+          unproven.map((key) => [
+            key,
+            ["This page is not proven to show this field."],
+          ]),
         ),
       );
     }
@@ -750,14 +762,14 @@ export const storefrontCollectionService = {
     if (!found?.item) {
       throw new CollectionRefusal(
         "NOT_FOUND",
-        `集合「${proven.collection}」沒有網址代稱與這個頁面相符的項目。`,
+        `Collection "${proven.collection}" has no item whose slug matches this page.`,
       );
     }
     const current = found.item;
     if (current.status === "archived") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
-        "這個項目在垃圾桶中，無法編輯。請先還原。",
+        "This item is in the trash and cannot be edited. Restore it first.",
       );
     }
     // Said before the sent values are judged: they were typed over another
@@ -799,7 +811,8 @@ export const storefrontCollectionService = {
       expectedDraftVersion: input.expectedDraftVersion,
       createdBy: input.createdBy,
     });
-    if (!saved) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    if (!saved)
+      throw new CollectionRefusal("NOT_FOUND", "This item was not found.");
     return { id: current.id, version: saved.version };
   },
 
@@ -910,7 +923,7 @@ export const storefrontCollectionService = {
     if (current.status === "archived") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
-        "這個項目在垃圾桶中，無法編輯。請先還原。",
+        "This item is in the trash and cannot be edited. Restore it first.",
       );
     }
     const { declaration, basis } = await writable(
@@ -937,7 +950,7 @@ export const storefrontCollectionService = {
       if (publishedSlug !== null && !input.confirmSlugChange) {
         throw new CollectionRefusal(
           COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
-          "這個項目已發布。請確認網址變更後再儲存。",
+          "This item is published. Confirm the URL change, then save.",
           {
             oldUrl: [
               collectionItemPath(declaration, publishedSlug) ?? publishedSlug,
@@ -957,7 +970,8 @@ export const storefrontCollectionService = {
       expectedDraftVersion: input.expectedDraftVersion,
       createdBy: input.createdBy,
     });
-    if (!saved) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    if (!saved)
+      throw new CollectionRefusal("NOT_FOUND", "This item was not found.");
     return { id: current.id, version: saved.version };
   },
 
@@ -983,7 +997,7 @@ export const storefrontCollectionService = {
     if (current.status === "archived") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
-        "這個項目已在垃圾桶中。",
+        "This item is already in the trash.",
       );
     }
     const { basis } = await writable(storefrontId, current.collectionKey);
@@ -994,11 +1008,12 @@ export const storefrontCollectionService = {
       expectedDraftVersion: input.expectedDraftVersion,
       createdBy: input.createdBy,
     });
-    if (!result) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    if (!result)
+      throw new CollectionRefusal("NOT_FOUND", "This item was not found.");
     if (result.kind === "not-published") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_NOT_PUBLISHED,
-        "這個項目尚未發布。",
+        "This item is not published.",
       );
     }
     return { id: current.id, kind: result.kind };
@@ -1050,7 +1065,8 @@ export const storefrontCollectionService = {
       }
       throw error;
     }
-    if (!restored) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    if (!restored)
+      throw new CollectionRefusal("NOT_FOUND", "This item was not found.");
     return { id: current.id, ...restored };
   },
 
@@ -1072,7 +1088,8 @@ export const storefrontCollectionService = {
       basis,
       expectedDraftVersion: input.expectedDraftVersion,
     });
-    if (!purged) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    if (!purged)
+      throw new CollectionRefusal("NOT_FOUND", "This item was not found.");
     return { id: current.id };
   },
 
@@ -1095,19 +1112,22 @@ export const storefrontCollectionService = {
     );
     const row = rows.get(input.collection);
     if (!entry || !row) {
-      throw new CollectionRefusal(COLLECTION_NOT_FOUND, "找不到這個集合。");
+      throw new CollectionRefusal(
+        COLLECTION_NOT_FOUND,
+        "This collection was not found.",
+      );
     }
     if (entry.state.kind !== "removed") {
       throw new CollectionRefusal(
         COLLECTION_READ_ONLY,
-        "只有 Theme 不再宣告的集合才能刪除。",
+        "Only a collection the Theme no longer declares can be deleted.",
       );
     }
     if (input.confirmation !== entry.key) {
       throw new CollectionRefusal(
         "CONFIRMATION_MISMATCH",
-        "請輸入集合名稱以確認刪除。",
-        { confirmation: ["與集合名稱不符。"] },
+        "Type the collection name to confirm.",
+        { confirmation: ["This does not match the collection name."] },
       );
     }
     const deleted = await storefrontCollectionItemDal.softDeleteCollection({
@@ -1124,7 +1144,7 @@ export const storefrontCollectionService = {
     if (!deleted) {
       throw new CollectionRefusal(
         "COLLECTION_CHANGED",
-        "刪除時集合或 Theme 已變更，沒有刪除任何內容。請檢查集合後再試一次。",
+        "The collection or the Theme changed while deleting, so nothing was deleted. Check the collection and try again.",
       );
     }
     return { key: entry.key };

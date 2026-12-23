@@ -125,7 +125,7 @@ describe("builds a cut consumer left building", () => {
     const stale = await row("b_stale");
     expect(stale.status).toBe("failed");
     expect(stale.error_message).toMatch(/^THEME_BUILD_ABANDONED: /);
-    expect(stale.error_message).toContain("重新建置");
+    expect(stale.error_message).toContain("Build again");
     expect(stale.completed_at).not.toBeNull();
     expect(JSON.parse(stale.diagnostics_json!)).toMatchObject({
       stage: "build-abandoned",

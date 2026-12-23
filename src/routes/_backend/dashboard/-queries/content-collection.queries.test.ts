@@ -106,6 +106,6 @@ describe("contentCollectionSidebarTitle", () => {
   it("marks a collection the Theme removed", () => {
     expect(
       contentCollectionSidebarTitle({ label: "案例", state: "removed" }),
-    ).toBe("案例（已不在 Theme 中）");
+    ).toBe("案例 (no longer in the Theme)");
   });
 });

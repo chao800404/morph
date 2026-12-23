@@ -30,11 +30,11 @@ export type CollectionSlugRefusal =
 export const COLLECTION_SLUG_REFUSAL_MESSAGES: Readonly<
   Record<CollectionSlugRefusal, string>
 > = {
-  empty: "請輸入網址代稱。",
+  empty: "Enter a slug.",
   characters:
-    "網址代稱只能使用文字、數字與連字號「-」（不能有空白、句點、斜線、% 或不可見字元）。",
-  "no-letter": "網址代稱至少要有一個文字或數字。",
-  "too-long": `網址代稱最長 ${COLLECTION_SLUG_MAX_BYTES} 位元組。`,
+    "A slug can only use letters, digits and hyphens (no spaces, periods, slashes, % or invisible characters).",
+  "no-letter": "A slug needs at least one letter or digit.",
+  "too-long": `A slug can be at most ${COLLECTION_SLUG_MAX_BYTES} bytes.`,
 };
 
 export function utf8ByteLength(value: string): number {

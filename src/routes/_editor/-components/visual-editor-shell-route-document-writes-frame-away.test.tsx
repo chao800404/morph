@@ -640,7 +640,7 @@ describe("a draft the author left while the frame was elsewhere", () => {
   });
 
   const pickPage = async (routePath: string) => {
-    openRailPanel("頁面");
+    openRailPanel("Pages");
     act(() => {
       screen.getByTitle(`Preview ${routePath}`).click();
     });

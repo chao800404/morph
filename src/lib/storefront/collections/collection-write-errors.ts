@@ -32,11 +32,11 @@ export const COLLECTION_ITEM_SLUG_TAKEN = "COLLECTION_ITEM_SLUG_TAKEN";
 /** Answer: the item changed elsewhere; the latest is loaded, save again. */
 export const COLLECTION_ITEM_CONFLICT = "COLLECTION_ITEM_CONFLICT";
 export const COLLECTION_ITEM_CONFLICT_MESSAGE =
-  "這個項目已在別處變更。已載入最新版本，請再儲存一次以套用你的修改。";
+  "This item changed elsewhere. The latest version is loaded; save again to apply your changes.";
 /** Answer: the declaration moved under the write; nothing was saved. */
 export const COLLECTION_DECLARATION_CHANGED = "COLLECTION_DECLARATION_CHANGED";
 export const COLLECTION_DECLARATION_CHANGED_MESSAGE =
-  "儲存時 Theme 的集合宣告已變更，沒有儲存任何內容。請檢查表單後再儲存一次。";
+  "The Theme's collection declaration changed while saving, so nothing was saved. Check the form and save again.";
 /** Answer: the collection cannot be written now; see the reason. */
 export const COLLECTION_READ_ONLY = "COLLECTION_READ_ONLY";
 export const COLLECTION_NOT_FOUND = "COLLECTION_NOT_FOUND";
@@ -69,7 +69,7 @@ export const COLLECTION_THEME_NOT_ACTIVE = "COLLECTION_THEME_NOT_ACTIVE";
 /** Design write: the Theme source is not at the generation the editor read. */
 export const COLLECTION_SOURCE_STALE = "COLLECTION_SOURCE_STALE";
 export const COLLECTION_SOURCE_STALE_MESSAGE =
-  "讀取這個頁面之後 Theme 原始碼已變更，沒有儲存任何內容。頁面會重新讀取。";
+  "The Theme source changed after this page was read, so nothing was saved. The page is read again.";
 
 export class CollectionWriteError extends Error {
   constructor(

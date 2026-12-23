@@ -454,7 +454,7 @@ test.describe("Astro D2 lists in the Inspector: rows, order, image position, def
         "data-astro-field-reason",
         "deferred-type",
       );
-      await expect(row.locator("p")).toHaveText(`${label}: 由程式碼控制`);
+      await expect(row.locator("p")).toHaveText(`${label}: Controlled in code`);
       await expect(
         row.getByRole("button", { name: `Open ${label} in Code` }),
       ).toBeVisible();

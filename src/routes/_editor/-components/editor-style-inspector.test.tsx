@@ -2099,22 +2099,21 @@ describe("EditorStyleInspector selection content", () => {
     expect(paddingLabel.parentElement).toBe(paddingRow);
     expect(paddingLabel.className).toContain("text-xs");
     expect(paddingLabel.className).not.toContain("text-[10px]");
-    const expandPaddingButton = screen.getByRole("button", {
-      name: "Expand individual padding sides",
+    // Open from the start; the control still folds the four sides away.
+    const collapsePaddingButton = screen.getByRole("button", {
+      name: "Collapse individual padding sides",
     });
-    expect(expandPaddingButton.parentElement).toBe(paddingRow?.parentElement);
-    expect(expandPaddingButton.parentElement).not.toBe(paddingRow);
+    expect(collapsePaddingButton.getAttribute("aria-expanded")).toBe("true");
+    expect(collapsePaddingButton.parentElement).toBe(
+      paddingRow?.parentElement,
+    );
+    expect(collapsePaddingButton.parentElement).not.toBe(paddingRow);
+    fireEvent.click(collapsePaddingButton);
     expect(screen.queryByLabelText("Top padding")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand individual padding sides" }),
+    );
 
-    fireEvent.click(expandPaddingButton);
-
-    expect(
-      screen
-        .getByRole("button", {
-          name: "Collapse individual padding sides",
-        })
-        .getAttribute("aria-expanded"),
-    ).toBe("true");
     expect(screen.getByLabelText("Top padding")).not.toBeNull();
     for (const side of ["Top", "Bottom", "Left", "Right"]) {
       expect(screen.getByLabelText(`${side} padding`)).not.toBeNull();
@@ -2127,11 +2126,6 @@ describe("EditorStyleInspector selection content", () => {
     changeNumber("Bottom padding", "24");
     changeNumber("Left padding", "28");
     changeNumber("Right padding", "32");
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand individual margin sides",
-      }),
-    );
     for (const side of ["Top", "Bottom", "Left", "Right"]) {
       expect(screen.getByLabelText(`${side} margin`)).not.toBeNull();
     }
@@ -2343,11 +2337,6 @@ describe("EditorStyleInspector selection content", () => {
       ),
     ).toBe("p-[16px] m-[12px] md:m-auto");
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand individual margin sides",
-      }),
-    );
     for (const side of ["Top", "Bottom", "Left", "Right"]) {
       const unit = screen.getByRole("combobox", {
         name: `${side} margin unit`,
@@ -2403,11 +2392,6 @@ describe("EditorStyleInspector selection content", () => {
       />,
     );
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand individual margin sides",
-      }),
-    );
     expect(
       (
         screen.getByRole("spinbutton", {
@@ -2553,11 +2537,6 @@ describe("EditorStyleInspector selection content", () => {
       />,
     );
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand individual padding sides",
-      }),
-    );
     const left = screen.getByRole("spinbutton", { name: "Left padding" });
     fireEvent.focus(left);
     fireEvent.change(left, { target: { value: "28" } });
@@ -2709,11 +2688,6 @@ describe("EditorStyleInspector selection content", () => {
     ) as HTMLInputElement;
     expect(borderColor.value).toBe("#d8d0c3");
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand individual border sides",
-      }),
-    );
     const topBorderWidth = screen.getByLabelText(
       "Top border width",
     ) as HTMLInputElement;
@@ -2768,11 +2742,6 @@ describe("EditorStyleInspector selection content", () => {
     expect(updatedWidthClasses).toContain("border-[3px]");
     expect(updatedWidthClasses).not.toContain("border-t-[1px]");
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand individual corner radii",
-      }),
-    );
     const topLeft = screen.getByLabelText(
       "Top left corner radius",
     ) as HTMLInputElement;

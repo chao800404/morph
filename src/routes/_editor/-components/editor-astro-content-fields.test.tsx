@@ -108,7 +108,7 @@ describe("EditorAstroContentFields", () => {
         "deferred-type",
       );
       expect(row?.querySelector("p")?.textContent).toBe(
-        `${label}: 由程式碼控制`,
+        `${label}: Controlled in code`,
       );
     }
     for (const role of [

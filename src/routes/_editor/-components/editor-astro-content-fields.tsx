@@ -79,7 +79,7 @@ export type EditorAstroSharedContent = Readonly<{
 }>;
 
 /** Owner decision Q4: what a deferred field is labelled, as the owner worded it. */
-export const ASTRO_CODE_CONTROLLED_LABEL = "由程式碼控制";
+export const ASTRO_CODE_CONTROLLED_LABEL = "Controlled in code";
 
 export function EditorAstroContentFields({
   content,

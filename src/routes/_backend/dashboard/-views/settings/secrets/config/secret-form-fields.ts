@@ -2,9 +2,9 @@ import type { FormField } from "@/lib/validations/form";
 
 /** What each kind is for, as the admin reads it. */
 export const SECRET_KIND_LABELS = {
-  site: "網站使用",
-  platform: "Morph 平台使用",
-  "morph-server-key": "Morph 伺服器金鑰",
+  site: "Used by the site",
+  platform: "Used by Morph",
+  "morph-server-key": "Morph server key",
 } as const;
 
 const valueField = (label: string): FormField => ({
@@ -13,9 +13,9 @@ const valueField = (label: string): FormField => ({
   name: "value",
   label,
   description:
-    "儲存後無法再查看，只會顯示最後 4 碼。預覽（Live Preview、Build Preview）不會取得任何私密金鑰。",
+    "It cannot be read again after saving; only the last 4 characters are shown. Previews (Live Preview, Build Preview) never receive any secret.",
   required: true,
-  placeholder: "貼上金鑰",
+  placeholder: "Paste the key",
 });
 
 /** The add form: a new name, who it is for, and the value. */
@@ -23,9 +23,9 @@ export const secretCreateFormFields = (): FormField[] => [
   {
     type: "input",
     name: "name",
-    label: "名稱",
+    label: "Name",
     description:
-      "大寫英文字母、數字與底線，例如 OPENAI_API_KEY。MORPH_ 開頭的名稱保留給 Morph。",
+      "Uppercase letters, digits and underscores, such as OPENAI_API_KEY. Names starting with MORPH_ are reserved for Morph.",
     required: true,
     autoFocus: true,
     placeholder: "OPENAI_API_KEY",
@@ -35,14 +35,14 @@ export const secretCreateFormFields = (): FormField[] => [
   {
     type: "select",
     name: "kind",
-    label: "用途",
+    label: "Used by",
     value: "site",
     options: [
       { value: "site", label: SECRET_KIND_LABELS.site },
       { value: "platform", label: SECRET_KIND_LABELS.platform },
     ],
   },
-  valueField("值"),
+  valueField("Value"),
 ];
 
 /** Replacing a value: the name and kind stay, the version is the OCC basis. */
@@ -58,5 +58,5 @@ export const secretReplaceFormFields = (row: {
     name: "expectedValueVersion",
     value: String(row.valueVersion),
   },
-  valueField("新的值"),
+  valueField("New value"),
 ];

@@ -17,7 +17,7 @@ export default function CollectionItemEdit() {
   if (!found)
     return (
       <RouteSurfaceMessage>
-        {query.data?.message ?? "找不到這個項目"}
+        {query.data?.message ?? "This item was not found"}
       </RouteSurfaceMessage>
     );
   return (

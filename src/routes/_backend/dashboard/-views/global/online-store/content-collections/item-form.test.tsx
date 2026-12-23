@@ -446,10 +446,10 @@ describe("CollectionItemForm", () => {
       }),
     );
     expect(screen.getByTestId("collection-item-pending").textContent).toContain(
-      "已標記為發布，尚未上線",
+      "Marked to publish, not live yet",
     );
     expect(screen.getByTestId("collection-publish-site").textContent).toBe(
-      "發布整站",
+      "Publish site",
     );
     expect(screen.getByTestId("collection-item-live-version").textContent).toBe(
       "—",
@@ -493,7 +493,7 @@ describe("CollectionItemForm", () => {
     expect(year.value).toBe("二〇二六");
     expect(
       document.querySelector('[data-content-field-error="year"]')?.textContent,
-    ).toBe("請輸入數字");
+    ).toBe("Enter a number");
     const save = screen.getByTestId(
       "collection-item-save",
     ) as HTMLButtonElement;
@@ -551,8 +551,8 @@ describe("CollectionItemForm", () => {
     expect(fns.deleteCollectionItem).not.toHaveBeenCalled();
     const dialog = await screen.findByTestId("collection-item-delete-dialog");
     // What it does is said before it is done: to the trash, slug freed.
-    expect(dialog.textContent).toContain("垃圾桶");
-    expect(dialog.textContent).toContain("網址代稱「a」會立刻釋出");
+    expect(dialog.textContent).toContain("moves to the trash");
+    expect(dialog.textContent).toContain('The slug "a" is freed at once');
     fireEvent.click(screen.getByTestId("collection-item-delete-confirm"));
     await waitFor(() =>
       expect(fns.deleteCollectionItem).toHaveBeenCalledWith({
@@ -563,10 +563,10 @@ describe("CollectionItemForm", () => {
 
   it("shows an item in the trash read-only, and closes back to the trash", () => {
     renderForm(item({ status: "archived" }));
-    expect(screen.getByText("這個項目在垃圾桶中")).toBeTruthy();
+    expect(screen.getByText("This item is in the trash")).toBeTruthy();
     expect(screen.queryByTestId("collection-item-save")).toBeNull();
     expect(screen.queryByTestId("collection-item-delete")).toBeNull();
-    fireEvent.click(screen.getByText("關閉"));
+    fireEvent.click(screen.getByText("Close"));
     expect(fns.navigate).toHaveBeenCalledWith(
       expect.objectContaining({ search: { collection: "cases", trash: true } }),
     );

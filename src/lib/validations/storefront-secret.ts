@@ -30,12 +30,12 @@ export const isReservedStorefrontSecretName = (name: string): boolean =>
 export const storefrontSecretNameSchema = z
   .string()
   .trim()
-  .min(1, "請輸入名稱")
-  .max(STOREFRONT_SECRET_NAME_MAX, `名稱最多 ${STOREFRONT_SECRET_NAME_MAX} 個字元`)
-  .regex(NAME_PATTERN, "名稱只能使用大寫英文字母、數字與底線，且不能以數字開頭")
+  .min(1, "Enter a name")
+  .max(STOREFRONT_SECRET_NAME_MAX, `A name can be at most ${STOREFRONT_SECRET_NAME_MAX} characters`)
+  .regex(NAME_PATTERN, "A name can only use uppercase letters, digits and underscores, and cannot start with a digit")
   .refine(
     (name) => !isReservedStorefrontSecretName(name),
-    `${STOREFRONT_SECRET_RESERVED_PREFIX} 開頭的名稱保留給 Morph 使用`,
+    `Names starting with ${STOREFRONT_SECRET_RESERVED_PREFIX} are reserved for Morph`,
   );
 
 export const storefrontSecretEnvironmentSchema = z.enum(
@@ -53,8 +53,8 @@ export const setStorefrontSecretInputSchema = z.object({
   kind: z.enum(STOREFRONT_SECRET_WRITABLE_KINDS).default("site"),
   value: z
     .string()
-    .min(1, "請輸入值")
-    .max(STOREFRONT_SECRET_VALUE_MAX, `值最多 ${STOREFRONT_SECRET_VALUE_MAX} 個字元`),
+    .min(1, "Enter a value")
+    .max(STOREFRONT_SECRET_VALUE_MAX, `A value can be at most ${STOREFRONT_SECRET_VALUE_MAX} characters`),
   expectedValueVersion: z.number().int().positive().nullable(),
 });
 

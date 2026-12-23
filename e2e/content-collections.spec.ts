@@ -249,11 +249,11 @@ test("an item is saved as a draft, then marked as published and shown as not liv
     "data-site-state",
     "pending-publish",
   );
-  await expect(row).toContainText("已標記為發布，尚未上線");
+  await expect(row).toContainText("Marked to publish, not live yet");
   const pending = page.getByTestId("collection-pending-publish");
   await expect(pending).toBeVisible();
   await expect(pending.getByTestId("collection-publish-site")).toHaveText(
-    "發布整站",
+    "Publish site",
   );
   await expect(pending.getByTestId("collection-publish-site")).toHaveAttribute(
     "href",
@@ -270,7 +270,7 @@ test("an item is saved as a draft, then marked as published and shown as not liv
     page.getByTestId("collection-item-workspace-version"),
   ).toContainText(/^v\d+/);
   await expect(page.getByTestId("collection-item-pending")).toContainText(
-    "已標記為發布，尚未上線",
+    "Marked to publish, not live yet",
   );
   expect(
     queryLocalD1<{ status: string; marked: number }>(
@@ -296,7 +296,7 @@ test("a number field that holds no number says so, keeps the text and holds the 
 
   await year.fill("二零二七");
   await year.blur();
-  await expect(error).toHaveText("請輸入數字");
+  await expect(error).toHaveText("Enter a number");
   // The text typed stays where it was typed.
   await expect(year).toHaveValue("二零二七");
   await expect(save).toBeDisabled();
@@ -367,7 +367,7 @@ test("a deleted item goes to the trash and frees its slug; it is restored under 
 
   // Restoring the old one asks for a new slug; nothing is renamed for it.
   await openTrash();
-  await rowAction(slug, "還原");
+  await rowAction(slug, "Restore");
   const dialog = page.getByTestId("collection-restore-slug-dialog");
   await expect(dialog).toBeVisible();
   expect(itemsBySlug(slug)).toEqual([
@@ -389,7 +389,7 @@ test("a deleted item goes to the trash and frees its slug; it is restored under 
   await expect(form).toBeVisible();
   await deleteOpenItem();
   await openTrash();
-  await rowAction(renamed, "永久刪除");
+  await rowAction(renamed, "Delete permanently");
   await expect(page.getByTestId("collection-purge-dialog")).toBeVisible();
   await page.getByTestId("collection-purge-confirm").click();
   await expect(page.getByTestId("collection-purge-dialog")).toHaveCount(0);

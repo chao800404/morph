@@ -351,6 +351,43 @@ describe("configureThemeJson", () => {
 });
 
 describe("configureThemeTypeScript", () => {
+  it("checks only syntax in a project that installs its own packages, whose types Morph does not have", () => {
+    const setDiagnosticsOptions = vi.fn();
+    const monaco = {
+      languages: {
+        typescript: {
+          typescriptDefaults: {
+            setEagerModelSync: vi.fn(),
+            setDiagnosticsOptions,
+            setModeConfiguration: vi.fn(),
+            setCompilerOptions: vi.fn(),
+            addExtraLib: vi.fn(),
+          },
+          JsxEmit: { Preserve: 1 },
+          ModuleKind: { ESNext: 99 },
+          ModuleResolutionKind: { NodeJs: 2 },
+          ScriptTarget: { ES2022: 9 },
+        },
+      },
+    } as unknown as Monaco;
+
+    configureThemeTypeScript(monaco, ["astro"], undefined, [
+      { path: "package-lock.json", content: "{}" },
+    ]);
+    expect(setDiagnosticsOptions).toHaveBeenLastCalledWith({
+      noSemanticValidation: true,
+      noSyntaxValidation: false,
+    });
+
+    configureThemeTypeScript(monaco, ["react"], undefined, [
+      { path: "package.json", content: "{}" },
+    ]);
+    expect(setDiagnosticsOptions).toHaveBeenLastCalledWith({
+      noSemanticValidation: false,
+      noSyntaxValidation: false,
+    });
+  });
+
   it("enables TSX parsing without disabling real syntax or semantic diagnostics", () => {
     const setEagerModelSync = vi.fn();
     const setDiagnosticsOptions = vi.fn();

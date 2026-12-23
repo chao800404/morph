@@ -206,21 +206,21 @@ export function assertCollectionPublishLimits(
       const first = slugs.get(slugKey);
       if (first !== undefined) {
         throw new Error(
-          `${COLLECTION_PUBLISH_SLUG_DUPLICATE}: 集合「${key}」有兩個要發布的項目使用相同的網址代稱「${first}」。其中一個可能是已移到垃圾桶、在回復舊版本後重新上線的項目。請將其中一個改名，或讓其中一個下架（垃圾桶裡的項目請先還原，再下架或刪除）後再發布。這次沒有發布任何內容。`,
+          `${COLLECTION_PUBLISH_SLUG_DUPLICATE}: Collection "${key}" has two items to publish with the same slug "${first}". One of them may be in the trash and live again after a rollback. Rename one, or unpublish one (restore an item in the trash first, then unpublish or delete it), and publish again. Nothing was published.`,
         );
       }
       slugs.set(slugKey, entry.slug);
     }
     if (entries.length > COLLECTION_PUBLISHED_ITEM_LIMIT) {
       throw new Error(
-        `${COLLECTION_PUBLISHED_LIMIT_EXCEEDED}: 集合「${key}」有 ${entries.length} 個已發布的項目；一次整站發布每個集合最多 ${COLLECTION_PUBLISHED_ITEM_LIMIT} 個。請先下架部分項目再發布。這次沒有發布任何內容。`,
+        `${COLLECTION_PUBLISHED_LIMIT_EXCEEDED}: Collection "${key}" has ${entries.length} published items; one site publish takes at most ${COLLECTION_PUBLISHED_ITEM_LIMIT} per collection. Unpublish some items first. Nothing was published.`,
       );
     }
   }
   const bytes = new TextEncoder().encode(JSON.stringify(collections)).length;
   if (bytes > COLLECTION_SEALED_DATA_MAX_BYTES) {
     throw new Error(
-      `${COLLECTION_SEALED_DATA_TOO_LARGE}: 已發布的集合資料共 ${bytes} 位元組；一次整站發布最多 ${COLLECTION_SEALED_DATA_MAX_BYTES} 位元組。這次沒有發布任何內容。`,
+      `${COLLECTION_SEALED_DATA_TOO_LARGE}: The published collection data is ${bytes} bytes; one site publish takes at most ${COLLECTION_SEALED_DATA_MAX_BYTES} bytes. Nothing was published.`,
     );
   }
 }

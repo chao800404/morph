@@ -27,8 +27,8 @@ export const siteSecretDeploymentStatusQuery = () =>
   });
 
 export const SITE_SECRET_STALE_MESSAGE =
-  "私密金鑰已變更，網站需要重新部署才會使用新的值";
-export const SITE_SECRET_REDEPLOY_LABEL = "重新部署網站以套用私密金鑰";
+  "Secrets changed. Redeploy the site to use the new values";
+export const SITE_SECRET_REDEPLOY_LABEL = "Redeploy site to apply secrets";
 
 type StatusResult = Awaited<ReturnType<typeof getSiteSecretDeploymentStatusFn>>;
 
@@ -83,7 +83,7 @@ export function SiteSecretRedeployNotice({
         queryKey: siteSecretDeploymentStatusQuery().queryKey,
       });
     },
-    onError: () => toast.error("重新部署失敗，請稍後再試"),
+    onError: () => toast.error("The redeploy failed. Try again later"),
   });
   if (!notice) return null;
 
@@ -125,7 +125,8 @@ export function SiteSecretRedeployNotice({
           {SITE_SECRET_STALE_MESSAGE}
         </p>
         <p className="text-muted-foreground">
-          {names}。發佈會一併重新部署；沒有內容要發佈時，可直接重新部署。
+          {names}. Publishing redeploys the site too; with nothing to publish,
+          redeploy it here.
         </p>
         {action}
       </div>
@@ -137,8 +138,9 @@ export function SiteSecretRedeployNotice({
       <AlertTitle>{SITE_SECRET_STALE_MESSAGE}</AlertTitle>
       <AlertDescription>
         <p>
-          上線的網站仍使用 {names} 的舊值。重新部署會以目前上線的版本、
-          搭配最新的私密金鑰再部署一次，網站內容不會改變。
+          The live site still uses the old value of {names}. Redeploying
+          deploys the live version again with the latest secrets; the site's
+          content does not change.
         </p>
         {action}
       </AlertDescription>

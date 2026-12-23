@@ -282,12 +282,14 @@ describe("a publish refused for its collection items", () => {
     "COLLECTION_SEALED_DATA_TOO_LARGE",
   ])("answers %s with the message as it was raised", async (code) => {
     dal.publishTemplate.mockRejectedValue(
-      new Error(`${code}: 集合「cases」的說明。這次沒有發布任何內容。`),
+      new Error(
+        `${code}: What happened to collection cases. Nothing was published.`,
+      ),
     );
     await expect(call(input)).resolves.toMatchObject({
       success: false,
       error: code,
-      message: "集合「cases」的說明。這次沒有發布任何內容。",
+      message: "What happened to collection cases. Nothing was published.",
     });
   });
 });

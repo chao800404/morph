@@ -47,6 +47,9 @@ const THEME_TOP_LEVEL_DIRECTORIES: ReadonlySet<string> = new Set([
 
 type Entry = { path: string; read: () => Promise<Uint8Array> };
 type Sized = { path: string; size: number };
+/** A refusal written for the author; any other error stays generic to them. */
+export class SourceImportRefusal extends Error {}
+
 type Planned = Sized & (Entry | { content: string });
 /**
  * Refuses replacing a workspace that holds the legacy manifest: the replace
@@ -57,10 +60,10 @@ type Planned = Sized & (Entry | { content: string });
 export function refuseLegacyManifestReplace(paths: Iterable<string>) {
   for (const path of paths)
     if (themeSyncPathExclusion(path) === "legacy-manifest")
-      throw Error(
-        "工作區仍有舊版 " +
+      throw new SourceImportRefusal(
+        "The workspace still has the old " +
           path +
-          "，匯入會刪除它。請先執行佈景主題資訊清單遷移，再匯入原始碼",
+          ", which the import would delete. Migrate the Theme manifest first, then import the source",
       );
 }
 
@@ -74,9 +77,11 @@ export function refuseLegacyManifestReplace(paths: Iterable<string>) {
 export const MAX_IMPORT_TEXT_FILES = 2000;
 
 export function validateImport(files: Sized[]) {
-  if (!files.length) throw Error("沒有可匯入的檔案");
+  if (!files.length) throw new SourceImportRefusal("No files to import");
   if (files.length > limits.maxFiles)
-    throw Error("超過 5000 個檔案：" + files[limits.maxFiles]!.path);
+    throw new SourceImportRefusal(
+      "More than 5000 files: " + files[limits.maxFiles]!.path,
+    );
   const seen = new Set<string>();
   const binaries: Sized[] = [];
   let text = 0,
@@ -84,18 +89,23 @@ export function validateImport(files: Sized[]) {
     binary = 0;
   for (const f of files) {
     const kind = classify(f.path);
-    if (!kind || seen.has(f.path)) throw Error("路徑無效或重複：" + f.path);
+    if (!kind || seen.has(f.path))
+      throw new SourceImportRefusal("Invalid or repeated path: " + f.path);
     seen.add(f.path);
     if (kind === "binary") {
       binaries.push(f);
       binary += f.size;
       if (binary > limits.maxTotalBytes)
-        throw Error("二進位檔案總量超過 1 GiB：" + f.path);
+        throw new SourceImportRefusal(
+          "Binary files total more than 1 GiB: " + f.path,
+        );
     } else {
       text += f.size;
       textFiles += 1;
       if (textFiles > MAX_IMPORT_TEXT_FILES)
-        throw Error("超過 " + MAX_IMPORT_TEXT_FILES + " 個文字檔：" + f.path);
+        throw new SourceImportRefusal(
+          "More than " + MAX_IMPORT_TEXT_FILES + " text files: " + f.path,
+        );
     }
     // D1 stores source inline. Bound each row and the complete text payload.
     if (
@@ -103,13 +113,15 @@ export function validateImport(files: Sized[]) {
         (kind === "text" ? textLimits.maxFileBytes : limits.maxFileBytes) ||
       text > textLimits.maxSaveBodyBytes
     )
-      throw Error("檔案或文字總量超過限制：" + f.path);
+      throw new SourceImportRefusal(
+        "A file or the total text is over the limit: " + f.path,
+      );
   }
   const check = checkThemePublicFiles(binaries);
   if (!check.ok)
-    throw Error(
-      "二進位檔案超過限制或路徑無效：" +
-        check.problems.map((p) => p.path || binaries.at(-1)?.path).join("、"),
+    throw new SourceImportRefusal(
+      "Binary files are over the limit or have an invalid path: " +
+        check.problems.map((p) => p.path || binaries.at(-1)?.path).join(", "),
     );
 }
 
@@ -148,13 +160,17 @@ export async function planImport(
       skipped.push(entry.path);
       continue;
     }
-    progress?.("檢查 " + (index + 1) + " / " + entries.length + "　" + path);
+    progress?.(
+      "Checking " + (index + 1) + " / " + entries.length + " · " + path,
+    );
     const bytes = await entry.read();
     const size = bytes.length;
     if (kind === "binary") {
       const check = checkThemePublicBytes(path, bytes);
       if (!check.ok)
-        throw Error("檔案格式或大小不符：" + path + " " + check.message);
+        throw new SourceImportRefusal(
+          "File format or size does not match: " + path + " " + check.message,
+        );
       files.push({ path, size, read: entry.read });
     } else {
       textBytes += size;
@@ -162,23 +178,25 @@ export async function planImport(
         textBytes > textLimits.maxSaveBodyBytes ||
         size > textLimits.maxFileBytes
       )
-        throw Error("文字檔超過容量：" + path);
+        throw new SourceImportRefusal("The text file is too large: " + path);
       try {
         const content = new TextDecoder("utf-8", {
           fatal: true,
           ignoreBOM: true,
         }).decode(bytes);
-        if (content.includes("\0")) throw Error();
+        if (content.includes("\0")) throw new SourceImportRefusal();
         files.push({ path, size, content });
       } catch {
-        throw Error("需要 UTF-8 文字檔：" + path);
+        throw new SourceImportRefusal("A UTF-8 text file is required: " + path);
       }
     }
     if (files.length > limits.maxFiles)
-      throw Error("超過 5000 個檔案：" + path);
+      throw new SourceImportRefusal("More than 5000 files: " + path);
   }
   if (!files.length)
-    throw Error("沒有可匯入的檔案，已略過 " + skipped.length + " 個檔案");
+    throw new SourceImportRefusal(
+      "No files to import; skipped " + skipped.length + " files",
+    );
   validateImport(files);
   return { files, skipped };
 }
@@ -199,12 +217,14 @@ function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
         size += chunk.length;
         if (size > limits.maxFileBytes) {
           stream.pause();
-          reject(Error("檔案超過 25 MiB：" + path));
+          reject(new SourceImportRefusal("The file is over 25 MiB: " + path));
           return;
         }
         chunks.push(chunk);
       })
-      .on("error", () => reject(Error("解壓失敗：" + path)))
+      .on("error", () =>
+        reject(new SourceImportRefusal("Could not unzip: " + path)),
+      )
       .on("end", () => {
         const result = new Uint8Array(size);
         let offset = 0;
@@ -233,7 +253,11 @@ export function checkImportFramework(
 ) {
   const target = framework ?? "tanstack-start";
   if (hasAstroConfig(files) && target !== "astro")
-    throw Error("檔案包含 astro.config，請在 Astro 佈景主題匯入");
+    throw new SourceImportRefusal(
+      "The files include astro.config. Import them into an Astro Theme",
+    );
   if (deriveThemeSourceRouterFramework(files) && target !== "tanstack-start")
-    throw Error("檔案包含 Start 路由，請在 TanStack Start 佈景主題匯入");
+    throw new SourceImportRefusal(
+      "The files include Start routes. Import them into a TanStack Start Theme",
+    );
 }

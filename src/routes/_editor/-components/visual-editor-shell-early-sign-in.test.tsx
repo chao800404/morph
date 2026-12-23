@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
@@ -284,13 +284,34 @@ describe("a preview frame signed in while its preview starts", () => {
       expect(new URL(previewFrame()!.src).pathname).toBe(BEGIN),
     );
     expect(new URL(previewFrame()!.src).searchParams.has("hold")).toBe(false);
-    // Refused again, it does not start over: only the early one is replaced.
-    const signIn = previewFrame()!.src;
-    say(previewFrame()!, {
+  });
+
+  it("reconnects once when access ends, then says so until the author retries", async () => {
+    const answer = pendingStart();
+    renderShell();
+    await waitFor(() => expect(hiddenFrame()).not.toBeNull());
+    const frame = await answer();
+    const signIn = frame.src;
+    const ended = {
       type: "morph:preview-access-ended",
       reason: "GRANT_UNKNOWN",
-    });
-    expect(previewFrame()!.src).toBe(signIn);
+    };
+    startPreview.mockClear();
+    say(frame, ended);
+    await waitFor(() => expect(startPreview).toHaveBeenCalledTimes(1));
+    const again = await answer();
+    expect(again.src).not.toBe(signIn);
+
+    say(again, ended);
+    expect(
+      await screen.findByText("Preview access ended. Retry Preview."),
+    ).toBeTruthy();
+    // The start's answer is still held; it is not news for the ended frame.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(
+      screen.getByText("Preview access ended. Retry Preview."),
+    ).toBeTruthy();
+    expect(startPreview).toHaveBeenCalledTimes(1);
   });
 
   it("signs in by itself when the preview is ready first", async () => {

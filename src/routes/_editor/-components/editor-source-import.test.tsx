@@ -3,7 +3,10 @@ import { expect, it, vi } from "vitest";
 import JSZip from "jszip";
 import { EditorSourceImport } from "./editor-source-import";
 const mocks = vi.hoisted(() => ({
-  commit: vi.fn(async () => ({ success: false, message: "工作區已變更" })),
+  commit: vi.fn(async () => ({
+    success: false,
+    message: "The workspace changed",
+  })),
 }));
 vi.mock("@/server/storefront/source-import.serverFn", () => ({
   importThemeSource: mocks.commit,
@@ -24,16 +27,18 @@ it("shows the changes before committing and sends only the confirmed generation 
     zip.file("folder/" + path, "a");
   const bytes = await zip.generateAsync({ type: "arraybuffer" });
   render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
-  fireEvent.click(screen.getByRole("button", { name: "匯入網站原始碼" }));
-  fireEvent.change(screen.getByLabelText("選擇 ZIP"), {
+  fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
+  fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
     target: { files: [{ arrayBuffer: async () => bytes }] },
   });
-  await screen.findByText("略過 2 個檔案");
-  screen.getByText("取代 1 個檔案");
-  screen.getByText("移除 1 個檔案");
+  await screen.findByText("Skipped 2 files");
+  screen.getByText("Replaced 1 file");
+  screen.getByText("Removed 1 file");
   expect(mocks.commit).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "確認取代工作區" }));
-  await screen.findByText("工作區已變更");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Replace the workspace" }),
+  );
+  await screen.findByText("The workspace changed");
   expect(mocks.commit).toHaveBeenCalledWith({
     data: {
       storefrontId: "s",
@@ -79,24 +84,29 @@ it("after a failed commit, asks for a fresh dry-run and uploads only bytes the s
   zip.file("site/public/a.png", png);
   const bytes = await zip.generateAsync({ type: "arraybuffer" });
   render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
-  fireEvent.click(screen.getByRole("button", { name: "匯入網站原始碼" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
   const choose = () =>
-    fireEvent.change(screen.getByLabelText("選擇 ZIP"), {
+    fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
       target: { files: [{ arrayBuffer: async () => bytes }] },
     });
   choose();
-  await screen.findByText("取代 1 個檔案");
-  fireEvent.click(screen.getByRole("button", { name: "確認取代工作區" }));
-  await screen.findByText("工作區已變更");
+  await screen.findByText("Replaced 1 file");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Replace the workspace" }),
+  );
+  await screen.findByText("The workspace changed");
   expect(ops).toEqual(["missing", "stage-import"]);
   // The plan is gone: the stale generation needs a new dry-run to confirm.
   expect(
-    screen.getByRole<HTMLButtonElement>("button", { name: "確認取代工作區" })
-      .disabled,
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: "Replace the workspace",
+    }).disabled,
   ).toBe(true);
   choose();
-  await screen.findByText("取代 1 個檔案");
-  fireEvent.click(screen.getByRole("button", { name: "確認取代工作區" }));
+  await screen.findByText("Replaced 1 file");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Replace the workspace" }),
+  );
   await vi.waitFor(() => expect(mocks.commit).toHaveBeenCalledTimes(2));
   expect(ops).toEqual(["missing", "stage-import", "missing"]);
   expect(mocks.commit).toHaveBeenLastCalledWith({

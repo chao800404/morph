@@ -472,7 +472,7 @@ describe("native Astro static registration", () => {
         Array.from({ length: count }, (_, index) => post(`p-${index}`));
       expect(register(sources, [...html, ...posts(500)])).toHaveLength(502);
       expect(() => register(sources, [...html, ...posts(501)])).toThrow(
-        /^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: .*本次建置產生 501 頁/,
+        /^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: .*this build made 501/,
       );
     });
 

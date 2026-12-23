@@ -184,7 +184,7 @@ function readCollection(key: string, node: any): DeclaredCollection {
     Array.isArray(literal.value)
   ) {
     return invalid(
-      "集合必須是靜態的物件字面值：不能使用變數、函式呼叫或展開。",
+      "A collection must be a static object literal: no variables, calls or spreads.",
     );
   }
   const value = literal.value as Record<string, unknown>;
@@ -193,14 +193,14 @@ function readCollection(key: string, node: any): DeclaredCollection {
   for (const property of Object.keys(value)) {
     if (!COLLECTION_PROPERTIES.has(property)) {
       diagnostics.push(
-        `未知的屬性「${property}」。集合只有 label、path 與 fields。`,
+        `Unknown property "${property}". A collection has only label, path and fields.`,
       );
     }
   }
 
   const label = typeof value.label === "string" ? value.label.trim() : "";
   if (!label || label.length > 80) {
-    diagnostics.push("label 必須是 1 到 80 個字元的文字。");
+    diagnostics.push("label must be text of 1 to 80 characters.");
   }
 
   let path: string | undefined;
@@ -211,7 +211,7 @@ function readCollection(key: string, node: any): DeclaredCollection {
       !COLLECTION_PATH.test(value.path)
     ) {
       diagnostics.push(
-        "path 必須是含有一個 [slug] 區段的網站路徑，例如 /works/[slug]。",
+        "path must be a site path with one [slug] segment, such as /works/[slug].",
       );
     } else {
       path = value.path;
@@ -225,25 +225,27 @@ function readCollection(key: string, node: any): DeclaredCollection {
     declared === null ||
     Array.isArray(declared)
   ) {
-    diagnostics.push("fields 必須是欄位定義的物件。");
+    diagnostics.push("fields must be an object of field definitions.");
   } else {
     const entries = Object.entries(declared as Record<string, unknown>);
     if (entries.length === 0) {
-      diagnostics.push("fields 至少要宣告一個欄位。");
+      diagnostics.push("fields must declare at least one field.");
     }
     if (entries.length > MAX_COLLECTION_FIELDS) {
-      diagnostics.push(`fields 宣告的欄位超過 ${MAX_COLLECTION_FIELDS} 個。`);
+      diagnostics.push(
+        `fields declares more than ${MAX_COLLECTION_FIELDS} fields.`,
+      );
     }
     for (const [fieldKey, definition] of entries) {
       if (!FIELD_KEY.test(fieldKey)) {
-        diagnostics.push(`欄位名稱無效：「${fieldKey}」。`);
+        diagnostics.push(`Invalid field name: "${fieldKey}".`);
         continue;
       }
       const parsed = themeContentFieldDefinitionSchema.safeParse(definition);
       if (!parsed.success) {
         const reason = parsed.error.issues[0]?.message;
         diagnostics.push(
-          `欄位「${fieldKey}」的定義無效${reason ? `：${reason}` : ""}。`,
+          `The definition of field "${fieldKey}" is invalid${reason ? `: ${reason}` : ""}.`,
         );
         continue;
       }
@@ -251,7 +253,7 @@ function readCollection(key: string, node: any): DeclaredCollection {
       // such component, so its rows must be declared here.
       if (parsed.data.type === "array" && !parsed.data.fields) {
         diagnostics.push(
-          `欄位「${fieldKey}」：集合的清單要用 fields 宣告列欄位，不能用 of。`,
+          `Field "${fieldKey}": a list in a collection declares its row fields with fields, not of.`,
         );
         continue;
       }
@@ -271,7 +273,8 @@ function readCollection(key: string, node: any): DeclaredCollection {
 }
 
 function fileError(error: unknown): CollectionsDeclarationFileError {
-  const message = error instanceof Error ? error.message : "無法解析這個檔案。";
+  const message =
+    error instanceof Error ? error.message : "This file cannot be parsed.";
   const loc = (error as { loc?: { line?: unknown; column?: unknown } } | null)
     ?.loc;
   return {
@@ -302,7 +305,7 @@ export function parseCollectionsDeclaration(
   }
   if (source.length > MAX_DECLARATION_BYTES) {
     return invalidFile({
-      message: `${COLLECTIONS_DECLARATION_PATH} 太大，無法讀取。`,
+      message: `${COLLECTIONS_DECLARATION_PATH} is too large to read.`,
     });
   }
 
@@ -316,7 +319,7 @@ export function parseCollectionsDeclaration(
   const initializer = unwrap(findCollectionsInitializer(ast));
   if (initializer === undefined || initializer === null) {
     return invalidFile({
-      message: `${COLLECTIONS_DECLARATION_PATH} 必須宣告 "export const ${COLLECTIONS_DECLARATION_EXPORT} = { ... }"。`,
+      message: `${COLLECTIONS_DECLARATION_PATH} must declare "export const ${COLLECTIONS_DECLARATION_EXPORT} = { ... }".`,
     });
   }
   const at = (node: any) => ({
@@ -329,14 +332,14 @@ export function parseCollectionsDeclaration(
   });
   if (initializer.type !== "ObjectExpression") {
     return invalidFile({
-      message: `"${COLLECTIONS_DECLARATION_EXPORT}" 必須是靜態的物件字面值。`,
+      message: `"${COLLECTIONS_DECLARATION_EXPORT}" must be a static object literal.`,
       ...at(initializer),
     });
   }
   const properties: any[] = initializer.properties ?? [];
   if (properties.length > MAX_DECLARED_COLLECTIONS) {
     return invalidFile({
-      message: `"${COLLECTIONS_DECLARATION_EXPORT}" 宣告的集合超過 ${MAX_DECLARED_COLLECTIONS} 個。`,
+      message: `"${COLLECTIONS_DECLARATION_EXPORT}" declares more than ${MAX_DECLARED_COLLECTIONS} collections.`,
       ...at(initializer),
     });
   }
@@ -348,7 +351,7 @@ export function parseCollectionsDeclaration(
     const key = propertyKey(property);
     if (key === null) {
       return invalidFile({
-        message: `"${COLLECTIONS_DECLARATION_EXPORT}" 只能包含 "name: { ... }" 形式的項目。`,
+        message: `"${COLLECTIONS_DECLARATION_EXPORT}" can only contain entries written as "name: { ... }".`,
         ...at(property),
       });
     }
@@ -368,7 +371,7 @@ export function parseCollectionsDeclaration(
         key,
         status: "invalid",
         diagnostics: [
-          `集合名稱「${key}」無效。請使用英文字母、數字、"-" 與 "_"，並以字母開頭。`,
+          `The collection name "${key}" is invalid. Use letters, digits, "-" and "_", starting with a letter.`,
         ],
       });
       continue;
@@ -377,7 +380,7 @@ export function parseCollectionsDeclaration(
       collections.push({
         key,
         status: "invalid",
-        diagnostics: [`集合「${key}」被宣告了不只一次。`],
+        diagnostics: [`Collection "${key}" is declared more than once.`],
       });
       continue;
     }

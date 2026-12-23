@@ -10,11 +10,11 @@ import {
 import { Button } from "@/components/ui/button";
 
 const items = [
-  ["pages", "頁面", FileText, "1"],
-  ["sections", "區塊", Layers3, "2"],
-  ["comments", "留言", MessagesSquare, "3"],
-  ["ai", "AI 助理", Sparkles, "a"],
-  ["settings", "設定", Settings2, "4"],
+  ["pages", "Pages", FileText, "1"],
+  ["sections", "Sections", Layers3, "2"],
+  ["comments", "Comments", MessagesSquare, "3"],
+  ["ai", "AI assistant", Sparkles, "a"],
+  ["settings", "Settings", Settings2, "4"],
 ] as const;
 export type RailPanel = (typeof items)[number][0];
 export function ignoreEditorShortcut(event: KeyboardEvent) {
@@ -79,7 +79,7 @@ export function EditorPanelRail({
   }, [enabled, onSelect, onToggle]);
   return (
     <nav
-      aria-label="編輯器面板"
+      aria-label="Editor panels"
       className="flex w-12 shrink-0 flex-col items-center gap-2 border-r bg-component py-2 max-md:hidden"
       onKeyDown={(e) => {
         if (
@@ -100,9 +100,9 @@ export function EditorPanelRail({
       <Button
         variant="ghost"
         size="icon"
-        aria-label={expanded ? "收合左側面板" : "展開左側面板"}
+        aria-label={expanded ? "Collapse left panel" : "Expand left panel"}
         aria-expanded={expanded}
-        title="切換面板 (Ctrl/Cmd+B)"
+        title="Toggle panel (Ctrl/Cmd+B)"
         onClick={onToggle}
       >
         <PanelLeft />

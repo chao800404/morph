@@ -156,13 +156,13 @@ export async function checkCanvasLab(page: Page) {
           if (layout === "split") {
             if (mode === "Canvas")
               await expect(
-                page.getByRole("button", { name: /無法同步捲動/ }),
+                page.getByRole("button", { name: /Scroll cannot follow/ }),
               ).toBeVisible();
             await lab
               .locator("main")
               .evaluate((el) => el.setAttribute("data-morph-scroll-root", ""));
             await expect(
-              page.getByRole("button", { name: /無法同步捲動/ }),
+              page.getByRole("button", { name: /Scroll cannot follow/ }),
             ).toBeHidden();
           }
           const initial = await sample();

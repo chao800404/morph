@@ -18,9 +18,10 @@ import {
 /**
  * Extensions a Theme author may create.
  *
- * The TypeScript-first create flow uses these formats. JSX and JavaScript are
- * also supported when copying an existing section, through the copy-specific
- * validator below.
+ * The TypeScript-first create flow of a Start Theme uses these formats. JSX and
+ * JavaScript are also supported when copying an existing section, through the
+ * copy-specific validator below. An Astro Theme's own project is written in
+ * more: its components and pages, its config, and Markdown.
  */
 const CREATABLE_EXTENSIONS = [
   ".tsx",
@@ -30,6 +31,20 @@ const CREATABLE_EXTENSIONS = [
   ".jsonc",
 ] as const;
 const COPYABLE_EXTENSIONS = [...CREATABLE_EXTENSIONS, ".jsx", ".js"] as const;
+const ASTRO_EXTENSIONS = [
+  ".astro",
+  ...COPYABLE_EXTENSIONS,
+  ".mjs",
+  ".md",
+  ".mdx",
+] as const;
+
+/** The Theme's recorded framework; NULL reads as TanStack Start. */
+export type NewThemeFileOptions = { framework?: string | null };
+
+function isAstroTheme(options: NewThemeFileOptions): boolean {
+  return options.framework === "astro";
+}
 
 export type NewThemeFile = { path: string; content: string; mimeType: string };
 
@@ -59,6 +74,7 @@ export function themeFileMimeType(path: string): string {
       return "text/typescript";
     case ".jsx":
     case ".js":
+    case ".mjs":
       return "text/javascript";
     case ".css":
       return "text/css";
@@ -163,6 +179,39 @@ function newComponentSidecarPath(path: string): string | null {
   return contentFieldsSidecarPath(path);
 }
 
+/** A new file of an Astro Theme: a page under `src/pages/`, else a component. */
+function scaffoldAstroFile(path: string): string {
+  const name = componentNameFrom(path);
+  if (/^src\/pages\//.test(path)) {
+    return `---
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>${name}</title>
+  </head>
+  <body>
+    <h1>${name}</h1>
+  </body>
+</html>
+`;
+  }
+  return `---
+interface Props {
+  heading?: string;
+}
+
+const { heading = "${name}" } = Astro.props;
+---
+
+<section>
+  <h2>{heading}</h2>
+</section>
+`;
+}
+
 /**
  * Seed content for a newly created file.
  *
@@ -183,6 +232,8 @@ export function scaffoldThemeFile(path: string): string {
   }
   if (extension === ".css") return "";
   if (extension === ".json" || extension === ".jsonc") return "{}\n";
+  if (extension === ".md" || extension === ".mdx") return "";
+  if (extension === ".astro") return scaffoldAstroFile(path);
 
   const routePath = themeRoutePathFromSourcePath(path);
   const routeMetadata = parseThemeRouteSourcePath(path);
@@ -195,7 +246,7 @@ export function scaffoldThemeFile(path: string): string {
       routeMetadata.routeType,
     );
   }
-  if (extension === ".ts") return "export {};\n";
+  if ([".ts", ".js", ".mjs", ".jsx"].includes(extension)) return "export {};\n";
 
   const name = componentNameFrom(path);
   const declaration = newComponentSidecarPath(path)
@@ -311,8 +362,13 @@ function validateThemeFilePath(
 export function prepareNewThemeFilePath(
   rawPath: string,
   existingPaths: readonly string[],
+  options: NewThemeFileOptions = {},
 ): CopiedThemeFileResult {
-  return validateThemeFilePath(rawPath, existingPaths, CREATABLE_EXTENSIONS);
+  return validateThemeFilePath(
+    rawPath,
+    existingPaths,
+    isAstroTheme(options) ? ASTRO_EXTENSIONS : CREATABLE_EXTENSIONS,
+  );
 }
 
 /**
@@ -325,12 +381,17 @@ export function prepareNewThemeFilePath(
 export function prepareNewThemeFile(
   rawPath: string,
   existingPaths: readonly string[],
+  options: NewThemeFileOptions = {},
 ): NewThemeFileResult {
-  const validated = prepareNewThemeFilePath(rawPath, existingPaths);
+  const validated = prepareNewThemeFilePath(rawPath, existingPaths, options);
   if (!validated.ok) return validated;
   const companions = scaffoldThemeFileCompanions(validated.path);
   for (const companion of companions) {
-    const checked = prepareNewThemeFilePath(companion.path, existingPaths);
+    const checked = prepareNewThemeFilePath(
+      companion.path,
+      existingPaths,
+      options,
+    );
     if (!checked.ok) {
       return {
         ok: false,
@@ -349,6 +410,11 @@ export function prepareNewThemeFile(
 export function prepareCopiedThemeFile(
   rawPath: string,
   existingPaths: readonly string[],
+  options: NewThemeFileOptions = {},
 ): CopiedThemeFileResult {
-  return validateThemeFilePath(rawPath, existingPaths, COPYABLE_EXTENSIONS);
+  return validateThemeFilePath(
+    rawPath,
+    existingPaths,
+    isAstroTheme(options) ? ASTRO_EXTENSIONS : COPYABLE_EXTENSIONS,
+  );
 }

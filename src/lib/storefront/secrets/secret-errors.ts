@@ -13,7 +13,7 @@ export const SECRET_LIMIT_REACHED = "SECRET_LIMIT_REACHED";
 export class StorefrontSecretConflictError extends Error {
   readonly code = SECRET_VERSION_CONFLICT;
   constructor() {
-    super("這個私密金鑰剛被其他人變更，請重新整理後再試一次");
+    super("Someone else just changed this secret. Refresh and try again");
     this.name = "StorefrontSecretConflictError";
   }
 }
@@ -21,7 +21,7 @@ export class StorefrontSecretConflictError extends Error {
 export class StorefrontSecretLimitError extends Error {
   readonly code = SECRET_LIMIT_REACHED;
   constructor(limit: number) {
-    super(`每個環境最多可以儲存 ${limit} 個私密金鑰`);
+    super(`Each environment can store at most ${limit} secrets`);
     this.name = "StorefrontSecretLimitError";
   }
 }

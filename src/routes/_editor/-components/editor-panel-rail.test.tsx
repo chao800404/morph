@@ -17,7 +17,7 @@ describe("editor rail", () => {
         />
         <textarea aria-label="輸入" />
         <div role="dialog">
-          <button>取消</button>
+          <button>Cancel</button>
         </div>
       </>,
     );
@@ -30,7 +30,7 @@ describe("editor rail", () => {
       fireEvent.keyDown(window, { ...args, isComposing: true });
       fireEvent.keyDown(window, { ...args, keyCode: 229 });
       fireEvent.keyDown(screen.getByRole("textbox"), args);
-      fireEvent.keyDown(screen.getByText("取消"), args);
+      fireEvent.keyDown(screen.getByText("Cancel"), args);
     }
     expect(select).not.toHaveBeenCalled();
     expect(toggle).not.toHaveBeenCalled();
@@ -38,7 +38,7 @@ describe("editor rail", () => {
     expect(toggle).toHaveBeenCalledOnce();
     fireEvent.keyDown(window, { key: "a", altKey: true });
     expect(select).toHaveBeenCalledWith("ai");
-    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pages" }));
     expect(select).toHaveBeenCalledWith("pages");
   });
 });
@@ -47,7 +47,7 @@ it("opens the page path outside the sidebar and ignores IME shortcuts", () => {
   render(<EditorPagesSearch routes={[]} currentPath="/process" />);
   fireEvent.keyDown(document, { key: "k", ctrlKey: true, isComposing: true });
   expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /切換頁面.*process/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Switch page.*process/ }));
   expect(screen.getByRole("dialog")).toBeTruthy();
 });
 
@@ -56,14 +56,14 @@ it("requires fresh confirmation when switching pages even on return", () => {
     <EditorAgentSidebar path={path} selection={null} />
   );
   const { rerender } = render(view("/"));
-  fireEvent.click(screen.getByRole("button", { name: "確認目標" }));
-  expect(screen.getByRole("button", { name: "已確認目標" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm target" }));
+  expect(screen.getByRole("button", { name: "Target confirmed" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Send prompt" })).toHaveProperty(
     "disabled",
     true,
   );
   for (const route of ["/process", "/"]) {
     rerender(view(route));
-    expect(screen.getByRole("button", { name: "確認目標" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Confirm target" })).toBeTruthy();
   }
 });

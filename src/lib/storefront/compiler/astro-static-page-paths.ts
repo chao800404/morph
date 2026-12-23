@@ -316,7 +316,7 @@ export function astroStaticPagePaths(
         const collidingStaticFile = staticFilesByKey.get(key);
         if (collidingStaticFile) {
           throw new Error(
-            `ASTRO_COLLECTION_SLUG_COLLIDES_WITH_PAGE: 集合「${collectionKey}」的項目 slug「${slug}」產生的網址「${expanded}」與靜態頁面「${collidingStaticFile}」撞名，請修改項目 slug 或調整頁面路徑。`,
+            `ASTRO_COLLECTION_SLUG_COLLIDES_WITH_PAGE: The item slug "${slug}" in collection "${collectionKey}" makes the URL "${expanded}", which the static page "${collidingStaticFile}" already has. Change the item's slug or the page's path.`,
           );
         }
         if (seen.has(key) || RESERVED_STATIC_PATH.test(key)) fail(expanded);
@@ -345,7 +345,7 @@ export function astroStaticPagePaths(
   const emitted = dynamicPages?.length ?? 0;
   if (emitted > ASTRO_STATIC_MAX_PAGES) {
     throw new Error(
-      `ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站的動態路由最多產生 ${ASTRO_STATIC_MAX_PAGES} 個頁面，本次建置產生 ${emitted} 頁。請減少 getStaticPaths 回傳的頁數，或改用 output: "server"。`,
+      `ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: The dynamic routes of a fully static site can make at most ${ASTRO_STATIC_MAX_PAGES} pages, and this build made ${emitted}. Return fewer pages from getStaticPaths, or use output: "server".`,
     );
   }
   // A Theme of named-param pages alone has no page until a build emits one.

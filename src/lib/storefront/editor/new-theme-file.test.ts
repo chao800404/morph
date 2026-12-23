@@ -225,6 +225,36 @@ describe("prepareNewThemeFile", () => {
     }
   });
 
+  it("creates the files an Astro project is written in, for an Astro Theme only", () => {
+    const astro = { framework: "astro" };
+    const page = prepareNewThemeFile("src/pages/about.astro", existing, astro);
+    expect(page).toMatchObject({ ok: true, companions: [] });
+    if (!page.ok) return;
+    expect(page.content).toContain("<title>About</title>");
+    const component = prepareNewThemeFile(
+      "src/components/PromoCard.astro",
+      existing,
+      astro,
+    );
+    expect(component).toMatchObject({ ok: true, companions: [] });
+    if (!component.ok) return;
+    expect(component.content).toContain('heading = "PromoCard"');
+    for (const [path, content, mimeType] of [
+      ["astro.config.mjs", "export {};\n", "text/javascript"],
+      ["src/middleware.js", "export {};\n", "text/javascript"],
+      ["src/content/blog/hello.md", "", "text/plain"],
+      ["src/content/blog/hello.mdx", "", "text/plain"],
+    ] as const) {
+      expect(prepareNewThemeFile(path, existing, astro), path).toMatchObject({
+        ok: true,
+        content,
+        mimeType,
+      });
+    }
+    expect(prepareNewThemeFile("src/image.png", existing, astro).ok).toBe(false);
+    expect(prepareNewThemeFile("src/pages/about.astro", existing).ok).toBe(false);
+  });
+
   it("refuses an empty path or a folder", () => {
     expect(prepareNewThemeFile("", existing).ok).toBe(false);
     expect(prepareNewThemeFile("   ", existing).ok).toBe(false);

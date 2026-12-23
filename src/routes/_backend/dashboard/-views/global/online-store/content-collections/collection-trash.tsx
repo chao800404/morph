@@ -132,10 +132,11 @@ export function useCollectionTrash(label: string): {
           <AlertDialogContent data-testid="collection-restore-slug-dialog">
             <AlertDialogHeader>
               <AlertDialogTitle>
-                還原{label}「{renaming?.item.slug}」需要新的網址代稱
+                Restoring {label} "{renaming?.item.slug}" needs a new slug
               </AlertDialogTitle>
               <AlertDialogDescription>
-                這個項目在垃圾桶期間，原本的網址代稱已被其他項目使用。請輸入新的網址代稱後再還原；系統不會自動改名。
+                Another item took this item's slug while it was in the trash.
+                Enter a new slug to restore it; it is never renamed for you.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <div className="space-y-1">
@@ -143,7 +144,7 @@ export function useCollectionTrash(label: string): {
                 htmlFor="collection-restore-slug"
                 className="block text-[11px] font-medium text-muted-foreground"
               >
-                新的網址代稱（Slug）
+                New slug
               </label>
               <Input
                 id="collection-restore-slug"
@@ -169,7 +170,7 @@ export function useCollectionTrash(label: string): {
               ) : null}
             </div>
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+              <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
               <Button
                 variant="form"
                 disabled={
@@ -182,7 +183,7 @@ export function useCollectionTrash(label: string): {
                   if (renaming) void restore(renaming.item, renaming.slug);
                 }}
               >
-                以新的網址代稱還原
+                Restore with the new slug
               </Button>
             </AlertDialogFooter>
           </AlertDialogContent>
@@ -197,16 +198,19 @@ export function useCollectionTrash(label: string): {
           <AlertDialogContent data-testid="collection-purge-dialog">
             <AlertDialogHeader>
               <AlertDialogTitle>
-                永久刪除{label}「{purging?.slug}」？
+                Delete {label} "{purging?.slug}" permanently?
               </AlertDialogTitle>
               <AlertDialogDescription>
-                永久刪除後無法還原，後台不會再保留這個項目。
-                {stillLive ? "它目前仍在線上，發布整站後才會從線上移除。" : ""}
-                已發布過的舊版本網站仍保有當時的內容，回復舊版本時不受影響。
+                This cannot be undone, and the dashboard keeps no copy.{" "}
+                {stillLive
+                  ? "It is still live until the site is published. "
+                  : ""}
+                Earlier published versions of the site keep the content they
+                had, so rolling back is not affected.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+              <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
               <Button
                 variant="destructive"
                 disabled={busy}
@@ -215,7 +219,7 @@ export function useCollectionTrash(label: string): {
                   if (purging) void purge(purging);
                 }}
               >
-                永久刪除
+                Delete permanently
               </Button>
             </AlertDialogFooter>
           </AlertDialogContent>

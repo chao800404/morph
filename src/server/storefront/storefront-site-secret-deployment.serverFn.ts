@@ -30,7 +30,7 @@ import { serverReleaseActivationPorts } from "./release-activation-ports.server"
  */
 
 const noStorefront = () =>
-  fail("請先建立網站，再設定私密金鑰", { error: "NOT_FOUND" });
+  fail("Create the site before setting secrets", { error: "NOT_FOUND" });
 
 export const getSiteSecretDeploymentStatusFn = createServerFn({
   method: "POST",
@@ -52,13 +52,13 @@ export const getSiteSecretDeploymentStatusFn = createServerFn({
         "Site secret deployment status error",
         error,
         "GET_FAILED",
-        "無法確認網站使用的私密金鑰是否為最新",
+        "Could not check whether the site uses the latest secrets",
       );
     }
   });
 
 const REDEPLOY_CONFLICT_MESSAGE =
-  "網站正在發佈或部署，或上線的版本已經變更。請重新整理後再試。";
+  "The site is being published or deployed, or the live version changed. Refresh and try again.";
 
 export const redeploySiteForSecretsFn = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
@@ -83,7 +83,7 @@ export const redeploySiteForSecretsFn = createServerFn({ method: "POST" })
         });
       }
       if (!status.redeployAvailable) {
-        return fail("目前上線的網站不需要也無法重新部署私密金鑰。", {
+        return fail("The live site does not need its secrets redeployed, and cannot have them redeployed.", {
           error: "SITE_REDEPLOY_UNAVAILABLE",
         });
       }
@@ -113,14 +113,14 @@ export const redeploySiteForSecretsFn = createServerFn({ method: "POST" })
         console.error(`Site secret redeploy failed: ${reason}`);
         return fail(
           reason === "SITE_SECRET_MISSING"
-            ? "網站宣告的私密金鑰有的沒有值，沒有重新部署。請先在私密金鑰設定值。"
+            ? "Some secrets the site declares have no value, so it was not redeployed. Set them under Secrets first."
             : result.deploymentDrift
-              ? "重新部署失敗，而且上線版本與網站 Worker 可能不一致，需要人工確認。"
-              : "重新部署失敗，網站維持原本的版本與私密金鑰。",
+              ? "The redeploy failed, and the live version and the site Worker may not match. Check them by hand."
+              : "The redeploy failed. The site keeps its version and secrets.",
           { error: "SITE_REDEPLOY_FAILED", reason },
         );
       }
-      return ok("網站已重新部署，現在使用最新的私密金鑰", {
+      return ok("Site redeployed with the latest secrets", {
         releaseId: result.releaseId,
         ...(result.bookkeepingWarning
           ? { bookkeepingWarning: result.bookkeepingWarning }
@@ -137,7 +137,7 @@ export const redeploySiteForSecretsFn = createServerFn({ method: "POST" })
         "Site secret redeploy error",
         error,
         "SITE_REDEPLOY_FAILED",
-        "重新部署失敗，請稍後再試",
+        "The redeploy failed. Try again later",
       );
     }
   });

@@ -793,3 +793,24 @@ What Morph does with them (`service/theme-worker-page-cache.ts`):
 with `stale-while-revalidate`. An answer with `Set-Cookie` is not kept.
 Pages a Theme stores itself through the Cache API (`caches.default`) are not
 covered: their keys are the Theme's own.
+
+## Addresses Morph answers itself (2026-12-24)
+
+On a published site Morph Core answers these before the Theme's Worker is
+asked, so a route a Theme has there never runs:
+
+| Address | What answers |
+| --- | --- |
+| `/api/auth/*` | The store's customer sign-in |
+| `/api/store/customers/me/*`, `/api/store/products/*`, `/api/store/assets/*` | The Store API |
+| `/_morph/content` | The published content |
+
+A build with a route at one of them succeeds, with the note
+`NATIVE_ROUTE_SERVED_BY_MORPH`; the editor shows it once per session.
+
+A site with its own sign-in library needs two settings, because the usual
+defaults are the platform's too. With Better Auth: `basePath` (for example
+`/api/member`) and `advanced.cookiePrefix` (for example `mysite`). Morph removes
+cookies named `better-auth.*` or `better-auth-*` from requests to the Theme's
+Worker, so that no Theme code receives a shopper's or an administrator's
+session. No build can see a cookie name, so there is no note for that one.

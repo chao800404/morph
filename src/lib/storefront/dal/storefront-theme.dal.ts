@@ -2726,7 +2726,7 @@ export const storefrontThemeDal = {
     if (owned.themeFramework !== "astro") {
       return {
         status: "unsupported",
-        reason: "只有 Astro 頁面可以讀取集合資料。",
+        reason: "Only Astro pages can read collection data.",
       };
     }
     const before = owned.themeSourceGeneration;
@@ -2737,7 +2737,7 @@ export const storefrontThemeDal = {
     const routes = themeRoutesFor(owned.themeFramework, files);
     const notPage = {
       status: "unsupported" as const,
-      reason: `${data.routePath} 不是已儲存的 Theme 原始碼裡的 .astro 頁面。`,
+      reason: `${data.routePath} is not an .astro page in the stored Theme source.`,
     };
     if (!routes.ok || !routes.registry.valid) return notPage;
     const fixed = staticThemePageRoutesAt(

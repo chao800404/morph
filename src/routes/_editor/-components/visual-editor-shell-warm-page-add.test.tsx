@@ -403,7 +403,7 @@ async function mountWarmStartEditor(
   );
   const mountedRoute = options.routePath ?? ROUTE_PATH;
   const { rerender } = render(shellAt(mountedRoute));
-  openRailPanel("頁面");
+  openRailPanel("Pages");
   /** The router landed the editor on `routePath`, as the route would. */
   const openRoute = async (routePath: string) => {
     rerender(shellAt(routePath));
@@ -3710,7 +3710,7 @@ describe("a page added while the preview's start is still in flight", () => {
       </QueryClientProvider>
     );
     const { rerender } = render(shellAt(ROUTE_PATH));
-    openRailPanel("頁面");
+    openRailPanel("Pages");
     const openRoute = async (routePath: string) => {
       rerender(shellAt(routePath));
       await flush();

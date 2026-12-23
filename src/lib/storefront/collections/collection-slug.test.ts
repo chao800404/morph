@@ -121,7 +121,7 @@ describe("COLLECTION_SLUG_REFUSAL_MESSAGES", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(COLLECTION_SLUG_REFUSAL_MESSAGES[result.reason]).toContain(
-      "文字、數字與連字號",
+      "letters, digits and hyphens",
     );
   });
 });

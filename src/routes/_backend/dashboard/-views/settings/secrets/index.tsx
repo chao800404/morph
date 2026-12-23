@@ -43,13 +43,13 @@ export default function Secrets() {
     () => [
       {
         key: "name",
-        header: "名稱",
+        header: "Name",
         className: "font-medium font-mono",
         cell: (row) => row.name,
       },
       {
         key: "kind",
-        header: "用途",
+        header: "Used by",
         cell: (row) => (
           <StatusBadge
             variant="plain"
@@ -61,21 +61,21 @@ export default function Secrets() {
       },
       {
         key: "last4",
-        header: "值",
+        header: "Value",
         cell: (row) => (
-          <code aria-label={row.last4 ? `結尾為 ${row.last4}` : "已設定"}>
+          <code aria-label={row.last4 ? `Ends in ${row.last4}` : "Set"}>
             {row.last4 ? `••••${row.last4}` : "••••"}
           </code>
         ),
       },
       {
         key: "updatedAt",
-        header: "最後更新",
+        header: "Last updated",
         cell: (row) => new Date(row.updatedAt).toLocaleString(),
       },
       {
         key: "updatedBy",
-        header: "更新者",
+        header: "Updated by",
         cell: (row) => row.updatedBy.name ?? row.updatedBy.id,
       },
     ],
@@ -85,11 +85,11 @@ export default function Secrets() {
   const replace = useCallback(
     (row: StorefrontSecretDTO) => {
       setInfoData({
-        title: "更換值",
-        description: `替 ${row.name} 設定新的值。舊的值會被取代，無法復原。`,
+        title: "Replace value",
+        description: `Set a new value for ${row.name}. The old value is replaced and cannot be recovered.`,
         fields: secretReplaceFormFields(row),
         action: replaceSecretAction,
-        confirmLabel: "更換",
+        confirmLabel: "Replace",
         onSuccess: invalidate,
       });
       setInfoOpen(true);
@@ -99,8 +99,8 @@ export default function Secrets() {
   const clear = useCallback(
     (row: StorefrontSecretDTO) => {
       setInfoData({
-        title: "清除私密金鑰",
-        description: `清除 ${row.name} 的值？清除後無法復原，需要時請重新輸入。`,
+        title: "Clear secret",
+        description: `Clear the value of ${row.name}? This cannot be undone; enter it again if you need it.`,
         fields: [
           { type: "hidden", name: "name", value: row.name },
           {
@@ -110,7 +110,7 @@ export default function Secrets() {
           },
         ],
         action: clearSecretAction,
-        confirmLabel: "清除",
+        confirmLabel: "Clear",
         confirmVariant: "destructive",
         onSuccess: invalidate,
       });
@@ -123,8 +123,8 @@ export default function Secrets() {
       {/* The live site still runs older values of secrets it declares. */}
       <SiteSecretRedeployNotice />
       <DataTableCard
-        label="私密金鑰"
-        description="API 金鑰等私密值加密保存在這裡，只能寫入、更換或清除，畫面上只顯示最後 4 碼。預覽不會取得任何私密金鑰。"
+        label="Secrets"
+        description="API keys and other secret values are stored encrypted. They can only be written, replaced or cleared, and only the last 4 characters are shown. Previews never receive any secret."
         headerActions={<CollectionCreateButton slug="secrets" scope="settings" />}
         columns={columns}
         rows={rows}
@@ -132,16 +132,16 @@ export default function Secrets() {
         isPending={isPending}
         errorMessage={result && !result.success ? result.message : null}
         onRetry={invalidate}
-        emptyTitle="尚未設定私密金鑰"
-        emptyDescription="新增網站或 Morph 需要的 API 金鑰，例如 OPENAI_API_KEY。"
+        emptyTitle="No secrets yet"
+        emptyDescription="Add an API key the site or Morph needs, such as OPENAI_API_KEY."
         rowActions={(row) => [
           {
-            label: "更換值",
+            label: "Replace value",
             icon: editActionIcon,
             onSelect: () => replace(row),
           },
           {
-            label: "清除",
+            label: "Clear",
             icon: deleteActionIcon,
             destructive: true,
             onSelect: () => clear(row),

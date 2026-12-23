@@ -1520,6 +1520,21 @@ describe("EditorCodeWorkspace file creation", () => {
   });
 });
 
+describe("EditorCodeWorkspace project tools by framework", () => {
+  it.each([
+    [null, true],
+    ["tanstack-start", true],
+    ["astro", false],
+  ])("offers the Start-only tools of a %s Theme: %s", (framework, offered) => {
+    renderWorkspace({ framework });
+    for (const name of ["Set up Starter Theme", "Theme packages"]) {
+      expect(screen.queryAllByRole("button", { name }).length > 0, name).toBe(
+        offered,
+      );
+    }
+  });
+});
+
 describe("EditorCodeWorkspace binary files", () => {
   const hero: StorefrontThemeBinaryFileDTO = {
     id: "binary-1",

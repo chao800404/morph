@@ -15,7 +15,8 @@ export const MAX_PREVIEW_WIDTH = 1920;
 export const PREVIEW_WIDTH_STEP = 16;
 export const TABLET_PREVIEW_WIDTH = 768;
 export const DESKTOP_PREVIEW_WIDTH = 1024;
-export const CANVAS_TOP_INSET = 48;
+/** Space above the page; `1rem` / `top-4` in the canvas markup is the same. */
+export const CANVAS_TOP_INSET = 16;
 export const CANVAS_BOTTOM_INSET = 80;
 export const CANVAS_VERTICAL_OVERSCROLL = 200;
 export const CANVAS_SCROLL_COMMIT_DELAY_MS = 120;

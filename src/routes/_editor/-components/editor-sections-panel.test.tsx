@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ASTRO_SECTION_NOT_ON_PAGE_MESSAGE } from "@/lib/storefront/editor/astro-section-visibility";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
@@ -134,7 +135,7 @@ describe("EditorSectionsPanel pages", () => {
       onDeletePage: vi.fn(),
     });
     expect(screen.queryByRole("button", {name:"/robots.txt"})).toBeNull();
-    fireEvent.click(screen.getByRole("button",{name:/API 端點/}));
+    fireEvent.click(screen.getByRole("button",{name:/API endpoints/}));
     expect(
       screen.queryByRole("button", { name: "Delete page /robots.txt" }),
     ).toBeNull();
@@ -1599,6 +1600,28 @@ describe("EditorSectionsPanel on a Theme of another framework", () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
+  });
+
+  it("says once which stored sections the page does not use", () => {
+    renderPanel(vi.fn(), vi.fn(), {
+      ...structureProps(true),
+      astroSections: [
+        astroSections[0],
+        ...["hero", "newsletter"].map((id) => ({
+          id,
+          label: id,
+          enabled: true,
+          toggleUnavailable: ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+        })),
+      ],
+    });
+
+    const list = screen.getByRole("list", { name: "Page sections" });
+    // One working eye, and none that can never be pressed.
+    expect(within(list).getAllByRole("button")).toHaveLength(1);
+    const unused = list.querySelector("[data-astro-sections-not-on-page]");
+    expect(unused?.textContent).toContain("Not on this page: hero, newsletter");
+    expect(list.textContent).not.toContain(ASTRO_SECTION_NOT_ON_PAGE_MESSAGE);
   });
 
   it("never lists the Astro rows on TanStack Start", () => {

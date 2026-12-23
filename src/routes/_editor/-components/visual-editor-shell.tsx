@@ -1,4 +1,6 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
+import { takeNewBuildNotes } from "./build-notes";
+import { loadOrExplain } from "./lazy-workspace";
 import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
 import { previewRestartIntentDecision } from "@/lib/storefront/editor/preview-restart-intent";
 import { routeFileTargetingRefusal } from "@/lib/storefront/editor/route-file-targeting";
@@ -276,7 +278,9 @@ import {
   ExternalLink,
   History,
   Layers,
+  Frame,
   Layout,
+  MonitorSmartphone,
   LoaderCircle,
   Square,
   Lock,
@@ -543,6 +547,7 @@ import {
 } from "@/lib/storefront/editor/astro-inspector-write";
 import type { EditorAstroContent } from "./editor-astro-content-fields";
 import {
+  ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
   astroPanelSections,
   astroSectionVisibilityRefusalMessage,
   astroVisibilityBasisRequests,
@@ -920,7 +925,7 @@ export const PREVIEW_OTHER_PAGE_PAUSED_MESSAGE =
 export const PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE =
   "This preview cannot confirm what it shows, so content edits are paused. Your changes are kept; nothing was saved.";
 const PREVIEW_HELD_INLINE_EDIT_MESSAGE =
-  "預覽重新連線中，請先在右側面板修改文字，或等畫面更新後再點文字編輯。";
+  "The preview is reconnecting. Edit the text in the right panel, or wait until the canvas updates.";
 /** How long a frame with no acknowledgement capability is waited for. */
 export const PREVIEW_PRESENTATION_UNCONFIRMABLE_AFTER_MS = 5_000;
 /**
@@ -1205,11 +1210,11 @@ function contentTargetRoutePath(routePath: string): string {
 }
 
 const loadEditorCodeWorkspace = () =>
-  import("./editor-code-workspace").then((module) => ({
-    default: module.EditorCodeWorkspace,
-  }));
+  import("./editor-code-workspace").then(
+    (module) => module.EditorCodeWorkspace,
+  );
 
-const EditorCodeWorkspace = lazy(loadEditorCodeWorkspace);
+const EditorCodeWorkspace = lazy(() => loadOrExplain(loadEditorCodeWorkspace));
 
 function preloadEditorCodeWorkspace() {
   // The browser deduplicates this import with React.lazy. Starting it from
@@ -6876,10 +6881,15 @@ export function VisualEditorShell({
     if (previewAccessMode !== "pv-exchange") return;
     const storefrontId = context.storefront.id;
     const themeId = context.theme.id;
-    const failed = () =>
+    // Reconnecting signs in anew, once; after that the notice stays. Told as a
+    // server failure, it was replaced by the next look at the start's answer,
+    // which is still held, and the frame waited on a sign-in already over.
+    const lostAccess = (key: string, message: string) =>
       dispatchPreviewLifecycle({
-        type: "server-failed",
-        message: LIVE_PREVIEW_ACCESS_FAILED_NOTICE,
+        type: "automatic-recovery",
+        key,
+        message,
+        at: Date.now(),
       });
     const onMessage = (event: MessageEvent) => {
       const tab = previewAccessTabRef.current;
@@ -6954,7 +6964,7 @@ export function VisualEditorShell({
         entry.issued = false;
         entry.cancelled = true;
         previewChannelOffersRef.current.clear();
-        failed();
+        lostAccess(entry.key, LIVE_PREVIEW_ACCESS_FAILED_NOTICE);
         return;
       }
       if (isLivePreviewAccessEnded(event, expected)) {
@@ -6976,10 +6986,7 @@ export function VisualEditorShell({
         entry.issued = false;
         entry.cancelled = true;
         previewChannelOffersRef.current.clear();
-        dispatchPreviewLifecycle({
-          type: "server-failed",
-          message: LIVE_PREVIEW_ACCESS_ENDED_NOTICE,
-        });
+        lostAccess(entry.key, LIVE_PREVIEW_ACCESS_ENDED_NOTICE);
         return;
       }
       const binderHash = acceptLivePreviewAccessBegin(
@@ -7007,7 +7014,7 @@ export function VisualEditorShell({
           // it for a flow that failed or whose access ended meanwhile.
           if (previewAccessFlowRef.current !== entry || entry.cancelled) return;
           if (!result.success) {
-            failed();
+            lostAccess(entry.key, LIVE_PREVIEW_ACCESS_FAILED_NOTICE);
             return;
           }
           entry.issued = true;
@@ -7018,7 +7025,7 @@ export function VisualEditorShell({
         },
         () => {
           if (previewAccessFlowRef.current === entry && !entry.cancelled) {
-            failed();
+            lostAccess(entry.key, LIVE_PREVIEW_ACCESS_FAILED_NOTICE);
           }
         },
       );
@@ -7869,6 +7876,7 @@ export function VisualEditorShell({
    */
   const buildWaitAbortRef = useRef<AbortController | null>(null);
   const buildIdRef = useRef<string | null>(null);
+  const shownBuildNotesRef = useRef(new Set<string>());
   const abortBuildWait = useCallback((reason: "user" | "unmount") => {
     const controller = buildWaitAbortRef.current;
     if (!controller || controller.signal.aborted) return;
@@ -8666,6 +8674,20 @@ export function VisualEditorShell({
       view: astroBindingView,
     });
   }, [activeTemplate, astroBindingView, context.theme.framework, pageTemplateId]);
+  // For the page's content list: on Astro only Core's view says which stored
+  // sections the page renders, and null is a page with no Document of its own.
+  const sectionsNotOnPage = useMemo(() => {
+    if (context.theme.framework !== "astro") return undefined;
+    if (!astroPageSections) return null;
+    return new Set(
+      astroPageSections
+        .filter(
+          (section) =>
+            section.toggleUnavailable === ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+        )
+        .map((section) => section.id),
+    );
+  }, [astroPageSections, context.theme.framework]);
   // A new view or a stored visibility moved: the visibility bases follow.
   useEffect(() => {
     issueAstroVisibilityBasesRef.current();
@@ -12066,7 +12088,7 @@ export function VisualEditorShell({
   // preview iframe. Never stops or destroys the shared preview session.
   const isPreviewPaused = previewLifecycle.phase === "paused";
   const presentationPausedReason = isPreviewPaused
-    ? "預覽已暫停，恢復預覽後即可編輯內容。"
+    ? "The preview is paused. Resume it to edit content."
     : presentationCannotConfirm
       ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
       : frameShowsOtherPage
@@ -15735,6 +15757,12 @@ export function VisualEditorShell({
         }
 
         if (build.status === "succeeded") {
+          for (const note of takeNewBuildNotes(
+            build.diagnosticsJson,
+            shownBuildNotesRef.current,
+          )) {
+            toast.warning(note.message, { id: note.key, duration: 20_000 });
+          }
           let token = (buildResult.data as StorefrontThemeBuildPreviewDTO)
             .previewToken;
           if (abortController.signal.aborted) return { ok: false };
@@ -18703,6 +18731,10 @@ export function VisualEditorShell({
       previewSelection.forget,
       search.routePath,
     ],
+  );
+  const handleSelectPageSection = useCallback(
+    (section: string) => handleSectionsSearchChange({ section }),
+    [handleSectionsSearchChange],
   );
 
   // A page row changes the route before it can select the page root. Wait for
@@ -25724,7 +25756,7 @@ export function VisualEditorShell({
           and publish actions stay right without shifting the center controls. */}
       <header
         inert={editorLock !== null}
-        className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b bg-component px-3 lg:px-4"
+        className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 border-b bg-component px-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-4"
       >
         <div className="flex min-w-0 items-center gap-2">
           <Button variant="ghost" size="icon" asChild>
@@ -25736,7 +25768,7 @@ export function VisualEditorShell({
               <ArrowLeft />
             </Link>
           </Button>
-          <div className="min-w-0">
+          <div className="min-w-0 max-lg:hidden">
             <p className="truncate text-sm font-medium">
               {context.storefront.name}
             </p>
@@ -25744,16 +25776,53 @@ export function VisualEditorShell({
               {context.theme.name} theme
             </p>
           </div>
+          {editorMode === "design" && !editorLock && (
+            <EditorPagesSearch
+              currentPath={search.routePath || "/"}
+              routes={themeRouteRegistry.routes.filter(
+                (route) =>
+                  route.kind === "route" &&
+                  !isThemeEndpointRoute(route) &&
+                  !(documentNavigation && route.dynamic) &&
+                  !pendingPageMutations.some(
+                    (m) =>
+                      m.kind === "deleting" && m.sourcePath === route.sourcePath,
+                  ),
+              )}
+              onOpenRoute={handleOpenThemeRoute}
+              onPrefetchRoute={handlePrefetchThemeRoute}
+            />
+          )}
         </div>
         <div className="flex items-center gap-2 justify-self-center">
           <div className="flex h-9 items-center rounded-lg border bg-popover p-1 text-popover-foreground shadow-sm">
             {viewportLayout.active && (
               <div role="group" aria-label="Preview mode" className="flex items-center border-r pr-1">
                 {(["canvas","device"] as const).map(mode => (
-                  <Button key={mode} size="xs" variant={viewportCanvas.mode === mode ? "secondary" : "ghost"}
-                    aria-pressed={viewportCanvas.mode === mode} onClick={() => viewportCanvas.setMode(mode)}
-                    title="Display zoom does not change device pixel ratio">
-                    {mode === "canvas" ? "Canvas" : "Device"}
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="icon"
+                    className="size-7"
+                    variant={
+                      viewportCanvas.mode === mode ? "toolbarActive" : "ghost"
+                    }
+                    aria-label={mode === "canvas" ? "Canvas" : "Device"}
+                    aria-pressed={viewportCanvas.mode === mode}
+                    onClick={() => viewportCanvas.setMode(mode)}
+                    title={
+                      mode === "canvas"
+                        ? viewportLayout.root === "element"
+                          ? "Canvas: scrolls the page's main content area"
+                          : "Canvas: scrolls the whole page"
+                        : "Device: the page scrolls inside its own frame"
+                    }
+                  >
+                    {mode === "canvas" ? (
+                      <Frame className="size-3.5" />
+                    ) : (
+                      <MonitorSmartphone className="size-3.5" />
+                    )}
                   </Button>
                 ))}
               </div>
@@ -25763,9 +25832,6 @@ export function VisualEditorShell({
               aria-label="Canvas zoom"
               className="flex shrink-0 items-center"
             >
-              <span className="pl-2 pr-1 text-xs font-medium text-muted-foreground">
-                Zoom
-              </span>
               <ScrubbableNumberInput
                 value={Math.round(canvasTransform.scale * 100)}
                 min={MIN_CANVAS_SCALE * 100}
@@ -25795,13 +25861,22 @@ export function VisualEditorShell({
               />
             </div>
             <Separator orientation="vertical" className="mx-1 h-5" />
+            <PreviewSizeControl
+              width={previewWidth}
+              height={previewFrameHeight}
+              scale={canvasTransform.scale}
+              onWidthPreview={updatePreviewWidth}
+              onWidthChange={applyPreviewWidth}
+              isWidthLocked={isWidthLocked}
+            />
+            <Separator orientation="vertical" className="mx-1 h-5" />
             <div
               role="group"
               aria-label="Preview device"
               // Collapses into the dropdown below a wide viewport. At 1024 the
               // expanded row plus the mode switch is wider than the middle
               // column can be, and the overflow lands on the buttons beside it.
-              className="hidden items-center gap-0.5 xl:flex"
+              className="hidden items-center gap-0.5 2xl:flex"
             >
               {viewportOptions.map(({ value, label, icon: Icon }) => (
                 <Button
@@ -25851,7 +25926,7 @@ export function VisualEditorShell({
                 )}
               </Button>
             </div>
-            <div className="flex items-center gap-0.5 xl:hidden">
+            <div className="flex items-center gap-0.5 2xl:hidden">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -25923,24 +25998,26 @@ export function VisualEditorShell({
             <Button
               type="button"
               variant={editorMode === "design" ? "toolbarActive" : "ghost"}
-              size="sm"
-              className="h-7 gap-1.5 px-3 text-xs font-medium"
+              size="icon"
+              className="size-7"
+              aria-label="Design"
+              title="Design"
               onClick={handleSwitchToDesign}
             >
               <Layout className="size-3.5" />
-              <span>Design</span>
             </Button>
             <Button
               type="button"
               variant={editorMode === "code" ? "toolbarActive" : "ghost"}
-              size="sm"
-              className="h-7 gap-1.5 px-3 text-xs font-medium"
+              size="icon"
+              className="size-7"
+              aria-label="Code"
+              title="Code"
               onPointerEnter={handlePreloadCodeWorkspace}
               onFocus={handlePreloadCodeWorkspace}
               onClick={handleOpenSelectedCode}
             >
               <Code2 className="size-3.5" />
-              <span>Code</span>
             </Button>
           </div>
         </div>
@@ -26007,7 +26084,7 @@ export function VisualEditorShell({
                       )}
                     />
                   )}
-                  <span className="hidden xl:inline">{statusLabel}</span>
+                  <span className="hidden 2xl:inline">{statusLabel}</span>
                 </span>
                 {conflictCount > 0 ? (
                   // The verb is "update", not "retry": the edit is kept, and
@@ -26870,7 +26947,7 @@ export function VisualEditorShell({
                   onClick={() => createGroupMutation.mutate()}
                   aria-label="Create comment group"
                 >
-                  新增留言群組
+                  New comment group
                 </Button>
                 <EditorCommentsSidebar
                   storefrontId={context.storefront.id}
@@ -26893,15 +26970,15 @@ export function VisualEditorShell({
             ))}
           {railPanel === "settings" && (
             <div className="flex h-full flex-col gap-3 border-r bg-component p-3">
-              <h2>設定</h2>
+              <h2>Settings</h2>
               <Button
                 variant="outline"
                 onClick={leftPanelResize.handlers.onDoubleClick}
               >
-                重設左欄寬度
+                Reset left panel width
               </Button>
               <Button variant="outline" onClick={() => setRailExpanded(false)}>
-                收合左欄
+                Collapse left panel
               </Button>
             </div>
           )}
@@ -27014,26 +27091,6 @@ export function VisualEditorShell({
           </div>
         )}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:hidden">
-          {editorMode === "design" && !editorLock && (
-            <div className="flex h-9 shrink-0 items-center border-b bg-component px-2">
-              <EditorPagesSearch
-                siteName={context.storefront.name}
-                currentPath={search.routePath || "/"}
-                routes={themeRouteRegistry.routes.filter(
-                  (route) =>
-                    route.kind === "route" &&
-                    !isThemeEndpointRoute(route) &&
-                    !(documentNavigation && route.dynamic) &&
-                    !pendingPageMutations.some(
-                      (m) =>
-                        m.kind === "deleting" && m.sourcePath === route.sourcePath,
-                    ),
-                )}
-                onOpenRoute={handleOpenThemeRoute}
-                onPrefetchRoute={handlePrefetchThemeRoute}
-              />
-            </div>
-          )}
           <div
             ref={canvasViewportRef}
             className="relative min-h-0 flex-1 touch-none select-none overflow-hidden cursor-grab data-[panning=true]:cursor-grabbing"
@@ -27066,18 +27123,24 @@ export function VisualEditorShell({
             {viewportLayout.legacy ? (
               <span className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs">
                 {/* A supporting bridge that never answered may only be slow. */}
-                {viewportLayout.timedOut ? "預覽沒有回應，暫時無法使用 Canvas" : "請更新預覽橋接程式以使用 Canvas"}
+                {viewportLayout.timedOut ? "The preview did not answer, so Canvas is off for now." : "Canvas needs a newer preview bridge."}
               </span>
-            ) : viewportLayout.active && viewportLayout.root ? (
+            ) : viewportLayout.active &&
+              viewportLayout.root === "unavailable" &&
+              viewportCanvas.mode === "canvas" ? (
               <div className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs text-muted-foreground">
-                {viewportLayout.root === "unavailable" ? (viewportCanvas.mode === "canvas"
-                  ? <Button variant="ghost" size="xs" onClick={() => viewportCanvas.setMode("device")}>無法同步捲動，切換 Device</Button>
-                  : "原生捲動") : viewportLayout.root === "element" ? "跟隨主要內容區" : "跟隨整頁"}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => viewportCanvas.setMode("device")}
+                >
+                  Scroll cannot follow. Use Device
+                </Button>
               </div>
             ) : null}
             <div ref={viewportCanvas.outer}
               data-viewport-mode={viewportLayout.active ? viewportCanvas.mode : undefined}
-              className={viewportLayout.active ? "absolute inset-x-0 bottom-0 top-12 overflow-hidden" : "contents"}>
+              className={viewportLayout.active ? "absolute inset-x-0 bottom-0 top-4 overflow-hidden" : "contents"}>
             <div ref={viewportCanvas.spacer} className={viewportLayout.active ? "relative" : "contents"}>
             <div className={viewportLayout.active ? "sticky top-0 h-full overflow-clip" : "contents"}
               style={viewportLayout.active ? {height: "100%", maxHeight: Math.max(1,viewportHeightPx - CANVAS_TOP_INSET)} : undefined}>
@@ -27087,7 +27150,7 @@ export function VisualEditorShell({
               inert={pageAddShielded}
               className={cn(
                 "absolute left-1/2 will-change-transform transition-opacity duration-200 z-30",
-                viewportLayout.active ? "top-0" : "top-12",
+                viewportLayout.active ? "top-0" : "top-4",
                 // Hidden while loading, with or without a URL yet: an empty
                 // frame would show as a dark box behind the status text.
                 isPreviewLoading && !heldFrameShown
@@ -27357,15 +27420,6 @@ export function VisualEditorShell({
               </div>
             ) : (
               <>
-                <PreviewSizeControl
-                  width={previewWidth}
-                  height={previewFrameHeight}
-                  canvasTransform={canvasTransform}
-                  onWidthPreview={updatePreviewWidth}
-                  onWidthChange={applyPreviewWidth}
-                  isWidthLocked={isWidthLocked}
-                  onToggleLock={() => setIsWidthLocked((prev) => !prev)}
-                />
                 {!isWidthLocked ? (
                   <>
                     <div
@@ -27379,9 +27433,9 @@ export function VisualEditorShell({
                       className="group absolute z-20 flex w-5 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center outline-none"
                       style={{
                         left: "clamp(0.75rem, calc(50% + var(--morph-canvas-x) - var(--morph-canvas-half-width)), calc(100% - 0.75rem))",
-                        top: "max(0px, calc(3rem + var(--morph-canvas-y)))",
+                        top: "max(0px, calc(1rem + var(--morph-canvas-y)))",
                         bottom:
-                          "max(0px, calc(100% - 3rem - var(--morph-canvas-y) - var(--morph-canvas-scaled-height)))",
+                          "max(0px, calc(100% - 1rem - var(--morph-canvas-y) - var(--morph-canvas-scaled-height)))",
                       }}
                       title="Drag the page edge to resize the preview symmetrically"
                       onPointerDown={handleResizePointerDown("left")}
@@ -27404,9 +27458,9 @@ export function VisualEditorShell({
                       className="group absolute z-20 flex w-5 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center outline-none"
                       style={{
                         left: "clamp(0.75rem, calc(50% + var(--morph-canvas-x) + var(--morph-canvas-half-width)), calc(100% - 0.75rem))",
-                        top: "max(0px, calc(3rem + var(--morph-canvas-y)))",
+                        top: "max(0px, calc(1rem + var(--morph-canvas-y)))",
                         bottom:
-                          "max(0px, calc(100% - 3rem - var(--morph-canvas-y) - var(--morph-canvas-scaled-height)))",
+                          "max(0px, calc(100% - 1rem - var(--morph-canvas-y) - var(--morph-canvas-scaled-height)))",
                       }}
                       title="Drag the page edge to resize the preview symmetrically"
                       onPointerDown={handleResizePointerDown("right")}
@@ -27560,7 +27614,7 @@ export function VisualEditorShell({
                 data-testid="preview-reconnecting"
                 className="pointer-events-none absolute left-3 top-3 z-30 max-w-[min(22rem,calc(100%-1.5rem))] rounded-md border bg-background/90 px-3 py-1.5 text-xs text-muted-foreground shadow-sm"
               >
-                預覽重新連線中，修改會保留，連上後自動更新畫面
+                Reconnecting the preview. Your changes are kept and show once it is back.
               </div>
             ) : null}
 
@@ -27634,7 +27688,7 @@ export function VisualEditorShell({
               >
                 <CircleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
                 <div className="min-w-0">
-                  <p className="text-foreground">預覽已暫停，點擊恢復</p>
+                  <p className="text-foreground">The preview is paused.</p>
                   <Button
                     type="button"
                     variant="outline"
@@ -27642,7 +27696,7 @@ export function VisualEditorShell({
                     className="mt-2"
                     onClick={resumeLivePreview}
                   >
-                    恢復預覽
+                    Resume preview
                   </Button>
                 </div>
               </div>
@@ -27733,6 +27787,11 @@ export function VisualEditorShell({
         >
           <EditorAssistantPanel
           contentResetEpoch={contentResetEpoch}
+          sectionsNotOnPage={sectionsNotOnPage}
+          sharedSectionIds={sectionModel.sharedSectionIds}
+          onSelectPageSection={
+            sectionsUnavailableForFramework ? undefined : handleSelectPageSection
+          }
           documentPresentationReady={sectionPresentationReady}
           unpresentedSelection={
             frameShowsOtherPage &&
@@ -27911,80 +27970,41 @@ export function VisualEditorShell({
   );
 }
 
+/** The page's width, in the top bar; the lock beside the devices holds it. */
 function PreviewSizeControl({
   width,
   height,
-  canvasTransform,
+  scale,
   onWidthPreview,
   onWidthChange,
-  isWidthLocked = false,
-  onToggleLock,
+  isWidthLocked,
 }: {
   width: number;
   height: number;
-  canvasTransform: CanvasTransform;
+  scale: number;
   onWidthPreview: (width: number) => void;
   onWidthChange: (width: number) => void;
-  isWidthLocked?: boolean;
-  onToggleLock?: () => void;
+  isWidthLocked: boolean;
 }) {
-  const viewport = resolvePreviewViewport(width);
-  const SizeIcon =
-    viewport === "desktop"
-      ? Monitor
-      : viewport === "tablet"
-        ? Tablet
-        : Smartphone;
-
   return (
-    <div
-      className="absolute z-20 flex h-7 -translate-y-full items-center gap-2 rounded-md border bg-popover px-2 text-xs text-popover-foreground shadow-sm outline-none focus-within:ring-2 focus-within:ring-ring hover:bg-accent"
-      style={{
-        left: "max(0.5rem, calc(50% + var(--morph-canvas-x) - var(--morph-canvas-half-width)))",
-        top: "calc(3rem + var(--morph-canvas-y) - 0.5rem)",
-      }}
-      onPointerDown={(event) => event.stopPropagation()}
-    >
-      <SizeIcon className="size-3.5 text-muted-foreground" />
+    <div className="flex shrink-0 items-center" title="Preview width × height">
       <ScrubbableNumberInput
         value={width}
         min={MIN_PREVIEW_WIDTH}
         max={MAX_PREVIEW_WIDTH}
         step={1}
         disabled={isWidthLocked}
-        scrubPixelsPerStep={canvasTransform.scale}
-        suffix={` × ${height}`}
+        scrubPixelsPerStep={scale}
+        suffix={`× ${height}`}
         ariaLabel="Preview width in pixels"
         onValuePreview={(value) => onWidthPreview(clampPreviewWidth(value))}
         onValueChange={(value) => onWidthChange(clampPreviewWidth(value))}
-        inputClassName="h-5 w-9 min-w-8 rounded-sm border-0 bg-transparent p-0 text-xs shadow-none focus-visible:ring-1"
+        className="h-7 shrink-0"
+        inputClassName="h-7 w-[5ch] rounded-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:ring-0"
       />
-      <span className="sr-only capitalize">{viewport} breakpoint</span>
-
-      {onToggleLock ? (
-        <button
-          type="button"
-          onClick={onToggleLock}
-          className={cn(
-            "ml-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors select-none",
-            isWidthLocked
-              ? "bg-primary/15 text-primary hover:bg-primary/25 font-semibold"
-              : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
-          )}
-          title={
-            isWidthLocked
-              ? "Width is locked (Click to unlock)"
-              : "Width is unlocked (Click to lock)"
-          }
-        >
-          {isWidthLocked ? (
-            <Lock className="size-2.5" />
-          ) : (
-            <Unlock className="size-2.5" />
-          )}
-          <span>{isWidthLocked ? "Locked" : "Unlocked"}</span>
-        </button>
-      ) : null}
+      <span className="sr-only capitalize">
+        {resolvePreviewViewport(width)} breakpoint
+      </span>
     </div>
   );
 }
