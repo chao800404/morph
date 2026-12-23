@@ -28,6 +28,7 @@ import { idSchema } from "@/lib/validations/commerce";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
 import { isBinaryThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
 import { storefrontThemeDal } from "@/lib/storefront/dal/storefront-theme.dal";
 import { themeSourceStore } from "@/lib/storefront/storage/theme-storage.server";
 import {
@@ -233,7 +234,16 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
         })()
       : null;
 
-    const { ticket: contentTicket, ms: ticketMs } = await ticketPromise;
+    // Which collection drafts this start's snapshot holds, for the editor to
+    // tell whether an item saved elsewhere is missing from it. Read before
+    // the drafts are, so the snapshot is never older than what is named here;
+    // unread, the editor syncs once as if it were.
+    const collectionDraftsPromise = storefrontContentPublicationDal
+      .readCollectionDraftFingerprint(storefrontId)
+      .catch(() => null);
+
+    const [{ ticket: contentTicket, ms: ticketMs }, collectionDrafts] =
+      await Promise.all([ticketPromise, collectionDraftsPromise]);
     if (contentTicket === null) {
       await batchedSnapshotPromise?.catch(() => null);
       return fail("Storefront theme not found", { error: "NOT_FOUND" });
@@ -608,6 +618,7 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       // Whether the editor syncs saved content into this preview, and how the
       // canvas shows it once the preview confirms (A6b-2).
       contentRefresh,
+      collectionDrafts,
       // A page shown only by reload (Astro, option B): the ticket this start's
       // snapshot was written under and Core's draft generation of each
       // template in it, for the editor to compare with the page's own

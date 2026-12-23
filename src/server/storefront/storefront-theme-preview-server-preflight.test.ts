@@ -21,6 +21,7 @@ const spies = vi.hoisted(() => ({
   getSourceGeneration: vi.fn(),
   getWorkspaceSnapshot: vi.fn(),
   readBinaryFile: vi.fn(),
+  readCollectionDraftFingerprint: vi.fn(),
   start: vi.fn(),
 }));
 
@@ -89,6 +90,11 @@ vi.mock("@/lib/storefront/dal/storefront-preview-content-ticket.dal", () => ({
   storefrontPreviewContentTicketDal: {
     next: spies.nextTicket,
     readDraftVersions: spies.readDraftVersions,
+  },
+}));
+vi.mock("@/lib/storefront/dal/storefront-content-publication.dal", () => ({
+  storefrontContentPublicationDal: {
+    readCollectionDraftFingerprint: spies.readCollectionDraftFingerprint,
   },
 }));
 vi.mock("@/lib/storefront/dal/storefront-page.dal", () => ({
@@ -199,6 +205,10 @@ beforeEach(() => {
     state.order.push("readDraftVersions");
     return "versions";
   });
+  spies.readCollectionDraftFingerprint.mockImplementation(async () => {
+    state.order.push("readCollectionDraftFingerprint");
+    return "drafts-1";
+  });
   spies.createSnapshot.mockResolvedValue({});
   spies.readBinaryFile.mockResolvedValue(new Uint8Array([1, 2, 3]));
   spies.start.mockResolvedValue({
@@ -305,6 +315,38 @@ describe("startThemePreviewServer preflight parallelization", () => {
     expect(typeof logged.snapshotMs).toBe("number");
     expect(typeof logged.preflightMs).toBe("number");
     infoSpy.mockRestore();
+  });
+
+  it("names the collection drafts it read before the drafts themselves, and starts without them when they cannot be read", async () => {
+    const start = startThemePreviewServer as unknown as (args: {
+      data: typeof INPUT;
+    }) => Promise<{
+      success: boolean;
+      data?: { collectionDrafts: string | null };
+    }>;
+    // Slow, so a content read that did not wait for it would come first.
+    spies.readCollectionDraftFingerprint.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      state.order.push("readCollectionDraftFingerprint");
+      return "drafts-1";
+    });
+    const named = await start({ data: INPUT });
+    expect(named).toMatchObject({
+      success: true,
+      data: { collectionDrafts: "drafts-1" },
+    });
+    expect(spies.readCollectionDraftFingerprint).toHaveBeenCalledWith(
+      STOREFRONT,
+    );
+    expect(state.order.indexOf("readCollectionDraftFingerprint")).toBeLessThan(
+      state.order.indexOf("listDraftDocuments"),
+    );
+
+    spies.readCollectionDraftFingerprint.mockRejectedValueOnce(new Error("D1"));
+    expect(await start({ data: INPUT })).toMatchObject({
+      success: true,
+      data: { collectionDrafts: null },
+    });
   });
 
   it("does not read content drafts or start the container when ticket fails ownership", async () => {

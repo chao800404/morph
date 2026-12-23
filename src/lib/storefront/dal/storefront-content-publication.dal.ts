@@ -342,6 +342,50 @@ export async function resolveCarriedRevisions(data: {
   return carried;
 }
 
+/** The digest of a set of lines, whatever order they were read in. */
+async function linesDigest(lines: string[]): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode([...lines].sort().join("\n")),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** Every collection item the admin has, with its revisions and status. */
+async function collectionItemRevisions(storefrontId: string) {
+  const db = await getDb();
+  return db
+    .select({
+      id: storefrontCollectionItems.id,
+      rowRevisionId: storefrontCollectionItems.publishedRevisionId,
+      draftRevisionId: storefrontCollectionItems.draftRevisionId,
+      status: storefrontCollectionItems.status,
+    })
+    .from(storefrontCollectionItems)
+    .innerJoin(
+      storefrontCollections,
+      eq(storefrontCollectionItems.collectionId, storefrontCollections.id),
+    )
+    .where(
+      and(
+        eq(storefrontCollectionItems.storefrontId, storefrontId),
+        eq(storefrontCollections.storefrontId, storefrontId),
+        isNull(storefrontCollectionItems.deletedAt),
+        isNull(storefrontCollections.deletedAt),
+      ),
+    );
+}
+
+function collectionDraftFingerprint(
+  rows: Awaited<ReturnType<typeof collectionItemRevisions>>,
+): Promise<string> {
+  return linesDigest(
+    rows.map((row) => `${row.id}:${row.draftRevisionId}:${row.status}`),
+  );
+}
+
 export const storefrontContentPublicationDal = {
   /** Seal only build input, never activate a release or change published pointers.
    * Initial drafts must first use the existing explicit Document writer.
@@ -1278,26 +1322,7 @@ export const storefrontContentPublicationDal = {
     draftFingerprint: string;
   }> {
     const db = await getDb();
-    const rows = await db
-      .select({
-        id: storefrontCollectionItems.id,
-        rowRevisionId: storefrontCollectionItems.publishedRevisionId,
-        draftRevisionId: storefrontCollectionItems.draftRevisionId,
-        status: storefrontCollectionItems.status,
-      })
-      .from(storefrontCollectionItems)
-      .innerJoin(
-        storefrontCollections,
-        eq(storefrontCollectionItems.collectionId, storefrontCollections.id),
-      )
-      .where(
-        and(
-          eq(storefrontCollectionItems.storefrontId, data.storefrontId),
-          eq(storefrontCollections.storefrontId, data.storefrontId),
-          isNull(storefrontCollectionItems.deletedAt),
-          isNull(storefrontCollections.deletedAt),
-        ),
-      );
+    const rows = await collectionItemRevisions(data.storefrontId);
     const carried = await resolveCarriedRevisions({
       storefrontId: data.storefrontId,
       themeId: data.themeId,
@@ -1388,26 +1413,24 @@ export const storefrontContentPublicationDal = {
       next.size !== now.size ||
       [...next].some(([itemId, revisionId]) => now.get(itemId) !== revisionId);
 
-    const sha256 = async (lines: string[]) =>
-      [
-        ...new Uint8Array(
-          await crypto.subtle.digest(
-            "SHA-256",
-            new TextEncoder().encode(lines.sort().join("\n")),
-          ),
-        ),
-      ]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("");
     return {
       pending,
-      fingerprint: await sha256(
+      fingerprint: await linesDigest(
         [...next].map(([itemId, revisionId]) => `${itemId}:${revisionId}`),
       ),
-      draftFingerprint: await sha256(
-        rows.map((row) => `${row.id}:${row.draftRevisionId}:${row.status}`),
-      ),
+      draftFingerprint: await collectionDraftFingerprint(rows),
     };
+  },
+
+  /**
+   * `readCollectionPublishState`'s `draftFingerprint` by itself: which
+   * collection drafts there are now. A Live Preview's start names it, so the
+   * editor knows whether a later reading holds anything the preview lacks.
+   */
+  async readCollectionDraftFingerprint(storefrontId: string): Promise<string> {
+    return collectionDraftFingerprint(
+      await collectionItemRevisions(storefrontId),
+    );
   },
 
   /** Compatibility helper for callers that explicitly want persistence. */

@@ -12390,12 +12390,16 @@ export function VisualEditorShell({
   const hasUnpublishedChanges =
     pendingEdits || context.theme.activeRelease?.deploymentUnconfirmed === true;
   // The same reading names the collection drafts. One that differs from the
-  // one this canvas last synced means an item was saved elsewhere (the
-  // admin): the Live Preview is synced, as after a save made here.
+  // one the preview started with, or was last synced for, means an item was
+  // saved elsewhere (the admin): the Live Preview is synced, as after a save
+  // made here.
   useCollectionDraftSync(
     collectionPublishState?.success === true
       ? (collectionPublishState.data?.draftFingerprint ?? null)
       : null,
+    previewServer.data?.success === true
+      ? (previewServer.data.data.collectionDrafts ?? null)
+      : undefined,
     requestPreviewContentSync,
   );
   // Publish being lit with nothing edited is unfalsifiable from the outside,
