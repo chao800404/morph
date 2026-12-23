@@ -47,7 +47,9 @@ function EditorLayout() {
         <div className="min-h-svh bg-background text-foreground">
           <Outlet />
         </div>
-        <Toaster />
+        {/* Below the editor's 3.5rem top bar: its controls are in the middle,
+            where a notice would cover them and, once hovered, stay. */}
+        <Toaster offset={{ top: "4rem" }} mobileOffset={{ top: "4rem" }} />
       </IdleTimerProvider>
     </ThemeProvider>
   );
