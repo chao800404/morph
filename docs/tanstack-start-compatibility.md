@@ -37,7 +37,8 @@ drafts and production static dispatch still prevent first SSG publication.
 
 - SSR document rendering remains covered by the existing acceptance below.
 - Route-level disabled/data-only SSR acceptance is not whole-site SPA mode.
-- Full template/dynamic-URL SSG, release static serving and ISR revalidation remain unimplemented.
+- Full template/dynamic-URL SSG, and release static serving remain unimplemented. Page caching (ISR) follows
+  Cloudflare's Worker cache: see "Caching pages (ISR)" below.
 - Policy changes must remain draft-only until explicit publication succeeds.
 - Client Router navigation is independent of these document rendering choices.
 
@@ -759,3 +760,36 @@ to the toolchain and installs nothing.
 
 After a lockfile change, Live Preview answers `THEME_DEPS_NOT_INSTALLED` until
 one build has archived the new set; the editor offers that build.
+
+## Caching pages (ISR) (2026-12-23)
+
+A page can be kept at Cloudflare's edge and refreshed in the background, with
+the two settings TanStack Start and Cloudflare document:
+
+1. `"cache": { "enabled": true }` in `wrangler.jsonc`.
+2. `headers` on the route, for each page that may be kept:
+
+```ts
+export const Route = createFileRoute("/products/$slug")({
+  headers: () => ({
+    "Cache-Control": "public, max-age=60, stale-while-revalidate=600",
+  }),
+});
+```
+
+What Morph does with them (`service/theme-worker-page-cache.ts`):
+
+- Pages are kept per release, build, published content and full URL. A publish
+  that changes only content shows at once, and a rollback never serves a page of
+  the newer release.
+- A page without cache headers is never kept.
+- A request with a cookie, `Authorization` or `Range` header is always rendered
+  and never stored, so nobody receives another visitor's page. A site that sets
+  a cookie on every first visit therefore gains little from the cache.
+- Live Preview and Build Preview do not cache.
+- The visitor's browser is still told `private, no-store`.
+
+`s-maxage` and `must-revalidate` turn background refreshing off; use `max-age`
+with `stale-while-revalidate`. An answer with `Set-Cookie` is not kept.
+Pages a Theme stores itself through the Cache API (`caches.default`) are not
+covered: their keys are the Theme's own.

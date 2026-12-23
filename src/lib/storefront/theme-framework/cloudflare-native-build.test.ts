@@ -72,6 +72,15 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   ],
   ["observability", { enabled: false }, "ok", "ok"],
   ["observability", {}, "ok", "ok"],
+  ["cache", { enabled: true }, "ok", "ok"],
+  ["cache", { enabled: false }, "ok", "ok"],
+  [
+    "cache",
+    { enabled: true, cross_version_cache: true },
+    "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+    "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+  ],
+  ["cache", true, "NATIVE_WRANGLER_CONFIG", "NATIVE_WRANGLER_CONFIG"],
   // override
   ["name", "anything", "ok", "ok"],
   ["workers_dev", true, "ok", "ok"],

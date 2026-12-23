@@ -416,13 +416,13 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
         'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
       );
     }
-    if (
-      section.cache &&
-      typeof section.cache === "object" &&
-      (section.cache as { enabled?: unknown }).enabled === true
-    ) {
+    const extra =
+      section.cache && typeof section.cache === "object"
+        ? Object.keys(section.cache).find((field) => field !== "enabled")
+        : undefined;
+    if (extra) {
       throw new Error(
-        "ASTRO_WORKER_CACHE_UNSUPPORTED: The build turns on the Worker's own cache (cache.provider cacheCloudflare()), which is not keyed by release, so a rollback could serve another release's pages. Remove the cache provider from astro.config.",
+        `NATIVE_WRANGLER_SETTING_UNSUPPORTED: The Worker config sets cache.${extra}. Morph keeps a release's cached pages apart from every other release's, so only turning the cache on or off is the project's. Remove "cache.${extra}" from the Wrangler config.`,
       );
     }
   }
@@ -577,15 +577,6 @@ function refuseAstroBuildOutputWorker(
   if (Object.values(env).some((binding) => typeOf(binding) === "images")) {
     throw new Error(
       'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
-    );
-  }
-  if (
-    worker.cache &&
-    typeof worker.cache === "object" &&
-    (worker.cache as { enabled?: unknown }).enabled === true
-  ) {
-    throw new Error(
-      "ASTRO_WORKER_CACHE_UNSUPPORTED: The build turns on the Worker's own cache (cache.provider cacheCloudflare()), which is not keyed by release, so a rollback could serve another release's pages. Remove the cache provider from astro.config.",
     );
   }
 }

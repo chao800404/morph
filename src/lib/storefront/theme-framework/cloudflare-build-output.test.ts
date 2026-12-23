@@ -268,9 +268,21 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
         built({ env: { ASSETS: { type: "assets" }, IMAGES: { type: "images" } } }),
       ),
     ).rejects.toThrow(/^ASTRO_IMAGES_BINDING_UNSUPPORTED: /);
+  });
+
+  it("keeps the Worker's own cache when the project turns it on, and no other cache setting", async () => {
+    const config = async (cache?: unknown) =>
+      JSON.parse(
+        await text(
+          await collectNativeAstroArtifact(built(cache ? { cache } : {})),
+          "runtime/server/wrangler.json",
+        ),
+      ) as Record<string, unknown>;
+    expect((await config({ enabled: true })).cache).toEqual({ enabled: true });
+    expect(await config({ enabled: false })).toEqual(await config());
     await expect(
-      collectNativeAstroArtifact(built({ cache: { enabled: true } })),
-    ).rejects.toThrow(/^ASTRO_WORKER_CACHE_UNSUPPORTED: /);
+      config({ enabled: true, crossVersionCache: true }),
+    ).rejects.toThrow(/^NATIVE_WRANGLER_SETTING_UNKNOWN: /);
   });
 
   it("refuses a second Worker, an entry the build did not write, and an output with both records", async () => {

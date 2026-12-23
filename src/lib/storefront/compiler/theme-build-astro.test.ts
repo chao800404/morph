@@ -193,9 +193,9 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
       "ASTRO_IMAGES_BINDING_UNSUPPORTED",
     ],
     [
-      "the Worker's own cache",
-      { cache: { enabled: true } },
-      "ASTRO_WORKER_CACHE_UNSUPPORTED",
+      "a cache setting Morph decides",
+      { cache: { enabled: true, cross_version_cache: true } },
+      "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
     ],
   ];
   for (const [name, worker, code] of refusals) {

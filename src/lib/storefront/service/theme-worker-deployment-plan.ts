@@ -13,6 +13,7 @@ import {
   readManifestSiteBindings,
 } from "../site-bindings/site-binding-admission";
 import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
+import { workerConfigCachesPages } from "./theme-worker-page-cache";
 import { checkResolvedSiteBindingsAllowed } from "../site-bindings/site-binding-resolver";
 
 /**
@@ -118,6 +119,11 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
     bindings: readonly ResolvedSiteBinding[];
     secretNames: readonly string[];
   }>;
+  /**
+   * The build turned the Worker's own cache on (`theme-worker-page-cache.ts`).
+   * Production only: a Build Preview shows what the build answers now.
+   */
+  cachePages?: true;
 }>;
 
 /**
@@ -566,6 +572,10 @@ export function planThemeWorkerDeployment(args: {
       ...(assetsBinding ? { assetsBinding } : {}),
       ...(contract ? { native: nativeSettings(args.workerConfig) } : {}),
       ...(site ? { site } : {}),
+      ...(args.target === "production" &&
+      workerConfigCachesPages(args.workerConfig)
+        ? { cachePages: true as const }
+        : {}),
     },
   };
 }

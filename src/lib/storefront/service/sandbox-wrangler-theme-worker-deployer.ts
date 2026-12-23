@@ -21,6 +21,11 @@ import {
   THEME_BUILD_MATCH_MODULE,
   themeBuildMatchModuleSource,
 } from "./theme-worker-build-match";
+import {
+  THEME_PAGE_CACHE_MODULE,
+  themePageCacheModuleSource,
+  themeWorkerEntryModule,
+} from "./theme-worker-page-cache";
 import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
 import type {
   SiteSecretSourceFactory,
@@ -284,7 +289,7 @@ export function wranglerDeployConfig(
   // them and the deployment fails with "No such module".
   return {
     name: plan.scriptName,
-    main: buildMatch ? THEME_BUILD_MATCH_MODULE : plan.mainModule,
+    main: buildMatch ? THEME_BUILD_MATCH_MODULE : themeWorkerEntryModule(plan),
     compatibility_date: plan.compatibilityDate,
     // A production plan (theme-worker-deployment-plan.ts): the build's own
     // flags in their order, then the platform's, every flag once, even one
@@ -303,6 +308,10 @@ export function wranglerDeployConfig(
       ...(plan.assetsBinding ? { binding: plan.assetsBinding } : {}),
       ...(buildMatch ? { run_worker_first: true } : {}),
     },
+    // Written only for a build that caches its pages, so every other config is
+    // the one it was before, byte for byte. `wrangler deploy` turns the cache
+    // off for a config without it.
+    ...(plan.cachePages ? { cache: { enabled: true } } : {}),
     no_bundle: true,
     rules: [{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }],
     // No public address of its own. Morph Core reaches the Theme Worker
@@ -546,6 +555,19 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       buildMatch = { themeBuildId: request.themeBuildId };
     }
 
+    if (
+      request.plan.cachePages &&
+      request.plan.modules.some(
+        (module) => module.modulePath === THEME_PAGE_CACHE_MODULE,
+      )
+    ) {
+      return {
+        success: false,
+        reason: "DEPLOY_ERROR",
+        message: `The build wrote "${THEME_PAGE_CACHE_MODULE}", a path Morph reserves for its own Worker entry.`,
+      };
+    }
+
     // The site's secret values, read before any container starts: a
     // declared secret without a value refuses the deployment, names only.
     const secretNames = request.plan.site?.secretNames ?? [];
@@ -706,7 +728,13 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       if (buildMatch) {
         await sandbox.writeFile(
           `${SERVER_DIR}/${THEME_BUILD_MATCH_MODULE}`,
-          themeBuildMatchModuleSource(request.plan.mainModule),
+          themeBuildMatchModuleSource(themeWorkerEntryModule(request.plan)),
+        );
+      }
+      if (request.plan.cachePages) {
+        await sandbox.writeFile(
+          `${SERVER_DIR}/${THEME_PAGE_CACHE_MODULE}`,
+          themePageCacheModuleSource(request.plan.mainModule),
         );
       }
 

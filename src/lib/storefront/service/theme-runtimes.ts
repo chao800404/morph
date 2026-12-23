@@ -12,10 +12,11 @@ import {
   EXPECTED_THEME_BUILD_HEADER,
   themeWorkerBuildMismatch,
 } from "./theme-worker-build-match";
+import { themeWorkerCacheInit } from "./theme-worker-page-cache";
 
 /** Minimal shape of a Worker-to-Worker service binding. */
 export type ThemeServiceBinding = Readonly<{
-  fetch(request: Request): Promise<Response>;
+  fetch(request: Request, init?: RequestInit): Promise<Response>;
 }>;
 
 /**
@@ -147,7 +148,10 @@ export class ServiceBindingThemeRuntime implements ThemeRuntime {
           invocation.resolved.themeBuildId,
         );
       }
-      const response = await binding.fetch(forwarded);
+      const response = await binding.fetch(
+        forwarded,
+        themeWorkerCacheInit(forwarded, invocation.resolved),
+      );
       if (!matching) return { success: true, response };
 
       // Only the module's refusal is read; every other answer is the
@@ -185,7 +189,7 @@ export type DispatchNamespaceBinding = Readonly<{
     scriptName: string,
     args?: unknown,
     options?: unknown,
-  ): { fetch(request: Request): Promise<Response> };
+  ): { fetch(request: Request, init?: RequestInit): Promise<Response> };
 }>;
 
 function isScriptNotFound(error: unknown): boolean {
@@ -235,13 +239,15 @@ export class DispatchNamespaceThemeRuntime implements ThemeRuntime {
       // has no content origin and renders component defaults, and a client could
       // supply its own x-morph-content-origin and have the Theme render content
       // fetched from an origin of their choosing.
+      const forwarded = applyStorefrontContext(
+        invocation.request,
+        invocation.resolved,
+        new URL(invocation.request.url).origin,
+        invocation.renderContext,
+      );
       const response = await stub.fetch(
-        applyStorefrontContext(
-          invocation.request,
-          invocation.resolved,
-          new URL(invocation.request.url).origin,
-          invocation.renderContext,
-        ),
+        forwarded,
+        themeWorkerCacheInit(forwarded, invocation.resolved),
       );
       return { success: true, response };
     } catch (error) {
