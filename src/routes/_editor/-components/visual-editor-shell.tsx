@@ -6879,10 +6879,15 @@ export function VisualEditorShell({
     if (previewAccessMode !== "pv-exchange") return;
     const storefrontId = context.storefront.id;
     const themeId = context.theme.id;
-    const failed = () =>
+    // Reconnecting signs in anew, once; after that the notice stays. Told as a
+    // server failure, it was replaced by the next look at the start's answer,
+    // which is still held, and the frame waited on a sign-in already over.
+    const lostAccess = (key: string, message: string) =>
       dispatchPreviewLifecycle({
-        type: "server-failed",
-        message: LIVE_PREVIEW_ACCESS_FAILED_NOTICE,
+        type: "automatic-recovery",
+        key,
+        message,
+        at: Date.now(),
       });
     const onMessage = (event: MessageEvent) => {
       const tab = previewAccessTabRef.current;
@@ -6957,7 +6962,7 @@ export function VisualEditorShell({
         entry.issued = false;
         entry.cancelled = true;
         previewChannelOffersRef.current.clear();
-        failed();
+        lostAccess(entry.key, LIVE_PREVIEW_ACCESS_FAILED_NOTICE);
         return;
       }
       if (isLivePreviewAccessEnded(event, expected)) {
@@ -6979,10 +6984,7 @@ export function VisualEditorShell({
         entry.issued = false;
         entry.cancelled = true;
         previewChannelOffersRef.current.clear();
-        dispatchPreviewLifecycle({
-          type: "server-failed",
-          message: LIVE_PREVIEW_ACCESS_ENDED_NOTICE,
-        });
+        lostAccess(entry.key, LIVE_PREVIEW_ACCESS_ENDED_NOTICE);
         return;
       }
       const binderHash = acceptLivePreviewAccessBegin(
@@ -7010,7 +7012,7 @@ export function VisualEditorShell({
           // it for a flow that failed or whose access ended meanwhile.
           if (previewAccessFlowRef.current !== entry || entry.cancelled) return;
           if (!result.success) {
-            failed();
+            lostAccess(entry.key, LIVE_PREVIEW_ACCESS_FAILED_NOTICE);
             return;
           }
           entry.issued = true;
@@ -7021,7 +7023,7 @@ export function VisualEditorShell({
         },
         () => {
           if (previewAccessFlowRef.current === entry && !entry.cancelled) {
-            failed();
+            lostAccess(entry.key, LIVE_PREVIEW_ACCESS_FAILED_NOTICE);
           }
         },
       );

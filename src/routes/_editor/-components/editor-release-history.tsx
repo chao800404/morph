@@ -325,7 +325,8 @@ function ReleaseHistorySurface({
             className="h-7 w-full text-sm"
           />
         ) : (
-          <div className="truncate font-medium text-foreground">
+          // As tall as the rename field, so opening it does not move the rows.
+          <div className="h-7 truncate font-medium leading-7 text-foreground">
             {row.note ?? (
               <span className="font-normal text-muted-foreground">Untitled</span>
             )}
