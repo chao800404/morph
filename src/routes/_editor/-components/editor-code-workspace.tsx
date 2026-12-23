@@ -2840,6 +2840,7 @@ const EditorCodeWorkspaceContent = forwardRef<
     const prepared = prepareNewThemeFile(
       newFilePath,
       [...files.map((file) => file.path), ...binaryFileByPath.keys()],
+      { framework },
     );
     if (!prepared.ok) {
       toast.error(prepared.message);
@@ -2851,7 +2852,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       mimeType: prepared.mimeType,
       companions: prepared.companions,
     });
-  }, [createMutation, files, binaryFileByPath, newFilePath]);
+  }, [createMutation, files, binaryFileByPath, framework, newFilePath]);
 
   const submitNewFolder = useCallback(() => {
     if (createMutation.isPending) return;
@@ -4706,29 +4707,34 @@ const EditorCodeWorkspaceContent = forwardRef<
                 </button>
               ) : null}
               <div className="mx-1 h-3.5 w-px bg-border/60" />
-              <button
-                type="button"
-                title="Theme packages"
-                aria-label="Theme packages"
-                onClick={() => setDependenciesDialogOpen(true)}
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <Package className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                title="Set up Starter Theme"
-                aria-label="Set up Starter Theme"
-                disabled={
-                  starterBootstrapPreviewMutation.isPending ||
-                  starterBootstrapApplyMutation.isPending ||
-                  dirtyPaths.length > 0
-                }
-                onClick={openStarterBootstrap}
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-              >
-                <PackagePlus className="size-3.5" />
-              </button>
+              {/* Both write a TanStack Start Theme's files. */}
+              {startRoutes ? (
+                <>
+                  <button
+                    type="button"
+                    title="Theme packages"
+                    aria-label="Theme packages"
+                    onClick={() => setDependenciesDialogOpen(true)}
+                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <Package className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Set up Starter Theme"
+                    aria-label="Set up Starter Theme"
+                    disabled={
+                      starterBootstrapPreviewMutation.isPending ||
+                      starterBootstrapApplyMutation.isPending ||
+                      dirtyPaths.length > 0
+                    }
+                    onClick={openStarterBootstrap}
+                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  >
+                    <PackagePlus className="size-3.5" />
+                  </button>
+                </>
+              ) : null}
               {legacyManifestFile ? (
                 <button
                   type="button"
