@@ -107,6 +107,14 @@ export type ThemeBuildArtifactStoreResult = {
 };
 
 /**
+ * What of a Theme's last build a store may refer to instead of storing it
+ * again, as that store looked it up. Only the store that made it reads it.
+ */
+export type ThemeBuildArtifactReuse = Readonly<{
+  readonly reusableOf: string;
+}>;
+
+/**
  * Interface for Theme Build Artifact Stores.
  * Responsible for validating, hashing, persisting, and verifying immutable build artifacts.
  */
@@ -114,6 +122,20 @@ export interface ThemeBuildArtifactStore {
   /** Required before a publish retry can skip the build. */
   verifyBuild?(build: StorefrontThemeBuildDTO): Promise<boolean>;
   readonly id: string;
+
+  /**
+   * Looks up what of the Theme's last build `persistBuildArtifacts` may refer
+   * to, while the build itself is still being prepared or run. Optional both
+   * ways: persisting without it looks it up then. It proves nothing about the
+   * new build; each file is still compared with it when it is stored.
+   */
+  findReusableArtifacts?(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    /** The Theme's latest succeeded build, where the caller reads it too. */
+    previous?: Promise<StorefrontThemeBuildDTO | null>;
+  }): Promise<ThemeBuildArtifactReuse>;
 
   /**
    * Persists all artifacts produced by the runner into immutable storage,
@@ -124,6 +146,8 @@ export interface ThemeBuildArtifactStore {
     buildInput: StorefrontThemeBuildInput;
     artifacts: ThemeBuildArtifactFile[];
     runnerManifest?: any;
+    /** From this store's `findReusableArtifacts` for this very build. */
+    reuse?: Promise<ThemeBuildArtifactReuse>;
   }): Promise<ThemeBuildArtifactStoreResult>;
 
   /**

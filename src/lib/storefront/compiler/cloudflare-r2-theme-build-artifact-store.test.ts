@@ -251,6 +251,59 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     expect(storage.has(separate.artifactPrefix + "/" + path)).toBe(true);
   });
 
+  it("looks the last build's files up ahead of storing, for that build alone", async () => {
+    const { r2Bucket, storage } = createMockR2();
+    let previous: StorefrontThemeBuildDTO | null = null;
+    const store = new CloudflareR2ThemeBuildArtifactStore({
+      r2Bucket,
+      previousBuild: async () => previous,
+    });
+    const file = themeBuildArtifactFromBytes({
+      path: "assets/app.js", content: "same", mimeType: "application/javascript",
+    });
+    const save = async (id: string, reuse?: ReturnType<typeof store.findReusableArtifacts>) => {
+      const build = createDummyBuild({ id });
+      const result = await store.persistBuildArtifacts({
+        build,
+        buildInput: { ...createDummyBuildInput(), buildId: id },
+        artifacts: [file],
+        ...(reuse ? { reuse } : {}),
+      });
+      return { ...build, status: "succeeded" as const,
+        artifactPrefix: result.artifactPrefix, manifestJson: result.manifest };
+    };
+    const find = (buildId: string, from: Promise<StorefrontThemeBuildDTO | null>) =>
+      store.findReusableArtifacts({ storefrontId: "store-1", themeId: "theme-1", buildId, previous: from });
+    const lists = () => vi.mocked(r2Bucket.list!).mock.calls.length;
+
+    const first = await save("build-1");
+    // The caller's own reading of the last build is used, and storing asks
+    // the storage for nothing more.
+    const ahead = find("build-2", Promise.resolve(first));
+    await ahead;
+    const asked = lists();
+    expect(asked).toBe(1);
+    const second = await save("build-2", ahead);
+    expect(lists()).toBe(asked);
+    expect(second.manifestJson.files[0].storedBuildId).toBe("build-1");
+
+    // Another build's lookup, or one that failed, is no lookup.
+    previous = second;
+    for (const [id, reuse] of [
+      ["build-3", find("build-other", Promise.resolve(null))],
+      ["build-4", find("build-4", Promise.reject(new Error("D1")))],
+    ] as const) {
+      reuse.catch(() => undefined);
+      const saved = await save(id, reuse);
+      expect(saved.manifestJson.files[0].storedBuildId).toBe("build-1");
+    }
+
+    // Found ahead, gone since the listing said so: written, never referred to.
+    storage.delete(first.artifactPrefix + "/assets/app.js");
+    const after = await save("build-5", find("build-5", Promise.resolve(second)));
+    expect(after.manifestJson.files[0].storedBuildId).toBeUndefined();
+  });
+
   it("reuses verified compiled outputs at their existing immutable origin without rewriting them", async () => {
     const { r2Bucket, storage } = createMockR2();
     const artifacts = [

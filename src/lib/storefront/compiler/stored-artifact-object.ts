@@ -205,6 +205,14 @@ export const STORED_ARTIFACT_LISTING_MAX_PAGES = 200;
  */
 const STORED_ARTIFACT_LISTING_RUN = 900;
 
+/** Objects a run may meet beside the ones it is read for: up to a page. */
+const STORED_ARTIFACT_LISTING_SLACK = 100;
+
+/** A place in the storage's order just before `path`. */
+function placeBefore(path: string): string {
+  return Array.from(path).slice(0, -1).join("");
+}
+
 /**
  * The sets at most this large are checked one object at a time: a listing of
  * the whole prefix would cost more requests than they do.
@@ -233,8 +241,9 @@ export async function listStoredArtifactRecords(
   /**
    * The paths the caller asks for, where it knows them. A long listing is
    * then read as several shorter ones at the same time, each from one of
-   * these paths to a later one; an object that is none of them may be left
-   * out of the answer.
+   * these paths to a later one, and nothing before the first or after the
+   * last is read; an object that is none of them may be left out of the
+   * answer.
    */
   paths: Iterable<string> = [],
 ): Promise<Map<string, StoredArtifactRecord> | null> {
@@ -246,23 +255,31 @@ export async function listStoredArtifactRecords(
   const ordered = [...bytes.keys()].sort((a, b) =>
     Buffer.compare(bytes.get(a)!, bytes.get(b)!),
   );
-  const ends: string[] = [];
-  for (
-    let at = STORED_ARTIFACT_LISTING_RUN - 1;
-    at < ordered.length - 1;
-    at += STORED_ARTIFACT_LISTING_RUN
-  ) {
-    ends.push(ordered[at]!);
+  const runs: { after?: string; until?: string; limit?: number }[] = [];
+  for (let at = 0; at < ordered.length; at += STORED_ARTIFACT_LISTING_RUN) {
+    const run = ordered.slice(at, at + STORED_ARTIFACT_LISTING_RUN);
+    runs.push({
+      after: at === 0 ? placeBefore(run[0]!) : ordered[at - 1]!,
+      until: run.at(-1)!,
+      limit: run.length + STORED_ARTIFACT_LISTING_SLACK,
+    });
   }
+  // No path is known: the whole listing.
+  if (runs.length === 0) runs.push({});
 
   /** Everything after `after`, at least up to and including `until`. */
-  const listRun = async (after?: string, until?: string): Promise<void> => {
+  const listRun = async ({
+    after,
+    until,
+    limit,
+  }: (typeof runs)[number]): Promise<void> => {
     const last = until === undefined ? null : bytes.get(until)!;
     let cursor: string | undefined;
     for (let page = 0; page < STORED_ARTIFACT_LISTING_MAX_PAGES; page += 1) {
       const listed = await bucket.list!({
         prefix: base,
         include: ["customMetadata", "httpMetadata"],
+        ...(limit === undefined ? {} : { limit }),
         ...(cursor
           ? { cursor }
           : after === undefined
@@ -301,9 +318,7 @@ export async function listStoredArtifactRecords(
       `STORED_ARTIFACT_LISTING: The listing of "${prefix}" did not end.`,
     );
   };
-  await Promise.all(
-    [...ends, undefined].map((until, index) => listRun(ends[index - 1], until)),
-  );
+  await Promise.all(runs.map(listRun));
   return records;
 }
 
