@@ -1204,15 +1204,32 @@ test("every job that builds the Sandbox image asks the Docker Hub mirror first, 
   }
 });
 
-test("the Docker Hub mirror step keeps the runner's Docker settings and fails when the mirror did not take", () => {
+test("the Docker Hub mirror step keeps the runner's Docker settings, retries, and names the tools' proxy image at the mirror", () => {
   const script = readFileSync(
     fileURLToPath(new URL("./ci-docker-hub-mirror.sh", import.meta.url)),
     "utf8",
   );
-  const run = ({ config, mirrors }) => {
+  const base = `docker.io/cloudflare/sandbox:1@sha256:${"a".repeat(64)}`;
+  const proxy = `cloudflare/proxy-everything:abc@sha256:${"b".repeat(64)}`;
+  const took = '["https://mirror.gcr.io/"]';
+  const run = ({
+    config,
+    mirrors = took,
+    dockerfile = `# Base\nFROM ${base}\nRUN true\n`,
+    tool = `var IMAGE = "${proxy}";\n`,
+    // How many pulls of an image fail before one works.
+    failures = {},
+  } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "docker-hub-mirror-"));
     const file = join(dir, "daemon.json");
     if (config !== undefined) writeFileSync(file, config);
+    writeFileSync(join(dir, "Dockerfile.sandbox"), dockerfile);
+    const plugin = join(dir, "node_modules/@cloudflare/vite-plugin/dist");
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(join(plugin, "index.mjs"), tool);
+    writeFileSync(join(dir, "github-env"), "");
+    for (const [kind, count] of Object.entries(failures))
+      writeFileSync(join(dir, `fail-${kind}`), "x".repeat(count));
     mkdirSync(join(dir, "bin"));
     const stub = (name, body) => {
       writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
@@ -1221,37 +1238,60 @@ test("the Docker Hub mirror step keeps the runner's Docker settings and fails wh
     stub("sudo", 'exec "$@"');
     stub("sleep", "exit 0");
     stub("systemctl", `echo "$*" >> "${dir}/systemctl"`);
-    // Only a restarted Docker knows the new settings.
-    stub("docker", `[ -f "${dir}/systemctl" ] && echo '${mirrors}'`);
+    stub(
+      "docker",
+      [
+        // Only a restarted Docker knows the new settings.
+        `[ -f "${dir}/systemctl" ] || exit 1`,
+        `if [ "$1" = info ]; then echo '${mirrors}'; exit 0; fi`,
+        `echo "$*" >> "${dir}/pulls"`,
+        'case "$*" in *proxy-everything*) kind=proxy ;; *) kind=base ;; esac',
+        `left="$(cat "${dir}/fail-$kind" 2> /dev/null)"`,
+        `[ -z "$left" ] && exit 0`,
+        `printf %s "\${left#x}" > "${dir}/fail-$kind"`,
+        "exit 1",
+      ].join("\n"),
+    );
     const result = spawnSync(
       "bash",
       ["-c", script.replace("/etc/docker/daemon.json", file)],
       {
+        cwd: dir,
         encoding: "utf8",
-        env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` },
+        env: {
+          ...process.env,
+          PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+          GITHUB_ENV: join(dir, "github-env"),
+        },
       },
     );
     assert.ifError(result.error);
+    const read = (name) =>
+      existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
     return {
       ...result,
-      config: existsSync(file) ? readFileSync(file, "utf8") : null,
-      systemctl: existsSync(join(dir, "systemctl"))
-        ? readFileSync(join(dir, "systemctl"), "utf8")
-        : "",
+      config: read("daemon.json"),
+      systemctl: read("systemctl"),
+      pulls: read("pulls").split("\n").filter(Boolean),
+      githubEnv: read("github-env"),
     };
   };
-  const took = '["https://mirror.gcr.io/"]';
+  const named = `MINIFLARE_CONTAINER_EGRESS_IMAGE=mirror.gcr.io/${proxy}\n`;
 
-  const fresh = run({ mirrors: took });
-  assert.equal(fresh.status, 0, fresh.stderr);
+  const fresh = run();
+  assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
   assert.deepEqual(JSON.parse(fresh.config), {
     "registry-mirrors": ["https://mirror.gcr.io"],
   });
   assert.equal(fresh.systemctl, "restart docker\n");
+  assert.deepEqual(fresh.pulls, [
+    `pull --quiet ${base}`,
+    `pull --quiet mirror.gcr.io/${proxy}`,
+  ]);
+  assert.equal(fresh.githubEnv, named);
 
   const kept = run({
     config: '{"exec-opts":["a=b"],"registry-mirrors":["https://other.test"]}',
-    mirrors: took,
   });
   assert.equal(kept.status, 0, kept.stderr);
   assert.deepEqual(JSON.parse(kept.config), {
@@ -1259,7 +1299,7 @@ test("the Docker Hub mirror step keeps the runner's Docker settings and fails wh
     "registry-mirrors": ["https://mirror.gcr.io", "https://other.test"],
   });
 
-  const unread = run({ config: "{not json", mirrors: took });
+  const unread = run({ config: "{not json" });
   assert.notEqual(unread.status, 0);
   assert.equal(unread.config, "{not json");
   assert.equal(unread.systemctl, "");
@@ -1267,6 +1307,34 @@ test("the Docker Hub mirror step keeps the runner's Docker settings and fails wh
   const ignored = run({ mirrors: "[]" });
   assert.notEqual(ignored.status, 0);
   assert.match(ignored.stdout, /::error::Docker did not come back/);
+
+  // A pull that fails and then works is not a failure.
+  const flaky = run({ failures: { base: 4, proxy: 2 } });
+  assert.equal(flaky.status, 0, flaky.stdout + flaky.stderr);
+  assert.equal(flaky.pulls.length, 8);
+  assert.equal(flaky.githubEnv, named);
+
+  const noBase = run({ failures: { base: 5 } });
+  assert.notEqual(noBase.status, 0);
+  assert.match(noBase.stdout, /::error::Could not get the Sandbox base image/);
+
+  // Without the mirror's copy the tools keep their own name for it.
+  const noProxy = run({ failures: { proxy: 5 } });
+  assert.equal(noProxy.status, 0, noProxy.stdout + noProxy.stderr);
+  assert.equal(noProxy.githubEnv, "");
+  assert.match(noProxy.stdout, /::warning::The mirror does not have/);
+
+  for (const [name, changed] of Object.entries({
+    "a base image with no digest": { dockerfile: "FROM cloudflare/sandbox:1\n" },
+    "a tool that names no proxy image": { tool: "\n" },
+    "a tool that names two": {
+      tool: `"${proxy}" "${proxy.replace("abc", "def")}"\n`,
+    },
+  })) {
+    const result = run(changed);
+    assert.notEqual(result.status, 0, name);
+    assert.match(result.stdout, /::error::/, name);
+  }
 });
 
 /**
