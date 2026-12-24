@@ -210,6 +210,20 @@ export const readStorefrontThemeRouteBindingsInputSchema =
   });
 
 /**
+ * Reading the elements of one `.astro` source as the editor holds it, saved or
+ * not: the parser runs only on the server. Read-only; the file named is not
+ * opened, it only says which language `source` is in. The parser refuses more
+ * than its own byte limit; this one keeps a larger body from reaching it.
+ */
+export const readStorefrontAstroElementsInputSchema =
+  storefrontThemeEditorInputSchema.extend({
+    path: safeThemeFilePathSchema.refine((path) => path.endsWith(".astro"), {
+      message: "Only an .astro file has elements to read here",
+    }),
+    source: z.string().max(102_400),
+  });
+
+/**
  * Renaming one section placement.
  *
  * `null` clears the name and restores the derived one, which is why an empty

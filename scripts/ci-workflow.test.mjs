@@ -1812,7 +1812,7 @@ test("Astro container matrix runs every exact target with its own report and han
       file,
     );
   }
-  assert.equal(count, 42);
+  assert.equal(count, 43);
   const steps = [
     'exec node scripts/run-container-e2e-isolated.mjs scripts/run-editor-e2e.mjs "${{ matrix.spec }}"',
     'node scripts/check-container-acceptance.mjs test-results/astro.json "${{ matrix.target }}"',

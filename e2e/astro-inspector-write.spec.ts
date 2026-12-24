@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
-import { EDITOR_PATH } from "./helpers";
+import { EDITOR_PATH, openStylesTab } from "./helpers";
 import {
   SECTION_WRITE,
   acceptedBasisOps,
@@ -16,6 +16,7 @@ import {
   openPageFromList,
   recordEditor,
   selectCase,
+  sourceElement,
   withProps,
   writeField,
   type D3Document,
@@ -24,6 +25,7 @@ import {
 import { isServerFn } from "./helpers/editor-writes-paused";
 import { signedInPage } from "./native-acceptance";
 import {
+  readThemeFile,
   removeThemeFiles,
   themeScopeFromEditorPath,
   writeThemeFiles,
@@ -73,7 +75,8 @@ import {
  * Groups, each on an Astro Theme of its own (`e2e/helpers/astro-d3.ts`):
  * the M2 PR 3 hero (D3 rows 1, 10, 11, 15, 16, 19, and a stale edit, row
  * 20); the editable shapes (rows 2-4, 12, 17); the shapes Design must not
- * write (rows 5-9); the `.fields.ts` declaration (row 30).
+ * write (rows 5-9); the `.fields.ts` declaration (row 30); and a page whose
+ * words are its own source, edited on the canvas.
  *
  * Container transport only, with Astro on (`MORPH_ASTRO_THEMES=1`) and the
  * `.astro` parser behind Core's `ASTRO_PARSER` (`MORPH_E2E_ASTRO_PARSER=1`):
@@ -119,9 +122,6 @@ function caseTheme(name: string) {
 /** The text every field of a case starts with. */
 const sale = (tag: string) => `d3-${tag}-sale-${randomUUID()}`;
 
-/** Said for a click Core confirms no writable field of. */
-const CONTROLLED_BY_CODE =
-  "This content is controlled by code, so it can't be edited in Design. Edit it in Code mode.";
 const TITLE_BY_CODE =
   "Title is controlled by code on this page. Edit it in Code mode.";
 
@@ -657,14 +657,13 @@ test.describe("Astro D3 shapes Design must not write: literals, an override afte
     ).toEqual(["desc"]);
 
     // Row 7 (Start c6a): an instance of literals only renders no section; a
-    // click selects nothing, says why, and writes nothing.
+    // click opens no content fields, only the element's own source, and
+    // writes nothing.
     const sent = record.writes.length;
     frame = await liveFrame(page);
     await ensureSelection(page, frame);
     await frame.locator('[data-d3-case="c6a"] h1').click();
-    await expect(page.getByText(CONTROLLED_BY_CODE).first()).toBeVisible({
-      timeout: 60_000,
-    });
+    await sourceElement(page);
     await expect(astroContent(page, "c6a")).toHaveCount(0);
     await page.waitForTimeout(3_000);
     expect(record.writes.length, "the literal-only click writes nothing").toBe(
@@ -784,9 +783,7 @@ test.describe("Astro D3 fields declared in <Name>.fields.ts", () => {
     const frame = await openCard(page);
     await ensureSelection(page, frame);
     await frame.locator('[data-d3-case="card"] h1').click();
-    await expect(page.getByText(CONTROLLED_BY_CODE).first()).toBeVisible({
-      timeout: 60_000,
-    });
+    await sourceElement(page);
     await expect(astroContent(page, "card")).toHaveCount(0);
     await page.waitForTimeout(3_000);
     expect(record.writes, "nothing was written").toEqual([]);
@@ -814,5 +811,169 @@ test.describe("Astro D3 fields declared in <Name>.fields.ts", () => {
     expect(theme!.draft("/").generation).toBe(before.generation + 1);
     const frame = await frameShowing(page, '[data-d3-case="card"] h1', value);
     await expect(frame.locator('[data-d3-case="card"] p')).toHaveText(SALE);
+  });
+});
+
+test.describe("Astro page's own source, edited on the canvas", () => {
+  test.describe.configure({ mode: "serial" });
+  test.setTimeout(30 * 60_000);
+  test.use({ actionTimeout: 60_000 });
+
+  const theme = caseTheme("astro-own-source");
+  const INDEX = "src/pages/index.astro";
+  // A page as an author writes one: no `morph` content, no declared field,
+  // its styles in its own `<style>`.
+  const source = `---
+const note = "Written by code";
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Own source</title>
+  </head>
+  <body>
+    <main>
+      <h1 data-own="title">First words</h1>
+      <p data-own="note">{note}</p>
+      <a data-own="link" href="/contact">Contact us</a>
+      <div data-own="gone">Not needed</div>
+    </main>
+  </body>
+</html>
+
+<style>
+  /* In the middle: the canvas shows a 1440 px page at its full size, and the
+     page's left edge can be outside what the window shows. */
+  main {
+    text-align: center;
+  }
+  h1 {
+    text-align: left;
+  }
+</style>
+`;
+
+  test.beforeAll(async ({ browser }) => {
+    await theme!.setUp(
+      browser,
+      [
+        { path: "astro.config.mjs", content: astroConfig() },
+        { path: INDEX, content: source },
+      ],
+      { "/": { version: 1, sections: [] } },
+    );
+  });
+  test.afterAll(async ({ browser }) => {
+    await theme?.tearDown(browser);
+  });
+
+  test("a click edits the page's own text, style and link, deletes an element and brings it back, and the page agrees after a reload", async ({
+    page,
+  }) => {
+    const element = page.locator("[data-astro-element]");
+    const field = (name: string) =>
+      element.locator(`[data-astro-element-field="${name}"]`);
+    /** The stored file, once it is `expected`. */
+    const stored = (expected: string, what: string) =>
+      expect
+        .poll(() => readThemeFile(page, theme!.scope, INDEX), {
+          timeout: 60_000,
+          message: what,
+        })
+        .toBe(expected);
+    const select = async (name: string, tag: string) => {
+      const frame = await liveFrame(page);
+      await ensureSelection(page, frame);
+      await frame.locator(`[data-own="${name}"]`).click();
+      await sourceElement(page);
+      await expect(
+        element.getByRole("heading", { name: `<${tag}>` }),
+        `${name} is selected in Design`,
+      ).toBeVisible({ timeout: 60_000 });
+    };
+
+    await openEditorAt(page, theme!.editorPath());
+    await frameShowing(page, '[data-own="title"]', "First words");
+    await expect(page.getByTestId("preview-document-navigation")).toHaveCount(
+      0,
+      { timeout: 120_000 },
+    );
+    const draft = theme!.draft("/");
+
+    // 1. Text: the literal alone changes, and the element stays selected on
+    //    the page Astro rendered again.
+    await select("title", "h1");
+    await expect(field("text-0")).toHaveValue("First words");
+    await field("text-0").fill("Second words");
+    await field("text-0").press("Enter");
+    let expected = source.replace("First words", "Second words");
+    await stored(expected, "only the heading's text changed");
+    await frameShowing(page, '[data-own="title"]', "Second words");
+    await expect(field("text-0")).toHaveValue("Second words");
+
+    // 2. Style: this site has no Tailwind, so the element's own `style`,
+    //    which wins over the page's rule.
+    await openStylesTab(page);
+    await page.getByRole("button", { name: "Align center" }).first().click();
+    expected = expected.replace(
+      '<h1 data-own="title">',
+      '<h1 style="text-align: center" data-own="title">',
+    );
+    await stored(expected, "the heading has the style, and nothing else moved");
+    await expect
+      .poll(
+        async () =>
+          (await liveFrame(page))
+            .locator('[data-own="title"]')
+            .evaluate((node) => getComputedStyle(node).textAlign)
+            .catch(() => null),
+        { timeout: 120_000, message: "the page draws the style" },
+      )
+      .toBe("center");
+
+    // 3. Text an expression writes has no input.
+    await select("note", "p");
+    await expect(field("text-0")).toHaveCount(0);
+
+    // 4. A link.
+    await select("link", "a");
+    await expect(field("href")).toHaveValue("/contact");
+    await field("href").fill("/about");
+    await field("href").press("Enter");
+    expected = expected.replace('href="/contact"', 'href="/about"');
+    await stored(expected, "only the link changed");
+    await expect
+      .poll(
+        async () =>
+          (await liveFrame(page))
+            .locator('[data-own="link"]')
+            .getAttribute("href", { timeout: 5_000 })
+            .catch(() => null),
+        { timeout: 120_000, message: "the page has the new link" },
+      )
+      .toBe("/about");
+
+    // 5. Delete, then Undo.
+    await select("gone", "div");
+    await element.getByRole("button", { name: "Delete element" }).click();
+    await stored(
+      expected.replace('      <div data-own="gone">Not needed</div>\n', ""),
+      "the element is out of the file",
+    );
+    await expect
+      .poll(
+        async () => (await liveFrame(page)).locator('[data-own="gone"]').count(),
+        { timeout: 120_000, message: "the element is off the page" },
+      )
+      .toBe(0);
+    await page.locator('button[aria-label="Undo"]').click();
+    await stored(expected, "Undo brings the element back");
+    await frameShowing(page, '[data-own="gone"]', "Not needed");
+
+    // 6. A reload agrees, and no Document was written.
+    await openEditorAt(page, theme!.editorPath());
+    await frameShowing(page, '[data-own="title"]', "Second words");
+    expect(await readThemeFile(page, theme!.scope, INDEX)).toBe(expected);
+    expect(theme!.draft("/")).toEqual(draft);
   });
 });

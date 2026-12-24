@@ -1,0 +1,379 @@
+// @vitest-environment node
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { parseAstroTemplate } from "@/lib/storefront/source-language/astro-parser-client";
+import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
+import {
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
+
+import {
+  astroElementsAsComponentMeta,
+  editAstroElement,
+  mergeInlineStyle,
+  readAstroElements,
+  tailwindStylesReach,
+  type AstroElement,
+  type AstroElementEdit,
+} from "./astro-element-source";
+
+let parser: CoreAstroParser;
+
+beforeAll(async () => {
+  parser = await startCoreAstroParser();
+}, 60_000);
+
+afterAll(async () => {
+  await parser?.dispose();
+});
+
+async function read(source: string): Promise<AstroElement[]> {
+  const parsed = await parseAstroTemplate(parser.bound, source);
+  if (parsed.status !== "confirmed") throw new Error(JSON.stringify(parsed));
+  const projection = projectAstroTemplate(source, parsed.result);
+  if (!projection.ok) throw new Error(projection.detail);
+  return readAstroElements(projection);
+}
+
+const byTag = (elements: readonly AstroElement[], tag: string, index = 0) =>
+  elements.filter((element) => element.tag === tag)[index]!;
+
+/** Edits, and holds the carried-over view to what a new parse answers. */
+async function edit(
+  source: string,
+  tag: string,
+  change: AstroElementEdit,
+  index = 0,
+) {
+  const elements = await read(source);
+  const result = editAstroElement(
+    source,
+    elements,
+    byTag(elements, tag, index).key,
+    change,
+  );
+  if (!result.ok) return result;
+  const again = await read(result.source);
+  if (result.elements) expect(result.elements).toEqual(again);
+  // Where the element is now, for the selection to follow it.
+  if (change.type === "remove") expect(result.key).toBeNull();
+  else
+    expect(again.map((e) => [e.key, e.tag])).toContainEqual([result.key, tag]);
+  return result;
+}
+
+const PAGE = `---
+import Card from "../components/Card.astro";
+const items = ["a", "b"];
+const title = "Hi";
+---
+
+<main class="wrap" id="top">
+  <h1>Welcome &amp; hello</h1>
+  <p class='lead'>First line
+    second line<br />after <b>bold</b> end</p>
+  <a href="/about/?a=1&amp;b=2" {title}>About</a>
+  <img src="/a.png" alt="" />
+  <!-- a comment -->
+  <Card />
+  {items.map((item) => <li class="row"><span>{item}</span><em>fixed</em></li>)}
+  {title && <aside>Shown</aside>}
+  <div class={title}>{title}</div><div class:list={["a"]}></div>
+  <section {...items}>x</section>
+</main>
+`;
+
+describe("reading the elements of an .astro source", () => {
+  it("finds each plain element at the position the preview reports", async () => {
+    const elements = await read(PAGE);
+    const lines = PAGE.split("\n");
+    for (const element of elements) {
+      const [line, column] = element.key.split(":").map(Number);
+      expect(lines[line! - 1]!.slice(column! - 1)).toMatch(
+        new RegExp(`^<${element.tag}`),
+      );
+    }
+    expect(elements.map((element) => element.tag)).toEqual(
+      "main h1 p br b a img li span em aside div div section".split(" "),
+    );
+  });
+
+  it("offers the author's own text as a browser shows it", async () => {
+    const elements = await read(PAGE);
+    const texts = (tag: string, index = 0) =>
+      byTag(elements, tag, index).texts.map((text) => text.value);
+    expect(texts("h1")).toEqual(["Welcome & hello"]);
+    expect(texts("p")).toEqual(["First line second line", "after", "end"]);
+    expect(texts("main")).toEqual([]);
+    expect(texts("span")).toEqual([]);
+    expect(texts("div")).toEqual([]);
+    expect(texts("div", 1)).toEqual([""]);
+    expect(texts("img")).toEqual([]);
+  });
+
+  it("offers literal attributes and marks computed ones", async () => {
+    const elements = await read(PAGE);
+    expect(byTag(elements, "p").attributes.class).toMatchObject({
+      state: "literal",
+      value: "lead",
+    });
+    expect(byTag(elements, "a").attributes.href).toMatchObject({
+      value: "/about/?a=1&b=2",
+    });
+    expect(byTag(elements, "h1").attributes.class.state).toBe("absent");
+    expect(byTag(elements, "div").attributes.class.state).toBe("dynamic");
+    expect(byTag(elements, "div", 1).attributes.class.state).toBe("dynamic");
+    expect(byTag(elements, "section").attributes.href.state).toBe("dynamic");
+  });
+
+  it("says what a list repeats and what a condition shows", async () => {
+    const elements = await read(PAGE);
+    expect(byTag(elements, "li")).toMatchObject({
+      repeated: true,
+      removable: false,
+    });
+    expect(byTag(elements, "em")).toMatchObject({
+      repeated: true,
+      removable: true,
+    });
+    expect(byTag(elements, "aside")).toMatchObject({
+      conditional: true,
+      removable: false,
+    });
+    expect(byTag(elements, "h1")).toMatchObject({
+      repeated: false,
+      conditional: false,
+      removable: true,
+    });
+  });
+
+  it("does not offer content a directive replaces, or a script's text", async () => {
+    const elements = await read(
+      `<p set:html={"<b>x</b>"}>old</p><script>let a = 1;</script><pre>a\n  b</pre>`,
+    );
+    expect(byTag(elements, "p").texts).toEqual([]);
+    expect(elements.some((e) => e.tag === "script" && e.texts.length)).toBe(
+      false,
+    );
+    expect(byTag(elements, "pre").texts[0]!.value).toBe("a\n  b");
+  });
+});
+
+describe("changing one element", () => {
+  it("replaces a literal class and nothing else", async () => {
+    const result = await edit(PAGE, "p", {
+      type: "attribute",
+      name: "class",
+      value: "lead text-xl",
+    });
+    expect(result).toMatchObject({
+      source: PAGE.replace("'lead'", '"lead text-xl"'),
+    });
+  });
+
+  it("adds an attribute, also to a self-closing element", async () => {
+    expect(
+      await edit(PAGE, "h1", {
+        type: "attribute",
+        name: "style",
+        value: "color: red",
+      }),
+    ).toMatchObject({
+      source: PAGE.replace("<h1>", '<h1 style="color: red">'),
+    });
+    expect(
+      await edit(PAGE, "br", { type: "attribute", name: "class", value: "x" }),
+    ).toMatchObject({ source: PAGE.replace("<br />", '<br class="x" />') });
+  });
+
+  it("takes an attribute away with the space before it", async () => {
+    expect(
+      await edit(PAGE, "main", {
+        type: "attribute",
+        name: "class",
+        value: null,
+      }),
+    ).toMatchObject({
+      source: PAGE.replace('<main class="wrap" id', "<main id"),
+    });
+  });
+
+  it("escapes what would end an attribute or open markup", async () => {
+    expect(
+      await edit(PAGE, "img", {
+        type: "attribute",
+        name: "alt",
+        value: 'a "b" & c',
+      }),
+    ).toMatchObject({
+      source: PAGE.replace('alt=""', 'alt="a &quot;b&quot; &amp; c"'),
+    });
+    expect(
+      await edit(PAGE, "h1", {
+        type: "text",
+        index: 0,
+        value: "<b>{x}</b> & y",
+      }),
+    ).toMatchObject({
+      source: PAGE.replace(
+        "Welcome &amp; hello",
+        "&lt;b&gt;&#123;x&#125;&lt;/b&gt; &amp; y",
+      ),
+    });
+  });
+
+  it("changes one run of text beside other elements", async () => {
+    expect(
+      await edit(PAGE, "p", { type: "text", index: 1, value: "later" }),
+    ).toMatchObject({ source: PAGE.replace("/>after <b>", "/>later <b>") });
+  });
+
+  it("keeps the view right across lines, astral characters and CRLF", async () => {
+    const source = `<p>\r\n  \u{1f600} a</p><i class="q">z</i>\r\n<b>c</b>`;
+    const first = await edit(source, "p", {
+      type: "text",
+      index: 0,
+      value: "\u{1f680}\u{1f680} longer",
+    });
+    expect(first).toMatchObject({ ok: true });
+    await edit(source, "i", { type: "text", index: 0, value: "zz" });
+  });
+
+  it("empties an element's text and fills it again", async () => {
+    const emptied = await edit(PAGE, "h1", {
+      type: "text",
+      index: 0,
+      value: "",
+    });
+    if (!emptied.ok) throw new Error("not emptied");
+    expect(emptied.source).toContain("<h1></h1>");
+    expect(
+      await edit(emptied.source, "h1", {
+        type: "text",
+        index: 0,
+        value: "Back",
+      }),
+    ).toMatchObject({ source: PAGE.replace("Welcome &amp; hello", "Back") });
+  });
+
+  it("refuses a computed value and an element that is not there", async () => {
+    expect(
+      await edit(PAGE, "div", { type: "attribute", name: "class", value: "x" }),
+    ).toEqual({ ok: false, reason: "dynamic" });
+    const elements = await read(PAGE);
+    expect(editAstroElement(PAGE, elements, "1:1", { type: "remove" })).toEqual(
+      { ok: false, reason: "not-found" },
+    );
+    expect(
+      editAstroElement("moved" + PAGE, elements, elements[0]!.key, {
+        type: "remove",
+      }),
+    ).toEqual({ ok: false, reason: "not-found" });
+  });
+
+  it("removes an element with its line, and never an expression's value", async () => {
+    expect(await edit(PAGE, "h1", { type: "remove" })).toMatchObject({
+      source: PAGE.replace("  <h1>Welcome &amp; hello</h1>\n", ""),
+      elements: null,
+    });
+    expect(await edit(PAGE, "aside", { type: "remove" })).toEqual({
+      ok: false,
+      reason: "not-editable",
+    });
+  });
+
+  it("changes places with the neighbouring element", async () => {
+    const source = `<ul>\n  <li>1</li>\n  <li>2</li>\n</ul>\n<p>a <b>b</b></p>`;
+    const swapped = source
+      .replace("<li>1", "<li>x")
+      .replace("<li>2", "<li>1")
+      .replace("<li>x", "<li>2");
+    expect(
+      await edit(source, "li", { type: "move", direction: "down" }),
+    ).toMatchObject({ source: swapped });
+    expect(
+      await edit(source, "li", { type: "move", direction: "up" }, 1),
+    ).toMatchObject({ source: swapped });
+    expect(await edit(source, "b", { type: "move", direction: "up" })).toEqual({
+      ok: false,
+      reason: "not-editable",
+    });
+  });
+});
+
+describe("inline styles", () => {
+  it("sets, replaces and removes declarations, keeping the author's own", () => {
+    expect(
+      mergeInlineStyle("--x: 1; background: url(a;b.png); color: red", {
+        color: "blue",
+        fontSize: "20px",
+        "--x": "",
+      }),
+    ).toBe("background: url(a;b.png); color: blue; font-size: 20px");
+    expect(mergeInlineStyle("", { "padding-top": "4px" })).toBe(
+      "padding-top: 4px",
+    );
+    expect(mergeInlineStyle("color", { color: "red" })).toBeNull();
+  });
+});
+
+describe("whether Tailwind reaches an element's page", () => {
+  const files = [
+    {
+      path: "src/pages/index.astro",
+      content: `---\nimport Page from "../layouts/Page.astro";\n---`,
+    },
+    { path: "src/layouts/Page.astro", content: `---\nimport "../a.css";\n---` },
+    { path: "src/a.css", content: "body { margin: 0 }" },
+    {
+      path: "src/pages/member.astro",
+      content: `---\nimport "@/member/editor.css";\n---`,
+    },
+    { path: "src/member/editor.css", content: `@import "tailwindcss";` },
+  ];
+
+  it("follows the imports of the pages that render the file", () => {
+    expect(tailwindStylesReach(files, "src/pages/index.astro")).toBe(false);
+    expect(tailwindStylesReach(files, "src/layouts/Page.astro")).toBe(false);
+    expect(tailwindStylesReach(files, "src/pages/member.astro")).toBe(true);
+    const everywhere = files.map((file) =>
+      file.path === "src/a.css"
+        ? { ...file, content: `@import 'tailwindcss' source("..");` }
+        : file,
+    );
+    expect(tailwindStylesReach(everywhere, "src/layouts/Page.astro")).toBe(
+      true,
+    );
+  });
+});
+
+describe("the Style panel's view", () => {
+  it("looks an element up by position and locks a computed class", async () => {
+    const elements = await read(PAGE);
+    const meta = astroElementsAsComponentMeta(elements);
+    expect(meta.locationMap[byTag(elements, "p").key]).toMatchObject({
+      tag: "p",
+      className: "lead",
+      classNameOffsets: { isExpression: false },
+    });
+    expect(
+      meta.locationMap[byTag(elements, "div").key]!.classNameOffsets,
+    ).toMatchObject({ isExpression: true });
+    expect(
+      meta.locationMap[byTag(elements, "h1").key]!.classNameOffsets,
+    ).toBeUndefined();
+    // Without Tailwind the element's style is what is written: a computed
+    // class does not lock it.
+    const inline = astroElementsAsComponentMeta(elements, "inline");
+    expect(inline.locationMap[byTag(elements, "div").key]).toMatchObject({
+      className: "",
+    });
+    expect(
+      inline.locationMap[byTag(elements, "div").key]!.classNameOffsets,
+    ).toBeUndefined();
+    expect(
+      inline.locationMap[byTag(elements, "section").key]!.classNameOffsets,
+    ).toMatchObject({ isExpression: true });
+  });
+});

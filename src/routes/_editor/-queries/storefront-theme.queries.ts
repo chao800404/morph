@@ -1,8 +1,17 @@
+import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
+import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-preview-locate";
 import {
   getStorefrontThemeEditor,
+  readThemeAstroElements,
   readThemeRouteBindings,
 } from "@/server/storefront/storefront-themes.serverFn";
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, type DataTag } from "@tanstack/react-query";
+
+/** One `.astro` source's elements, or why Design cannot offer them. */
+export type AstroElementsRead = Readonly<{
+  elements: AstroElement[] | null;
+  unavailable: string | null;
+}>;
 
 export const storefrontThemeQueries = {
   all: () => ["storefront-theme-editor"] as const,
@@ -50,5 +59,53 @@ export const storefrontThemeQueries = {
           },
         }),
       staleTime: Infinity,
+    }),
+  astroElementsKey: (
+    storefrontId: string,
+    themeId: string,
+    path: string,
+    sourceHash: string,
+  ) =>
+    [
+      ...storefrontThemeQueries.all(),
+      "astro-elements",
+      storefrontId,
+      themeId,
+      path,
+      sourceHash,
+    ] as unknown as DataTag<readonly unknown[], AstroElementsRead>,
+  /**
+   * The elements of one `.astro` source as the editor holds it, saved or not.
+   * Keyed by that source, so an answer is never read against another one.
+   */
+  astroElements: (
+    storefrontId: string,
+    themeId: string,
+    path: string,
+    source: string,
+  ) =>
+    queryOptions({
+      queryKey: storefrontThemeQueries.astroElementsKey(
+        storefrontId,
+        themeId,
+        path,
+        astroPreviewSourceHash(source),
+      ),
+      queryFn: async (): Promise<AstroElementsRead> => {
+        const result = await readThemeAstroElements({
+          data: { storefrontId, themeId, path, source },
+        });
+        if (result.success) {
+          return { elements: result.data.elements, unavailable: null };
+        }
+        // The parser was busy or restarting: worth asking again.
+        if (result.error === "ASTRO_PARSER_UNAVAILABLE") {
+          throw new Error(result.message);
+        }
+        return { elements: null, unavailable: result.message };
+      },
+      staleTime: Infinity,
+      gcTime: 60_000,
+      retry: 2,
     }),
 };

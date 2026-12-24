@@ -63,6 +63,11 @@ vi.mock(
     ...(await importOriginal<Record<string, unknown>>()),
     updateStorefrontThemeSectionProps: updateSectionProps,
     getStorefrontThemeEditor: getThemeEditor,
+    readThemeAstroElements: vi.fn(async () => ({
+      success: false,
+      error: "ASTRO_ELEMENTS_UNAVAILABLE",
+      message: "Not read here.",
+    })),
   }),
 );
 vi.mock(
@@ -359,6 +364,12 @@ function frameAnswers(routePath: string | null) {
 }
 
 /** What the bridge reports for a click on a located element of /about. */
+/** The element of the page's own source Design took from a click, if any. */
+const takenElement = () =>
+  document
+    .querySelector("[data-astro-element]")
+    ?.getAttribute("data-astro-element") ?? null;
+
 function locatedClick(selectionRevision: number) {
   fromPreview({
     type: "morph:storefront-preview-select-section",
@@ -556,6 +567,7 @@ describe("switching pages in a preview that navigates as documents (D3)", () => 
       expect.anything(),
     );
     expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(takenElement()).toBeNull();
 
     // The frame's document said where it is, but has not answered yet.
     fromPreview({
@@ -566,18 +578,14 @@ describe("switching pages in a preview that navigates as documents (D3)", () => 
     locatedClick(2);
     await tick();
     expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(takenElement()).toBeNull();
 
     frameAnswers("/about");
     await tick();
     expect(navigationNotice()).toBeNull();
 
     locatedClick(3);
-    const editor = await screen.findByRole(
-      "textbox",
-      { name: "Code editor" },
-      { timeout: 15_000 },
-    );
-    expect((editor as HTMLTextAreaElement).value).toBe(ABOUT_SOURCE);
+    await waitFor(() => expect(takenElement()).toBe(`${ABOUT_PAGE}:5:3`));
     expect(saveThemeFile).not.toHaveBeenCalled();
     expect(updateSectionProps).not.toHaveBeenCalled();
   });
@@ -594,6 +602,7 @@ describe("switching pages in a preview that navigates as documents (D3)", () => 
     locatedClick(1);
     await tick();
     expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(takenElement()).toBeNull();
   });
 
   it("a page that never answers ends in a clear state, and a late answer still opens it", async () => {
@@ -771,6 +780,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
     locatedClick(1);
     await tick();
     expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(takenElement()).toBeNull();
 
     frameAnswers("/about");
     report("/about");
@@ -778,12 +788,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
     expect(navigationNotice()).toBeNull();
 
     locatedClick(2);
-    const editor = await screen.findByRole(
-      "textbox",
-      { name: "Code editor" },
-      { timeout: 15_000 },
-    );
-    expect((editor as HTMLTextAreaElement).value).toBe(ABOUT_SOURCE);
+    await waitFor(() => expect(takenElement()).toBe(`${ABOUT_PAGE}:5:3`));
   });
 
   it("follows the frame to an entry's page of a dynamic route: that page, with no Document and its collection entry in the Content tab", async () => {
@@ -919,6 +924,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
       expect.anything(),
     );
     expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(takenElement()).toBeNull();
     commitText();
     await tick(400);
     expect(updateSectionProps).not.toHaveBeenCalled();
@@ -1036,6 +1042,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
       await linkFollowedFrom("/about", "/");
       expect(searchChanges.at(-1)?.routePath).toBe("/");
       expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(takenElement()).toBeNull();
       expect(isSelecting()).toBe(false);
     });
 

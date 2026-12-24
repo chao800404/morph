@@ -539,8 +539,8 @@ type ResolvedSpecifier =
 
 /**
  * The plugins a Theme's own Vite config may use while Morph can still prove
- * a hide: Start, React and Cloudflare's own, called as Morph's Starter and
- * native template call them. `args: "none"` takes no options at all
+ * a hide: those of the official Start projects, called as those call them.
+ * `args: "none"` takes no options at all
  * (`tanstackStart({ srcDirectory })` or a React Babel plugin would change
  * what runs); `"literal"` takes plain data only.
  */
@@ -556,7 +556,99 @@ const PLAIN_VITE_PLUGINS: Readonly<
     args: "prerender-literal",
   },
   "@vitejs/plugin-react": { name: "default", args: "none" },
+  // Compiles stylesheets only.
+  "@tailwindcss/vite": { name: "default", args: "none" },
+  // Resolves the tsconfig `paths` Morph reads too (`readThemePathAliases`).
+  "vite-tsconfig-paths": { name: "default", args: "none" },
+  // Takes TanStack Devtools out of a build.
+  "@tanstack/devtools-vite": { name: "devtools", args: "none" },
 };
+
+/**
+ * Whether a config option beside `plugins` leaves which modules run, and what
+ * they do, as Morph reads them: the dev server's own, the tsconfig `paths`
+ * Morph reads too, and how the output is written.
+ */
+function isPlainViteOption(name: string, value: AnyNode): boolean {
+  if (name === "server" || name === "preview") return isLiteralValue(value);
+  const only = (keys: ReadonlySet<string>) =>
+    value?.type === "ObjectExpression" &&
+    isLiteralValue(value) &&
+    (value.properties ?? []).every((property: AnyNode) =>
+      keys.has(property.key.name ?? property.key.value),
+    );
+  if (name === "resolve") return only(PLAIN_RESOLVE_OPTIONS);
+  if (name === "build") return only(PLAIN_BUILD_OPTIONS);
+  return false;
+}
+const PLAIN_RESOLVE_OPTIONS = new Set(["tsconfigPaths"]);
+const PLAIN_BUILD_OPTIONS = new Set([
+  "assetsInlineLimit",
+  "chunkSizeWarningLimit",
+  "cssMinify",
+  "minify",
+  "sourcemap",
+  "target",
+]);
+
+/**
+ * Root files of tools the build never runs. A Vite config that imports one is
+ * refused already, and so is a module under `src/` that does.
+ */
+const TOOL_CONFIG =
+  /^(eslint|prettier|vitest|playwright|drizzle|commitlint|lint-staged|knip|stylelint)\.config\.(ts|js|mjs|cjs|mts|cts)$|^\.(eslintrc|prettierrc)(\.[a-z]+)?$/;
+
+/** A build plugin a stylesheet loads by path: Theme code run by the build. */
+const CSS_LOCAL_PLUGIN =
+  /@config\b|@plugin(?!\s*["'](?:@[a-z0-9~-][\w.~-]*\/)?[a-z0-9~-][\w.~-]*(?:\/[\w.~-]+)*["'])/i;
+
+const START_SERVER_ENTRY = /^src\/server\.(tsx|ts|jsx|js|mjs)$/;
+const START_OPTIONS = /^src\/start\.(tsx|ts|jsx|js|mjs)$/;
+/**
+ * Start's server module: a handler made from it is given the router, whose
+ * matches hold every route's loader data, hidden sections included.
+ */
+const START_SERVER_MODULE =
+  /^@tanstack\/(react-start\/server|(react-)?start-server(-core)?|react-router\/ssr\/server|router-core\/ssr\/server)$/;
+/** Start options that say nothing of which routes render, or where. */
+const PLAIN_START_OPTIONS = new Set(["requestMiddleware", "functionMiddleware"]);
+
+/** The options object of `createStart(() => ({ … }))`, the one call allowed. */
+function startOptionsProblem(ast: AnyNode): string | null {
+  let calls = 0;
+  let problem: string | null = null;
+  const visit = (node: AnyNode): void => {
+    if (!node || typeof node !== "object" || problem) return;
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (
+      node.type === "CallExpression" &&
+      node.callee?.type === "Identifier" &&
+      node.callee.name === "createStart"
+    ) {
+      calls += 1;
+      const factory = node.arguments?.[0];
+      let options = factory?.type === "ArrowFunctionExpression" ? factory.body : null;
+      if (options?.type === "ParenthesizedExpression") options = options.expression;
+      if (
+        node.arguments.length !== 1 ||
+        options?.type !== "ObjectExpression" ||
+        !(options.properties ?? []).every(
+          (property: AnyNode) =>
+            property.type === "ObjectProperty" &&
+            !property.computed &&
+            PLAIN_START_OPTIONS.has(property.key?.name ?? property.key?.value),
+        )
+      ) {
+        problem = "sets Start options that can change how a page renders.";
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key !== "loc" && value && typeof value === "object") visit(value);
+    }
+  };
+  visit(ast?.program);
+  return problem ?? (calls === 1 ? null : "does not make its Start options as Morph reads them.");
+}
 
 function isLiteralValue(node: AnyNode): boolean {
   switch (node?.type) {
@@ -583,8 +675,8 @@ function isLiteralValue(node: AnyNode): boolean {
 
 /**
  * Whether a Theme's Vite config is exactly `export default defineConfig({
- * plugins: [...] })` over the plain plugins above: no aliases, no other
- * plugin, no option that changes which modules run or how. Anything else can
+ * plugins: [...] })` over the plain plugins and options above: no aliases, no
+ * other plugin, no option that changes which modules run or how. Anything else can
  * resolve or transform a module in a way the proof cannot follow.
  */
 function isPlainStartViteConfig(
@@ -637,12 +729,14 @@ function isPlainStartViteConfig(
     if (
       property.type !== "ObjectProperty" ||
       property.computed ||
-      property.key?.type !== "Identifier" ||
-      property.key.name !== "plugins" ||
-      property.value?.type !== "ArrayExpression"
+      property.key?.type !== "Identifier"
     ) {
       return false;
     }
+    if (property.key.name !== "plugins") {
+      return isPlainViteOption(property.key.name, property.value);
+    }
+    if (property.value?.type !== "ArrayExpression") return false;
     return (property.value.elements ?? []).every((element: AnyNode) => {
       if (
         element?.type !== "CallExpression" ||
@@ -1217,7 +1311,13 @@ export function createHideCapabilityAnalyzer(
             typeof source === "string" &&
             source.startsWith("@tanstack/") &&
             (statement.specifiers ?? []).some(
-              (specifier: AnyNode) => specifier.type !== "ImportSpecifier",
+              (specifier: AnyNode) =>
+                specifier.type !== "ImportSpecifier" &&
+                // Start's finished handler: `fetch(request)` and no more.
+                !(
+                  source === "@tanstack/react-start/server-entry" &&
+                  specifier.type === "ImportDefaultSpecifier"
+                ),
             )
           ) {
             flag(
@@ -1414,6 +1514,27 @@ export function createHideCapabilityAnalyzer(
    * (a native project), and so is a directory import a package.json could
    * redirect; this names what is left.
    */
+  /** Whether any module may make a server handler that is given the router. */
+  const startServerModuleUser = () =>
+    themeModules.some((path) => {
+      const file = files.find((entry) => entry.path === path)!;
+      const parsed = reader.read(path, file.content);
+      if (!parsed.ok) return true;
+      let used = false;
+      const visit = (node: AnyNode): void => {
+        if (!node || typeof node !== "object" || used) return;
+        if (Array.isArray(node)) return node.forEach(visit);
+        if (node.type === "StringLiteral" && START_SERVER_MODULE.test(node.value)) {
+          used = true;
+          return;
+        }
+        for (const [key, value] of Object.entries(node)) {
+          if (key !== "loc" && value && typeof value === "object") visit(value);
+        }
+      };
+      visit(parsed.ast.program);
+      return used;
+    });
   let buildInputChecked = false;
   let buildInput: { file: string; detail: string } | null = null;
   const buildInputProblem = () => {
@@ -1423,7 +1544,7 @@ export function createHideCapabilityAnalyzer(
       const path = file.path;
       const name = path.slice(path.lastIndexOf("/") + 1);
       if (!path.includes("/")) {
-        if (isThemeStartConfigPath(path)) continue;
+        if (isThemeStartConfigPath(path) || TOOL_CONFIG.test(path)) continue;
         if (
           SCRIPT_FILE.test(path) ||
           (/config/i.test(name) && name !== "tsconfig.json" && name !== "jsconfig.json") ||
@@ -1443,11 +1564,22 @@ export function createHideCapabilityAnalyzer(
         buildInput = { file: path, detail: `${path} can change how its directory's imports resolve.` };
         return buildInput;
       }
-      if (/^src\/(server|client|start|ssr|global-middleware)\.(tsx|ts|jsx|js|mjs)$/.test(path)) {
+      if (START_OPTIONS.test(path)) {
+        const problem = startOptionsProblem(reader.ast(path, file.content));
+        if (!problem) continue;
+        buildInput = { file: path, detail: `${path} ${problem}` };
+        return buildInput;
+      }
+      if (START_SERVER_ENTRY.test(path) && !startServerModuleUser()) {
+        // It wraps Start's own handler: it can answer a request, or change
+        // an answer, but holds no content the guards did not see.
+        continue;
+      }
+      if (/^src\/(server|client|ssr|global-middleware)\.(tsx|ts|jsx|js|mjs)$/.test(path)) {
         buildInput = { file: path, detail: `${path} replaces a Start entry point.` };
         return buildInput;
       }
-      if (/\.css$/i.test(path) && /@(plugin|config)\b/.test(file.content)) {
+      if (/\.css$/i.test(path) && CSS_LOCAL_PLUGIN.test(file.content.replace(/\/\*[\s\S]*?\*\//g, ""))) {
         buildInput = { file: path, detail: `${path} loads a build plugin or config from CSS.` };
         return buildInput;
       }

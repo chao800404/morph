@@ -626,6 +626,71 @@ describe("the binding view of an Astro page (readRouteBindings)", () => {
   });
 });
 
+describe("the elements of an Astro file (readAstroElements)", () => {
+  const readElements = (
+    overrides: Partial<
+      Parameters<typeof storefrontThemeDal.readAstroElements>[0]
+    > = {},
+  ) =>
+    storefrontThemeDal.readAstroElements({
+      storefrontId: STOREFRONT,
+      themeId: THEME,
+      source: '---\nconst n = 1;\n---\n<h1 class="big">Hello</h1>\n',
+      ...overrides,
+    });
+
+  it("reads the source it is given, not the one stored, and writes nothing", async () => {
+    const before = databaseState();
+    const result = await readElements();
+    expect(result).toMatchObject({
+      status: "read",
+      elements: [
+        {
+          tag: "h1",
+          attributes: { class: { value: "big" } },
+          texts: [{ value: "Hello" }],
+        },
+      ],
+    });
+    expect(databaseState()).toEqual(before);
+  });
+
+  it("answers not-found for a Theme of another storefront, before the parser is asked", async () => {
+    const fetch = countParserCalls();
+    await expect(readElements({ themeId: "theme-b" })).resolves.toEqual({
+      status: "not-found",
+    });
+    expect(fetch.calls).toBe(0);
+  });
+
+  it("refuses a Theme that is not Astro, before the parser is asked", async () => {
+    const fetch = countParserCalls();
+    sqlite.exec(
+      "UPDATE storefront_themes SET framework = 'tanstack-start' WHERE id = 'theme-a'",
+    );
+    await expect(readElements()).resolves.toMatchObject({
+      status: "refused",
+      temporary: false,
+    });
+    expect(fetch.calls).toBe(0);
+  });
+
+  it("says a syntax error is the author's, and a missing parser is not", async () => {
+    await expect(
+      readElements({ source: "---\nconst = ;\n---\n<h1>Hello</h1>\n" }),
+    ).resolves.toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("syntax error"),
+      temporary: false,
+    });
+    delete mock.env[parser.bindingName];
+    await expect(readElements()).resolves.toMatchObject({
+      status: "refused",
+      temporary: true,
+    });
+  });
+});
+
 describe("the editor context of an Astro Theme", () => {
   beforeEach(() => {
     sqlite.exec(`
@@ -1595,15 +1660,14 @@ describe("the D3 container fixtures, as Core's binding view reads them", () => {
       ["team", ["title", "desc"], [{ field: "desc" }, { field: "title" }]],
     ]);
   });
-  it("batch 2: inside a layout, the page's section claims no field and the layout's section is no instance of the page", async () => {
+  it("batch 2: inside a layout that reads content of its own, the page's section edits and the layout's section is no instance of the page", async () => {
     // The layout reads the request's page (`Astro.url.pathname`) and spreads
     // its `banner`, which Core answers from the layout Document. Design
     // claims call sites in the page's own template only, so the banner is
     // not offered on either page (D3 row 18, safely refused). The wrapping
     // <Shell> is an instance that renders no section. The page's own section
-    // in the layout's slot is named but claims no field: slot content renders
-    // where, and as often as, the layout's code decides, which Core does not
-    // follow into the layout (refused on the canvas as no proven field).
+    // in the layout's slot is rendered once by a plain `<slot />`, and the
+    // layout's read changes nothing of it, so its fields are the page's.
     writeFiles([
       { path: D3_SHELL_PATH, content: d3Shell() },
       { path: INDEX, content: d3ShellPage("/", "hero") },
@@ -1627,7 +1691,7 @@ describe("the D3 container fixtures, as Core's binding view reads them", () => {
         ]),
       ).toEqual([
         [D3_SHELL_PATH, null, []],
-        [D3_HERO_PATH, section, []],
+        [D3_HERO_PATH, section, ["desc", "title"]],
       ]);
     }
   });

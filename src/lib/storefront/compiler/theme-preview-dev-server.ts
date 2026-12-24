@@ -11,6 +11,8 @@
  */
 import type { Plugin } from "vite";
 
+import { PREVIEW_SERVED_WRITES_TIMING } from "@/lib/storefront/editor/preview-protocol";
+
 export const SANDBOX_TOOLCHAIN_ROOT =
   "/opt/morph-toolchain/tanstack-start-1.170";
 
@@ -270,12 +272,49 @@ export function previewHttpHmrPluginSource(): string {
       }
       return send(payload, ...rest);
     };
+    // A page is told how far the relay was when it was asked for. A file
+    // written while the page is on its way sends its update to a document that
+    // is leaving, and the next one starts from the relay's position when it
+    // runs, which is after it. Added when the headers are sent, because a
+    // Theme's Worker sends a Server-Timing of its own in place of one set here.
+    const nameWrites = (res, writes) => {
+      const writeHead = res.writeHead;
+      res.writeHead = function (status, ...rest) {
+        res.writeHead = writeHead;
+        const headers = rest.at(-1);
+        if (headers && typeof headers === "object") {
+          rest.pop();
+          const pairs = !Array.isArray(headers)
+            ? Object.entries(headers)
+            : Array.isArray(headers[0])
+              ? headers
+              : headers.flatMap((name, index) =>
+                  index % 2 === 0 ? [[name, headers[index + 1]]] : [],
+                );
+          const sent = new Set();
+          for (const [name, value] of pairs) {
+            if (value === undefined) continue;
+            const key = String(name).toLowerCase();
+            if (sent.has(key)) res.appendHeader(name, value);
+            else res.setHeader(name, value);
+            sent.add(key);
+          }
+        }
+        res.appendHeader("Server-Timing", ${JSON.stringify(PREVIEW_SERVED_WRITES_TIMING)} + ';desc="' + writes + '"');
+        return writeHead.call(res, status, ...rest);
+      };
+    };
     server.middlewares.use((req, res, next) => {
       const url = new URL(req.url || "/", "http://preview.invalid");
       if (
         url.pathname !== "/__morph-theme-preview__/_morph/hmr" &&
         url.pathname !== "/_morph/hmr"
-      ) return next();
+      ) {
+        if (req.method === "GET" && /\\btext\\/html\\b/.test(req.headers.accept || "")) {
+          nameWrites(res, sequence + "." + affecting);
+        }
+        return next();
+      }
       const after = Number(url.searchParams.get("after") || "0");
       const respond = () => {
         if (res.writableEnded) return;

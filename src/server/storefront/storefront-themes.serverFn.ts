@@ -46,6 +46,7 @@ import {
   renameStorefrontThemeSectionInputSchema,
   updateStorefrontThemeSectionPropsInputSchema,
   ensureStorefrontThemeRouteTemplateInputSchema,
+  readStorefrontAstroElementsInputSchema,
   readStorefrontThemeRouteBindingsInputSchema,
   promoteStorefrontThemeTextInputSchema,
   updateStorefrontThemeRenderPolicyInputSchema,
@@ -213,6 +214,41 @@ export const readThemeRouteBindings = createServerFn({ method: "POST" })
         error,
         "GET_FAILED",
         "Failed to read this page's bindings",
+      );
+    }
+  });
+
+/**
+ * The plain elements of one `.astro` source the editor holds, for editing one
+ * in place (`astro-element-source.ts`). Read-only, behind the same
+ * administrator check: the changed file is saved, and checked, like any other.
+ */
+export const readThemeAstroElements = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(readStorefrontAstroElementsInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const result = await storefrontThemeDal.readAstroElements(input.data);
+      if (result.status === "not-found") {
+        return fail("Storefront theme not found", { error: "NOT_FOUND" });
+      }
+      if (result.status === "refused") {
+        return fail(result.reason, {
+          error: result.temporary
+            ? "ASTRO_PARSER_UNAVAILABLE"
+            : "ASTRO_ELEMENTS_UNAVAILABLE",
+        });
+      }
+      return ok("Astro elements read", { elements: result.elements });
+    } catch (error) {
+      return failure(
+        "Read Astro elements error",
+        error,
+        "GET_FAILED",
+        "Failed to read this file's elements",
       );
     }
   });

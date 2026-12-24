@@ -46,10 +46,19 @@
 
 ### 框架支援
 
-Astro 與 TanStack Start 官方寫法在預覽與發布大多可用；編輯器的驗證最少。主要缺口：
+Astro 與 TanStack Start 官方寫法在預覽與發布大多可用；編輯器的驗證最少。
 
-- Astro 圖片處理的預設設定。
-- 靜態輸出加上 Cloudflare 套件與其他選項，且所有頁面都是靜態時。
+已補上：Astro 圖片處理的預設設定（#680）、靜態輸出加上 Cloudflare 套件（#671）。
+
+畫布編輯（2026-12-24）：
+- Astro 頁面、版面與元件的 `.astro` 原始碼，可以在畫布點選後直接改文字與樣式。手機與桌面分開設定樣式，只有使用 Tailwind 的網站可以。
+- Astro 版面讀取內容時，頁面自己的欄位仍可編輯。
+- Start 網站使用官方的 Vite 設定、伺服器入口或 request middleware 時，仍可隱藏區塊。
+
+仍有的缺口：
+- 沒有 Tailwind 的網站，樣式目前寫成元素上的 `style`；改寫成 CSS 規則（含手機專用）是下一步。
+- Astro 共用版面自己的內容區塊還不能在畫布編輯。
+- Start 網站直接從 `@morph/sdk` 讀取內容、或使用自己的 root 時，隱藏仍會拒絕。
 
 頁面快取（ISR）與 Astro Sessions 已在 staging 實測（#673，2026-12-23）：
 - 快取：第二次請求由快取回應；帶 cookie 的請求不進快取；發布新版或回滾後，各版本只回應自己的內容。只發布內容、不改程式的情況只有自動測試，staging 沒有量。
@@ -938,8 +947,8 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 | 目標 | 能執行（預覽） | 能發布 | Design 能編輯 |
 |---|---|---|---|
 | Start 託管（Starter v32） | 是，完整 Start 預覽；M1 第 4 輪驗收 PASS（本機，`166c058`，本檔 M1 紀錄；Starter v32 為 #461） | 是，SSR（本機，同 M1 驗收）；真實 Cloudflare 未驗證 | 是，經 `content.ts` 或 SDK 讀取（M1 驗收，`166c058`）；SDK 讀取為 #499 |
-| Start 原生（自備 `vite.config`） | #583 升級工具鏈，#586 可在明示信任的本機預覽執行作者設定 | 正式環境仍拒絕（`NATIVE_START_BUILD_UNAVAILABLE`） | Hide 仍拒絕 `custom-build`，等待 A-2 的原生建置證明 |
-| Astro 原生 | 本機預覽已驗證，真實 Cloudflare 未驗證 | 本機發布與回滾見下表，正式環境仍關閉 | #482 選取與 Inspector，#587 清單及符合條件的 Hide／Show。預設 slot 執行期記錄、直接修改 `.astro` 樣式與結構尚未驗證 |
+| Start 原生（自備 `vite.config`） | #583 升級工具鏈，#586 可在明示信任的本機預覽執行作者設定 | 正式環境仍拒絕（`NATIVE_START_BUILD_UNAVAILABLE`） | Hide 可用於官方建置設定（Tailwind、tsconfig paths、輸出選項、標準伺服器入口、request middleware；單元測試）；別名、其他 plugin、自訂 `root`、直接讀 `@morph/sdk` 仍拒絕 |
+| Astro 原生 | 本機預覽已驗證，真實 Cloudflare 未驗證 | 本機發布與回滾見下表，正式環境仍關閉 | #482 選取與 Inspector，#587 清單及符合條件的 Hide／Show。直接修改 `.astro` 的文字與樣式已可用（容器測試，2026-12-24）；共用版面自己的內容區塊尚不支援 |
 
 **Start 渲染模式**（來自 2026-11-28 在 `12969ee` 上的審查，檔案 `start-render-modes-audit.md`；2026-11-29 依 #511 的容器證據更新。S 支援、P 部分、R 拒絕、U 未驗證）。引用的程式位置見審查檔。#511 的證據是本機與容器 CI，不是真實 Cloudflare。
 

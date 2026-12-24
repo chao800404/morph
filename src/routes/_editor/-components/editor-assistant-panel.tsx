@@ -9,6 +9,10 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
 import {
+  EditorAstroElementFields,
+  type EditorAstroElement,
+} from "./editor-astro-element-fields";
+import {
   EditorAstroContentFields,
   type EditorAstroContent,
 } from "./editor-astro-content-fields";
@@ -182,6 +186,12 @@ type EditorAssistantPanelProps = {
    */
   astroContent?: EditorAstroContent | null;
   /**
+   * An element of the Astro Theme's own source: its literals in the Content
+   * tab, its styles in the Styles tab. Beside `astroContent` when the element
+   * is in a section Core confirmed.
+   */
+  astroElement?: EditorAstroElement | null;
+  /**
    * What the page shows from a collection entry or a JSON file (collections
    * v1 PR 3, `EditorCollectionEntryPanel`), shown in the Content tab. Page
    * level: it does not depend on a selection.
@@ -272,6 +282,9 @@ export function persistEditorAssistantPanelTab(tab: EditorAssistantPanelTab) {
   }
 }
 
+/** An Astro element has no Document: nothing in the Style panel writes one. */
+const ignorePropsChange = () => {};
+
 export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   context,
   search,
@@ -321,6 +334,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   selectionSourceCurrent = false,
   astroDesignNotice = null,
   astroContent = null,
+  astroElement = null,
   collectionEntry = null,
 }: EditorAssistantPanelProps) {
   // Seeded from the value the server already resolved, so both renders agree.
@@ -600,6 +614,20 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
     if (astroContentKey === null) return;
     setTab("content");
   }, [astroContentKey]);
+  // Only what the Style panel reads of a section: where its source is.
+  const astroElementSectionId = astroElement?.selection.sectionId ?? null;
+  const astroElementSection = useMemo(
+    () =>
+      astroElementSectionId === null
+        ? null
+        : ({
+            id: astroElementSectionId,
+            type: "custom",
+            enabled: true,
+            props: {},
+          } as NonNullable<typeof documentSection>),
+    [astroElementSectionId],
+  );
 
   useEffect(() => {
     persistEditorAssistantPanelTab(tab);
@@ -653,6 +681,31 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         ) : null}
         {tab === "content" && astroContent ? (
           <EditorAstroContentFields content={astroContent} />
+        ) : null}
+        {tab === "content" && astroElement ? (
+          <EditorAstroElementFields
+            value={astroElement}
+            pagePath={routeSourcePath}
+          />
+        ) : null}
+        {tab === "styles" && astroElement && astroElementSection ? (
+          <EditorStyleInspector
+            resourceKey={`${context.storefront.id}:${context.theme.id}:astro-element:${astroElement.resetKey}`}
+            view="styles"
+            section={astroElementSection}
+            contentStore="source"
+            sourceMeta={astroElement.meta}
+            themeFiles={themeFiles}
+            framework={context.theme.framework}
+            routeSourcePath={routeSourcePath}
+            selection={astroElement.selection}
+            activeComputedStyleRevision={astroElement.computedStyleRevision}
+            activeViewport={activeViewport ?? search.viewport}
+            onUpdateThemeFileStyle={astroElement.onUpdateStyle}
+            onPreviewSelectionStyle={astroElement.onPreviewStyle}
+            onPropsChange={ignorePropsChange}
+            onJumpToCode={onJumpToCode}
+          />
         ) : null}
         {tab === "content" && collectionEntry ? collectionEntry : null}
         {tab === "content" &&
@@ -755,6 +808,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
           </InspectorCodeDefaultContext.Provider>
         ) : astroDesignNotice ||
           astroContent ||
+          astroElement ||
           (tab === "content" && collectionEntry) ? null : (
           <EditorPageContentOverview
             sections={pageOverview}

@@ -327,6 +327,89 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
   });
 });
 
+describe("the page's account of how far the HTTP HMR relay was", () => {
+  let root = "";
+  let server: ViteDevServer | null = null;
+  afterEach(async () => {
+    await server?.close();
+    server = null;
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("names it beside whatever the page's own server sends", { timeout: 40_000 }, async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "morph-hmr-stamp-")));
+    writeFileSync(join(root, "used.js"), "export const a = 1;\n");
+    let release: (() => void) | null = null;
+    server = await createServer({
+      root,
+      configFile: false,
+      appType: "custom",
+      logLevel: "silent",
+      cacheDir: join(root, ".cache"),
+      server: { port: 0, host: "127.0.0.1", watch: { usePolling: true, interval: 50 } },
+      plugins: [
+        new Function(`return ${previewHttpHmrPluginSource()};`)() as Plugin,
+        {
+          name: "pages",
+          // After the relay, as a framework answers its pages.
+          configureServer: (vite) => () => {
+            vite.middlewares.use((req, res, next) => {
+              const own = 'theme;desc="own"';
+              if (req.url === "/object") {
+                res.writeHead(200, { "Server-Timing": own, "set-cookie": ["a=1", "b=2"] });
+              } else if (req.url === "/array") {
+                res.writeHead(200, "OK", ["Server-Timing", own, "set-cookie", "a=1", "set-cookie", "b=2"]);
+              } else if (req.url === "/slow") {
+                release = () => res.end("slow");
+                return;
+              } else if (req.url !== "/plain") return next();
+              res.end("page");
+            });
+          },
+        },
+      ],
+    });
+    await server.listen();
+    const origin = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}`;
+    await server.transformRequest("/used.js");
+    const page = (path: string) =>
+      fetch(`${origin}${path}`, { headers: { accept: "text/html" } });
+    const relay = async () =>
+      (await (await fetch(`${origin}/_morph/hmr?cursor=1`)).json()) as {
+        sequence: number;
+        affecting: number;
+      };
+    for (const path of ["/object", "/array"]) {
+      const { headers } = await page(path);
+      expect(headers.get("server-timing")).toBe(
+        'theme;desc="own", morph-writes;desc="0.0"',
+      );
+      expect(headers.getSetCookie()).toEqual(["a=1", "b=2"]);
+    }
+    expect((await page("/plain")).headers.get("server-timing")).toBe(
+      'morph-writes;desc="0.0"',
+    );
+    // A module or a fetch is no page.
+    expect(
+      (await fetch(`${origin}/plain`)).headers.get("server-timing"),
+    ).toBeNull();
+
+    // Written while the page is on its way: the page names where the relay
+    // was when it was asked for.
+    const slow = page("/slow");
+    await vi.waitFor(() => expect(release).not.toBeNull(), 5_000);
+    writeFileSync(join(root, "used.js"), "export const a = 1234;\n");
+    await vi.waitFor(
+      async () => expect((await relay()).affecting).toBe(1),
+      5_000,
+    );
+    release!();
+    expect((await slow).headers.get("server-timing")).toBe(
+      'morph-writes;desc="0.0"',
+    );
+  });
+});
+
 describe("a module written to while the page loads", () => {
   it("is loaded once, whatever address its importer was given", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "morph-self-import-")));

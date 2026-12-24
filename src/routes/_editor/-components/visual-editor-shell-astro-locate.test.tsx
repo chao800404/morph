@@ -1,3 +1,4 @@
+import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -43,7 +44,6 @@ import {
 import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
 import { themePreviewServerQueries } from "../-queries/theme-preview-server.queries";
 import {
-  CANVAS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE,
   PREVIEW_PRESENTATION_BASIS_MESSAGE,
   SOURCE_LOCATION_STALE_MESSAGE,
   VisualEditorShell,
@@ -78,6 +78,7 @@ const deleteThemePage = vi.hoisted(() => vi.fn());
 const getThemeFile = vi.hoisted(() => vi.fn());
 const getSession = vi.hoisted(() => vi.fn());
 const readRouteBindings = vi.hoisted(() => vi.fn());
+const readAstroElements = vi.hoisted(() => vi.fn());
 const ensureRouteTemplate = vi.hoisted(() => vi.fn());
 
 vi.mock(
@@ -87,6 +88,7 @@ vi.mock(
     updateStorefrontThemeSectionProps: updateSectionProps,
     getStorefrontThemeEditor: getThemeEditor,
     readThemeRouteBindings: readRouteBindings,
+    readThemeAstroElements: readAstroElements,
     ensureStorefrontThemeRouteTemplate: ensureRouteTemplate,
   }),
 );
@@ -238,6 +240,52 @@ const title = "Astro home";
   <p class="lead">Lead</p>
 </main>
 `;
+
+/** What the server's parser reads from `source`: its <h1> and its <p>. */
+function elementsOf(source: string): AstroElement[] {
+  const absent = { state: "absent" } as const;
+  const read = (tag: string, end: string) => {
+    const start = source.indexOf(`<${tag}`);
+    const before = source.slice(0, start).split("\n");
+    const openingEnd = source.indexOf(">", start) + 1;
+    const inner = source.slice(openingEnd, source.indexOf(end, start));
+    const quoted = /class=("[^"]*")/.exec(source.slice(start, openingEnd));
+    const at = quoted ? start + quoted.index : 0;
+    return {
+      key: `${before.length}:${before.at(-1)!.length + 1}`,
+      tag,
+      start,
+      nameEnd: start + 1 + tag.length,
+      openingEnd,
+      end: source.indexOf(end, start) + end.length,
+      selfClosing: false,
+      attributes: {
+        class: quoted
+          ? {
+              state: "literal" as const,
+              nameStart: at,
+              start: at + 6,
+              end: at + 6 + quoted[1]!.length,
+              value: quoted[1]!.slice(1, -1),
+            }
+          : absent,
+        style: absent,
+        href: absent,
+        src: absent,
+        alt: absent,
+      },
+      texts: inner.includes("{")
+        ? []
+        : [{ start: openingEnd, end: openingEnd + inner.length, value: inner }],
+      repeated: false,
+      conditional: false,
+      removable: true,
+      before: null,
+      after: null,
+    };
+  };
+  return [read("h1", "</h1>"), read("p", "</p>")];
+}
 
 const file = (path: string, content: string, version = 1) => ({
   id: `file-${path}`,
@@ -517,6 +565,14 @@ beforeEach(() => {
     error: "ROUTE_BINDINGS_UNAVAILABLE",
   });
   saveThemeFile.mockReset();
+  readAstroElements.mockReset();
+  readAstroElements.mockImplementation(
+    async (request: { data: { source: string } }) => ({
+      success: true,
+      message: "Astro elements read",
+      data: { elements: elementsOf(request.data.source) },
+    }),
+  );
   saveThemeFile.mockImplementation(
     async (request: { data: { path: string; content: string } }) => ({
       success: true,
@@ -624,17 +680,126 @@ function locatedClick(
   });
 }
 
-describe("an Astro canvas click only locates (L1.5a)", () => {
-  it("opens the clicked element's source in Code, at its line, and writes nothing", async () => {
-    await settled();
+const elementPanel = () =>
+  document.querySelector<HTMLElement>("[data-astro-element]");
+const clickLead = (selectionRevision = 1, version = ASTRO_SOURCE) =>
+  locatedClick(
+    selectionRevision,
+    `${ASTRO_PAGE}:6:3`,
+    astroPreviewSourceHash(version),
+    "p",
+  );
 
+describe("an Astro canvas click edits the page's own source", () => {
+  it("in Design selects the element and offers its own text, writing nothing yet", async () => {
+    await settled();
+    clickLead();
+
+    await waitFor(() => expect(elementPanel()).not.toBeNull());
+    const text = await within(elementPanel()!).findByRole("textbox", {
+      name: "Text",
+    });
+    expect((text as HTMLInputElement).value).toBe("Lead");
+    expect(readAstroElements).toHaveBeenCalledWith({
+      data: {
+        storefrontId: "storefront-1",
+        themeId: "theme-1",
+        path: ASTRO_PAGE,
+        source: ASTRO_SOURCE,
+      },
+    });
+    expect(screen.queryByRole("textbox", { name: "Code editor" })).toBeNull();
+    expect(saveThemeFile).not.toHaveBeenCalled();
+    expect(updateSectionProps).not.toHaveBeenCalled();
+  });
+
+  it("saves only the changed literal, through the file save", async () => {
+    await settled();
+    clickLead();
+    const text = await screen.findByRole("textbox", { name: "Text" });
+    fireEvent.change(text, { target: { value: "Try {this} & more" } });
+    expect(saveThemeFile).not.toHaveBeenCalled();
+    fireEvent.blur(text);
+
+    await waitFor(() => expect(saveThemeFile).toHaveBeenCalledTimes(1), {
+      timeout: 5_000,
+    });
+    expect(saveThemeFile.mock.calls[0]![0].data).toMatchObject({
+      path: ASTRO_PAGE,
+      content: ASTRO_SOURCE.replace(
+        ">Lead<",
+        ">Try &#123;this&#125; &amp; more<",
+      ),
+    });
+    // Carried over, not parsed again.
+    expect(readAstroElements).toHaveBeenCalledTimes(1);
+    expect(
+      ((await screen.findByRole("textbox", { name: "Text" })) as HTMLInputElement)
+        .value,
+    ).toBe("Try {this} & more");
+  });
+
+  it("a click on the page from before that edit is followed to the source held now", async () => {
+    await settled();
+    clickLead();
+    const text = await screen.findByRole("textbox", { name: "Text" });
+    fireEvent.change(text, { target: { value: "Changed" } });
+    fireEvent.blur(text);
+
+    clickLead(2);
+    await flush();
+    expect(vi.mocked(toast.info)).not.toHaveBeenCalledWith(
+      SOURCE_LOCATION_STALE_MESSAGE,
+      expect.anything(),
+    );
+    expect(
+      ((await screen.findByRole("textbox", { name: "Text" })) as HTMLInputElement)
+        .value,
+    ).toBe("Changed");
+  });
+
+  it("offers no input for text an expression renders", async () => {
+    await settled();
     locatedClick(
       1,
       `${ASTRO_PAGE}:5:3`,
       astroPreviewSourceHash(ASTRO_SOURCE),
       "h1",
     );
+    await waitFor(() =>
+      expect(elementPanel()?.textContent).toContain("No text of its own"),
+    );
+    expect(within(elementPanel()!).queryByRole("textbox")).toBeNull();
+  });
 
+  it("deletes the element from the source and lets the selection go", async () => {
+    await settled();
+    clickLead();
+    await screen.findByRole("textbox", { name: "Text" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete element" }));
+    await waitFor(() => expect(saveThemeFile).toHaveBeenCalledTimes(1), {
+      timeout: 5_000,
+    });
+    expect(saveThemeFile.mock.calls[0]![0].data.content).toBe(
+      ASTRO_SOURCE.replace('  <p class="lead">Lead</p>\n', ""),
+    );
+    expect(elementPanel()).toBeNull();
+  });
+
+  it("says why when the file cannot be read, and still opens it in Code", async () => {
+    readAstroElements.mockResolvedValue({
+      success: false,
+      error: "ASTRO_ELEMENTS_UNAVAILABLE",
+      message: "This file has a syntax error. Fix it in Code.",
+    });
+    await settled();
+    clickLead();
+    await waitFor(() =>
+      expect(elementPanel()?.textContent).toContain("syntax error"),
+    );
+    fireEvent.click(
+      within(elementPanel()!).getByRole("button", { name: "Open in Code" }),
+    );
     const editor = await screen.findByRole(
       "textbox",
       { name: "Code editor" },
@@ -642,13 +807,10 @@ describe("an Astro canvas click only locates (L1.5a)", () => {
     );
     expect((editor as HTMLTextAreaElement).value).toBe(ASTRO_SOURCE);
     expect(saveThemeFile).not.toHaveBeenCalled();
-    expect(updateSectionProps).not.toHaveBeenCalled();
-    expect(vi.mocked(toast.info)).not.toHaveBeenCalledWith(
-      CANVAS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE,
-      expect.anything(),
-    );
   });
+});
 
+describe("an Astro canvas click only locates what it cannot hold (L1.5a)", () => {
   it("a location from another version of the file opens nothing, and says why", async () => {
     await settled();
 
@@ -955,22 +1117,20 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
 
   // M2 PR 3 (D2): on a frame without the basis path (no astro-basis-ack-v1,
   // an older preview) a confirmed click cannot be presented as a write
-  // basis, so it still only locates, as L1.5a did. The Design selection of
-  // a basis frame is "the basis acknowledgement" › "D2" below.
-  it("on a frame without the basis path, a click on an instance Core confirmed still only locates, writes nothing, and says nothing more", async () => {
+  // basis, so the section is not selected: only the element of the page's own
+  // source is. The Design selection of a basis frame is "the basis
+  // acknowledgement" › "D2" below.
+  it("on a frame without the basis path, a click on an instance Core confirmed selects the source element only, writes nothing, and says nothing more", async () => {
     readRouteBindings.mockResolvedValue(bindingView());
     await settled(context, HOME, V2_READY);
     await waitFor(() => expect(readRouteBindings).toHaveBeenCalled());
     await flush();
 
     boundaryClick(1);
+    await waitFor(() => expect(elementPanel()).not.toBeNull());
     expect(
-      await screen.findByRole(
-        "textbox",
-        { name: "Code editor" },
-        { timeout: 15_000 },
-      ),
-    ).toBeTruthy();
+      document.querySelector("[data-astro-inspector-content]"),
+    ).toBeNull();
     expect(updateSectionProps).not.toHaveBeenCalled();
     expect(hinted(/./)).toBe(false);
   });
@@ -1754,15 +1914,7 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
       await flush();
 
       boundaryClick(1);
-      expect(
-        await screen.findByRole(
-          "textbox",
-          { name: "Code editor" },
-          { timeout: 15_000 },
-        ),
-      ).toBeTruthy();
-      switchToDesign();
-      await flush();
+      await waitFor(() => expect(elementPanel()).not.toBeNull());
       openInspectorContent();
       expect(astroContent()).toBeNull();
       expect(
@@ -2227,7 +2379,7 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
         // write: the frame answers for the snapshot it still shows, which
         // the editor's copy is now ahead of. Answered, and not ready.
         const issued = basisPosts().length;
-        boundaryClick(1);
+        boundaryClick(2);
         await waitFor(() => expect(basisPosts().length).toBe(issued + 1));
         const again = basisPosts().at(-1)!.presentationToken;
         await ackBasis(again);
@@ -3348,11 +3500,9 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
 
       expect(basisPosts()).toHaveLength(1);
       expect(updateSectionProps).not.toHaveBeenCalled();
-      // That refused click only located, in Code. Codex review P3: a click
-      // in Code selects nothing, so the next click is made back in Design,
-      // where a confirmed click selects.
-      switchToDesign();
-      await flush();
+      // That refused click selected the page's own element, and no section.
+      expect(elementPanel()).not.toBeNull();
+      expect(astroContent()).toBeNull();
 
       // Only a read that succeeds, for the next document, confirms a click
       // again.
@@ -3363,7 +3513,8 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
         expect(readRouteBindings.mock.calls.length).toBeGreaterThan(reads),
       );
       await flush();
-      boundaryClick(101);
+      // The frame counts on from the editor's own request after the reload.
+      boundaryClick(200);
       await waitFor(() => expect(basisPosts()).toHaveLength(2));
       expect(basisPosts()[1]!.presentationToken).toMatchObject({
         sectionId: "hero",
@@ -3763,7 +3914,8 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
         expect(bar.textContent).toContain(ASTRO_BASIS_UNCONFIRMED_MESSAGE);
 
         // A confirmed click on the section, in Code: located, not selected.
-        boundaryClick(2);
+        // Past the revision leaving Design took.
+        boundaryClick(3);
         await flush();
 
         expect(basisPosts()).toHaveLength(1);

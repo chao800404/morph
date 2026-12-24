@@ -7,7 +7,8 @@
  * Document opens that route and its section edits; a double click on an
  * Astro field enters no canvas edit and writes nothing, while the Inspector
  * still edits it; a layout's section shows the layout Document on every page
- * that uses the layout and Design refuses it, writing nothing; a page publish
+ * that uses the layout and Design refuses it, while the page's own section in
+ * the layout's slot edits; a page publish
  * seals the pending layout draft and a later one stays off until the next
  * publish. All four must run, once each, and pass with zero skip and zero
  * retry.
@@ -25,7 +26,7 @@ export const TARGET = Object.freeze({
     [
       "an editor address naming /about's own Document opens /about, and its section edits",
       "row 14: a double click on an Astro field does not edit on the canvas and writes nothing; the Inspector still edits it",
-      "row 18: the layout's section shows the layout Document on every page that uses it, and Design refuses it and the slot's section, writing nothing",
+      "row 18: the layout's section shows the layout Document on every page that uses it and Design refuses it, while the page's own section in the slot edits",
       "row 24, layout: a page publish seals the pending layout draft, and every page using the layout shows it; a later draft stays off until the next publish",
     ].map((title) => `${DESCRIBE} › ${title}`),
   ),

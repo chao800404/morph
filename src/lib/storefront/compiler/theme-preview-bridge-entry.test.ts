@@ -1577,6 +1577,77 @@ return (async () => {
     });
   });
 
+  describe("files written while a document is on its way", () => {
+    const source = BRIDGE.slice(
+      BRIDGE.indexOf("async function applyWritesSinceServed"),
+      BRIDGE.indexOf("function fixedPageHmrPayload("),
+    );
+    const RELOADED = { type: "full-reload", path: "*" };
+    const open = async (
+      served: { sequence: number; affecting: number } | null,
+      now: { sequence: number; affecting: number; entries: unknown[] },
+    ) => {
+      const applied: unknown[] = [];
+      const asked: string[] = [];
+      const run = new Function(
+        "fetch",
+        "globalThis",
+        "console",
+        "writes",
+        `let previewHmrCursor = ${now.sequence};
+        let previewHmrWrites = writes;
+        const previewHmrCursorReady = Promise.resolve();
+        const previewHmrWritesOf = (value) => ({ unaffected: 0, affecting: value.affecting });
+        ${source}
+        return applyWritesSinceServed;`,
+      )(
+        async (url: string) => {
+          asked.push(url);
+          return { ok: true, json: async () => now };
+        },
+        {
+          __morphApplyViteHmrPayload: async (payload: unknown) => {
+            applied.push(payload);
+          },
+        },
+        { info: () => undefined },
+        { unaffected: 0, affecting: now.affecting },
+      );
+      await run(served);
+      return { applied, asked };
+    };
+
+    it("are taken once the document runs", async () => {
+      const page = await open(
+        { sequence: 3, affecting: 1 },
+        {
+          sequence: 4,
+          affecting: 2,
+          entries: [{ sequence: 4, payload: RELOADED }],
+        },
+      );
+      expect(page.applied).toEqual([RELOADED]);
+      expect(page.asked).toEqual([
+        "/__morph-theme-preview__/_morph/hmr?cursor=1&after=3",
+      ]);
+    });
+
+    it("are not looked for when none was, or the page names no position", async () => {
+      // A payload without a written file (Vite finding a new dependency) is
+      // no change of source.
+      const now = {
+        sequence: 5,
+        affecting: 1,
+        entries: [{ sequence: 5, payload: RELOADED }],
+      };
+      for (const served of [{ sequence: 4, affecting: 1 }, null]) {
+        const page = await open(served, now);
+        expect(page.applied).toEqual([]);
+        expect(page.asked).toEqual([]);
+      }
+    });
+  });
+
   it("applies Vite's native HMR payload over the preview HTTP bridge", () => {
     expect(BRIDGE).toContain("/_morph/hmr?cursor=1");
     expect(BRIDGE).toContain("/_morph/hmr?after=");
@@ -1607,7 +1678,7 @@ return (async () => {
 
   it("re-reads the page, because the update changed what is on it", () => {
     const application = BRIDGE.slice(
-      BRIDGE.indexOf("await applyPayload(entry.payload)"),
+      BRIDGE.lastIndexOf("await applyPayload(entry.payload)"),
     );
     expect(application.slice(0, 300)).toContain(
       "acknowledgePendingStyleRevision();",

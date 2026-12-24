@@ -13,7 +13,7 @@
  * - Live Preview runs every kind, both islands working;
  * - Design edits the heading of the static, SSR and Client Island pages;
  * - beside the Server Island the heading edits, and a click on the island
- *   says it is edited in Code and writes nothing;
+ *   opens its own source in Design and writes nothing;
  * - publish A then B: the public site serves every kind;
  * - rollback to A: A's headings again, every kind still served.
  *
@@ -34,7 +34,7 @@ export const TARGET = Object.freeze({
     [
       "Live Preview runs static, SSR with its query, a hydrated Client Island and a Server Island replacing its fallback",
       "Design edits the heading on the static, SSR and Client Island pages, and each shows in the Live Preview",
-      "Server Island: the heading beside it edits and shows, the island arrives again, and a click on the island says it is edited in Code and writes nothing",
+      "Server Island: the heading beside it edits and shows, the island arrives again, and a click on the island opens its own source and writes nothing",
       "publish A from the static page, then B from the Server Island page: the public site serves every kind",
       "rollback to A: A's headings again, and every kind still served",
       "Live Preview opens the dynamic path from a link, and the route pattern says why it does not open on its own",

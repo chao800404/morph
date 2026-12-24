@@ -777,6 +777,10 @@ import {
 } from "./use-viewport-canvas";
 import { frameBox, pinTop } from "./preview-canvas-session";
 import { useEditorCanvasTransform } from "./use-editor-canvas-transform";
+import {
+  useAstroElementEditing,
+  type AstroSourceCommit,
+} from "./use-astro-element-editing";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
 import { useEarlyPreviewSignIn } from "./use-early-preview-sign-in";
@@ -16138,6 +16142,237 @@ export function VisualEditorShell({
     ],
   );
 
+  /**
+   * Writes one Design edit of a source file: the workspace and the canvas at
+   * once, the save debounced, and one history entry. `shown` says the canvas
+   * already draws it, so the frame need not render the page again.
+   */
+  const commitThemeSourceEdit = useCallback(
+    ({
+      path: targetFilePath,
+      before: targetCurrentSource,
+      after: updatedContent,
+      label,
+      shown,
+    }: AstroSourceCommit): number => {
+      leaveGuard.noteInput();
+      updateWorkspaceLocal(targetFilePath, updatedContent, workspaceScope);
+
+      const previewFiles = effectiveThemeFiles.map((file) => ({
+        path: file.path,
+        content:
+          file.path === targetFilePath
+            ? updatedContent
+            : (useThemeWorkspaceStore
+                .getState()
+                .getWorkspaceFiles(
+                  workspaceScope.storefrontId,
+                  workspaceScope.themeId,
+                )[file.path]?.localContent ?? file.content),
+      }));
+      if (!previewFiles.some((file) => file.path === targetFilePath)) {
+        previewFiles.push({
+          path: targetFilePath,
+          content: updatedContent,
+        });
+      }
+      const styleRevision = postPreviewThemeFiles(previewFiles, {
+        renderDocument: !shown,
+      });
+
+      // Debounce save to database (300ms)
+      const opKey = getScopedOpKey(targetFilePath);
+      const nextRevision = saveQueueRef.current.claimRevision(opKey);
+
+      // Recorded against the same write path the edit used, so reversing it
+      // inherits the version checks, debouncing and preview sync rather than
+      // reaching around them. The value is captured now because the workspace
+      // has already moved on by the time anyone presses undo.
+      //
+      // The ordering — recorded before the debounced write, taken back if it
+      // never lands — lives in `scheduleDeferredWrite`, where it is stated as
+      // tests. It is deliberately not the order the unified save path uses.
+      const styleBefore = targetCurrentSource;
+      const styleAfter = updatedContent;
+      const stylePath = targetFilePath;
+      const styleWorkspaceFile = useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(
+          workspaceScope.storefrontId,
+          workspaceScope.themeId,
+        )[stylePath];
+      const styleServerFile = themeFiles.find(
+        (file) => file.path === stylePath,
+      );
+      const pausedStyleIntent: PausedStyleHistoryIntent = {
+        storefrontId: workspaceScope.storefrontId,
+        themeId: workspaceScope.themeId,
+        path: stylePath,
+        label,
+        before: styleBefore,
+        after: styleAfter,
+        serverExists:
+          styleWorkspaceFile?.serverExists ?? Boolean(styleServerFile),
+        serverFileId:
+          styleWorkspaceFile?.serverFileId ?? styleServerFile?.id ?? null,
+        serverVersion:
+          styleWorkspaceFile?.serverVersion ??
+          styleServerFile?.version ??
+          null,
+        sourceGeneration: useThemeWorkspaceStore
+          .getState()
+          .getAcceptedSourceGeneration(workspaceScope),
+      };
+      const replayStyle = async (
+        content: string,
+        attempt: EditorHistoryAttempt,
+      ) => {
+        const files = useThemeWorkspaceStore
+          .getState()
+          .getWorkspaceFiles(
+            workspaceScope.storefrontId,
+            workspaceScope.themeId,
+          );
+        const hasOnlyThisUnconfirmedFile =
+          files[stylePath]?.unconfirmedContent !== undefined &&
+          unconfirmedPaths(files).every((path) => path === stylePath);
+        const previous = unconfirmedStyleHistoryRef.current.get(stylePath);
+        if (
+          previous?.attempt.entryId === attempt.entryId &&
+          previous.attempt.direction === attempt.direction
+        ) {
+          unconfirmedStyleHistoryRef.current.set(stylePath, {
+            ...previous,
+            attempt,
+          });
+        }
+        const saved = await handleUnifiedSaveFile(stylePath, content, {
+          fromHistory: true,
+          historyReplay: true,
+          renderDocument: true,
+          // A person pressing this file's Style Undo/Redo explicitly resumes
+          // its unanswered write. Other files remain behind the normal hold.
+          confirmed: hasOnlyThisUnconfirmedFile,
+          historyAttempt: attempt,
+        });
+        if (saved === null || saved === undefined) {
+          throw new Error("The Style change was not saved.");
+        }
+        const pending = unconfirmedStyleHistoryRef.current.get(stylePath);
+        if (pending?.attempt.attemptId === attempt.attemptId) {
+          unconfirmedStyleHistoryRef.current.delete(stylePath);
+        }
+        return saved;
+      };
+      scheduleDeferredWrite({
+        writes: pendingSaveWritesRef.current,
+        key: opKey,
+        delayMs: 300,
+        record: () =>
+          history.record({
+            label,
+            scope: themeFileHistoryScope(stylePath),
+            undo: (attempt) => {
+              resetPreviewSelectionStyle();
+              return replayStyle(styleBefore, attempt);
+            },
+            redo: (attempt) => {
+              resetPreviewSelectionStyle();
+              return replayStyle(styleAfter, attempt);
+            },
+          }),
+        discard: (id) => history.discard(id),
+        save: async () => {
+          const result = await saveThemeFileSequentially(
+            targetFilePath,
+            updatedContent,
+            nextRevision,
+          );
+          if (result.status === "auth-paused") {
+            const existing =
+              pausedStyleHistoryRef.current.get(stylePath) ?? [];
+            const pending = existing.every(
+              (intent) =>
+                intent.storefrontId === workspaceScope.storefrontId &&
+                intent.themeId === workspaceScope.themeId,
+            )
+              ? existing
+              : [];
+            pausedStyleHistoryRef.current.set(stylePath, [
+              ...pending,
+              pausedStyleIntent,
+            ]);
+          }
+          return result;
+        },
+        isNotLanded: (result) =>
+          result.status === "source-conflict" ||
+          result.status === "auth-paused" ||
+          result.status === "superseded",
+        retainOnError: (error) =>
+          error instanceof UnconfirmedThemeFileWriteError,
+        onError: (error) => {
+          toast.error(
+            `Failed to save source file ${targetFilePath}: ${
+              (error as { message?: string }).message
+            }`,
+          );
+        },
+      });
+
+      markWorkspaceDebouncing(targetFilePath, workspaceScope);
+      return styleRevision;
+    },
+    [
+      leaveGuard,
+      getScopedOpKey,
+      effectiveThemeFiles,
+      markWorkspaceDebouncing,
+      saveThemeFileSequentially,
+      themeFiles,
+      postPreviewThemeFiles,
+      updateWorkspaceLocal,
+      workspaceScope,
+    ],
+  );
+  /**
+   * Design's editing of an Astro Theme's own markup. Its element selection
+   * stands beside the section Core confirmed (`astroDesignFocus`): a click may
+   * be both, and only the section's fields are a Document's.
+   */
+  const astroElementEditing = useAstroElementEditing({
+    storefrontId: context.storefront.id,
+    themeId: context.theme.id,
+    files: effectiveThemeFiles,
+    readSource: (path) =>
+      useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        path
+      ]?.localContent ??
+      effectiveThemeFilesRef.current.find((file) => file.path === path)
+        ?.content,
+    commit: commitThemeSourceEdit,
+    postStyle: (styles, targetElement, sourceLocation) => {
+      postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+        type: "morph:storefront-preview-update-selection-style",
+        styles,
+        targetElement,
+        sourceLocation,
+      });
+    },
+    onOpenInCode: (path, line, column) =>
+      handleJumpToCodeRef.current(path, line, column),
+    onDeselected: previewSelection.forget,
+  });
+  const astroElementEditingRef = useRef(astroElementEditing);
+  astroElementEditingRef.current = astroElementEditing;
+  const clearAstroElement = astroElementEditing.clear;
+  // Another page, or Code: nothing on this page's canvas is selected.
+  useEffect(() => {
+    clearAstroElement();
+  }, [clearAstroElement, editorMode, search.routePath]);
+
   const handleUpdateThemeFileStyle = useCallback(
     (
       filePath: string,
@@ -16303,27 +16538,6 @@ export function VisualEditorShell({
       }
 
       if (updatedContent !== targetCurrentSource) {
-        leaveGuard.noteInput();
-        updateWorkspaceLocal(targetFilePath, updatedContent, workspaceScope);
-
-        const previewFiles = effectiveThemeFiles.map((file) => ({
-          path: file.path,
-          content:
-            file.path === targetFilePath
-              ? updatedContent
-              : (useThemeWorkspaceStore
-                  .getState()
-                  .getWorkspaceFiles(
-                    workspaceScope.storefrontId,
-                    workspaceScope.themeId,
-                  )[file.path]?.localContent ?? file.content),
-        }));
-        if (!previewFiles.some((file) => file.path === targetFilePath)) {
-          previewFiles.push({
-            path: targetFilePath,
-            content: updatedContent,
-          });
-        }
         const selection = previewSelection.currentTarget();
         const selectionKey = [
           selection?.sectionId ?? "",
@@ -16341,163 +16555,25 @@ export function VisualEditorShell({
           Object.values(pendingSelectionStyle.styles).every(
             (value) => value !== "",
           );
-        const styleRevision = postPreviewThemeFiles(previewFiles, {
-          renderDocument: !canKeepPreviewTree,
-        });
         pendingSelectionStyleRef.current = null;
-
-        // Debounce save to database (300ms)
-        const opKey = getScopedOpKey(targetFilePath);
-        const nextRevision = saveQueueRef.current.claimRevision(opKey);
-
-        // Recorded against the same write path the edit used, so reversing it
-        // inherits the version checks, debouncing and preview sync rather than
-        // reaching around them. The value is captured now because the workspace
-        // has already moved on by the time anyone presses undo.
-        //
-        // The ordering — recorded before the debounced write, taken back if it
-        // never lands — lives in `scheduleDeferredWrite`, where it is stated as
-        // tests. It is deliberately not the order the unified save path uses.
-        const styleBefore = targetCurrentSource;
-        const styleAfter = updatedContent;
-        const stylePath = targetFilePath;
-        const styleWorkspaceFile = useThemeWorkspaceStore
-          .getState()
-          .getWorkspaceFiles(
-            workspaceScope.storefrontId,
-            workspaceScope.themeId,
-          )[stylePath];
-        const styleServerFile = themeFiles.find(
-          (file) => file.path === stylePath,
-        );
-        const pausedStyleIntent: PausedStyleHistoryIntent = {
-          storefrontId: workspaceScope.storefrontId,
-          themeId: workspaceScope.themeId,
-          path: stylePath,
+        return commitThemeSourceEdit({
+          path: targetFilePath,
+          before: targetCurrentSource,
+          after: updatedContent,
           label: `Style · ${elementName}`,
-          before: styleBefore,
-          after: styleAfter,
-          serverExists:
-            styleWorkspaceFile?.serverExists ?? Boolean(styleServerFile),
-          serverFileId:
-            styleWorkspaceFile?.serverFileId ?? styleServerFile?.id ?? null,
-          serverVersion:
-            styleWorkspaceFile?.serverVersion ??
-            styleServerFile?.version ??
-            null,
-          sourceGeneration: useThemeWorkspaceStore
-            .getState()
-            .getAcceptedSourceGeneration(workspaceScope),
-        };
-        const replayStyle = async (
-          content: string,
-          attempt: EditorHistoryAttempt,
-        ) => {
-          const files = useThemeWorkspaceStore
-            .getState()
-            .getWorkspaceFiles(
-              workspaceScope.storefrontId,
-              workspaceScope.themeId,
-            );
-          const hasOnlyThisUnconfirmedFile =
-            files[stylePath]?.unconfirmedContent !== undefined &&
-            unconfirmedPaths(files).every((path) => path === stylePath);
-          const previous = unconfirmedStyleHistoryRef.current.get(stylePath);
-          if (
-            previous?.attempt.entryId === attempt.entryId &&
-            previous.attempt.direction === attempt.direction
-          ) {
-            unconfirmedStyleHistoryRef.current.set(stylePath, {
-              ...previous,
-              attempt,
-            });
-          }
-          const saved = await handleUnifiedSaveFile(stylePath, content, {
-            fromHistory: true,
-            historyReplay: true,
-            renderDocument: true,
-            // A person pressing this file's Style Undo/Redo explicitly resumes
-            // its unanswered write. Other files remain behind the normal hold.
-            confirmed: hasOnlyThisUnconfirmedFile,
-            historyAttempt: attempt,
-          });
-          if (saved === null || saved === undefined) {
-            throw new Error("The Style change was not saved.");
-          }
-          const pending = unconfirmedStyleHistoryRef.current.get(stylePath);
-          if (pending?.attempt.attemptId === attempt.attemptId) {
-            unconfirmedStyleHistoryRef.current.delete(stylePath);
-          }
-          return saved;
-        };
-        scheduleDeferredWrite({
-          writes: pendingSaveWritesRef.current,
-          key: opKey,
-          delayMs: 300,
-          record: () =>
-            history.record({
-              label: `Style · ${elementName}`,
-              scope: themeFileHistoryScope(stylePath),
-              undo: (attempt) => {
-                resetPreviewSelectionStyle();
-                return replayStyle(styleBefore, attempt);
-              },
-              redo: (attempt) => {
-                resetPreviewSelectionStyle();
-                return replayStyle(styleAfter, attempt);
-              },
-            }),
-          discard: (id) => history.discard(id),
-          save: async () => {
-            const result = await saveThemeFileSequentially(
-              targetFilePath,
-              updatedContent,
-              nextRevision,
-            );
-            if (result.status === "auth-paused") {
-              const existing =
-                pausedStyleHistoryRef.current.get(stylePath) ?? [];
-              const pending = existing.every(
-                (intent) =>
-                  intent.storefrontId === workspaceScope.storefrontId &&
-                  intent.themeId === workspaceScope.themeId,
-              )
-                ? existing
-                : [];
-              pausedStyleHistoryRef.current.set(stylePath, [
-                ...pending,
-                pausedStyleIntent,
-              ]);
-            }
-            return result;
-          },
-          isNotLanded: (result) =>
-            result.status === "source-conflict" ||
-            result.status === "auth-paused" ||
-            result.status === "superseded",
-          retainOnError: (error) =>
-            error instanceof UnconfirmedThemeFileWriteError,
-          onError: (error) => {
-            toast.error(
-              `Failed to save source file ${targetFilePath}: ${
-                (error as { message?: string }).message
-              }`,
-            );
-          },
+          shown: canKeepPreviewTree,
         });
-
-        markWorkspaceDebouncing(targetFilePath, workspaceScope);
-        return styleRevision;
       }
     },
     [
+      commitThemeSourceEdit,
       leaveGuard,
       getScopedOpKey,
       effectiveThemeFiles,
       markWorkspaceDebouncing,
+      previewSelection,
       saveThemeFileSequentially,
       themeFiles,
-      postPreviewThemeFiles,
       refuseSectionTemplateWrite,
       updateWorkspaceLocal,
       workspaceScope,
@@ -18108,8 +18184,30 @@ export function VisualEditorShell({
       ) {
         // The frame's answer to a request of the editor's own is not a click
         // by the author, so it neither selects nor deselects (finding 7
-        // deliberately leaves this return as it is).
-        if (!previewSelection.isNewCanvasIntent(message)) return;
+        // deliberately leaves this return as it is). It does say how the
+        // selected element is drawn now.
+        if (!previewSelection.isNewCanvasIntent(message)) {
+          if (
+            previewSelection.acceptReport(message, { anyStyleRevision: true })
+              .accepted
+          ) {
+            astroElementEditingRef.current.refresh(message);
+          }
+          return;
+        }
+        // Design edits the element in place; Code opens its source. Anything
+        // this editor does not hold at the version clicked locates as before.
+        const selectElement = () => {
+          if (
+            editorModeRef.current !== "design" ||
+            !astroElementEditingRef.current.select(message)
+          ) {
+            astroElementEditingRef.current.clear();
+            return false;
+          }
+          previewSelection.acceptReport(message, { anyStyleRevision: true });
+          return true;
+        };
         // Paused while a document-navigating frame has not answered for the
         // editor's page (D3): the click may be on the page it is leaving.
         // Answered from another page (a link the author followed to a page
@@ -18139,6 +18237,12 @@ export function VisualEditorShell({
           themeFiles: effectiveThemeFilesRef.current,
         });
         if (!target) {
+          // The page from before an edit made here a moment ago: the element
+          // is followed to where it is now.
+          if (selectElement()) {
+            dispatchAstroDesignFocus({ kind: "deselected" });
+            return;
+          }
           toast.info(SOURCE_LOCATION_STALE_MESSAGE, {
             id: "source-location-stale",
           });
@@ -18161,9 +18265,15 @@ export function VisualEditorShell({
           workspaceSourceGeneration: currentContentSourceGeneration(),
           routePath: currentSearchRoutePathRef.current ?? "/",
         });
+        // An element edited in place is not opened in Code, and its panel says
+        // which of its parts code writes; the reason is said for what may still
+        // be confirmed on a later try.
+        const elementSelected = selectElement();
         if (
           astroSelection.status === "refused" &&
-          astroSelection.hint.reason !== "outside-section"
+          astroSelection.hint.reason !== "outside-section" &&
+          (!elementSelected ||
+            astroSelection.hint.class === "temporarily-unconfirmable")
         ) {
           toast.info(astroSelection.hint.message, {
             id: "astro-design-status",
@@ -18187,7 +18297,7 @@ export function VisualEditorShell({
             frameRecord.capabilities,
             previewContentRefreshRef.current,
           );
-        if (!selectsInDesign) {
+        if (!selectsInDesign && !elementSelected) {
           handleJumpToCodeRef.current(
             target.filePath,
             target.line,
@@ -24944,6 +25054,42 @@ export function VisualEditorShell({
     syncPreviewSelectionMode,
   ]);
 
+  // An Astro page is a new document after each change of its source: the
+  // element selected here is selected there again, and drawn styles read
+  // afresh. After the mode above, which such a document starts without.
+  const astroElementTarget = astroElementEditing.inspector?.selection ?? null;
+  const astroElementTargetRef = useRef(astroElementTarget);
+  astroElementTargetRef.current = astroElementTarget;
+  useEffect(() => {
+    const target = astroElementTargetRef.current;
+    if (
+      !target?.sourceLocation ||
+      !isSelectionMode ||
+      editorModeRef.current !== "design" ||
+      !previewKey ||
+      previewFrameReady?.key !== previewKey
+    ) {
+      return;
+    }
+    previewSelection.askForSelection({
+      target: {
+        sectionId: target.sectionId,
+        sourceLocation: target.sourceLocation,
+        isSection: false,
+      },
+      reveal: false,
+    });
+    postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+      type: "morph:storefront-preview-request-selection-style",
+    });
+  }, [
+    isSelectionMode,
+    previewFrameReady?.key,
+    previewFrameReady?.sequence,
+    previewKey,
+    previewSelection,
+  ]);
+
   useEffect(() => {
     if (!previewKey) return;
     syncPreviewSpacingOverlay();
@@ -27803,6 +27949,9 @@ export function VisualEditorShell({
           inspectorDocumentKey={inspectorDocumentKey}
           astroDesignNotice={astroDesignNotice}
           astroContent={astroInspectorContent}
+          astroElement={
+            isImmutableBuildPreview ? null : astroElementEditing.inspector
+          }
           collectionEntry={
             collectionEntryRoutePath !== null &&
             // Core parses one Astro source at a time: a static page's

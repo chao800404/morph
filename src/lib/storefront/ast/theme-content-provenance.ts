@@ -1165,6 +1165,34 @@ function isTainted(
   return false;
 }
 
+/**
+ * The SDK's other methods, whose answers hold no page Document: a call of one
+ * says nothing about the page beside it.
+ */
+const SDK_READS_BESIDE_PAGES = new Set([
+  "pages.isHidden",
+  "layouts.isHidden",
+  "collections.list",
+  "collections.get",
+  "products.list",
+  "products.get",
+]);
+
+/** `morph.pages.isHidden(…)` or `morph.layouts.isHidden(…)` of the trusted `morph`. */
+function isSdkHiddenCheck(ctx: ModuleContext, call: CallNode): boolean {
+  const method = call.callee;
+  if (!isMember(method) || staticKey(method) !== "isHidden") return false;
+  const namespace = method.object;
+  if (!isMember(namespace)) return false;
+  const name = staticKey(namespace);
+  return (
+    (name === "pages" || name === "layouts") &&
+    namespace.object?.type === "Identifier" &&
+    ctx.morphBinding !== null &&
+    ctx.oracle.bindingOf(namespace.object) === ctx.morphBinding
+  );
+}
+
 function collectTaints(ctx: ModuleContext, taints: TaintSet): void {
   const { oracle } = ctx;
   const parentSkippingTs = (
@@ -1465,6 +1493,13 @@ function collectTaints(ctx: ModuleContext, taints: TaintSet): void {
         const last = parent.expressions?.[parent.expressions.length - 1];
         return last === node ? checkUse(parent, root, path) : undefined;
       }
+      case "CallExpression":
+      case "OptionalCallExpression":
+        // `morph.pages.isHidden(page, "hero")` reads the page and keeps
+        // nothing of it.
+        return isSdkHiddenCheck(ctx, parent) && parent.callee !== node
+          ? undefined
+          : taint(path);
       default:
         // Call or `new` argument, assignment value, return, array element,
         // object property value, export, throw …: the object reaches code
@@ -1495,25 +1530,35 @@ function collectTaints(ctx: ModuleContext, taints: TaintSet): void {
   // later JSX prop can be advertised as an editable CMS field.
   if (ctx.morphBinding) {
     for (const reference of ctx.morphBinding.references) {
-      const pages = oracle.parentOf(reference);
-      const get = pages ? oracle.parentOf(pages) : null;
-      const call = get ? oracle.parentOf(get) : null;
-      const args = isCall(call) ? call.arguments ?? [] : [];
-      if (
-        isMember(pages) &&
-        pages.object === reference &&
-        staticKey(pages) === "pages" &&
-        isMember(get) &&
-        get.object === pages &&
-        staticKey(get) === "get" &&
+      const namespace = oracle.parentOf(reference);
+      const method = namespace ? oracle.parentOf(namespace) : null;
+      const call = method ? oracle.parentOf(method) : null;
+      const args = isCall(call) ? (call.arguments ?? []) : [];
+      const named =
+        isMember(namespace) &&
+        namespace.object === reference &&
+        isMember(method) &&
+        method.object === namespace &&
         isCall(call) &&
-        call.callee === get &&
-        args.length === 1 &&
-        args[0]?.type === "StringLiteral" &&
-        normalizePagePath(args[0].value)
+        call.callee === method
+          ? `${staticKey(namespace)}.${staticKey(method)}`
+          : null;
+      if (
+        call &&
+        (named === "layouts.get" ||
+          (named === "pages.get" &&
+            args.length > 0 &&
+            args[0]?.type !== "SpreadElement" &&
+            (args[0]?.type !== "StringLiteral" ||
+              normalizePagePath(args[0].value))))
       ) {
+        // Which page is read does not matter here: the taints of every page
+        // are kept together, so a layout's read of the request's own page
+        // (`Astro.url.pathname`), or of the layout beside it, is followed
+        // like a literal one. A claim still needs the literal path
+        // (`resolveOrigin`).
         checkUse(call, "page", []);
-      } else {
+      } else if (named === null || !SDK_READS_BESIDE_PAGES.has(named)) {
         taints.add(taintKey("page", null));
       }
     }

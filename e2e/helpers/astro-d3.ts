@@ -1,4 +1,5 @@
 import { openPagesPanel } from "./panel-rail";
+import { openContentTab } from "../helpers";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -109,6 +110,21 @@ export async function ensureSelection(page: Page, frame: Frame) {
   await expect(
     frame.locator("html[data-storefront-editor-selection-enabled]"),
   ).toBeAttached({ timeout: 45_000 });
+}
+
+/**
+ * The panel of an element of the page's own source, once Design shows it: a
+ * click may answer before the panel's tabs are there.
+ */
+export async function sourceElement(page: Page): Promise<Locator> {
+  const element = page.locator("[data-astro-element]");
+  await expect(async () => {
+    await openContentTab(page);
+    await expect(element).toBeVisible({ timeout: 2_000 });
+  }, "Design opens the clicked element's own source").toPass({
+    timeout: 60_000,
+  });
+  return element;
 }
 
 /** `[preview-presentation]` lines: the ops whose `applied` the editor took. */
