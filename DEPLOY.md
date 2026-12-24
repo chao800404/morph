@@ -432,12 +432,16 @@ does more than upload a Worker, and each part can fail on its own:
   (`morph-theme-builds`). A deployment that registers the producer but not the
   consumer accepts builds and never runs them, which looks like a hung build
   rather than a misconfiguration.
-  Builds share it with release previews and with packages installed ahead of a
-  publish: where Themes may build with packages of their own, a saved change
-  of them starts one build container about 20 seconds after the last edit. A
-  publish that finds it still installing installs the packages itself, and
-  that container stops within about 10 seconds; one already storing them is
-  waited for.
+- **The packages queue** (`morph-theme-packages`, binding
+  `THEME_PACKAGES_QUEUE`) must exist before the deploy that adds it:
+  `wrangler queues create morph-theme-packages`. Where Themes may build with
+  packages of their own, a saved change of them starts one build container
+  about 20 seconds after the last edit. A publish that finds it still
+  installing installs the packages itself, and that container stops within
+  about 10 seconds; one already storing them is waited for. Its own queue,
+  because one that is busy starts no second consumer, and a publish would wait
+  for the install. Without the binding nothing is installed ahead, and a
+  publish installs as it did before.
 
 ## The .astro parser Workers
 

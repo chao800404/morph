@@ -80,7 +80,7 @@ export function createReleasePreviewQueueMessage(input: {
   return { version: 1, type: "release-preview", ...input };
 }
 
-/** Parses any message this queue carries, keeping the type discriminated. */
+/** Parses any message the storefront queues carry, keeping the type discriminated. */
 export function parseStorefrontQueueMessage(
   value: unknown,
 ): StorefrontQueueMessage {

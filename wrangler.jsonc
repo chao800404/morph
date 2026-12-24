@@ -84,6 +84,10 @@
         "binding": "INVENTORY_EXPORT_QUEUE",
         "queue": "morph-inventory-exports",
       },
+      {
+        "binding": "THEME_PACKAGES_QUEUE",
+        "queue": "morph-theme-packages",
+      },
     ],
     "consumers": [
       {
@@ -94,6 +98,12 @@
       },
       {
         "queue": "morph-inventory-exports",
+        "max_batch_size": 1,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+      },
+      {
+        "queue": "morph-theme-packages",
         "max_batch_size": 1,
         "max_batch_timeout": 5,
         "max_retries": 3,

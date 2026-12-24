@@ -41,7 +41,9 @@ const PACKAGE_PATHS = [
 const QUIET_SECONDS = 20;
 
 type AheadBindings = {
-  THEME_BUILD_QUEUE?: ThemeBuildQueue;
+  /** Its own queue: one busy with a message starts no second consumer, so on
+   * the builds' queue a publish could wait for a whole install. */
+  THEME_PACKAGES_QUEUE?: ThemeBuildQueue;
   Sandbox?: unknown;
   R2_BUCKET?: unknown;
 };
@@ -49,13 +51,13 @@ type AheadBindings = {
 /** Where Themes may build with packages of their own, and nowhere else. */
 function aheadBindings() {
   const flags = env as unknown as Record<string, unknown>;
-  const { THEME_BUILD_QUEUE, Sandbox, R2_BUCKET } = flags as AheadBindings;
+  const { THEME_PACKAGES_QUEUE, Sandbox, R2_BUCKET } = flags as AheadBindings;
   const astroThemes = astroThemesEnabled(flags);
   const nativeStartBuild = nativeStartBuildEnabled(flags);
-  if (!THEME_BUILD_QUEUE || !Sandbox || !R2_BUCKET) return null;
+  if (!THEME_PACKAGES_QUEUE || !Sandbox || !R2_BUCKET) return null;
   if (!astroThemes && !nativeStartBuild) return null;
   return {
-    queue: THEME_BUILD_QUEUE,
+    queue: THEME_PACKAGES_QUEUE,
     sandboxBinding: Sandbox,
     bucket: R2_BUCKET,
     astroThemes,

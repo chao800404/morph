@@ -1,5 +1,7 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parseJsonc } from "../../../../scripts/theme-runtime-wiring-scan.mjs";
 
 const { bindings, pending, dal, framework, ahead } = vi.hoisted(() => ({
   bindings: {} as Record<string, unknown>,
@@ -70,7 +72,7 @@ describe("installing a Theme's packages when its author stops changing them", ()
     vi.spyOn(console, "info").mockImplementation(() => undefined);
     ahead.mockClear();
     Object.assign(bindings, {
-      THEME_BUILD_QUEUE: { send },
+      THEME_PACKAGES_QUEUE: { send },
       Sandbox: {},
       R2_BUCKET: {},
       MORPH_ASTRO_THEMES: "1",
@@ -132,7 +134,7 @@ describe("installing a Theme's packages when its author stops changing them", ()
   it("sends nothing where Themes do not build with packages of their own", () => {
     for (const absent of [
       { MORPH_ASTRO_THEMES: "0", MORPH_NATIVE_START_BUILD: "0" },
-      { THEME_BUILD_QUEUE: undefined },
+      { THEME_PACKAGES_QUEUE: undefined },
       { Sandbox: undefined },
     ]) {
       const before = { ...bindings };
@@ -141,5 +143,24 @@ describe("installing a Theme's packages when its author stops changing them", ()
       Object.assign(bindings, before);
     }
     expect(pending).toHaveLength(0);
+  });
+
+  it("has a queue of its own, with a consumer: on the builds' a publish waits", () => {
+    const { value } = parseJsonc(readFileSync("wrangler.jsonc", "utf8")) as {
+      value: {
+        queues: {
+          producers: { binding: string; queue: string }[];
+          consumers: { queue: string }[];
+        };
+      };
+    };
+    const queueOf = (binding: string) =>
+      value.queues.producers.find((p) => p.binding === binding)?.queue;
+    const packages = queueOf("THEME_PACKAGES_QUEUE");
+    expect(packages).toBeTruthy();
+    expect(packages).not.toBe(queueOf("THEME_BUILD_QUEUE"));
+    expect(value.queues.consumers.map(({ queue }) => queue)).toContain(
+      packages,
+    );
   });
 });
