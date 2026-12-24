@@ -242,6 +242,8 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       sleepAfter?: string;
       /** Before asking a container that failed to start a second time. */
       startRetryDelayMs?: number;
+      /** Where a finished start's times are recorded; `console.info` unless given. */
+      log?: (line: string) => void;
     }>,
   ) {}
 
@@ -284,8 +286,17 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
   }
 
   async start(input: BuildPreviewInstanceStart): Promise<void> {
+    // How long each step took, recorded once the preview serves.
+    const startedAt = Date.now();
+    const took: Record<string, number> = {};
+    const timed = async <T>(step: string, work: Promise<T>): Promise<T> => {
+      const from = Date.now();
+      const result = await work;
+      took[step] = Date.now() - from;
+      return result;
+    };
     const session = await this.session(input.instanceId);
-    if (await this.running(session)) return;
+    if (await timed("container", this.running(session))) return;
 
     // Every path is checked before anything is written or read.
     const modules = input.artifact.modules.map((file) => ({
@@ -391,14 +402,19 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
           )
         : new Error(`BUILD_PREVIEW_CONTAINER_FILES: ${said}`);
     };
-    const pulling = pullAssets();
+    const pulling = timed("assets", pullAssets());
     // Reported below, when its turn comes; until then it is not unhandled.
     pulling.catch(() => undefined);
     try {
-      await writeStored(modules);
-      await writeStored(migrations);
-      await writer.flush();
-      await writeText(platformFiles[0]!);
+      await timed(
+        "modules",
+        (async () => {
+          await writeStored(modules);
+          await writeStored(migrations);
+          await writer.flush();
+          await writeText(platformFiles[0]!);
+        })(),
+      );
       await pulling;
       await writeText(platformFiles[1]!);
     } catch (error) {
@@ -427,7 +443,10 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     // unless another request's process is serving already.
     const d1 = input.artifact.siteD1Migrations;
     if (d1) {
-      const migrated = await session.exec(buildPreviewD1MigrationsCommand(d1.binding));
+      const migrated = await timed(
+        "migrations",
+        session.exec(buildPreviewD1MigrationsCommand(d1.binding)),
+      );
       if (!migrated.success) {
         if (await this.running(session)) return;
         throw new Error(
@@ -436,6 +455,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       }
     }
 
+    const processAt = Date.now();
     let settle!: (outcome: "ready" | Error) => void;
     const outcome = new Promise<"ready" | Error>((resolve) => {
       settle = resolve;
@@ -505,6 +525,18 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       );
     }
     await session.setSleepAfter?.(this.options.sleepAfter ?? "10m");
+    (this.options.log ?? ((line: string) => console.info(line)))(
+      `[build-preview-start] ${JSON.stringify({
+        buildId: input.artifact.buildId,
+        files: assets.length,
+        bytes: assets.reduce((sum, { file }) => sum + file.sizeBytes, 0),
+        ms: {
+          ...took,
+          worker: Date.now() - processAt,
+          total: Date.now() - startedAt,
+        },
+      })}`,
+    );
   }
 
   async fetch(instanceId: string, request: Request): Promise<Response | null> {

@@ -423,6 +423,32 @@ describe("the container Build Preview transport", () => {
     );
   });
 
+  it("records how long each step of a start took, and names no file", async () => {
+    const { session } = fakeSession();
+    const lines: string[] = [];
+    const target = new CloudflareSandboxBuildPreviewServer({
+      provider: { getSandbox: async () => session as never },
+      readyTimeoutMs: 1_000,
+      log: (line) => lines.push(line),
+    });
+    await start(target);
+    expect(lines).toHaveLength(1);
+    const recorded = JSON.parse(lines[0]!.replace("[build-preview-start] ", ""));
+    expect(recorded).toMatchObject({ buildId: "build-1", files: 1, bytes: 6 });
+    expect(Object.keys(recorded.ms)).toEqual(
+      expect.arrayContaining([
+        "container",
+        "modules",
+        "assets",
+        "worker",
+        "total",
+      ]),
+    );
+    // Already serving: nothing was started, so nothing is recorded.
+    await start(target);
+    expect(lines).toHaveLength(1);
+  });
+
   it("serves nothing when the container could not fetch its files", async () => {
     for (const [stderr, reason] of [
       ["ARTIFACT_UNREADABLE: /assets/app.css", "ARTIFACT_UNREADABLE"],
