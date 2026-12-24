@@ -495,7 +495,7 @@ describe("an archive stored after the install has answered", () => {
 describe("one install of a lockfile at a time", () => {
   const OTHER = "another-installer";
   /** An install that finds `OTHER` at it, on a clock the test moves. */
-  const installing = async () => {
+  const installing = async (stillRunning?: () => Promise<boolean>) => {
     vi.useFakeTimers();
     const store = memoryDependencyArchiveStore();
     store.claims.set(INSTALL.installKey, OTHER);
@@ -504,7 +504,9 @@ describe("one install of a lockfile at a time", () => {
       install: true,
       store,
       addLog: logs().addLog,
+      stillRunning,
     });
+    work.catch(() => undefined);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(ran(container.calls, /npm ci/)).toHaveLength(0);
     return { store, container, work };
@@ -528,6 +530,18 @@ describe("one install of a lockfile at a time", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await work).toMatchObject({ ok: true, source: "installed" });
     expect(ran(container.calls, /npm ci/)).toHaveLength(1);
+    expect(store.claims.size).toBe(0);
+  });
+
+  it("stops waiting for a build cancelled meanwhile, and starts its container no more", async () => {
+    let running = true;
+    const { store, container, work } = await installing(async () => running);
+    running = false;
+    const before = container.calls.length;
+    store.claims.clear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(work).rejects.toThrow("THEME_DEPS_INSTALL_ABANDONED");
+    expect(container.calls).toHaveLength(before);
     expect(store.claims.size).toBe(0);
   });
 

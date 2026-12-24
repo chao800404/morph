@@ -888,6 +888,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             pullArchive: (archive) =>
               pullSandboxFiles(sandboxSession, { archive }),
             beforeInstall: () => binaries.seal(),
+            stillRunning: input.stillRunning,
             openSecondReader:
               sandboxSession.createSession && !storeFirst
                 ? async () => {

@@ -412,6 +412,11 @@ export type ThemeDependencyInstallOptions = Readonly<{
    * stored for it, or waits for whoever has.
    */
   claim?: ThemeInstallClaim;
+  /**
+   * Whether the build is still to be made; asked while it waits for another
+   * install, when nothing runs here that a cancel would end.
+   */
+  stillRunning?: () => Promise<boolean>;
   /** Receives the measured source and phases once, including on refusal. */
   onTimings?: (timings: ThemeDependencyInstallTimings) => void;
   /**
@@ -1236,6 +1241,12 @@ async function installWithinDeadline(
       waited = true;
       deadline?.bound(INSTALL_WAIT_STEP_MS);
       await new Promise((done) => setTimeout(done, INSTALL_WAIT_STEP_MS));
+      // A command sent to a cancelled build's container would start it again.
+      if (options.stillRunning && !(await options.stillRunning())) {
+        throw new Error(
+          "THEME_DEPS_INSTALL_ABANDONED: the build is no longer running, so its packages are not waited for.",
+        );
+      }
     }
   };
 
