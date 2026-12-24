@@ -46,9 +46,9 @@ import {
 import {
   lockedAstroVersion,
   selectThemeToolchain,
-  THEME_LOCKFILE_PATH,
   THEME_TOOLCHAIN_HINT_PATHS,
 } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
+import { THEME_LOCKFILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
 import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
 import { buildTakesAnyContent } from "@/lib/storefront/theme-framework/build-content-independence";
 import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
@@ -224,7 +224,7 @@ export class ThemeBuildService {
         );
         return content === null ? [] : [{ path, content }];
       };
-      const files = await read(THEME_LOCKFILE_PATH);
+      const files = (await Promise.all(THEME_LOCKFILE_PATHS.map(read))).flat();
       if (lockedAstroVersion(files) === null) {
         files.push(
           ...(await Promise.all(THEME_TOOLCHAIN_HINT_PATHS.map(read))).flat(),

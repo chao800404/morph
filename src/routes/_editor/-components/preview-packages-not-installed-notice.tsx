@@ -53,7 +53,7 @@ export type PackagesBuildOutcome = "succeeded" | "failed" | "not-run";
 
 /**
  * Why the canvas is empty when a Theme brings a new or changed
- * `package-lock.json`: a Live Preview container has no network and installs
+ * lockfile: a Live Preview container has no network and installs
  * nothing, so it runs on the set a build installed and archived, and no
  * build has installed this lockfile yet.
  *
@@ -118,8 +118,8 @@ export function PreviewPackagesNotInstalledNotice({
               This Theme&apos;s stored packages failed their check.
             </p>
             <p className="text-xs text-muted-foreground">
-              Live Preview runs on the packages a build installs from{" "}
-              <span className="font-mono">package-lock.json</span>, and the
+              Live Preview runs on the packages a build installs from the
+              project&apos;s lockfile, and the
               stored copy of them is damaged, so nothing was installed from
               it. Build once: the packages are installed again and the stored
               copy replaced, and Live Preview then starts by itself.
@@ -131,8 +131,8 @@ export function PreviewPackagesNotInstalledNotice({
               This Theme&apos;s packages are not installed yet.
             </p>
             <p className="text-xs text-muted-foreground">
-              Live Preview runs on the packages a build installs from{" "}
-              <span className="font-mono">package-lock.json</span>, and no
+              Live Preview runs on the packages a build installs from the
+              project&apos;s lockfile, and no
               build has installed this lockfile yet. Build once: the packages
               are installed and kept, and Live Preview then starts by itself.
             </p>

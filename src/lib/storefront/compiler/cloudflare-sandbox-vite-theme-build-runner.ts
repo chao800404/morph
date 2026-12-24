@@ -869,7 +869,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         if (dependencyInstall.ignoredNpmrcKeys.length > 0) {
           addLog(
             "warn",
-            `The Theme's .npmrc sets ${dependencyInstall.ignoredNpmrcKeys.join(", ")}, which Morph does not use for its install.`,
+            `The Theme's package settings name ${dependencyInstall.ignoredNpmrcKeys.join(", ")}, which Morph does not use for its install.`,
           );
         }
         // What the plan allowed and the author should know of: a package's

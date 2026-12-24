@@ -1,4 +1,5 @@
 import { d1ThemeRevisionStore, d1ThemeSourceStore } from "./d1-theme-storage";
+import { THEME_PACKAGE_FILE_PATHS } from "../theme-framework/theme-package-files";
 import type {
   ThemeRevisionStore,
   ThemeSourceStore,
@@ -74,8 +75,7 @@ async function packagesMayHaveChanged(
   themeId: string,
   paths: readonly string[],
 ): Promise<void> {
-  if (!paths.some((path) => /^(?:package(?:-lock)?\.json|\.npmrc)$/.test(path)))
-    return;
+  if (!paths.some((path) => THEME_PACKAGE_FILE_PATHS.includes(path))) return;
   try {
     const { requestThemePackagesAhead } =
       await import("../service/theme-packages-ahead");

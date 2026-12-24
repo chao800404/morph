@@ -116,13 +116,13 @@ describe("a Theme without a lockfile", () => {
     ).toThrow(/^THEME_DEPS_LOCKFILE_MISSING: /);
   });
 
-  it("is told which lockfile Morph reads when it brings another manager's", () => {
+  it("is held to the platform's versions by another manager's lockfile too", () => {
     expect(
       plan([
         ...themeDependencyFixtureFiles({ lockfile: null }),
         { path: "pnpm-lock.yaml", content: "lockfileVersion: '9.0'\n" },
       ]),
-    ).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_UNSUPPORTED" });
+    ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
   });
 });
 

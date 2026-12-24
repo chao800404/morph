@@ -452,6 +452,19 @@ Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有�
   的匯入檢查與安裝計畫用同一份清單：lockfile 的套件給 Theme 匯入；計畫補上的套件只給 Morph 自己的預覽 Worker
   入口（`__morph_preview_worker.ts`）匯入，Theme 自己的檔案不能匯入它沒有安裝的套件。
 
+**套件管理工具由 lockfile 決定（npm、pnpm、Yarn、Bun）。** 專案留哪一種 lockfile，就用哪一種工具安裝；版本看
+`package.json` 的 `packageManager`，沒寫就用 Morph 的預設版本。pnpm、Yarn、Bun 的 lockfile 有兩種以上、
+`packageManager` 又沒指名時拒絕，不猜。只有 `package-lock.json`，或它與別種並存而沒有指名時，走原本的 `npm ci`。
+
+- 讀 lockfile 的是 `theme-lockfiles.ts`：各種格式都換成同一份「裝了哪些套件、哪個版本」，上面固定套件的規則
+  因此只有一份，不分工具。
+- 安裝指令與設定在 `theme-package-manager.ts`，一律依 lockfile 原樣安裝，lockfile 與 `package.json` 不一致就失敗。
+  `node_modules` 的排法依專案自己的設定（pnpm 的 `hoist` 等）。
+- `pnpm-workspace.yaml` 與 `.yarnrc.yml` 由 Core 讀取，只重寫 Morph 認得的鍵；套件來源、憑證、會執行程式的
+  設定（pnpm hook、Yarn plugin）不會進容器。沒有採用的鍵，建置記錄會說。
+- Yarn 與 pnpm 的 Plug'n'Play 專案照樣能裝，但裝成 `node_modules`：Vite 與 Wrangler 的建置只讀得懂這種。
+- 不支援：Bun 的二進位 `bun.lockb`（改存文字版 `bun.lock`）、一個專案有多個 workspace 套件。
+
 **封存寫不進去，建置就失敗。** 有儲存空間的建置只在封存的 manifest 寫入後才把安裝記為完成；容器裡已經有
 套件、但儲存空間沒有封存時（前一次建置封存失敗），這次建置先補存，補存失敗一樣以
 `THEME_DEPS_ARCHIVE_FAILED` 結束。這樣發布出去的建置用的套件，一定是之後的預覽與建置能還原的同一份。

@@ -24,6 +24,7 @@ import {
   THEME_DEPS_NOT_INSTALLED,
   themeRootScriptRuns,
 } from "./theme-dependency-install";
+import { relockCommand, type ThemePackageManager } from "./theme-package-manager";
 
 /** The one session capability this needs, as both build and preview sessions have it. */
 export type SandboxToolchainSession = {
@@ -407,6 +408,8 @@ type DependencySet = Readonly<{
   root: string;
   installManifest: string;
   lockfile: string;
+  /** Whose lockfile `lockfile` is, and who installs it; npm where unsaid. */
+  manager?: ThemePackageManager;
   /** Flags the Theme's `.npmrc` asked for, already held to Morph's list. */
   npmFlags?: readonly string[];
   /** A toolchain directory to fill missing packages in from, if any. */
@@ -682,6 +685,36 @@ export async function installThemeDependencies(
     metrics.totalMs = Date.now() - startedAt;
     options.onTimings?.(metrics);
   }
+}
+
+/** What a failed install of pnpm, Yarn or Bun says, in Morph's words. */
+function managerInstallFailure(
+  { name, version, lockfilePath }: ThemePackageManager,
+  output: string,
+): Readonly<{ code: string; detail: string; lines: number }> {
+  if (
+    /ERR_PNPM_(?:OUTDATED_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|NO_LOCKFILE)|Your lockfile needs to be updated|YN0028|lockfile had changes, but lockfile is frozen/.test(
+      output,
+    )
+  ) {
+    return {
+      code: "THEME_DEPS_LOCKFILE_OUT_OF_SYNC",
+      detail: `package.json and ${lockfilePath} are out of sync, by ${name}'s own check (${name} ${version}). Write the lockfile again: ${relockCommand[name]}; then save both files together. If the project is installed with another version of ${name}, name it in package.json's "packageManager".`,
+      lines: 15,
+    };
+  }
+  if (/ERR_PNPM_IGNORED_BUILDS/.test(output)) {
+    return {
+      code: "THEME_DEPS_INSTALL_FAILED",
+      detail: `pnpm ${version} asks which packages may run their install scripts before it installs. Answer it in the project (\`pnpm approve-builds\`) and save pnpm-workspace.yaml.`,
+      lines: 15,
+    };
+  }
+  return {
+    code: "THEME_DEPS_INSTALL_FAILED",
+    detail: `${name} ${version} could not install the Theme's ${lockfilePath}:`,
+    lines: 30,
+  };
 }
 
 /** What an install claimed itself, for `installThemeDependencies` to release. */
@@ -1355,7 +1388,26 @@ async function installWithinDeadline(
       );
     }
     await session.writeFile(`${root}/package.json`, set.installManifest);
-    await session.writeFile(`${root}/package-lock.json`, set.lockfile);
+    const manager = set.manager;
+    if (
+      manager &&
+      (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(manager.version) ||
+        !manager.settings.every((setting) => /^[a-z-]+=[a-z]+$/.test(setting)))
+    ) {
+      return refuse(
+        "THEME_DEPS_INSTALL_FAILED",
+        `${manager.name} ${manager.version} is not a version or a setting Morph installs with.`,
+      );
+    }
+    await session.writeFile(
+      `${root}/${manager?.lockfilePath ?? "package-lock.json"}`,
+      set.lockfile,
+    );
+    for (const file of manager?.files ?? []) {
+      const at = file.path.lastIndexOf("/");
+      if (at > 0) await run(`mkdir -p '${file.path.slice(0, at)}'`, 30_000);
+      await session.writeFile(`${root}/${file.path}`, file.content);
+    }
     options.addLog(
       "info",
       `Installing the Theme's packages from its lockfile (${short})...`,
@@ -1368,9 +1420,28 @@ async function installWithinDeadline(
     );
     await options.beforeInstall?.();
     const npmStartedAt = Date.now();
-    // The marker first: it must not vouch for a set npm is still writing.
+    let command = `npm ci ${[...flags, "--no-audit", "--no-fund"].join(" ")}`;
+    if (manager) {
+      // The manager itself, at its exact version, beside npm's cache: gone
+      // with it before the set is packed. Bun is in the image already.
+      const { name, version } = manager;
+      const spec = `${name === "yarn" && !version.startsWith("1.") ? "@yarnpkg/cli-dist" : name}@${version}`;
+      const own = "$PWD/.npm-cache";
+      const fetched = `{ [ "$(${name} --version 2>/dev/null)" = "${version}" ] || npm install --prefix .npm-cache/manager --no-save --no-audit --no-fund ${spec}; }`;
+      const frozen = {
+        pnpm: `pnpm install --frozen-lockfile --store-dir "${own}/pnpm" --config.manage-package-manager-versions=false ${manager.settings.map((setting) => `--config.${setting}`).join(" ")}`,
+        yarn: version.startsWith("1.")
+          ? `yarn install --frozen-lockfile --non-interactive --cache-folder "${own}/yarn"`
+          : `YARN_ENABLE_TELEMETRY=0 YARN_ENABLE_GLOBAL_CACHE=false YARN_NODE_LINKER=node-modules YARN_CACHE_FOLDER="${own}/yarn" YARN_GLOBAL_FOLDER="${own}/yarn-global" yarn install --immutable`,
+        bun: `bun install --frozen-lockfile --cache-dir "${own}/bun"`,
+      }[name];
+      command = inOwnShell(
+        `set -e; ${fetched}; export PATH="${own}/manager/node_modules/.bin:$PATH"; ${frozen}`,
+      );
+    }
+    // The marker first: it must not vouch for a set still being written.
     const installed = await run(
-      `rm -rf ${INSTALLED_MARKER} node_modules && npm ci ${[...flags, "--no-audit", "--no-fund"].join(" ")} 2>&1`,
+      `rm -rf ${INSTALLED_MARKER} node_modules && ${command} 2>&1`,
       INSTALL_TIMEOUT_MS,
     );
     metrics.npmInstallMs += Date.now() - npmStartedAt;
@@ -1380,6 +1451,10 @@ async function installWithinDeadline(
         "THEME_DEPS_PEER_CONFLICT",
         `npm ci refused the lockfile on its strict peer dependency check (ERESOLVE). If the project is installed with legacy peer resolution, say so in the Theme's .npmrc with the line "legacy-peer-deps=true", which Morph honours.\n${tail(output, 15)}`,
       );
+    }
+    if (!succeeded(installed) && manager) {
+      const said = managerInstallFailure(manager, output);
+      return refuse(said.code, `${said.detail}\n${tail(output, said.lines)}`);
     }
     if (!succeeded(installed)) {
       return /in sync|Missing: .* from lock file|Invalid: lock file/i.test(output)

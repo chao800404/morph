@@ -165,7 +165,9 @@ export function isDirtyWorkspaceMarker(marker: string | null): boolean {
  * reaches a workspace or the install's directory, and npm's user and global
  * configuration point at nothing (`themeInstallEnvironment`).
  *
- * The one thing read from any of them: Core reads the Theme's root `.npmrc`
+ * What is read from them: Core reads the root `pnpm-workspace.yaml` or
+ * `.yarnrc.yml` of a Theme installed by pnpm or Yarn, and writes the keys it
+ * uses again for the install (theme-package-manager.ts). And the root `.npmrc`
  * before a container starts, refuses a key that names a registry, a
  * credential, a certificate or a proxy, and passes on only the flags of
  * three install-behaviour keys (`readThemeNpmrc`,
@@ -183,7 +185,19 @@ export function isPackageManagerConfigPath(path: string): boolean {
   );
 }
 
-/** Example variables and `.npmrc` are source, never workspace files. */
+/**
+ * The settings files Morph reads for the install, or that only name a
+ * registry: source, never workspace files. `.pnpmfile.*` is not one: it is
+ * code the install would run, and is refused.
+ */
+const PACKAGE_SETTINGS_FILES: ReadonlySet<string> = new Set([
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  "pnpm-workspace.yaml",
+]);
+
+/** Example variables are source, never workspace files. */
 const IGNORED_ENV_EXAMPLE_SUFFIXES = [
   ".example",
   ".sample",
@@ -192,7 +206,8 @@ const IGNORED_ENV_EXAMPLE_SUFFIXES = [
 const IGNORED_ENV_FILE_BASES = [".env", ".dev.vars"] as const;
 
 /**
- * A Theme file no workspace receives: example variable files and `.npmrc`.
+ * A Theme file no workspace receives: example variable files, `.npmrc` and
+ * the other package managers' settings files.
  * Like the platform's own directories, it is left out rather than refused, so
  * a Theme that already carries one still previews and builds. `.npmrc` can
  * hold registry credentials, so a notice names the file and never its content.
@@ -200,7 +215,7 @@ const IGNORED_ENV_FILE_BASES = [".env", ".dev.vars"] as const;
 export function isIgnoredThemeProjectFile(path: string): boolean {
   const normalized = path.replace(/\\/g, "/");
   const base = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
-  if (base === ".npmrc") return true;
+  if (PACKAGE_SETTINGS_FILES.has(base)) return true;
   return (
     IGNORED_ENV_FILE_BASES.some(
       (family) => base === family || base.startsWith(`${family}.`),

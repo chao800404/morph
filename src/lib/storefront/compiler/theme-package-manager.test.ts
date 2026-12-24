@@ -1,0 +1,318 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import { planThemeDependencyInstall } from "./theme-dependency-install";
+import {
+  ASTRO_75_PROJECT_MANIFEST,
+  MANAGED_LOCKFILES,
+  astro75ProjectFiles,
+  managedProjectFiles,
+  startPnpmFixtureFiles,
+  type ManagedLockfile as Lock,
+} from "./theme-dependency-install.test-support";
+import { readThemeLockfile } from "./theme-lockfiles";
+
+const ALL = Object.keys(MANAGED_LOCKFILES) as Lock[];
+
+type File = { path: string; content: string };
+function project(
+  lock: Lock,
+  change: {
+    lockfile?: (text: string) => string;
+    manifest?: Record<string, unknown>;
+    files?: File[];
+  } = {},
+): File[] {
+  const { path } = MANAGED_LOCKFILES[lock];
+  return [
+    ...managedProjectFiles(lock, change.manifest).map((file) =>
+      file.path === path && change.lockfile
+        ? { path, content: change.lockfile(file.content) }
+        : file,
+    ),
+    ...(change.files ?? []),
+  ];
+}
+const plan = (files: File[]) =>
+  planThemeDependencyInstall(files, selectThemeToolchain("astro", files));
+function installed(files: File[]) {
+  const planned = plan(files);
+  if (!planned.ok) throw new Error(planned.message);
+  if (!planned.install) throw new Error("nothing is installed");
+  return planned.install;
+}
+const refusal = (files: File[]) => {
+  const planned = plan(files);
+  return planned.ok ? "accepted" : planned.message;
+};
+
+describe("a Theme installed by its own package manager", () => {
+  it.each(ALL)("%s: read whole, on the toolchain its Astro chooses", (lock) => {
+    const files = project(lock);
+    expect(
+      selectThemeToolchain("astro", files).directDependencies.astro,
+    ).toBe("7.5.2");
+    const install = installed(files);
+    expect(install.manager).toMatchObject({
+      name: lock === "yarn-classic" ? "yarn" : lock,
+      version: MANAGED_LOCKFILES[lock].version,
+      lockfilePath: MANAGED_LOCKFILES[lock].path,
+    });
+    expect(install.lockfile).toBe(MANAGED_LOCKFILES[lock].content);
+    // What a page may import, before anything is installed.
+    expect(install.packageNames).toEqual(
+      expect.arrayContaining(["astro", "vite", "@astrojs/cloudflare", "ms"]),
+    );
+    expect(install.warnings).toEqual([]);
+  });
+
+  it("the four lockfiles name the same platform packages npm's does", () => {
+    const versions = (lock: Lock) => {
+      const read = readThemeLockfile(
+        lock === "yarn-classic" ? "yarn" : lock,
+        MANAGED_LOCKFILES[lock].content,
+      );
+      if (!read.ok) throw new Error(read.detail);
+      const of = (name: string) =>
+        read.packages.find((locked) => locked.name === name)!;
+      return {
+        astro: of("astro").version,
+        vite: of("astro").dependency("vite"),
+        adapterVite: of("@astrojs/cloudflare").dependency("vite"),
+        plugin: of("@cloudflare/vite-plugin").version,
+        unpinned: read.packages.filter((locked) => !locked.pinned),
+        elsewhere: read.packages.filter((locked) => locked.source !== null),
+      };
+    };
+    for (const lock of ALL) {
+      expect(versions(lock), lock).toEqual({
+        astro: "7.5.2",
+        vite: ["8.4.4"],
+        adapterVite: ["8.4.4"],
+        plugin: "2.0.3",
+        unpinned: [],
+        elsewhere: [],
+      });
+    }
+  });
+
+  it("packageManager says the version, and decides between lockfiles", () => {
+    const named = { manifest: { packageManager: "pnpm@11.2.0+sha512.ab" } };
+    expect(installed(project("pnpm", named)).manager?.version).toBe("11.2.0");
+    const both = (manifest = {}) =>
+      project("pnpm", {
+        manifest,
+        files: [{ path: "bun.lock", content: MANAGED_LOCKFILES.bun.content }],
+      });
+    expect(refusal(both())).toMatch(/pnpm-lock\.yaml and bun\.lock/);
+    expect(
+      installed(both({ packageManager: "bun@1.3.5" })).manager,
+    ).toMatchObject({ name: "bun", version: "1.3.5" });
+    // npm's lockfile stands as it did where nothing says otherwise.
+    const npm = astro75ProjectFiles("shop");
+    const beside = [...npm, { path: "yarn.lock", content: MANAGED_LOCKFILES.yarn.content }];
+    expect(installed(beside)).toEqual(installed(npm));
+    expect(installed(npm).manager).toBeUndefined();
+  });
+
+  it("another manager, version or setting is another installed set", () => {
+    const keys = [
+      installed(project("pnpm")),
+      installed(project("pnpm", { manifest: { packageManager: "pnpm@10.0.0" } })),
+      installed(
+        project("pnpm", {
+          files: [{ path: "pnpm-workspace.yaml", content: "allowBuilds:\n  esbuild: true\n" }],
+        }),
+      ),
+      installed(project("bun")),
+    ].map(({ installKey }) => installKey);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe("what a lockfile may not install, whoever's it is", () => {
+  it.each(ALL)("%s: Astro, or the Vite it loads, at another version", (lock) => {
+    const other = (from: string, to: string) =>
+      refusal(project(lock, { lockfile: (text) => text.replaceAll(from, to) }));
+    expect(other("8.4.4", "8.9.9")).toMatch(/vite 8\.9\.9.*with vite 8\.4\.4/);
+    // Brought by another package, so pinned and not added beside it.
+    expect(other("8.4.4", "8.9.9")).toMatch(
+      lock === "pnpm" ? /under "overrides" in pnpm-workspace/ : /under "resolutions" in package\.json/,
+    );
+    expect(other("7.5.2", "7.5.1")).toMatch(
+      /astro 7\.5\.1.*with astro 7\.5\.2.* add astro@7\.5\.2`/,
+    );
+  });
+
+  it("a second copy of the framework or of React; a plugin's own Vite is a warning", () => {
+    const second = (entry: string) => (text: string) =>
+      text
+        .replace("\npackages:\n", `\npackages:\n\n  ${entry}:\n    resolution: {integrity: sha512-aa==}\n`)
+        .replace("\nsnapshots:\n", `\nsnapshots:\n\n  ${entry}: {}\n`);
+    expect(refusal(project("pnpm", { lockfile: second("astro@7.4.4") }))).toMatch(
+      /astro 7\.4\.4/,
+    );
+    expect(
+      installed(project("pnpm", { lockfile: second("vite@7.1.0") })).warnings,
+    ).toEqual([expect.stringContaining("own vite 7.1.0")]);
+
+    const start = (change: (text: string) => string) => {
+      const files = startPnpmFixtureFiles().map((file) =>
+        file.path === "pnpm-lock.yaml"
+          ? { ...file, content: change(file.content) }
+          : file,
+      );
+      return planThemeDependencyInstall(
+        files,
+        selectThemeToolchain("tanstack-start", files),
+      );
+    };
+    expect(start((text) => text)).toMatchObject({
+      ok: true,
+      install: { manager: { name: "pnpm" }, warnings: [] },
+    });
+    // A Start Theme refused keeps the toolchain it was built on, and says why.
+    expect(start(second("react@18.3.1"))).toMatchObject({
+      ok: true,
+      install: null,
+      notUsed: { message: expect.stringContaining("more than one copy of react") },
+    });
+  });
+
+  it("Morph's own packages, a directory, a private host, an unpinned commit", () => {
+    const from = (resolution: string, id = "ms@2.1.3") =>
+      refusal(
+        project("pnpm", {
+          lockfile: (text) =>
+            text.replace("\npackages:\n", `\npackages:\n\n  '${id}':\n    resolution: ${resolution}\n`),
+        }),
+      );
+    expect(from("{integrity: sha512-aa==}", "@morph/sdk@1.0.0")).toMatch(
+      /THEME_DEPS_PLATFORM_PACKAGE/,
+    );
+    expect(from("{directory: ../x, type: directory}", "x@file:../x")).toMatch(
+      /local directory/,
+    );
+    const host = from("{tarball: https://npm.corp.example/secret-token/x.tgz}", "x@1.0.0");
+    expect(host).toMatch(/npm\.corp\.example/);
+    expect(host).not.toMatch(/secret-token/);
+    const commit = "a".repeat(40);
+    const github = "https://codeload.github.com/o/x/tar.gz";
+    expect(from(`{tarball: ${github}/main}`, `x@${github}/main`)).toMatch(
+      /THEME_DEPS_GIT_REF_UNPINNED/,
+    );
+    expect(
+      from(`{tarball: ${github}/${commit}}`, `x@${github}/${commit}`),
+    ).toBe("accepted");
+  });
+
+  it("workspaces, a lockfile it cannot read, and Bun's binary one", () => {
+    expect(
+      refusal(
+        project("pnpm", {
+          files: [{ path: "pnpm-workspace.yaml", content: "packages:\n  - apps/*\n" }],
+        }),
+      ),
+    ).toMatch(/workspace packages/);
+    for (const lock of ALL) {
+      expect(refusal(project(lock, { lockfile: () => "{{{" })), lock).toMatch(
+        /THEME_DEPS_LOCKFILE_UNSUPPORTED/,
+      );
+    }
+    const binary = project("bun").map((file) =>
+      file.path === "bun.lock" ? { path: "bun.lockb", content: "" } : file,
+    );
+    expect(refusal(binary)).toMatch(/bun\.lockb/);
+  });
+
+  it("an adapter the project does not declare: pnpm would let nothing import it", () => {
+    const { "@astrojs/cloudflare": _, ...dependencies } = JSON.parse(
+      ASTRO_75_PROJECT_MANIFEST,
+    ).dependencies;
+    expect(refusal(
+        project("pnpm", { manifest: { dependencies: { ...dependencies, ms: "2.1.3" } } }),
+      )).toMatch(
+      /does not declare "@astrojs\/cloudflare".*pnpm add/,
+    );
+  });
+});
+
+describe("the project's own settings of its package manager", () => {
+  const settingsOf = (lock: Lock, files: File[], manifest = {}) => {
+    const { manager, ignoredNpmrcKeys } = installed(
+      project(lock, { files, manifest }),
+    );
+    return {
+      files: manager!.files.map(({ path, content }) => [
+        path,
+        path.endsWith(".patch") ? content : JSON.parse(content),
+      ]),
+      settings: manager!.settings,
+      ignored: ignoredNpmrcKeys,
+    };
+  };
+
+  it("go with the install, and what it does not use is named", () => {
+    expect(
+      settingsOf("pnpm", [
+        {
+          path: "pnpm-workspace.yaml",
+          content:
+            "packages: ['.']\nallowBuilds:\n  esbuild: true\nnodeLinker: hoisted\nminimumReleaseAge: 5\npatchedDependencies:\n  ms: patches/ms.patch\n",
+        },
+        { path: "patches/ms.patch", content: "--- a\n" },
+        { path: ".npmrc", content: "auto-install-peers=false\nstore-dir=/x\n" },
+      ]),
+    ).toEqual({
+      files: [
+        ["patches/ms.patch", "--- a\n"],
+        [
+          "pnpm-workspace.yaml",
+          {
+            packages: ["."],
+            allowBuilds: { esbuild: true },
+            patchedDependencies: { ms: "patches/ms.patch" },
+          },
+        ],
+      ],
+      settings: ["auto-install-peers=false", "node-linker=hoisted"],
+      ignored: ["store-dir", "minimumReleaseAge"],
+    });
+    expect(
+      settingsOf("yarn", [
+        {
+          path: ".yarnrc.yml",
+          content: "nodeLinker: pnp\nenableScripts: false\nyarnPath: .yarn/releases/yarn.cjs\n",
+        },
+      ]),
+    ).toEqual({
+      files: [[".yarnrc.yml", { enableScripts: false, nodeLinker: "node-modules" }]],
+      settings: [],
+      ignored: ["yarnPath"],
+    });
+  });
+
+  it("may not name a registry, a credential or code to run, and no value is shown", () => {
+    for (const [lock, path, content] of [
+      ["pnpm", "pnpm-workspace.yaml", "registries:\n  '@s': https://s3cret.example\n"],
+      ["pnpm", "pnpm-workspace.yaml", "configDependencies:\n  hooks: s3cret\n"],
+      ["pnpm", ".npmrc", "//registry.example/:_authToken=s3cret\n"],
+      ["yarn", ".yarnrc.yml", "npmAuthToken: s3cret\n"],
+      ["yarn", ".yarnrc.yml", "npmScopes:\n  s:\n    npmAuthToken: s3cret\n"],
+    ] as const) {
+      const message = refusal(project(lock, { files: [{ path, content }] }));
+      expect(message, content).toMatch(/registry/);
+      expect(message, content).not.toMatch(/s3cret/);
+    }
+    // Naming the public one changes nothing.
+    expect(
+      refusal(
+        project("yarn", {
+          files: [
+            { path: ".yarnrc.yml", content: "npmRegistryServer: https://registry.yarnpkg.com\n" },
+          ],
+        }),
+      ),
+    ).toBe("accepted");
+  });
+});
