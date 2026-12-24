@@ -329,19 +329,23 @@ describe("changedCollectionItemData", () => {
 
   it("sends a cleared field as null, and nothing for one never set", () => {
     expect(
-      changedCollectionItemData(entry, loaded, { title: "", year: undefined }),
+      changedCollectionItemData(entry, loaded, {
+        ...loaded,
+        title: "",
+        year: undefined,
+      }),
     ).toEqual({ title: null, year: null });
     expect(changedCollectionItemData(entry, {}, { title: "" })).toEqual({});
   });
 
-  it("never sends a repeated field or a key the Theme does not declare", () => {
+  it("sends a repeated field whole, and never a key the Theme does not declare", () => {
     expect(
       changedCollectionItemData(entry, loaded, {
         ...loaded,
         rows: [],
         secret: "x",
       }),
-    ).toEqual({});
+    ).toEqual({ rows: [] });
   });
 });
 

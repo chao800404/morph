@@ -1,8 +1,20 @@
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
+import {
+  addArrayRowAtFieldPath,
+  removeArrayRowAtFieldPath,
+  swapArrayItemsAtFieldPaths,
+} from "@/lib/storefront/editor/reorder-array-items";
+import {
+  arrayRowFields,
+  MAX_ARRAY_CONTENT_FIELD_ROWS,
+  type ThemeArrayContentFieldDefinition,
+  type ThemeContentFieldDefinition,
+} from "@/lib/storefront/theme-content-capabilities";
 import { normalizeThemeLinkValue } from "@/lib/storefront/theme-link";
+import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { EditorMediaField } from "../editor-media-field";
 import {
@@ -16,6 +28,7 @@ import {
   InspectorToggleField,
   inspectorFieldHintClassName,
 } from "./content-field-controls";
+import { useInvalidFields } from "./use-invalid-fields";
 
 const NUMBER_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 
@@ -141,8 +154,7 @@ function NumberFieldInput({
  *
  * The Design inspector does not go through it yet: there each type's control
  * is wired to the selected element, the canvas focus and the source binding,
- * and a repeated field to its row editor. Those are not extracted, so an
- * `array` field is shown here and cannot be edited here.
+ * and a repeated field to its row editor.
  *
  * `undefined` reported by `onChange` means the field is cleared.
  *
@@ -290,15 +302,180 @@ export function ContentFieldControl({
           />
         </div>
       );
-    case "array": {
-      const rows = Array.isArray(value) ? value.length : 0;
+    case "array":
       return (
-        <InspectorField label={label}>
-          <p className={inspectorFieldHintClassName} data-content-field={name}>
-            {`${rows} rows. Repeating fields cannot be edited in this form yet.`}
-          </p>
-        </InspectorField>
+        <RepeatedField
+          name={name}
+          definition={definition}
+          value={value}
+          disabled={disabled}
+          onChange={onChange}
+          onValidityChange={onValidityChange}
+        />
       );
-    }
   }
+}
+
+/**
+ * A repeated field: its rows, each with one control per field a row declares.
+ *
+ * Rows are added, removed and moved by the rules the canvas uses
+ * (`reorder-array-items.ts`): a new row is valid at once and carries its own
+ * id, and the declaration's `minRows` and `maxRows` hold.
+ */
+function RepeatedField({
+  name,
+  definition,
+  value,
+  disabled,
+  onChange,
+  onValidityChange,
+}: {
+  name: string;
+  definition: ThemeArrayContentFieldDefinition;
+  value: unknown;
+  disabled: boolean;
+  onChange: (next: unknown) => void;
+  onValidityChange?: (valid: boolean) => void;
+}) {
+  const label = definition.label ?? name;
+  const rowFields = arrayRowFields(definition);
+  const rows = Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>[])
+    : [];
+  const invalidFields = useInvalidFields();
+  const invalid = invalidFields.any;
+  const reportValidity = useRef(onValidityChange);
+  reportValidity.current = onValidityChange;
+  useEffect(() => {
+    if (!invalid) return;
+    reportValidity.current?.(false);
+    return () => reportValidity.current?.(true);
+  }, [invalid]);
+
+  const change = (result: { editable: boolean; value: { rows: unknown } }) => {
+    if (result.editable) onChange(result.value.rows);
+  };
+  const move = (from: number, to: number) =>
+    change(swapArrayItemsAtFieldPaths({ rows }, `rows.${from}`, `rows.${to}`));
+  const full =
+    rows.length >= (definition.maxRows ?? MAX_ARRAY_CONTENT_FIELD_ROWS);
+  const fewest = rows.length <= (definition.minRows ?? 0);
+
+  return (
+    <InspectorField label={label}>
+      <div
+        role="group"
+        aria-label={label}
+        className="flex flex-col gap-2"
+        data-content-field={name}
+      >
+        {definition.description ? (
+          <p className={inspectorFieldHintClassName}>
+            {definition.description}
+          </p>
+        ) : null}
+        {rows.map((row, index) => {
+          const id = typeof row.id === "string" ? row.id : String(index);
+          return (
+            <div
+              key={id}
+              role="group"
+              aria-label={`${label} ${index + 1}`}
+              className="flex flex-col gap-3 rounded-md border p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={inspectorFieldHintClassName}>{index + 1}</span>
+                <span className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Move up"
+                    title="Move up"
+                    disabled={disabled || index === 0}
+                    onClick={() => move(index, index - 1)}
+                  >
+                    <ArrowUp />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Move down"
+                    title="Move down"
+                    disabled={disabled || index === rows.length - 1}
+                    onClick={() => move(index, index + 1)}
+                  >
+                    <ArrowDown />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Remove"
+                    title="Remove"
+                    disabled={disabled || fewest}
+                    onClick={() =>
+                      change(
+                        removeArrayRowAtFieldPath(
+                          { rows },
+                          `rows.${index}`,
+                          definition,
+                        ),
+                      )
+                    }
+                  >
+                    <Trash2 />
+                  </Button>
+                </span>
+              </div>
+              {Object.entries(rowFields ?? {}).map(([key, field]) => (
+                <ContentFieldControl
+                  key={key}
+                  name={key}
+                  definition={field}
+                  value={row[key]}
+                  disabled={disabled}
+                  onChange={(next) =>
+                    onChange(
+                      rows.map((other, at) => {
+                        if (at !== index) return other;
+                        const { [key]: _cleared, ...rest } = other;
+                        return next === undefined
+                          ? rest
+                          : { ...other, [key]: next };
+                      }),
+                    )
+                  }
+                  onValidityChange={(valid) =>
+                    invalidFields.report(`${id}.${key}`, valid)
+                  }
+                />
+              ))}
+            </div>
+          );
+        })}
+        {rowFields ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="self-start"
+            disabled={disabled || full}
+            onClick={() =>
+              change(addArrayRowAtFieldPath({ rows }, "rows", definition))
+            }
+          >
+            <Plus />
+            Add
+          </Button>
+        ) : (
+          <p className={inspectorFieldHintClassName}>
+            The component that renders these rows declares no fields.
+          </p>
+        )}
+      </div>
+    </InspectorField>
+  );
 }

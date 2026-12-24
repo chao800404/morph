@@ -286,6 +286,37 @@ describe("a Theme page's content form", () => {
     ]);
   });
 
+  it("fills in a repeated field, from the rows the source starts with", async () => {
+    await theme(
+      null,
+      START.map((file) =>
+        file.path === "src/components/TeamIntro.tsx"
+          ? {
+              ...file,
+              content: `export const contentFields = { members: { type: "array", label: "Members", fields: { name: { type: "text" } } } } as const;
+export default function TeamIntro({ members = [{ name: "Ann" }] }) { return <ul>{members.map((member) => <li key={member.name}>{member.name}</li>)}</ul>; }\n`,
+            }
+          : file,
+      ),
+    );
+    const page = (await readStorefrontPageContent("/about"))!;
+    expect(shape(page)).toEqual([
+      ["Team intro", [["members", "Members", true, [{ name: "Ann" }], false]]],
+    ]);
+    const members = [{ name: "Ann" }, { id: "morph-1", name: "Bo" }];
+    expect(
+      await savePageContent(
+        page,
+        changedPageContent(page, { "team-intro": { members } }),
+      ),
+    ).toEqual({ success: true });
+    const after = (await readStorefrontPageContent("/about"))!;
+    expect(after.sections[0]!.fields[0]!.value).toEqual([
+      { id: expect.any(String), name: "Ann" },
+      { id: "morph-1", name: "Bo" },
+    ]);
+  });
+
   it("has nothing to fill in where nothing is declared, and is no page of another address", async () => {
     await theme("astro", ASTRO);
     expect(await readStorefrontPageContent("/plain")).toMatchObject({

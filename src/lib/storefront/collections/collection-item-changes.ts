@@ -12,7 +12,7 @@ export const sameCollectionFieldValue = (a: unknown, b: unknown) =>
  * The values a save of one collection item sends: only the fields the
  * author changed against `loaded`, a cleared one as `null`. What is not sent
  * is kept as stored, and is not judged again by a declaration whose limits
- * moved since. A repeated field is never sent: no form edits one yet.
+ * moved since.
  *
  * One rule for the admin's item form and Design's entry panel.
  */
@@ -22,8 +22,7 @@ export function changedCollectionFields(
   values: Readonly<Record<string, unknown>>,
 ): CollectionItemData {
   const data: CollectionItemData = {};
-  for (const [key, definition] of Object.entries(fields)) {
-    if (definition.type === "array") continue;
+  for (const key of Object.keys(fields)) {
     const next = values[key];
     const stored = loaded[key];
     if (isBlank(next)) {
