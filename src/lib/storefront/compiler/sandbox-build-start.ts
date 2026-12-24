@@ -130,6 +130,45 @@ export class SandboxStartProbeError extends Error {
   }
 }
 
+/** The start probe of a build container, bounded by the start's deadline. */
+export async function probeBuildSandbox(
+  session: Readonly<{
+    exec(
+      command: string,
+      options: { cwd: string; timeout: number; timeoutMs: number },
+    ): Promise<unknown>;
+    probeStart?(timeoutMs: number): Promise<SandboxStartProbeResult>;
+  }>,
+  deadline: number,
+): Promise<unknown> {
+  const timeout = Math.max(1, Math.min(60_000, deadline - Date.now()));
+  if (!session.probeStart) {
+    return session.exec("true", { cwd: "/", timeout, timeoutMs: timeout });
+  }
+  const probed = await session.probeStart(timeout);
+  if (!probed.ok) throw new SandboxStartProbeError(probed);
+  return probed;
+}
+
+/**
+ * Destroys a build container. Bounded, and said when it cannot be confirmed:
+ * a timed-out command is not proof that its process stopped, and an
+ * unconfirmed teardown is not reported as done.
+ */
+export async function destroyBuildSandbox(
+  session: Readonly<{ destroy(): Promise<void> }>,
+  addLog: (level: "warn", message: string) => void,
+): Promise<void> {
+  try {
+    await within(session.destroy(), DESTROY_TIMEOUT_MS);
+  } catch (error) {
+    addLog(
+      "warn",
+      `Sandbox teardown could not be confirmed: ${messageOf(error)}`,
+    );
+  }
+}
+
 export const SANDBOX_START_MAX_RETRIES = 2;
 /**
  * How long the start phase may take, counted from the start of the run:

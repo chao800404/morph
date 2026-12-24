@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { r2ThemeDependencyArchiveStore } from "./r2-theme-dependency-archive-store";
 import type { ThemeDependencyArchiveManifest } from "./sandbox-toolchain";
 
@@ -30,6 +30,9 @@ function bucket() {
       const etag = `etag-${written}`;
       objects.set(key, { value, etag });
       return etag;
+    },
+    async delete(key: string) {
+      objects.delete(key);
     },
     async get(key: string) {
       const object = objects.get(key);
@@ -75,6 +78,64 @@ const manifest = (attempt: string, digit: string): ThemeDependencyArchiveManifes
   sha256: digit.repeat(64),
   sizeBytes: 3,
   parts: [{ sha256: digit.repeat(64), sizeBytes: 3 }],
+});
+
+describe("who installs a lockfile now", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("is one at a time, as long as it goes on saying so", async () => {
+    vi.useFakeTimers();
+    const r2 = bucket();
+    const store = r2ThemeDependencyArchiveStore(r2);
+    expect(await store.claimInstall!(KEY, "build")).toBe(true);
+    vi.advanceTimersByTime(50_000);
+    expect(await store.claimInstall!(KEY, "ahead")).toBe(false);
+    expect(await store.claimInstall!(KEY, "build")).toBe(true);
+    vi.advanceTimersByTime(50_000);
+    expect(await store.claimInstall!(KEY, "ahead")).toBe(false);
+    // It died without a word.
+    vi.advanceTimersByTime(10_000);
+    expect(await store.claimInstall!(KEY, "ahead")).toBe(true);
+    // Back late, it neither renews nor ends the other's.
+    expect(await store.claimInstall!(KEY, "build")).toBe(false);
+    await store.releaseInstall!(KEY, "build");
+    expect(await store.claimInstall!(KEY, "build")).toBe(false);
+    await store.releaseInstall!(KEY, "ahead");
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it("is a build, over an install that yields to it, and never the other way round", async () => {
+    const store = r2ThemeDependencyArchiveStore(bucket());
+    expect(await store.claimInstall!(KEY, "ahead", true)).toBe(true);
+    // Two that yield do not yield to each other.
+    expect(await store.claimInstall!(KEY, "ahead again", true)).toBe(false);
+    expect(await store.claimInstall!(KEY, "build")).toBe(true);
+    expect(await store.claimInstall!(KEY, "ahead", true)).toBe(false);
+    expect(await store.claimInstall!(KEY, "ahead")).toBe(false);
+    expect(await store.claimInstall!(KEY, "another build")).toBe(false);
+  });
+
+  it("yields no more once it says so", async () => {
+    const store = r2ThemeDependencyArchiveStore(bucket());
+    expect(await store.claimInstall!(KEY, "ahead", true)).toBe(true);
+    // Said while its own renewal is on the way: one write loses, not the claim.
+    expect(
+      await Promise.all([
+        store.claimInstall!(KEY, "ahead"),
+        store.claimInstall!(KEY, "ahead"),
+      ]),
+    ).toEqual([true, true]);
+    expect(await store.claimInstall!(KEY, "build")).toBe(false);
+  });
+
+  it("is the one R2 wrote, of two that asked at once", async () => {
+    const store = r2ThemeDependencyArchiveStore(bucket());
+    const answers = await Promise.all([
+      store.claimInstall!(KEY, "one"),
+      store.claimInstall!(KEY, "two"),
+    ]);
+    expect(answers.filter(Boolean)).toHaveLength(1);
+  });
 });
 
 describe("the R2 dependency archive store", () => {
