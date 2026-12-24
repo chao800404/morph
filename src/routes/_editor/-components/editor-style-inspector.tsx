@@ -404,6 +404,10 @@ type EditorStyleInspectorProps = {
     styles: Record<string, string>,
     targetElement: string,
   ) => void;
+  /** The rules that style the element, shown with the Style controls. */
+  cssRules?: React.ReactNode;
+  /** Styles are written as CSS rules: the page has no Tailwind utilities. */
+  writesCssRules?: boolean;
   /**
    * Typing in a field, for the canvas to show before it is saved. Names the
    * section this Inspector is bound to (`section.id`); the editor posts it
@@ -999,6 +1003,8 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   editableNodes,
   activeComputedStyleRevision = 0,
   activeViewport = "mobile",
+  cssRules,
+  writesCssRules = false,
   onUpdateThemeFileStyle,
   onPreviewSelectionStyle,
   onPreviewSelectionField,
@@ -3562,8 +3568,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           </div>
         )}
 
+      {view === "styles" ? cssRules : null}
+
       {/* Advanced source classes */}
-      {view === "styles" && visibleModules.has("source-style") && (
+      {view === "styles" &&
+        !writesCssRules &&
+        visibleModules.has("source-style") && (
         <InspectorGroup
           title={`Tailwind CSS Classes · ${tailwindClassCount}`}
           icon={<Code2 className="size-3.5" />}
@@ -5112,7 +5122,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           data-inspector-module="Styles"
           className="relative rounded-xl bg-background shadow-xs overflow-hidden"
         >
-          <InspectorBreakpointIndicator viewport={activeViewport} />
+          <InspectorBreakpointIndicator
+            viewport={activeViewport}
+            cssRules={writesCssRules}
+          />
           {visibleModules.has("media") && (
             <InspectorGroup
               title="Media"

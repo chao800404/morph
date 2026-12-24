@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
+import { EditorAppliedStyles } from "./editor-applied-styles";
 import {
   EditorAstroElementFields,
   type EditorAstroElement,
@@ -703,6 +704,13 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             activeViewport={activeViewport ?? search.viewport}
             onUpdateThemeFileStyle={astroElement.onUpdateStyle}
             onPreviewSelectionStyle={astroElement.onPreviewStyle}
+            cssRules={
+              <EditorAppliedStyles
+                value={astroElement}
+                onJumpToCode={onJumpToCode}
+              />
+            }
+            writesCssRules={astroElement.styleTarget === "rule"}
             onPropsChange={ignorePropsChange}
             onJumpToCode={onJumpToCode}
           />

@@ -56,6 +56,7 @@ const MODULES = [
   "spacing-overlay",
   "selection-taxonomy",
   "preview-channel-bootstrap",
+  "preview-style-rules",
   "preview-protocol",
   "preview-sizing-css",
   "preview-height-reporter",

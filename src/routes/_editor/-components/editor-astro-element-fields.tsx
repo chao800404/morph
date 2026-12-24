@@ -9,6 +9,8 @@ import type {
   AstroElementAttributeName,
   AstroElementEdit,
 } from "@/lib/storefront/ast/astro-element-source";
+import type { AppliedStyleSource } from "@/lib/storefront/ast/applied-style-source";
+import type { AppliedStyleRule } from "@/lib/storefront/editor/preview-style-rules";
 import type { ParsedComponentMeta } from "@/lib/storefront/ast/theme-ast-transformer";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import { cn } from "@/lib/utils";
@@ -34,8 +36,11 @@ export type EditorAstroElement = Readonly<{
   unavailable: string | null;
   /** The file's elements as the Style panel looks one up. */
   meta: ParsedComponentMeta | null;
-  /** Whether a style is a Tailwind class, or a declaration on the element. */
-  styleTarget: "class" | "inline";
+  /** Whether a style is a Tailwind class, or a rule in the file's CSS. */
+  styleTarget: "class" | "rule";
+  /** The CSS rules that style it now, the strongest first. */
+  appliedStyles: readonly AppliedStyleSource[];
+  onRemoveStyle: (rule: AppliedStyleRule, property: string) => void;
   onEdit: (edit: AstroElementEdit) => void;
   onPreviewStyle: (
     styles: Record<string, string>,

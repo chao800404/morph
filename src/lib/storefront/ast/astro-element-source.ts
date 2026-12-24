@@ -514,6 +514,17 @@ function carriedOver(
   });
 }
 
+/** Replaces text inside `within`, which stays the element it is. */
+export function replaceInAstroSource(
+  source: string,
+  elements: readonly AstroElement[],
+  within: AstroElement,
+  change: Replacement,
+): { source: string; elements: AstroElement[] } {
+  const next = replaced(source, change);
+  return { source: next, elements: carriedOver(next, elements, change, within) };
+}
+
 function editAttribute(
   source: string,
   elements: readonly AstroElement[],
@@ -835,19 +846,18 @@ function resolveImport(
  * The view as the Style panel reads a component's source, so an `.astro`
  * element is looked up, locked and described by the code that serves TSX.
  *
- * `target` is where a style is written. For `inline`, the page has no rule for
- * a class the panel would write, so the element's own classes are not read as
- * utilities either, and what locks it is a computed `style`.
+ * `target` is what a style is written as. For `rule`, the page has no Tailwind
+ * to give a class its meaning, so the element's own are not read as utilities.
+ * Either way a class set by code locks it.
  */
 export function astroElementsAsComponentMeta(
   elements: readonly AstroElement[],
-  target: "class" | "inline" = "class",
+  target: "class" | "rule" = "class",
 ): ParsedComponentMeta {
   const locationMap: Record<string, ComponentElementMeta> = {};
   for (const element of elements) {
     const [line, column] = element.key.split(":").map(Number);
-    const attribute =
-      element.attributes[target === "class" ? "class" : "style"];
+    const attribute = element.attributes.class;
     locationMap[element.key] = {
       elementName: element.key,
       tag: element.tag,

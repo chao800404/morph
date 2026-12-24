@@ -63,6 +63,7 @@ import {
   selectionMetadata,
   selectionStyleSnapshot,
 } from "./preview/preview-dom";
+import { appliedStyleRules } from "./preview/preview-style-rules";
 import { startPreviewHeightReporter } from "./preview/preview-height-reporter";
 import { startViewportFrame } from "./preview/preview-viewport-frame";
 import {
@@ -1577,6 +1578,9 @@ function sendSelectionReport(item) {
       computedStyle: styleOf(item.element),
       parentComputedStyle: styleOf(item.element.parentElement ?? item.element),
       sectionComputedStyle: styleOf(item.section ?? item.element),
+      ...(/\\.astro:/.test(item.element.dataset.morphLoc ?? "")
+        ? { styleRules: appliedStyleRules(item.element) }
+        : {}),
       // Where it sits in this document, which only this side can measure: the
       // editor holds a cross-origin frame, rendered at full height inside a
       // canvas that pans by transform, so it has neither the element nor a
