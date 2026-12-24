@@ -80,14 +80,16 @@ async function migratedDatabase(last: string): Promise<Database> {
     .sort()
     .filter((file) => file <= last);
   expect(files.at(-1)).toBe(last);
-  for (const file of files) {
-    for (const statement of readFileSync(join(MIGRATIONS, file), "utf8").split(
-      "--> statement-breakpoint",
-    )) {
-      if (statement.trim()) await d1.prepare(statement.trim()).run();
-    }
-  }
+  for (const file of files) await applyMigration(d1, file);
   return { d1, dir, dispose: () => proxy.dispose() };
+}
+
+async function applyMigration(d1: D1Database, file: string) {
+  for (const statement of readFileSync(join(MIGRATIONS, file), "utf8").split(
+    "--> statement-breakpoint",
+  )) {
+    if (statement.trim()) await d1.prepare(statement.trim()).run();
+  }
 }
 
 /** Points the application's `getDb()` (and raw `env.DATABASE`) at `db`. */
@@ -533,7 +535,12 @@ describe("old code keeps a runtime a Theme already records", () => {
 });
 
 describe("new code on a database without 0080", () => {
-  beforeAll(() => useDatabase(withoutRuntime));
+  beforeAll(async () => {
+    useDatabase(withoutRuntime);
+    // Today's code also names this later column, on `storefronts`. With it
+    // there, 0080's is the one that is missing.
+    await applyMigration(withoutRuntime.d1, "0095_deployment_lease_phase.sql");
+  });
 
   it("has no preview_runtime column there", async () => {
     const columns = await withoutRuntime.d1

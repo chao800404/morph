@@ -1433,6 +1433,9 @@ export class CloudflareDirectUploadThemeWorkerDeployer
 
       if (isFirstDeploy) {
         await ensureNoCustomDomains();
+        // The stub goes live at once. Whoever took this deployment's lease
+        // over may have put a real site there since the listing above.
+        await request.beginSwitch?.();
         const stubForm = new FormData();
         stubForm.set(
           "metadata",

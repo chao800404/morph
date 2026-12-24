@@ -1,21 +1,39 @@
 # Deployment lock recovery
 
-The deployment owner is a mutex, not a time-based permission to overwrite a
-Worker. `deployment_lease_expires_at` is a stale-operation diagnostic threshold.
-Publish and rollback acquire the same mutex; normal settled operations release
-only their own owner. Passing the threshold never permits automatic takeover.
+Publish, rollback and a secret redeploy take the same lease on the storefront,
+and settled work releases only its own owner. The lease has two phases
+(`storefronts.deployment_lease_phase`):
+
+- `preparing`: checks, provisioning, and uploading a Worker version that serves
+  nobody. Nothing in it reaches a visitor or the site's data.
+- `switching`: from just before the first step that does. That is a site
+  migration, the release pointer, the Worker going live, or the inert stub a
+  first deployment puts.
+
+The holder moves from one to the other with one conditional write
+(`beginDeploymentSwitch`), which succeeds only while it still holds the lease.
+
+## An interrupted deployment recovers by itself while it was preparing
+
+A lease is held for 10 minutes. After that, the next publish or rollback takes
+over a `preparing` one, with no operator. If the old holder was only slow, it
+fails at `beginDeploymentSwitch` and changes nothing.
 
 Closing the page does not count as an interruption: Cloudflare cancels a request
 whose browser went away, so the work under the lock is kept alive (`waitUntil`,
 up to 30 seconds more) to finish and release it.
 
-If a process is interrupted, the lock intentionally remains. Do not clear it
-merely because it is old. The external Worker upload API cannot fence an old
-process, and an upload may still be running after its caller disappears.
+## An operator is needed once it was switching
+
+A `switching` lease is never taken over, whatever its age. Neither is a held
+lease with no phase, which a server older than the column took. The external
+Worker API cannot fence an old process, and a site migration runs on in its
+container after its caller disappears. Do not clear it merely because it is old.
 
 An authorized operator must:
 
-1. Record the exact storefront, owner, active release and deployed Worker version.
+1. Record the exact storefront, owner, phase, active release and deployed Worker
+   version.
 2. Stop/verify termination of the original request and its isolated deployment
    container; check Cloudflare deployment status and logs for pending uploads.
 3. Reconcile the actual deployed version with the release pointer. A failed
@@ -25,7 +43,7 @@ An authorized operator must:
    or remove an owner that changed during investigation.
 5. Retry the existing authorized Publish/activation path with fresh OCC state.
 
-No automatic lock recovery endpoint or new permission model is introduced.
+There is no recovery endpoint and no new permission model.
 Production investigation and mutation require explicit operator authorization.
 
 ## Legacy Page routing

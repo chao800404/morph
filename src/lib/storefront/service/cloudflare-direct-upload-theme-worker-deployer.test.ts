@@ -1499,6 +1499,53 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     }
   });
 
+  it("puts the first deploy's stub, which serves at once, only after the switch begins", async () => {
+    const serverBytes = toBytes("export default {};");
+    const appBytes = toBytes("console.log('first');");
+    const prepareWith = async (beginSwitch: () => Promise<void>) => {
+      const cf = createStatefulMockCloudflare();
+      cf.state.serviceCreated = true;
+      const { bucket } = makeR2({
+        [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+        [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+      });
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+      });
+      const result = await deployer.prepare({
+        plan: makePlan(),
+        manifest: makeManifest("bld-1", [
+          { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+          { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+        ]),
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: "rel-first",
+        themeBuildId: "bld-1",
+        beginSwitch: async () => {
+          cf.calls.push("BEGIN SWITCH");
+          await beginSwitch();
+        },
+      });
+      return { result, calls: cf.calls };
+    };
+
+    const held = await prepareWith(async () => {});
+    expect(held.result.success).toBe(true);
+    expect(held.calls.indexOf("BEGIN SWITCH")).toBeGreaterThan(-1);
+    expect(held.calls.indexOf("BEGIN SWITCH")).toBeLessThan(
+      held.calls.indexOf("PUT /scripts/morph-theme-sf-1"),
+    );
+
+    const lost = await prepareWith(async () => {
+      throw new Error("lease lost");
+    });
+    expect(lost.result.success).toBe(false);
+    expect(lost.calls.at(-1)).toBe("BEGIN SWITCH");
+  });
+
   it("initializes first deploys safely with an inert 404 stub for both empty services and 0-asset Workers", async () => {
     const serverBytes = toBytes("export default {};");
     const appBytes = toBytes("console.log('first');");

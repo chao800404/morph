@@ -3730,6 +3730,13 @@ export const storefrontThemeDal = {
     /** What changed, for recognising this release in the history later. */
     note?: string;
     /**
+     * Awaited right before the batch that makes the release live; throwing
+     * stops the publish with nothing written. The deployment lease's
+     * `beginSwitch`: a publish whose lease was taken over ends here. Required,
+     * so no publish path can move the pointer without it.
+     */
+    beforeSwitch: () => Promise<void>;
+    /**
      * Checks the source revision this publish has resolved, before anything
      * is activated; throwing refuses the publish with nothing written.
      *
@@ -5035,6 +5042,7 @@ export const storefrontThemeDal = {
         previousDeployed,
       });
     }
+    await data.beforeSwitch();
     await runBatch([...guards, ...statements]);
 
     return {

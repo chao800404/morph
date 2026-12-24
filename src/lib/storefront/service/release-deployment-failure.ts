@@ -15,7 +15,10 @@ export type ReleaseDeploymentFailureCode =
   | ReleaseDeploymentFailureDetail
   | Exclude<
       ReleaseActivationFailureReason,
-      "PLAN_REJECTED" | "DEPLOY_FAILED" | "ACTIVATION_CONFLICT"
+      | "PLAN_REJECTED"
+      | "DEPLOY_FAILED"
+      | "ACTIVATION_CONFLICT"
+      | "DEPLOYMENT_BUSY"
     >;
 
 const EXPLANATIONS: Record<ReleaseDeploymentFailureCode, string> = {

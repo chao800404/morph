@@ -1,0 +1,1 @@
+ALTER TABLE `storefronts` ADD `deployment_lease_phase` text;

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DeploymentLeaseLostError } from "./deployment-lease";
 import {
   activateReleaseWithDeployment,
   assertProductionCompatibilityFlags,
@@ -11,7 +12,10 @@ import {
 import { deployReleaseArtifact } from "./storefront-release-reconciler.test-support";
 import { describeReleaseDeploymentFailure } from "./release-deployment-failure";
 import { THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG } from "./theme-worker-deployment-plan";
-import { UnavailableThemeWorkerDeployer } from "./theme-worker-deployer.types";
+import {
+  UnavailableThemeWorkerDeployer,
+  type ThemeWorkerDeployer,
+} from "./theme-worker-deployer.types";
 import type { ReleaseReconcilerPorts } from "./storefront-release-reconciler";
 
 const WORKER_CONFIG = {
@@ -876,6 +880,7 @@ describe("concurrent activation (REL-01)", () => {
               leaseExpires = expiresAt;
               return true;
             },
+            beginSwitch: async ({ owner }) => leaseOwner === owner,
             release: async ({ owner }) => {
               if (leaseOwner === owner) {
                 leaseOwner = null;
@@ -934,7 +939,7 @@ describe("concurrent activation (REL-01)", () => {
     });
 
     expect(second.success).toBe(false);
-    expect(second).toMatchObject({ reason: "ACTIVATION_CONFLICT" });
+    expect(second).toMatchObject({ reason: "DEPLOYMENT_BUSY" });
 
     openGate();
     const firstResult = await first;
@@ -1393,6 +1398,7 @@ describe("activation and the release/Worker build match", () => {
       recordDeployedThemeBuild: async () => ({}),
       deploymentLease: {
         acquire: async () => true,
+        beginSwitch: async () => true,
         release: async () => true,
       } as never,
     });
@@ -1423,6 +1429,113 @@ describe("activation and the release/Worker build match", () => {
   });
 });
 
+/**
+ * A rollback whose lease ran out while it uploaded, and was taken over. It
+ * must change nothing: neither the release pointer nor the live script.
+ */
+describe("a deployment whose lease was taken over", () => {
+  const lostLease = {
+    acquire: async () => true,
+    beginSwitch: async () => false,
+    release: async () => {},
+  };
+  const live = vi.fn();
+  const activateRelease = vi.fn(async () => ({}));
+  const run = (deployer: ThemeWorkerDeployer, overrides = {}) =>
+    activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: null,
+      deployer,
+      r2Bucket: r2(),
+      ports: ports({
+        deploymentLease: lostLease,
+        activateRelease,
+        ...overrides,
+      }),
+    });
+  const deploySucceeds = async () => {
+    live();
+    return {
+      success: true as const,
+      scriptName: "morph-theme-sf-1",
+      deploymentId: "dep_1",
+      durationMs: 1,
+    };
+  };
+
+  beforeEach(() => {
+    live.mockClear();
+    activateRelease.mockClear();
+  });
+
+  it("stops after an upload that serves nobody", async () => {
+    const result = await run({
+      kind: "cloudflare-api",
+      deploy: deploySucceeds,
+      prepare: async () => ({ success: true, activate: deploySucceeds }),
+    });
+    expect(result).toMatchObject({
+      success: false,
+      reason: "DEPLOYMENT_BUSY",
+      message: expect.stringContaining("changed nothing"),
+    });
+    expect(activateRelease).not.toHaveBeenCalled();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("stops before a deployer that uploads and switches in one step", async () => {
+    const result = await run({ kind: "sandbox-wrangler", deploy: deploySucceeds });
+    expect(result).toMatchObject({ reason: "DEPLOYMENT_BUSY" });
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it("is told apart when the deployer is what finds out", async () => {
+    const result = await run({
+      kind: "cloudflare-api",
+      deploy: deploySucceeds,
+      // As the direct upload deployer does: it reports what it caught.
+      prepare: async ({ beginSwitch }) => {
+        try {
+          await beginSwitch!();
+        } catch {
+          return { success: false, reason: "DEPLOY_ERROR", message: "caught" };
+        }
+        return { success: true, activate: deploySucceeds };
+      },
+    });
+    expect(result).toMatchObject({ reason: "DEPLOYMENT_BUSY" });
+  });
+
+  it("runs no site migration", async () => {
+    const siteMigrations = vi.fn();
+    await expect(
+      stageReleaseArtifact({
+        release: {
+          id: "rel_1",
+          storefrontId: "sf_1",
+          themeId: "th_1",
+          themeBuildId: "bld_1",
+          contentPublicationId: "pub_1",
+        },
+        deployer: {
+          kind: "cloudflare-api",
+          deploy: deploySucceeds,
+          prepare: async () => ({ success: true, activate: deploySucceeds }),
+        },
+        ports: ports(),
+        r2Bucket: r2(),
+        siteMigrations,
+        lease: {
+          beginSwitch: async () => {
+            throw new DeploymentLeaseLostError();
+          },
+        },
+      }),
+    ).rejects.toBeInstanceOf(DeploymentLeaseLostError);
+    expect(siteMigrations).not.toHaveBeenCalled();
+  });
+});
+
 describe("activating a sealed Astro site", () => {
   const path = "runtime/client/index.html";
   const prefix = "storefronts/sf_1/themes/th_1/builds/bld_1";
@@ -1434,7 +1547,7 @@ describe("activating a sealed Astro site", () => {
     runtime: { kind: "static", clientAssetsDirectory: "runtime/client",
       staticPages: [{ path: "/", artifactPath: path, sha256 }] },
   };
-  async function activate(options: { bytes?: string; enabled?: boolean; lease?: boolean; publication?: string } = {}) {
+  async function activate(options: { bytes?: string; enabled?: boolean; lease?: boolean; lostLease?: boolean; publication?: string } = {}) {
     const deployer = okDeployer();
     const activateRelease = vi.fn(async () => ({}));
     const bucket = r2();
@@ -1456,7 +1569,7 @@ describe("activating a sealed Astro site", () => {
           contentDependency: "dependent", contentPublicationId: options.publication ?? "pub_1", manifestJson: site,
         }),
         deploymentLease: options.lease === false ? undefined : {
-          acquire: async () => true, release: async () => {},
+          acquire: async () => true, beginSwitch: async () => !options.lostLease, release: async () => {},
         },
         activateRelease,
       }),
@@ -1472,6 +1585,12 @@ describe("activating a sealed Astro site", () => {
       expectedActiveReleaseId: null,
       staticActivation: expect.objectContaining({ owner: expect.stringMatching(/^activate:/), buildId: "bld_1" }),
     }));
+  });
+
+  it("does not go live once the lease was taken over", async () => {
+    const { result, activateRelease } = await activate({ lostLease: true });
+    expect(result).toMatchObject({ success: false, reason: "DEPLOYMENT_BUSY" });
+    expect(activateRelease).not.toHaveBeenCalled();
   });
 
   it.each([{ bytes: "abd" }, { enabled: false }, { lease: false }, { publication: "other" }])(
@@ -1534,6 +1653,7 @@ describe("activating a sealed Astro site", () => {
         getBuild: async (id) => builds[id as keyof typeof builds] ?? null,
         deploymentLease: {
           acquire: async ({ owner }: any) => { owners.push(owner); return true; },
+          beginSwitch: async () => true,
           release: async () => {},
         } as any,
         activateRelease,
@@ -1691,6 +1811,7 @@ describe("activating a sealed Astro site", () => {
           getBuild: async () => staticBuild,
           deploymentLease: {
             acquire: async () => true,
+            beginSwitch: async () => true,
             release: async () => {},
           } as never,
           syncMappedRouteStates: syncOk,
@@ -1718,6 +1839,7 @@ describe("activating a sealed Astro site", () => {
           getBuild: async () => staticBuild,
           deploymentLease: {
             acquire: async () => true,
+            beginSwitch: async () => true,
             release: async () => {},
           } as never,
           syncMappedRouteStates: async () => {

@@ -469,9 +469,12 @@ export const storefrontReleaseDal = {
    *
    * One conditional statement: reading the holder and then writing it would
    * leave the same gap between check and act that the activation CAS already
-   * leaves around the deploy. Expiry is diagnostic only: the upload API cannot
-   * fence a stale writer, so elapsed time never proves the old upload stopped.
-   * An abandoned owner requires verified operational recovery, not takeover.
+   * leaves around the deploy. An expired lease is taken over only while it is
+   * still `preparing`: its holder can then no longer pass
+   * `beginDeploymentSwitch`, so whatever it goes on doing never reaches the
+   * site. A `switching` lease, or one with no phase (an older server's), is
+   * never taken over: the upload API cannot fence a stale writer, so its
+   * abandoned owner needs verified operational recovery.
    */
   async acquireDeploymentLease(args: {
     storefrontId: string;
@@ -482,13 +485,45 @@ export const storefrontReleaseDal = {
     const result = await env.DATABASE.prepare(
       `
       UPDATE storefronts
-      SET deployment_lease_owner = ?1, deployment_lease_expires_at = ?2
+      SET deployment_lease_owner = ?1,
+          deployment_lease_expires_at = ?2,
+          deployment_lease_phase = 'preparing'
       WHERE id = ?3
         AND deleted_at IS NULL
-        AND deployment_lease_owner IS NULL
+        AND (
+          deployment_lease_owner IS NULL
+          OR (
+            deployment_lease_phase = 'preparing'
+            AND deployment_lease_expires_at < ?4
+          )
+        )
     `,
     )
-      .bind(args.owner, args.expiresAt, args.storefrontId)
+      .bind(args.owner, args.expiresAt, args.storefrontId, args.now)
+      .run();
+
+    return (result.meta?.changes ?? 0) > 0;
+  },
+
+  /**
+   * Moves this owner's lease from `preparing` to `switching`, or reports that
+   * it no longer holds it. From here on nobody can take the lease over, so
+   * the holder may change what the site serves.
+   */
+  async beginDeploymentSwitch(args: {
+    storefrontId: string;
+    owner: string;
+  }): Promise<boolean> {
+    const result = await env.DATABASE.prepare(
+      `
+      UPDATE storefronts
+      SET deployment_lease_phase = 'switching'
+      WHERE id = ?1
+        AND deployment_lease_owner = ?2
+        AND deployment_lease_phase = 'preparing'
+    `,
+    )
+      .bind(args.storefrontId, args.owner)
       .run();
 
     return (result.meta?.changes ?? 0) > 0;
@@ -502,7 +537,9 @@ export const storefrontReleaseDal = {
     await env.DATABASE.prepare(
       `
       UPDATE storefronts
-      SET deployment_lease_owner = NULL, deployment_lease_expires_at = NULL
+      SET deployment_lease_owner = NULL,
+          deployment_lease_expires_at = NULL,
+          deployment_lease_phase = NULL
       WHERE id = ?1 AND deployment_lease_owner = ?2
     `,
     )
