@@ -1,9 +1,11 @@
 import { StatusBadge } from "@/components/ui/status-badge";
-import type { StorefrontPageSummaryDTO } from "@/lib/storefront/dto/storefront-page.dto";
+import type { StorefrontPageListRowDTO } from "@/lib/storefront/dto/storefront-page.dto";
+import { templateTypeForRoutePath } from "@/lib/storefront/theme-template-routes";
 import type { DashboardSearch } from "@/lib/validations/dashboard-search";
 import {
   CollectionCreateButton,
   DataTableCard,
+  editActionIcon,
   type DataTableColumn,
   useCollectionDetailPreload,
   useCollectionEditAction,
@@ -25,7 +27,7 @@ export default function StorefrontPages() {
   );
   const preloadDetail = useCollectionDetailPreload("pages");
   const editActions = useCollectionEditAction("pages");
-  const columns = useMemo<DataTableColumn<StorefrontPageSummaryDTO>[]>(
+  const columns = useMemo<DataTableColumn<StorefrontPageListRowDTO>[]>(
     () => [
       {
         key: "title",
@@ -33,7 +35,16 @@ export default function StorefrontPages() {
         className: "font-medium",
         cell: (row) => row.title,
       },
-      { key: "url", header: "URL", cell: (row) => `/${row.handle}` },
+      {
+        key: "url",
+        header: "URL",
+        cell: (row) => (row.kind === "theme" ? row.path : `/${row.handle}`),
+      },
+      {
+        key: "source",
+        header: "Source",
+        cell: (row) => (row.kind === "theme" ? "Theme" : "CMS"),
+      },
       {
         key: "status",
         header: "Status",
@@ -60,6 +71,20 @@ export default function StorefrontPages() {
     ],
     [],
   );
+  // A Theme page is edited where its source is: the visual editor, on it.
+  const openInEditor = useCallback(
+    (row: Extract<StorefrontPageListRowDTO, { kind: "theme" }>) =>
+      void navigate({
+        to: "/store/$storefrontId/themes/$themeId/editor",
+        params: { storefrontId: row.storefrontId, themeId: row.themeId },
+        search: {
+          template: templateTypeForRoutePath(row.path) ?? "index",
+          viewport: "desktop",
+          routePath: row.path,
+        },
+      }),
+    [navigate],
+  );
   const result = query.data;
   const rows = result?.success ? result.data.pages : [];
   const invalidate = useCallback(
@@ -71,7 +96,7 @@ export default function StorefrontPages() {
   return (
     <DataTableCard
       label="Pages"
-      description="Create customer-facing pages without duplicating commerce data."
+      description="Every page of your online store: the Theme's own and the ones created here."
       headerActions={<CollectionCreateButton slug="pages" />}
       columns={columns}
       rows={rows}
@@ -87,14 +112,33 @@ export default function StorefrontPages() {
         { value: "createdAt", label: "Created" },
         { value: "updatedAt", label: "Updated" },
       ]}
-      onRowClick={(row) =>
+      // A dynamic page is a pattern: no one address the editor could open.
+      isRowClickable={(row) => row.kind === "cms" || !row.dynamic}
+      onRowClick={(row) => {
+        if (row.kind === "theme") {
+          openInEditor(row);
+          return;
+        }
         void navigate({
           to: "/dashboard/$slug/$id",
           params: { slug: "pages", id: row.id },
-        })
-      }
-      onRowPreload={(row) => preloadDetail(row.id)}
-      rowActions={(row) => editActions(row.id)}
+        });
+      }}
+      onRowPreload={(row) => {
+        if (row.kind === "cms") preloadDetail(row.id);
+      }}
+      rowActions={(row) => {
+        if (row.kind === "cms") return editActions(row.id);
+        return row.dynamic
+          ? []
+          : [
+              {
+                label: "Open in editor",
+                icon: editActionIcon,
+                onSelect: () => openInEditor(row),
+              },
+            ];
+      }}
       pagination={result?.success ? result.data.pagination : undefined}
     />
   );

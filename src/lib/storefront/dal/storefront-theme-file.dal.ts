@@ -818,6 +818,20 @@ export function prepareRevisionInsert(args: {
 
 export { buildFileTree };
 
+/** See `getActiveThemeRouteSources`. */
+export type ActiveThemeRouteSources = Readonly<{
+  storefrontId: string;
+  themeId: string;
+  framework: string | null;
+  files: readonly Readonly<{
+    path: string;
+    content: string;
+    createdAt: string;
+    updatedAt: string;
+  }>[];
+  publishedPaths: readonly string[];
+}>;
+
 export const storefrontThemeFileDal = {
   /**
    * The Theme's recorded framework, or null for a Theme this storefront does
@@ -2538,6 +2552,72 @@ export const storefrontThemeFileDal = {
       themeId: theme.themeId,
       sourceGeneration: theme.sourceGeneration,
       content: typeof file?.content === "string" ? file.content : null,
+    };
+  },
+
+  /**
+   * The route files of the storefront's active Theme, and the paths among
+   * them the live release was built from: what the dashboard's Pages list is
+   * read from. Only the folders and the config file the route tables read
+   * (`THEME_FRAMEWORK_ROUTES`), not the workspace. A release's revision
+   * recorded before source manifests keeps its paths in `snapshot`. Null when
+   * the storefront has no active Theme of its own that is not deleted.
+   */
+  async getActiveThemeRouteSources(
+    storefrontId: string,
+  ): Promise<ActiveThemeRouteSources | null> {
+    const [themeResult, filesResult, publishedResult] =
+      await env.DATABASE.batch([
+        env.DATABASE.prepare(
+          `SELECT th.id AS themeId, th.framework AS framework
+           FROM storefronts s
+           JOIN storefront_themes th
+             ON th.id = s.active_theme_id
+            AND th.storefront_id = s.id
+            AND th.deleted_at IS NULL
+           WHERE s.id = ?1 AND s.deleted_at IS NULL
+           LIMIT 1`,
+        ).bind(storefrontId),
+        env.DATABASE.prepare(
+          `SELECT f.path AS path, f.content AS content,
+                  f.created_at AS createdAt, f.updated_at AS updatedAt
+           FROM storefronts s
+           JOIN storefront_theme_files f
+             ON f.theme_id = s.active_theme_id
+            AND f.storefront_id = s.id
+            AND f.deleted_at IS NULL AND f.encoding = 'utf8'
+           WHERE s.id = ?1 AND s.deleted_at IS NULL
+             AND (f.path LIKE 'src/routes/%' OR f.path LIKE 'src/pages/%'
+                  OR f.path = 'tsr.config.json')
+           ORDER BY f.path ASC`,
+        ).bind(storefrontId),
+        env.DATABASE.prepare(
+          `SELECT json_extract(file.value, '$.path') AS path
+           FROM storefronts s
+           JOIN storefront_releases r
+             ON r.id = s.active_release_id
+            AND r.storefront_id = s.id
+            AND r.theme_id = s.active_theme_id
+           JOIN storefront_theme_revisions rev ON rev.id = r.source_revision_id
+           JOIN json_each(
+             COALESCE(json_extract(rev.source_manifest, '$.files'), rev.snapshot)
+           ) AS file
+           WHERE s.id = ?1 AND s.deleted_at IS NULL
+             AND (json_extract(file.value, '$.path') LIKE 'src/routes/%'
+                  OR json_extract(file.value, '$.path') LIKE 'src/pages/%')`,
+        ).bind(storefrontId),
+      ]);
+    const theme = (themeResult?.results ?? [])[0] as
+      { themeId: string; framework: string | null } | undefined;
+    if (!theme) return null;
+    return {
+      storefrontId,
+      themeId: theme.themeId,
+      framework: theme.framework,
+      files: (filesResult?.results ?? []) as ActiveThemeRouteSources["files"],
+      publishedPaths: (
+        (publishedResult?.results ?? []) as Array<{ path: string }>
+      ).map((row) => row.path),
     };
   },
 

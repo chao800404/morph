@@ -1,5 +1,6 @@
 import { fail, failure, ok, paginationOf, parseInput } from "@/lib/db/server-result";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
+import { listStorefrontPageRows } from "@/lib/storefront/service/storefront-page-list";
 import {
   parseSectionSourceRefusal,
   SECTION_HIDE_UNSUPPORTED,
@@ -47,7 +48,7 @@ export const listStorefrontPages = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const page = await storefrontPageDal.listPage(data);
+      const page = await listStorefrontPageRows(data);
       return ok("Pages fetched", {
         pages: page.pages,
         pagination: paginationOf(page.total, data.page, data.limit),
