@@ -3,6 +3,11 @@ import { isSvgContentType } from "@/lib/storefront/theme-svg-isolation";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { storeCatalogDal } from "../dal/store-catalog.dal";
+import {
+  requestedImageWidth,
+  serveImageWidth,
+  type ImageVariantRuntime,
+} from "./storefront-image-variant";
 import type { StoreCatalogContextDTO } from "../dto/store-context.dto";
 import {
   productHandleSchema,
@@ -38,6 +43,8 @@ function decodeHandle(value: string): string {
 export async function handleStoreCatalogGet(
   request: Request,
   context: StoreCatalogContextDTO,
+  /** Resizes product pictures; without it a width answers the original. */
+  imageVariants?: ImageVariantRuntime,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api\/store\/?/, "").replace(/\/$/, "");
@@ -50,6 +57,12 @@ export async function handleStoreCatalogGet(
         { error: "INVALID_REQUEST", message: "Invalid asset ID" },
         400,
       );
+    const width = requestedImageWidth(url.searchParams);
+    if (width === "invalid")
+      return privateResponse(
+        { error: "INVALID_REQUEST", message: "Unsupported image width" },
+        400,
+      );
     const asset = await storeCatalogDal.findPublishedAsset(
       assetId.data,
       context.salesChannelId,
@@ -57,25 +70,40 @@ export async function handleStoreCatalogGet(
     if (!asset)
       return response({ error: "NOT_FOUND", message: "Asset not found" }, 404);
     const rawKey = asset.url.replace(/^\/+/, "");
-    const object = await env.R2_BUCKET.get(
-      rawKey.startsWith("assets/") ? rawKey : `assets/${rawKey}`,
-    );
-    if (!object)
-      return response(
-        { error: "NOT_FOUND", message: "Asset file not found" },
-        404,
-      );
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    if (isSvgContentType(headers.get("content-type"))) {
-      applyLibrarySvgHeaders(headers, object.customMetadata, {
-        inlineAllowed: true,
+    const storageKey = rawKey.startsWith("assets/")
+      ? rawKey
+      : `assets/${rawKey}`;
+    const cacheControl = "public, max-age=3600";
+    const missing = () =>
+      response({ error: "NOT_FOUND", message: "Asset file not found" }, 404);
+    const load = () => env.R2_BUCKET.get(storageKey);
+    const original = (object: R2ObjectBody, body: ReadableStream) => {
+      const headers = new Headers();
+      object.writeHttpMetadata(headers);
+      if (isSvgContentType(headers.get("content-type"))) {
+        applyLibrarySvgHeaders(headers, object.customMetadata, {
+          inlineAllowed: true,
+        });
+      }
+      headers.set("etag", object.httpEtag);
+      headers.set("cache-control", cacheControl);
+      headers.set("x-content-type-options", "nosniff");
+      return new Response(body, { headers });
+    };
+    if (width !== null)
+      return serveImageWidth({
+        ...imageVariants,
+        request,
+        width,
+        storageKey,
+        entity: encodeURIComponent(storageKey),
+        cacheControl,
+        load,
+        original,
+        missing,
       });
-    }
-    headers.set("etag", object.httpEtag);
-    headers.set("cache-control", "public, max-age=3600");
-    headers.set("x-content-type-options", "nosniff");
-    return new Response(object.body, { headers });
+    const object = await load();
+    return object ? original(object, object.body) : missing();
   }
 
   if (path === "products") {

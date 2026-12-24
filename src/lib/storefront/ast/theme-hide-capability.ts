@@ -1,4 +1,5 @@
 import { startSpaOptions, startSsgPaths } from "../theme-framework/native-start-ssg";
+import { importsOnlySdkImage } from "./sdk-image-import";
 import {
   readThemePathAliases,
   resolveThemeBaseUrlImport,
@@ -931,6 +932,9 @@ export function createHideCapabilityAnalyzer(
             node,
             `${path} loads a module Morph cannot name (${how}).`,
           );
+        }
+        if (how === "named import" && importsOnlySdkImage(specifier, names)) {
+          return;
         }
         if (SDK_SPECIFIER.test(specifier)) {
           return flag(

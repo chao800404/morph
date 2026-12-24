@@ -3597,7 +3597,13 @@ export const storefrontThemeDal = {
             assetsById: new Map(
               (await assetDal.findByIds([...assetIds])).map((asset) => [
                 asset.id,
-                { id: asset.id, type: asset.type, url: asset.url },
+                {
+                  id: asset.id,
+                  type: asset.type,
+                  url: asset.url,
+                  width: asset.width,
+                  height: asset.height,
+                },
               ]),
             ),
           })

@@ -4,6 +4,7 @@ import {
   isSafeThemeMediaUrl,
   isThemeImageValue,
   THEME_MEDIA_VALUE_KEYS,
+  themeMediaSize,
   type ThemeMediaKind,
 } from "./theme-media";
 
@@ -523,6 +524,12 @@ function assertThemeMediaFieldValue(
     (typeof media.name !== "string" || media.name.length > 240)
   ) {
     invalid("bad-media-name");
+  }
+  if (
+    (media.width !== undefined || media.height !== undefined) &&
+    (media.source !== "asset" || !("width" in themeMediaSize(media)))
+  ) {
+    invalid("bad-media-size");
   }
   for (const key of Object.keys(media)) {
     if (!(THEME_MEDIA_VALUE_KEYS as readonly string[]).includes(key)) {

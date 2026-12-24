@@ -9,6 +9,8 @@ export const THEME_MEDIA_VALUE_KEYS = [
   "url",
   "assetId",
   "name",
+  "width",
+  "height",
 ] as const;
 
 export type ThemeExternalMediaValue = {
@@ -23,6 +25,13 @@ export type ThemeAssetMediaValue = {
   assetId: string;
   url: string;
   name?: string;
+  /**
+   * The picture's own size in pixels, written by the server from the asset
+   * (`verifyThemeMediaValue`), so a page can hold its place while it loads.
+   * Absent when the library does not know it, and in older content.
+   */
+  width?: number;
+  height?: number;
 };
 
 /**
@@ -81,6 +90,16 @@ export function withThemeImageSource(
     src: source.source === "external" ? source.url : source,
     alt: image.alt,
   };
+}
+
+/** A picture's size when both sides are whole pixels, else nothing. */
+export function themeMediaSize(
+  value: Readonly<{ width?: unknown; height?: unknown }>,
+): { width: number; height: number } | Record<string, never> {
+  const { width, height } = value;
+  const valid = (side: unknown): side is number =>
+    Number.isInteger(side) && (side as number) > 0 && (side as number) < 1e6;
+  return valid(width) && valid(height) ? { width, height } : {};
 }
 
 function isThemeMediaShape(value: unknown): value is ThemeMediaValue {
@@ -149,6 +168,7 @@ export function normalizeThemeMediaValue(
       ...(typeof source.name === "string" && source.name.trim()
         ? { name: source.name }
         : {}),
+      ...themeMediaSize(source),
     };
   }
   return { source: "external", mediaType, url };
@@ -211,7 +231,10 @@ export function resolvePublishedThemeMediaUrl(media: ThemeMediaValue): string {
   if (media.source === "asset" && media.assetId) {
     const key = media.url.replace(/^\/+/, "");
     if (!key.startsWith("assets/") || key.includes("..")) return "";
-    return publishedMediaPath(media.assetId, key);
+    const { width, height } = themeMediaSize(media);
+    const path = publishedMediaPath(media.assetId, key);
+    // Read back by the SDK's `morphImage`; the route itself ignores it.
+    return width && height ? `${path}&size=${width}x${height}` : path;
   }
   return isSafeThemeMediaUrl(media.url) ? media.url : "";
 }

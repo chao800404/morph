@@ -131,6 +131,8 @@ const hydrate = async (
           rank: productVariantAssets.rank,
           name: assets.name,
           url: assets.url,
+          width: assets.width,
+          height: assets.height,
         })
         .from(productVariantAssets)
         .innerJoin(assets, eq(assets.id, productVariantAssets.assetId))

@@ -48,6 +48,26 @@ describe("resolvePublishedThemeMediaUrl", () => {
     );
   });
 
+  // The size goes in the address: a Theme's image field is an address, and
+  // an address with an unknown parameter still names the same picture.
+  it("says how large the picture is, where that is known", () => {
+    const url = resolvePublishedThemeMediaUrl({
+      source: "asset",
+      mediaType: "image",
+      assetId: "3f1c9a2e-4b5d-4c6e-8f70-1a2b3c4d5e6f",
+      url: "/assets/abc.png",
+      width: 1600,
+      height: 900,
+    });
+    expect(url).toBe(
+      "/_storefront-media/3f1c9a2e-4b5d-4c6e-8f70-1a2b3c4d5e6f?version=assets%2Fabc.png&size=1600x900",
+    );
+    expect(parsePublishedMediaUrl(url)).toEqual({
+      assetId: "3f1c9a2e-4b5d-4c6e-8f70-1a2b3c4d5e6f",
+      storageKey: "assets/abc.png",
+    });
+  });
+
   it("leaves an external URL alone", () => {
     expect(
       resolvePublishedThemeMediaUrl({

@@ -1,4 +1,5 @@
 import type { ProductMetadata } from "@/db/product.schema";
+import type { ProductAssetDTO } from "./product.dto";
 
 export interface ProductVariantPriceDTO {
   id: string;
@@ -83,7 +84,7 @@ export interface ProductVariantDTO {
   height: number | null;
   thumbnailAssetId: string | null;
   /** Variant-specific images, restricted to the product gallery, in rank order. */
-  assets: Array<{ id: string; name: string; url: string }>;
+  assets: ProductAssetDTO[];
   /** Inventory kit components and the amount consumed by one variant sale. */
   inventoryKit: ProductVariantInventoryItemDTO[];
   /** Option values this variant is defined by, one per option axis. */

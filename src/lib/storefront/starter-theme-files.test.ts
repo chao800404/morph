@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES } from "./starter-theme-legacy-byte-sets";
 import {
   DEFAULT_FOOTER_EXPLORE_ITEM_IDS,
   DEFAULT_FOOTER_HELP_ITEM_IDS,
@@ -620,7 +621,10 @@ describe("starter Principles theme source", () => {
       STARTER_THEME_FILES.map((file) => [file.path, file.content]),
     );
     const v20 = (path: string) => {
-      const source = currentByPath.get(path);
+      // That generation's pictures had one size.
+      const source =
+        LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES.get(path) ??
+        currentByPath.get(path);
       if (!source) throw new Error(`missing starter source: ${path}`);
       return source;
     };
@@ -1908,5 +1912,67 @@ describe("content module upgrade", () => {
     expect(
       upgrades.some((candidate) => candidate.path === "src/morph/content.ts"),
     ).toBe(false);
+  });
+});
+
+describe("Starter 35: a picture names its sizes", () => {
+  const PICTURE_COMPONENTS = ["CategoryShowcase", "Hero", "ImageWithText"];
+  const flat = (name: string) => `src/components/${name}.tsx`;
+  const contentOf = (name: string) =>
+    STARTER_THEME_FILES.find((file) => file.path === flat(name))!.content;
+  const copyAt = (path: string, source: string) =>
+    source.replaceAll(
+      'from "../morph/',
+      `from "${"../".repeat(path.split("/").length - 2)}morph/`,
+    );
+
+  it("keeps the address, the field and the position readable, and adds the sizes", () => {
+    for (const name of PICTURE_COMPONENTS) {
+      const source = contentOf(name);
+      expect(source, name).toMatch(/src=\{(?:item\.)?image\?\.src \?\? /);
+      expect(source, name).toMatch(/srcSet=\{morphImage\(.+\)\.srcSet\}/);
+      expect(source, name).toMatch(/\bsizes="/);
+      expect(source, name).not.toContain("{...morphImage");
+    }
+  });
+
+  it("reaches an untouched copy in the library, in a page's folder and in a folder Add section made", () => {
+    const files = PICTURE_COMPONENTS.flatMap((name) =>
+      [
+        `src/components/sections/${name}.tsx`,
+        `src/components/page-sections/index/starter-${name}/index.tsx`,
+        `src/components/page-sections/about/${name}-2/index.tsx`,
+      ].map((path) => ({
+        name,
+        path,
+        content: copyAt(
+          path,
+          LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES.get(flat(name))!,
+        ),
+      })),
+    ).map((file, index) => ({ ...file, id: `f${index}`, version: 3 }));
+    const upgrades = createStarterThemeWorkspaceUpgrade(inStartWorkspace(files));
+    for (const file of files) {
+      expect(
+        upgrades.find((upgrade) => upgrade.path === file.path),
+        file.path,
+      ).toMatchObject({
+        content: copyAt(file.path, contentOf(file.name)),
+        expectedFileId: file.id,
+        expectedVersion: 3,
+      });
+    }
+
+    const touched = files.map((file) => ({
+      ...file,
+      content: `${file.content}\n// mine\n`,
+    }));
+    const kept = createStarterThemeWorkspaceUpgrade(inStartWorkspace(touched));
+    for (const file of touched) {
+      expect(
+        kept.some((upgrade) => upgrade.path === file.path),
+        file.path,
+      ).toBe(false);
+    }
   });
 });

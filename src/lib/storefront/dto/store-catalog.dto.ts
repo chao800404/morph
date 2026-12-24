@@ -10,8 +10,17 @@ export interface StoreProductListItemDTO {
   updatedAt: string;
 }
 
+export interface StoreProductAssetDTO {
+  id: string;
+  name: string;
+  url: string;
+  /** The picture's own size in pixels, where the library knows it. */
+  width?: number | null;
+  height?: number | null;
+}
+
 export interface StoreProductDetailDTO extends StoreProductListItemDTO {
-  assets: Array<{ id: string; name: string; url: string }>;
+  assets: StoreProductAssetDTO[];
   options: Array<{
     id: string;
     title: string;
@@ -24,7 +33,7 @@ export interface StoreProductDetailDTO extends StoreProductListItemDTO {
     allowBackorder: boolean;
     availableQuantity: number;
     optionValueIds: string[];
-    assets: Array<{ id: string; name: string; url: string }>;
+    assets: StoreProductAssetDTO[];
     price: {
       currencyCode: string;
       amount: number;

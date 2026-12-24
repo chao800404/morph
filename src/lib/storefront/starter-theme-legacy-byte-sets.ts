@@ -1595,6 +1595,296 @@ function HomeRoute() {
 `,
   };
 
+/** Hero.tsx up to Starter 34, before its picture named the sizes to choose from. */
+export const LEGACY_STARTER_THEME_HERO_ONE_SIZE_IMAGE_BYTE_SET: LegacyStarterThemeByteSet =
+  {
+    path: "src/components/Hero.tsx",
+    sourceCommit: "c362926cad647ca648075f0d99c02fa3d05894bc",
+    sha256: "7f77999c9da61e52730dd84946731d7106c3a372ccab7d991ad98cab7b4359b5",
+    shippedInVersions: [22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34],
+    content: `import type { ThemeContentFields } from "../morph/content-fields";
+import ThemeLink from "../morph/link";
+
+export type HeroLink = {
+  href?: string;
+  target?: "_self" | "_blank";
+  rel?: string;
+};
+
+export type HeroProps = {
+  eyebrow?: string;
+  heading?: string;
+  description?: string;
+  actionLabel?: string;
+  action?: HeroLink | string;
+  image?: { src?: string; alt?: string };
+  /** Read-only compatibility for documents created before image was grouped. */
+  imageSrc?: string;
+  imageAlt?: string;
+};
+
+export const contentFields = {
+  eyebrow: { type: "text", label: "Eyebrow", maxLength: 100 },
+  heading: { type: "text", label: "Heading", maxLength: 200 },
+  description: { type: "textarea", label: "Description", maxLength: 500 },
+  actionLabel: { type: "text", label: "Action label", maxLength: 100 },
+  action: { type: "link", label: "Action link" },
+  image: { type: "image", label: "Image" },
+} as const satisfies ThemeContentFields;
+
+export default function Hero({
+  eyebrow = "New collection",
+  heading = "Objects for everyday rituals.",
+  description = "Quiet essentials, thoughtfully made for the spaces you call home.",
+  actionLabel = "Explore the collection",
+  action = { href: "/collections/new" },
+  image,
+  imageSrc,
+  imageAlt,
+}: HeroProps) {
+  return (
+    <section
+      className="grid min-h-[42rem] bg-stone-100 lg:min-h-[50rem] lg:grid-cols-[minmax(0,0.82fr)_minmax(0,1.18fr)]"
+    >
+      <div className="flex items-center px-[clamp(1.75rem,6vw,6rem)] py-20">
+        <div className="max-w-xl">
+          <p
+            className="text-xs font-medium uppercase tracking-[0.24em] text-stone-500"
+          >
+            {eyebrow}
+          </p>
+          <h1
+            className="mt-6 font-serif text-[clamp(3.25rem,7vw,7rem)] leading-[0.88] tracking-[-0.055em] text-stone-950"
+          >
+            {heading}
+          </h1>
+          <p
+            className="mt-7 max-w-md text-base leading-7 text-stone-600"
+          >
+            {description}
+          </p>
+          <div className="mt-8">
+            <ThemeLink
+              link={action}
+              className="inline-flex items-center justify-center rounded-md bg-stone-900 px-6 py-3 text-sm font-medium text-white transition-colors hover:bg-stone-800"
+            >
+              {actionLabel}
+            </ThemeLink>
+          </div>
+        </div>
+      </div>
+      <div
+        className="min-h-[30rem] overflow-hidden lg:min-h-0"
+      >
+        <img
+          src={image?.src ?? imageSrc ?? "/static/storefront/theme-preview-default.png"}
+          alt={image?.alt ?? imageAlt ?? "A neutral collection of ceramic objects"}
+          className="size-full object-cover"
+        />
+      </div>
+    </section>
+  );
+}`,
+  };
+
+/** CategoryShowcase.tsx up to Starter 34, before its picture named the sizes to choose from. */
+export const LEGACY_STARTER_THEME_CATEGORY_SHOWCASE_ONE_SIZE_IMAGE_BYTE_SET: LegacyStarterThemeByteSet =
+  {
+    path: "src/components/CategoryShowcase.tsx",
+    sourceCommit: "c362926cad647ca648075f0d99c02fa3d05894bc",
+    sha256: "4cac32aa838f1b33ef2be6924901b1748f82d2b637d5951712dcbd20183c3211",
+    shippedInVersions: [22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34],
+    content: `import type { ThemeContentFields } from "../morph/content-fields";
+import ThemeLink from "../morph/link";
+
+export type CategoryShowcaseLink = {
+  href?: string;
+  target?: "_self" | "_blank";
+  rel?: string;
+};
+
+export type CategoryShowcaseItem = {
+  title?: string;
+  caption?: string;
+  link?: CategoryShowcaseLink | string;
+  image?: { src?: string; alt?: string };
+  /** Read-only compatibility for documents created before image was grouped. */
+  imageSrc?: string;
+  imageAlt?: string;
+  imagePosition?: string;
+};
+
+export type CategoryShowcaseProps = {
+  heading?: string;
+  items?: CategoryShowcaseItem[];
+};
+
+export const contentFields = {
+  heading: { type: "text", label: "Heading", maxLength: 200 },
+  items: {
+    type: "array",
+    label: "Collections",
+    fields: {
+      title: { type: "text", label: "Title", maxLength: 150 },
+      caption: { type: "textarea", label: "Caption", maxLength: 300 },
+      link: { type: "link", label: "Destination" },
+      image: { type: "image", label: "Image" },
+      imagePosition: { type: "text", label: "Image position", maxLength: 100 },
+    },
+  },
+} as const satisfies ThemeContentFields;
+
+export default function CategoryShowcase({
+  heading = "Shop by collection",
+  items = [],
+}: CategoryShowcaseProps) {
+  return (
+    <section
+      className="bg-stone-900 px-[clamp(1.25rem,4vw,4rem)] py-[clamp(5rem,9vw,9rem)] text-stone-100"
+    >
+      <div className="mb-12 flex items-end justify-between border-b border-stone-700 pb-6">
+        <h2
+          className="font-serif text-[clamp(2.5rem,5vw,5rem)] tracking-[-0.04em]"
+        >
+          {heading}
+        </h2>
+        <span className="hidden text-xs uppercase tracking-[0.2em] text-stone-400 sm:block">
+          The collection
+        </span>
+      </div>
+      <div
+        className="grid gap-4 lg:grid-cols-3"
+      >
+        {items.map((item, index) => (
+          <ThemeLink
+            key={index}
+            link={item.link}
+            className="group block border-t border-stone-700 pt-4 lg:border-t-0 lg:pt-0"
+          >
+            <div className="aspect-[4/5] overflow-hidden bg-stone-800">
+              <img
+                src={item.image?.src ?? item.imageSrc ?? "/static/storefront/theme-preview-default.png"}
+                alt={item.image?.alt ?? item.imageAlt ?? "Collection item"}
+                style={{ objectPosition: item.imagePosition ?? "center" }}
+                className="size-full object-cover opacity-80 transition-transform duration-500 ease-out group-hover:scale-[1.025]"
+              />
+            </div>
+            <div className="flex gap-5 py-5">
+              <span className="pt-1 text-xs text-stone-500">{index + 1}</span>
+              <div>
+                <h3
+                  className="font-serif text-2xl"
+                >
+                  {item.title ?? "Collection"}
+                </h3>
+                <p
+                  className="mt-2 max-w-xs text-sm leading-6 text-stone-400"
+                >
+                  {item.caption ?? ""}
+                </p>
+              </div>
+            </div>
+          </ThemeLink>
+        ))}
+      </div>
+    </section>
+  );
+}`,
+  };
+
+/** ImageWithText.tsx up to Starter 34, before its picture named the sizes to choose from. */
+export const LEGACY_STARTER_THEME_IMAGE_WITH_TEXT_ONE_SIZE_IMAGE_BYTE_SET: LegacyStarterThemeByteSet =
+  {
+    path: "src/components/ImageWithText.tsx",
+    sourceCommit: "c362926cad647ca648075f0d99c02fa3d05894bc",
+    sha256: "728e8a9221a95e3781f1e1f7fef012ea64dc07cafa4e8a224019d4b963a48526",
+    shippedInVersions: [22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34],
+    content: `import type { ThemeContentFields } from "../morph/content-fields";
+import ThemeLink from "../morph/link";
+
+export type ImageWithTextLink = {
+  href?: string;
+  target?: "_self" | "_blank";
+  rel?: string;
+};
+
+export type ImageWithTextProps = {
+  eyebrow?: string;
+  heading?: string;
+  body?: string;
+  actionLabel?: string;
+  action?: ImageWithTextLink | string;
+  image?: { src?: string; alt?: string };
+  /** Read-only compatibility for documents created before image was grouped. */
+  imageSrc?: string;
+  imageAlt?: string;
+  imagePosition?: string;
+};
+
+export const contentFields = {
+  eyebrow: { type: "text", label: "Eyebrow", maxLength: 100 },
+  heading: { type: "text", label: "Heading", maxLength: 200 },
+  body: { type: "textarea", label: "Body", maxLength: 700 },
+  actionLabel: { type: "text", label: "Action label", maxLength: 100 },
+  action: { type: "link", label: "Action link" },
+  image: { type: "image", label: "Image" },
+} as const satisfies ThemeContentFields;
+
+export default function ImageWithText({
+  eyebrow = "",
+  heading = "Story",
+  body = "",
+  actionLabel = "Explore",
+  action = { href: "#" },
+  image,
+  imageSrc,
+  imageAlt,
+  imagePosition = "center",
+}: ImageWithTextProps) {
+  return (
+    <section
+      className="grid bg-[#d8d0c3] lg:grid-cols-2"
+    >
+      <div
+        className="min-h-[32rem] overflow-hidden lg:min-h-[52rem]"
+      >
+        <img
+          src={image?.src ?? imageSrc ?? "/static/storefront/theme-preview-default.png"}
+          alt={image?.alt ?? imageAlt ?? "Image with text"}
+          style={{ objectPosition: imagePosition }}
+          className="size-full scale-110 object-cover"
+        />
+      </div>
+      <div className="flex items-center px-[clamp(2rem,7vw,7rem)] py-20">
+        <div className="max-w-xl">
+          <p
+            className="text-xs font-medium uppercase tracking-[0.22em] text-stone-600"
+          >
+            {eyebrow}
+          </p>
+          <h2
+            className="mt-5 font-serif text-[clamp(3rem,5vw,5.5rem)] leading-[0.94] tracking-[-0.045em] text-stone-950"
+          >
+            {heading}
+          </h2>
+          <p
+            className="mt-7 text-base leading-7 text-stone-700"
+          >
+            {body}
+          </p>
+          <ThemeLink
+            link={action}
+            className="mt-9 inline-flex border-b border-current pb-1 text-sm font-medium"
+          >
+            {actionLabel}
+          </ThemeLink>
+        </div>
+      </div>
+    </section>
+  );
+}`,
+  };
+
 /** Every byte-set in this module, for the integrity test and the upgrade rules. */
 export const LEGACY_STARTER_THEME_SHIPPED_BYTE_SETS: readonly LegacyStarterThemeByteSet[] =
   [
@@ -1616,6 +1906,9 @@ export const LEGACY_STARTER_THEME_SHIPPED_BYTE_SETS: readonly LegacyStarterTheme
     LEGACY_STARTER_THEME_FOOTER_NAV_FIELDS_UNMARKED_BYTE_SET,
     LEGACY_STARTER_THEME_FOOTER_INDEX_KEYED_SHIPPED_BYTE_SET,
     LEGACY_STARTER_THEME_HOME_ROUTE_DATA_MORPH_ATTRS_BYTE_SET,
+    LEGACY_STARTER_THEME_HERO_ONE_SIZE_IMAGE_BYTE_SET,
+    LEGACY_STARTER_THEME_CATEGORY_SHOWCASE_ONE_SIZE_IMAGE_BYTE_SET,
+    LEGACY_STARTER_THEME_IMAGE_WITH_TEXT_ONE_SIZE_IMAGE_BYTE_SET,
   ];
 
 /** The added byte-sets recognised at `path`, as the strings the rules compare. */
@@ -1624,3 +1917,18 @@ export function legacyStarterThemeShippedSources(path: string): string[] {
     (set) => set.path === path,
   ).map((set) => set.content);
 }
+
+/**
+ * The components whose picture had one size up to Starter 34, by path. Older
+ * generations of the same files are derived from these.
+ */
+export const LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES: ReadonlyMap<
+  string,
+  string
+> = new Map(
+  [
+    LEGACY_STARTER_THEME_HERO_ONE_SIZE_IMAGE_BYTE_SET,
+    LEGACY_STARTER_THEME_CATEGORY_SHOWCASE_ONE_SIZE_IMAGE_BYTE_SET,
+    LEGACY_STARTER_THEME_IMAGE_WITH_TEXT_ONE_SIZE_IMAGE_BYTE_SET,
+  ].map((set) => [set.path, set.content]),
+);

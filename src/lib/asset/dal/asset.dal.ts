@@ -306,6 +306,8 @@ export const assetDal = {
     data: {
       url: string;
       size: number;
+      width: number | null;
+      height: number | null;
       mimeType: string;
       metadata: AssetMetadata;
       updatedBy: string;

@@ -185,6 +185,8 @@ export function AssetLibraryPicker({
                         url: asset.url,
                         type: assetType,
                         thumbnailUrl: asset.thumbnailUrl,
+                        width: asset.width,
+                        height: asset.height,
                       })
                     }
                     className={cn(

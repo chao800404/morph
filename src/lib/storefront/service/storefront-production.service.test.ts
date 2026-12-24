@@ -1628,6 +1628,170 @@ describe("published content endpoint", () => {
 });
 
 /**
+ * A published picture at a width (`w`). Whether the visitor may have the
+ * picture is decided exactly as without one, and first.
+ */
+describe("published media at a width", () => {
+  const ID = "11111111-1111-4111-8111-111111111111";
+  const KEY = `assets/${ID}.jpg`;
+  const WEBP = { headers: { accept: "image/webp,*/*" } };
+  const TAG = `"rel_1:${encodeURIComponent(KEY)}`;
+
+  function setup(
+    options: {
+      contentType?: string;
+      resizeFails?: boolean;
+      keys?: string[];
+    } = {},
+  ) {
+    const contentType = options.contentType ?? "image/jpeg";
+    const get = vi.fn(async () => ({
+      size: 8,
+      body: new Response("original").body,
+      httpMetadata: { contentType },
+    }));
+    const transform = vi.fn();
+    const cached = new Map<string, Response>();
+    const transformer = {
+      transform: (size: unknown) => {
+        transform(size);
+        return transformer;
+      },
+      output: async () => {
+        if (options.resizeFails) throw new Error("9422: over the quota");
+        return { response: () => new Response("small") };
+      },
+    };
+    const service = new StorefrontProductionService({
+      runtime: new UnavailableThemeRuntime(),
+      r2Bucket: { get } as any,
+      resolverDeps: resolverDeps(),
+      mediaPorts: {
+        listPublishedAssetKeys: async () =>
+          new Map([[ID, new Set(options.keys ?? [KEY])]]),
+      },
+      imageVariants: {
+        images: { input: () => transformer },
+        cache: {
+          match: async (key) => cached.get(key)?.clone(),
+          put: async (key, value) => void cached.set(key, value),
+        },
+      },
+    });
+    const ask = (query: string, init: RequestInit = WEBP, id = ID) =>
+      service.handleRequest(req(`/_storefront-media/${id}?${query}`, init));
+    return { ask, get, transform };
+  }
+  const VERSION = `version=${encodeURIComponent(KEY)}`;
+
+  it("answers a smaller copy, tagged by release, version, width and format", async () => {
+    const { ask, transform } = setup();
+    const res = await ask(`${VERSION}&w=960`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("small");
+    expect(transform).toHaveBeenCalledWith({ width: 960, fit: "scale-down" });
+    expect(res.headers.get("Content-Type")).toBe("image/webp");
+    expect(res.headers.get("ETag")).toBe(`${TAG}:w960:webp"`);
+    expect(res.headers.get("Vary")).toBe("Accept");
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, max-age=300, must-revalidate",
+    );
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+
+    const older = await ask(`${VERSION}&w=960`, {});
+    expect(older.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(older.headers.get("ETag")).toBe(`${TAG}:w960:source"`);
+  });
+
+  it("resizes nothing for a visitor who may not have the picture", async () => {
+    for (const { ask, get, transform } of [
+      setup({ keys: ["assets/another.jpg"] }),
+    ]) {
+      const other = await ask(`${VERSION}&w=960`);
+      const unknown = await ask(
+        "w=960",
+        WEBP,
+        "22222222-2222-4222-8222-222222222222",
+      );
+      expect([other.status, unknown.status]).toEqual([404, 404]);
+      expect(get).not.toHaveBeenCalled();
+      expect(transform).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses again once a picture is withdrawn, though its copy was made", async () => {
+    const keys = [KEY];
+    const { ask, get } = setup({ keys });
+    expect((await ask(`${VERSION}&w=320`)).status).toBe(200);
+    expect((await ask(`${VERSION}&w=320`)).status).toBe(200);
+    // The second came from the made copy.
+    expect(get).toHaveBeenCalledTimes(1);
+    keys[0] = "assets/its-successor.jpg";
+    expect((await ask(`${VERSION}&w=320`)).status).toBe(404);
+  });
+
+  it("takes only the widths on the list", async () => {
+    const { ask, get } = setup();
+    for (const width of ["961", "0", "", "99999", "960&w=320"]) {
+      expect((await ask(`${VERSION}&w=${width}`)).status, width).toBe(400);
+    }
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("says a held copy is current without reading or resizing", async () => {
+    const { ask, get } = setup();
+    const res = await ask(`${VERSION}&w=640`, {
+      headers: { ...WEBP.headers, "if-none-match": `${TAG}:w640:webp"` },
+    });
+    expect(res.status).toBe(304);
+    expect(get).not.toHaveBeenCalled();
+    // A copy of another width is not this one.
+    const other = await ask(`${VERSION}&w=640`, {
+      headers: { ...WEBP.headers, "if-none-match": `${TAG}:w320:webp"` },
+    });
+    expect(other.status).toBe(200);
+  });
+
+  it("answers HEAD with the headers alone", async () => {
+    const { ask } = setup();
+    const res = await ask(`${VERSION}&w=640`, { ...WEBP, method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Length")).toBe("5");
+    expect(await res.text()).toBe("");
+  });
+
+  it("sends the original for a short while when the resize fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { ask } = setup({ resizeFails: true });
+    const res = await ask(`${VERSION}&w=640`);
+    warn.mockRestore();
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("original");
+    expect(res.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(res.headers.get("ETag")).toBeNull();
+  });
+
+  it("keeps an SVG an isolated download, with a width or without", async () => {
+    const { ask, transform } = setup({ contentType: "image/svg+xml" });
+    const res = await ask(`${VERSION}&w=640`);
+    expect(await res.text()).toBe("original");
+    expect(res.headers.get("Content-Disposition")).toBe("attachment");
+    expect(res.headers.get("Content-Security-Policy")).toContain("sandbox");
+    expect(transform).not.toHaveBeenCalled();
+  });
+
+  it("answers the original, as before, when no width is named", async () => {
+    const { ask, transform } = setup();
+    const res = await ask(VERSION);
+    expect(await res.text()).toBe("original");
+    expect(res.headers.get("ETag")).toBe(`${TAG}"`);
+    expect(res.headers.get("Vary")).toBeNull();
+    expect(transform).not.toHaveBeenCalled();
+  });
+});
+
+/**
  * M1 source isolation, G3: one page render reads one release.
  *
  * A page request is resolved to the active release and handed to that

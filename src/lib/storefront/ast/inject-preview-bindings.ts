@@ -1,4 +1,5 @@
 import { parse } from "@babel/parser";
+import { morphImageSpreadPicture } from "./sdk-image-import";
 import {
   analyzeB1Route,
   componentPropElements,
@@ -335,6 +336,9 @@ function fieldForElement(node: any, rowItem: string | null): string | null {
   }
 
   for (const attribute of node.openingElement?.attributes ?? []) {
+    const picture = morphImageSpreadPicture(attribute);
+    const fromPicture = picture && inferBoundPropName(picture, rowItem);
+    if (fromPicture) return fromPicture;
     if (
       attribute?.type !== "JSXAttribute" ||
       attribute.name?.type !== "JSXIdentifier" ||

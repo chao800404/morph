@@ -346,7 +346,13 @@ export const productDal = {
     ] = await Promise.all([
       this.findOptions(id),
       db
-        .select({ id: assets.id, name: assets.name, url: assets.url })
+        .select({
+          id: assets.id,
+          name: assets.name,
+          url: assets.url,
+          width: assets.width,
+          height: assets.height,
+        })
         .from(productAssets)
         .innerJoin(assets, eq(assets.id, productAssets.assetId))
         .where(and(eq(productAssets.productId, id), isNull(assets.deletedAt)))

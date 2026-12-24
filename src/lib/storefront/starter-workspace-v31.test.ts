@@ -41,6 +41,14 @@ import {
   STARTER_THEME_CONTENT_MODULE_SOURCE,
 } from "./starter-theme-v3-files";
 
+const ONE_SIZE_IMAGE_PATHS = [
+  "src/components/page-sections/index/starter-categories/index.tsx",
+  "src/components/page-sections/index/starter-hero/index.tsx",
+  "src/components/page-sections/index/starter-story/index.tsx",
+  "src/components/sections/CategoryShowcase.tsx",
+  "src/components/sections/Hero.tsx",
+  "src/components/sections/ImageWithText.tsx",
+];
 const CONTENT_MODULE_PATH = "src/morph/content.ts";
 
 const fixture = JSON.parse(
@@ -83,9 +91,9 @@ describe("Starter 31 workspace fixture", () => {
     expect(filesSha256(fixture.files)).toBe(fixture.sha256);
   });
 
-  it("differs from what the init produces at Starter 34 only in the content module, the root route and the package pins", () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
-    expect(produced.metadata.starterTemplateVersion).toBe(34);
+  it("differs from what the init produces at Starter 35 only in the content module, the root route, the package pins and the pictures", () => {
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(35);
+    expect(produced.metadata.starterTemplateVersion).toBe(35);
 
     expect(produced.files.map((file) => file.path).sort()).toEqual(
       fixture.files.map((file) => file.path).sort(),
@@ -102,8 +110,10 @@ describe("Starter 31 workspace fixture", () => {
     // The content module since Starter 32, and since Starter 33 the router,
     // Start and router plugin pins in package.json and the root route.
     // Starter 34 moved pins in package.json again (Vite 8), and no source.
+    // Starter 35 gave the pictures of three sections their sizes.
     expect(differing.sort()).toEqual([
       "package.json",
+      ...ONE_SIZE_IMAGE_PATHS,
       CONTENT_MODULE_PATH,
       "src/routes/__root.tsx",
     ]);

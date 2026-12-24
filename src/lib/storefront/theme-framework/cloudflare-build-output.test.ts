@@ -12,6 +12,7 @@ import {
   cloudflareBuildOutputWranglerConfig,
 } from "./cloudflare-build-output";
 import { themeToolchainsForFramework } from "./theme-toolchains";
+import { readThemeBuildOutputText } from "../compiler/theme-build-outputs";
 import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 
 /**
@@ -257,12 +258,26 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
     );
   });
 
-  it("names Astro's own settings for the adapter's default bindings, before the generic refusal", async () => {
-    await expect(
-      collectNativeAstroArtifact(
-        built({ env: { ASSETS: { type: "assets" }, IMAGES: { type: "images" } } }),
-      ),
-    ).rejects.toThrow(/^ASTRO_IMAGES_BINDING_UNSUPPORTED: /);
+  it("keeps the Images binding the adapter adds for <Image>, by its name", async () => {
+    const ASSETS = { type: "assets" };
+    const artifact = await collectNativeAstroArtifact(
+      built({ env: { ASSETS, PICTURES: { type: "images" } } }),
+    );
+    expect(artifact).not.toHaveProperty("metadata.siteBindings");
+    const config = artifact.files.get("runtime/server/wrangler.json")!;
+    expect(JSON.parse(await readThemeBuildOutputText(config))).toMatchObject({
+      images: { binding: "PICTURES" },
+    });
+    for (const env of [
+      { ASSETS, A: { type: "images" }, B: { type: "images" } },
+      { ASSETS, MORPH_IMAGES: { type: "images" } },
+      { ASSETS, IMAGES: { type: "images", remote: true } },
+    ]) {
+      await expect(
+        collectNativeAstroArtifact(built({ env })),
+        JSON.stringify(env),
+      ).rejects.toThrow(/^NATIVE_BINDINGS_UNMAPPED: /);
+    }
   });
 
   it("declares the store Astro sessions need as the site's own KV, by the name the project gave it", async () => {

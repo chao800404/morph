@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
+import { heldThemeBuildResult } from "../compiler/theme-build-artifact-file.test-support";
 import { LocalViteThemeBuildRunner } from "../compiler/local-vite-theme-build-runner";
 import { materializeThemeBuildInput } from "../compiler/theme-build-materializer";
 import { nativeAstroAllowedPackages } from "../theme-framework/astro-native-build";
@@ -106,6 +107,14 @@ const NAMES = [
   "adapter-with-react",
 ] as const;
 
+const built = (name: (typeof NAMES)[number]) =>
+  heldThemeBuildResult(
+    new LocalViteThemeBuildRunner({
+      maxDurationMs: 240_000,
+      astroThemes: true,
+    }).run(materialize(fixture(name))),
+  );
+
 describe("official Astro fixtures, imported unchanged", () => {
   for (const name of NAMES) {
     it(`${name} is byte-identical to the recorded upstream commit`, () => {
@@ -151,26 +160,23 @@ describe("official Astro fixtures, imported unchanged", () => {
     });
   });
 
-  describe("KNOWN GAP: the adapter's own fixtures", () => {
+  describe("the adapter's own fixtures", () => {
     it.skipIf(!astroToolchainInstalled)(
-      "adapter-with-react builds with no Wrangler config, and is refused for the adapter's default image service",
+      "adapter-with-react builds with no Wrangler config, with the adapter's default image service",
       { timeout: 300_000 },
       async () => {
-        const result = await new LocalViteThemeBuildRunner({
-          maxDurationMs: 240_000,
-          astroThemes: true,
-        }).run(materialize(fixture("adapter-with-react")));
-        expect(result).toMatchObject({
-          success: false,
-          diagnosticsJson: { stage: "output-collection" },
-          errorMessage: expect.stringMatching(
-            /^ASTRO_IMAGES_BINDING_UNSUPPORTED: /,
-          ),
+        const result = await built("adapter-with-react");
+        if (!result.success) throw new Error(result.errorMessage);
+        const config = result.artifacts.find(
+          (artifact) => artifact.path === "runtime/server/wrangler.json",
+        );
+        expect(JSON.parse(Buffer.from(config!.content).toString())).toMatchObject({
+          images: { binding: "IMAGES" },
         });
       },
     );
 
-    it("adapter-compile-image-service keeps its image under src/, where Morph holds only text", () => {
+    it("KNOWN GAP: adapter-compile-image-service keeps its image under src/, where Morph holds only text", () => {
       // Astro's image pipeline reads images imported from src/; a Morph source
       // revision holds bytes only in public/, so this one cannot be stored as
       // it is, and imageService "compile" stays unverified (plan 5.2).
@@ -183,19 +189,16 @@ describe("official Astro fixtures, imported unchanged", () => {
     });
 
     it.skipIf(!astroToolchainInstalled)(
-      "adapter-sessions builds, and is refused for the adapter's default image service, not its sessions",
+      "adapter-sessions builds, with the adapter's default sessions and image service",
       { timeout: 300_000 },
       async () => {
-        const result = await new LocalViteThemeBuildRunner({
-          maxDurationMs: 240_000,
-          astroThemes: true,
-        }).run(materialize(fixture("adapter-sessions")));
-        expect(result).toMatchObject({
-          success: false,
-          diagnosticsJson: { stage: "output-collection" },
-          errorMessage: expect.stringMatching(
-            /^ASTRO_IMAGES_BINDING_UNSUPPORTED: /,
-          ),
+        const result = await built("adapter-sessions");
+        if (!result.success) throw new Error(result.errorMessage);
+        const config = result.artifacts.find(
+          (artifact) => artifact.path === "runtime/server/wrangler.json",
+        );
+        expect(JSON.parse(Buffer.from(config!.content).toString())).toMatchObject({
+          images: { binding: "IMAGES" },
         });
       },
     );

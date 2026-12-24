@@ -66,6 +66,7 @@ import {
 } from "./tanstack-start-native-wrapper";
 import { coreServedRouteWarnings } from "./core-served-routes";
 import { parseJsonc } from "./jsonc";
+import { wranglerImagesBinding } from "./theme-images-binding";
 import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import {
@@ -404,11 +405,8 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
       : []),
   ];
   for (const section of sections) {
-    if (section.images !== undefined && section.images !== null) {
-      throw new Error(
-        'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
-      );
-    }
+    // Kept as the build names it (theme-images-binding.ts).
+    wranglerImagesBinding(section, "The Worker config the build wrote");
     const extra =
       section.cache && typeof section.cache === "object"
         ? Object.keys(section.cache).find((field) => field !== "enabled")
@@ -518,7 +516,8 @@ export async function collectNativeAstroArtifact(
           ? { worker: worker as WorkerConfig, siteBindings: null }
           : astroSessionStore(worker as WorkerConfig);
         siteBindings = store.siteBindings;
-        const bindings = unmappedBindings(store.worker);
+        const { images: _images, ...others } = store.worker;
+        const bindings = unmappedBindings(others);
         if (bindings.length > 0) {
           throw new Error(
             `NATIVE_BINDINGS_UNMAPPED: The Worker config the build wrote declares ${bindings.join(", ")}, which Morph cannot map to its own resources yet.`,
@@ -598,30 +597,6 @@ export async function collectNativeAstroArtifact(
 }
 
 /**
- * The 5.2 refusals, read from the Worker config `@astrojs/cloudflare` 15
- * wrote: the same setting, named the same way, where that config lists a
- * binding by name under `env`. The KV its sessions use needs nothing here:
- * like every binding of that config it is the site's own.
- */
-function refuseAstroBuildOutputWorker(
-  worker: Readonly<Record<string, unknown>>,
-): void {
-  const env =
-    worker.env && typeof worker.env === "object" && !Array.isArray(worker.env)
-      ? (worker.env as Record<string, unknown>)
-      : {};
-  const typeOf = (binding: unknown) =>
-    binding && typeof binding === "object"
-      ? (binding as { type?: unknown }).type
-      : undefined;
-  if (Object.values(env).some((binding) => typeOf(binding) === "images")) {
-    throw new Error(
-      'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
-    );
-  }
-}
-
-/**
  * The HTML a static build must hold, and all it may: the artifact path of
  * every static page, every sealed collection entry's page, and every page the
  * build emitted for a named-param template that is not a collection route.
@@ -686,17 +661,11 @@ async function collectAstroBuildOutputArtifact(
   nonce?: string,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
   if (!isStatic) {
-    const artifact = await collectCloudflareBuildOutputArtifact(
-      outputs,
-      refuseAstroBuildOutputWorker,
-    );
+    const artifact = await collectCloudflareBuildOutputArtifact(outputs);
     await refuseBuildMachineryInArtifact(artifact);
     return artifact;
   }
-  const worker = await readCloudflareBuildOutputWorker(
-    outputs,
-    refuseAstroBuildOutputWorker,
-  );
+  const worker = await readCloudflareBuildOutputWorker(outputs);
   // A static site has no server code to read a binding or a secret, and
   // nothing deploys a Worker for it: a declaration would bind nothing.
   if (

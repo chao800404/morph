@@ -13,6 +13,7 @@ import {
   readManifestSiteBindings,
 } from "../site-bindings/site-binding-admission";
 import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
+import { wranglerImagesBinding } from "../theme-framework/theme-images-binding";
 import { workerConfigCachesPages } from "./theme-worker-page-cache";
 import { checkResolvedSiteBindingsAllowed } from "../site-bindings/site-binding-resolver";
 
@@ -124,6 +125,12 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
    * Production only: a Build Preview shows what the build answers now.
    */
   cachePages?: true;
+  /**
+   * The name the build's code resizes pictures through
+   * (theme-images-binding.ts). A Build Preview has it too: it reaches no
+   * resource, and without it the pictures of the page would be broken there.
+   */
+  imagesBinding?: string;
 }>;
 
 /**
@@ -488,6 +495,30 @@ export function planThemeWorkerDeployment(args: {
     );
   }
 
+  let imagesBinding: string | null;
+  try {
+    imagesBinding = wranglerImagesBinding(
+      args.workerConfig,
+      "The build's Worker config",
+    );
+  } catch (error) {
+    return fail(
+      "INVALID_WORKER_CONFIG",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  const taken = [
+    ...(typeof assetsBinding === "string" ? [assetsBinding] : []),
+    ...(site?.bindings.map((binding) => binding.name) ?? []),
+    ...(site?.secretNames ?? []),
+  ];
+  if (imagesBinding && taken.includes(imagesBinding)) {
+    return fail(
+      "INVALID_WORKER_CONFIG",
+      `Generated Worker config uses the name ${imagesBinding} for its Images binding and for something else.`,
+    );
+  }
+
   // Production only: the registered static pages' HTML, read through the one
   // fail-closed reader. A registration that cannot be read refuses the
   // deployment rather than shipping HTML Core is meant to answer.
@@ -576,6 +607,7 @@ export function planThemeWorkerDeployment(args: {
       workerConfigCachesPages(args.workerConfig)
         ? { cachePages: true as const }
         : {}),
+      ...(imagesBinding ? { imagesBinding } : {}),
     },
   };
 }
