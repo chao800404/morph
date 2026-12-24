@@ -175,6 +175,18 @@ The client-only plan lists both acceptance files in shard 6, so the executed
 test set is unchanged. Their split durations were not measured before the
 split; the next rebalance should use that run's reports.
 
+### Four shards (2026-12-25)
+
+Run 51623724379 ran shard 1 of three into Playwright's global timeout (1234 s,
+three tests not run) after files had been added to it. The plan is now four
+jobs, allocated from each file's mean seconds in three green runs; the comment
+on `START_PREVIEW_SHARDS` has the numbers and is the current plan. The text
+above describes the three-job plan it replaced.
+
+Four Start jobs would be 21 jobs at once for 20 runners, so `Validation build`
+(197 s in that run) now starts after `Validation typecheck` (113 s). Only the
+`Typecheck, test, build` aggregate reads it, which waits for the tests anyway.
+
 ## Splitting the heaviest files (2026-11-26)
 
 The heaviest spec files set the floor of shard balancing, so three were split

@@ -44,6 +44,7 @@ import {
   START_PREVIEW_SHARD_CHECKS,
   VALIDATION_CHECKS,
   VALIDATION_TEST_CHECK,
+  VALIDATION_TYPECHECK_CHECK,
   VITEST_SHARD_CHECKS,
 } from "./ci-required-checks.mjs";
 
@@ -201,11 +202,12 @@ describe("the expected set of checks", () => {
   it("requires every validation child even when the aggregate reports success", () => {
     for (const name of VALIDATION_CHECKS) {
       const missing = decide(without(allGreen(), name));
-      // Validation tests is itself an aggregate: absent while its shards are
-      // green it is waited for (above), never merged without.
+      // Validation tests is itself an aggregate, and the build starts after the
+      // typecheck: absent while what they need is green they are waited for
+      // (above), never merged without.
       assert.equal(
         missing.verdict,
-        name === VALIDATION_TEST_CHECK ? "wait" : "refuse",
+        name === VALIDATION_TYPECHECK_CHECK ? "refuse" : "wait",
         name,
       );
       assert.deepEqual(missing.missing, [name]);
@@ -237,13 +239,19 @@ describe("the expected set of checks", () => {
   });
 
   it("refuses a renamed job: the new name does not stand in for the old", () => {
-    const renamed = replaced(allGreen(), "Validation build", {
-      name: "Renamed build",
+    const renamed = replaced(allGreen(), "Architecture guards", {
+      name: "Renamed guards",
     });
     const result = decide(renamed);
     assert.equal(result.verdict, "refuse");
     assert.equal(result.reason, "EXPECTED_CHECK_MISSING");
-    assert.deepEqual(result.missing, ["Validation build"]);
+    assert.deepEqual(result.missing, ["Architecture guards"]);
+    // A renamed job that waits for another is never merged without either.
+    const build = decide(
+      replaced(allGreen(), "Validation build", { name: "Renamed build" }),
+    );
+    assert.equal(build.verdict, "wait");
+    assert.deepEqual(build.missing, ["Validation build"]);
   });
 
   it("refuses a rollup with the old three-shard names", () => {

@@ -178,7 +178,10 @@ test("Start shards allocate every file once and keep a separate aggregate gate",
   assert.equal(new Set(START_PREVIEW_SPECS).size, START_PREVIEW_SPECS.length);
   assert.ok(START_PREVIEW_SHARDS.every((shard) => shard.length > 0));
   assert.deepEqual(startPreviewFilesForShard(2), START_PREVIEW_SHARDS[1]);
-  assert.throws(() => startPreviewFilesForShard(4), /START_SHARD_INVALID/);
+  assert.throws(
+    () => startPreviewFilesForShard(START_PREVIEW_SHARDS.length + 1),
+    /START_SHARD_INVALID/,
+  );
   assert.throws(
     () =>
       verifyStartWorkflow(
@@ -427,6 +430,11 @@ test("aggregate reads every Start shard's latest attempt and rejects missing or 
       /Missing report for Start shard 3/,
     );
     put(3, 1, reportFor(3));
+    assert.throws(
+      () => verifyStartShardReports(directory),
+      /Missing report for Start shard 4/,
+    );
+    put(4, 1, reportFor(4));
     assert.deepEqual(
       verifyStartShardReports(directory).map((result) => result.passed),
       // One passing test per planned spec: derived from the plan, so moving
