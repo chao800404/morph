@@ -57,9 +57,10 @@ BuildPreviewSandbox.outbound = (request, env, ctx) => {
     },
     collectionPorts: buildPreviewCollectionPorts,
     // Loaded when a container asks: this class is part of the Worker's entry,
-    // and what reads a build is not for every request to load.
+    // and what reads a build is not for every request to load. The preview
+    // host's own module, so the build's chunks stay as they are.
     openFile: async (buildId, path) =>
-      (await import("./build-preview-files")).openBuildPreviewFile(
+      (await import("./build-preview-request")).openBuildPreviewFile(
         bindings,
         buildId,
         path,
