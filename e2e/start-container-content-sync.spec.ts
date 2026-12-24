@@ -885,22 +885,38 @@ test.describe("Start preview content sync on the container transport", () => {
         shownMs: shown ? Date.now() - loadStartedAt : null,
       };
     };
-    /** Loads route-delta page `slug` as the frame's document; whether it rendered, and when. */
+    /**
+     * Loads route-delta page `slug` as the frame's document; whether it
+     * rendered, and when. The page renders in the browser, so the editor can
+     * send the document home between the page's module arriving and its first
+     * render (CI run 51476623984: 0.4 s). That load says nothing about the
+     * page, so it is loaded again, three times at most and each time only once
+     * the editor has the frame; a page that does not render fails all three.
+     */
     const routeDeltaShownInFrame = async (frame: Frame, url: string, slug: string) => {
       const loadStartedAt = Date.now();
-      const response = await frame
-        .goto(url, { waitUntil: "commit", timeout: 60_000 })
-        .catch(() => null);
-      const shown = await expect
-        .poll(() => routeDeltaSeen(frame), { timeout: 60_000 })
-        .toBe(slug)
-        .then(() => true)
-        .catch(() => false);
-      return {
-        status: response?.status() ?? 0,
-        shown,
-        shownMs: shown ? Date.now() - loadStartedAt : null,
-      };
+      let status = 0;
+      for (let load = 1; ; load += 1) {
+        const since = connected;
+        const response = await frame
+          .goto(url, { waitUntil: "commit", timeout: 60_000 })
+          .catch(() => null);
+        status = response?.status() ?? 0;
+        const shown = await expect
+          .poll(() => routeDeltaSeen(frame), { timeout: 20_000 })
+          .toBe(slug)
+          .then(() => true)
+          .catch(() => false);
+        if (shown || load === 3 || frame.isDetached()) {
+          return {
+            status,
+            shown,
+            loads: load,
+            shownMs: shown ? Date.now() - loadStartedAt : null,
+          };
+        }
+        await reachesEditor(since, `load ${load} of ${slug}`);
+      }
     };
     /** Loads `url` and, once Start's client has booted, whether route-delta page `slug` rendered. */
     const absentInFrame = async (frame: Frame, url: string, slug: string) => {

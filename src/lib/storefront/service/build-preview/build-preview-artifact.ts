@@ -1,3 +1,4 @@
+import { BuildPreviewArtifactReadError } from "./build-preview-server.types";
 import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
@@ -79,16 +80,7 @@ export type BuildPreviewArtifactFile = Readonly<{
   open(): Promise<StoredArtifactBody>;
 }>;
 
-/** A file that could not be opened as the manifest's, after the artifact was read. */
-export class BuildPreviewArtifactReadError extends Error {
-  constructor(
-    readonly reason: "ARTIFACT_UNREADABLE" | "ARTIFACT_INTEGRITY",
-    message: string,
-  ) {
-    super(message);
-    this.name = "BuildPreviewArtifactReadError";
-  }
-}
+export { BuildPreviewArtifactReadError };
 
 export type BuildPreviewArtifact = Readonly<{
   buildId: string;
@@ -148,12 +140,27 @@ export type BuildPreviewBuildRecord = Readonly<{
 const refuse = (
   reason: BuildPreviewArtifactRefusal,
   message: string,
-): BuildPreviewArtifactResult => ({ ok: false, reason, message });
+): Extract<BuildPreviewArtifactResult, { ok: false }> => ({
+  ok: false,
+  reason,
+  message,
+});
 
-export async function readBuildPreviewArtifact(args: {
+type BuildPreviewPlan = Readonly<{
+  ok: true;
+  artifactPrefix: string;
+  manifest: CanonicalThemeBuildManifest;
+  plan: ThemeWorkerDeploymentPlan;
+  siteBindings: SiteBindingDeclaration;
+}>;
+
+/** What publishing this build would deploy, or why it cannot be previewed. */
+export async function planBuildPreview(args: {
   build: BuildPreviewBuildRecord;
   r2Bucket: R2BucketLike;
-}): Promise<BuildPreviewArtifactResult> {
+}): Promise<
+  BuildPreviewPlan | Extract<BuildPreviewArtifactResult, { ok: false }>
+> {
   const { build } = args;
   if (
     build.status !== "succeeded" ||
@@ -214,10 +221,27 @@ export async function readBuildPreviewArtifact(args: {
     );
   }
 
+  return {
+    ok: true,
+    artifactPrefix: build.artifactPrefix,
+    manifest,
+    plan: planned.plan,
+    siteBindings: declared.declaration,
+  };
+}
+
+export async function readBuildPreviewArtifact(args: {
+  build: BuildPreviewBuildRecord;
+  r2Bucket: R2BucketLike;
+}): Promise<BuildPreviewArtifactResult> {
+  const { build } = args;
+  const planned = await planBuildPreview(args);
+  if (!planned.ok) return planned;
+  const { artifactPrefix, manifest, siteBindings } = planned;
+
   const recorded = new Map(
     (manifest.files ?? []).map((file) => [file.path, file]),
   );
-  const artifactPrefix = build.artifactPrefix;
   const missing = (artifactPath: string) =>
     `"${artifactPath}" is missing from the immutable artifact.`;
   const mismatched = (artifactPath: string) =>
@@ -300,7 +324,7 @@ export async function readBuildPreviewArtifact(args: {
   }
   // The D1 target's migration files, flat under `site-migrations/`, checked
   // as every other file is. None stored: the database starts empty.
-  const target = previewD1MigrationsTarget(declared.declaration);
+  const target = previewD1MigrationsTarget(siteBindings);
   const migrationFiles: BuildPreviewArtifactFile[] = [];
   if (target) {
     for (const recordedFile of manifest.files ?? []) {
@@ -327,11 +351,11 @@ export async function readBuildPreviewArtifact(args: {
       buildId: build.id,
       storefrontId: build.storefrontId,
       themeId: build.themeId,
-      artifactPrefix: build.artifactPrefix,
+      artifactPrefix,
       plan: planned.plan,
       workerConfig: buildPreviewWorkerConfig(
         wranglerDeployConfig(planned.plan),
-        declared.declaration,
+        siteBindings,
         {
           migrationsDir:
             migrationFiles.length > 0 ? SITE_D1_MIGRATIONS_ARTIFACT_DIR : null,
@@ -340,7 +364,7 @@ export async function readBuildPreviewArtifact(args: {
       modules,
       assets,
       headersFile: svgIsolationHeadersFile(),
-      siteBindings: declared.declaration,
+      siteBindings,
       siteD1Migrations:
         target && migrationFiles.length > 0
           ? { binding: target.binding, files: migrationFiles }

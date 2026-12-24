@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BuildPreviewArtifact } from "./build-preview-artifact";
+import {
+  BuildPreviewArtifactReadError,
+  type BuildPreviewArtifact,
+} from "./build-preview-artifact";
 import { fixturePreviewFile } from "./build-preview-artifact.fixture";
+import {
+  BUILD_PREVIEW_PULL_SCRIPT,
+  type BuildPreviewPullList,
+} from "./build-preview-pull";
 import { BuildPreviewInstanceUnavailableError } from "./build-preview-server.types";
 import {
   BUILD_PREVIEW_CONTAINER_COMMAND,
   buildPreviewD1MigrationsCommand,
   BUILD_PREVIEW_CONTAINER_PORT,
+  BUILD_PREVIEW_READ_AHEAD_FILES,
   CloudflareSandboxBuildPreviewServer,
   buildPreviewSandboxName,
   type BuildPreviewSandboxSession,
@@ -34,6 +42,15 @@ const artifact: BuildPreviewArtifact = {
 };
 
 const ROOT = "/workspace/build-preview";
+/** The container fetching its static files; group 1 is the list it is given. */
+const PULL = /^node '[^']+\/pull\.mjs' '([^']+)'$/;
+/** What a pull leaves in the container, for a list read back from there. */
+function pulled(listed: string) {
+  const list = JSON.parse(
+    Buffer.from(listed, "base64").toString("utf8"),
+  ) as BuildPreviewPullList;
+  return list.files.map((file) => [`${list.root}${file.path}`, file] as const);
+}
 /** The one command that moves a staged tree to `ROOT`; its stage is group 1. */
 const PROMOTION = /mv -T '([^']+)' '?\/workspace\/build-preview'?(?=[\s;]|$)/;
 
@@ -49,9 +66,22 @@ function fakeSession(
   let running = options.running ?? false;
   const written = new Map<string, { content: string; encoding?: string }>();
   const commands: string[] = [];
+  const waitForPort = vi.fn(async () => undefined);
   const session = {
     exec: vi.fn(async (command: string) => {
       commands.push(command);
+      const list = PULL.exec(command)?.[1];
+      if (list) {
+        for (const [path] of pulled(written.get(list)!.content)) {
+          written.set(path, { content: "", encoding: "base64" });
+        }
+      }
+      const removed = /^rm -rf '([^']+)'$/.exec(command)?.[1];
+      if (removed) {
+        for (const path of [...written.keys()]) {
+          if (path.startsWith(`${removed}/`)) written.delete(path);
+        }
+      }
       // The promotion: what was staged becomes the tree that is served.
       const stage = PROMOTION.exec(command)?.[1];
       if (stage) {
@@ -98,6 +128,7 @@ function fakeSession(
               id: "p1",
               command: BUILD_PREVIEW_CONTAINER_COMMAND,
               status: "running",
+              waitForPort,
             },
           ]
         : [],
@@ -113,7 +144,7 @@ function fakeSession(
     setSleepAfter: vi.fn(async () => undefined),
     destroy: vi.fn(async () => undefined),
   };
-  return { session, written, commands };
+  return { session, written, commands, waitForPort };
 }
 
 function server(session: BuildPreviewSandboxSession) {
@@ -311,6 +342,174 @@ describe("the container Build Preview transport", () => {
     );
   });
 
+  // Another request's start: the process is there before its port opens, and
+  // the SDK answers a request sent then with its own 500.
+  it("waits for the port of a process another request is starting", async () => {
+    const { session, waitForPort } = fakeSession({ running: true });
+    let open = false;
+    waitForPort.mockImplementation(async () => {
+      open = true;
+      return undefined;
+    });
+    session.containerFetch.mockImplementation(async () =>
+      open
+        ? new Response("from-container")
+        : new Response("The container is not listening", { status: 500 }),
+    );
+    const { server: target } = server(session as never);
+    const response = await target.fetch(
+      "cap-1",
+      new Request("https://bp-x.preview.example.test/api"),
+    );
+    expect(await response?.text()).toBe("from-container");
+    expect(waitForPort).toHaveBeenCalledWith(BUILD_PREVIEW_CONTAINER_PORT, {
+      mode: "tcp",
+      timeout: 1_000,
+    });
+  });
+
+  it("starts again when the process it waited for is gone", async () => {
+    const { session, waitForPort } = fakeSession({ running: true });
+    waitForPort.mockImplementation(async () => {
+      session.listProcesses.mockResolvedValue([]);
+      throw new Error("process exited");
+    });
+    const { server: target } = server(session as never);
+    expect(
+      await target.fetch(
+        "cap-1",
+        new Request("https://bp-x.preview.example.test/api"),
+      ),
+    ).toBeNull();
+    expect(session.containerFetch).not.toHaveBeenCalled();
+  });
+
+  it("has the container fetch its static files itself", async () => {
+    const { session, commands } = fakeSession();
+    const { server: target } = server(session as never);
+    const opened = vi.fn();
+    const asset = {
+      ...fixturePreviewFile("/img/\u6848\u4f8b.webp", "picture"),
+      open: async () => (opened(), new Uint8Array()),
+    };
+    await target.start({
+      instanceId: "Cap-1",
+      artifact: { ...artifact, assets: [asset] },
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+    // Not one of their bytes passes through Core's isolate.
+    expect(opened).not.toHaveBeenCalled();
+    const writes = session.writeFile.mock.calls;
+    const listed = writes.find(([path]) => path.endsWith("/files.json"))!;
+    const list = JSON.parse(
+      Buffer.from(listed[1], "base64").toString("utf8"),
+    ) as BuildPreviewPullList;
+    // Plain HTTP: the request is answered beside the container and touches no
+    // network, and only the policy ever sees it.
+    expect(list.origin).toBe("http://bp-x.preview.example.test");
+    expect(list.root).toMatch(/^\/workspace\/build-preview\.[0-9a-f-]+\/client$/);
+    expect(list.files).toEqual([
+      { path: asset.path, sizeBytes: asset.sizeBytes, sha256: asset.sha256 },
+    ]);
+    const script = writes.find(([path]) => path.endsWith("/pull.mjs"))!;
+    expect(Buffer.from(script[1], "base64").toString("utf8")).toBe(
+      BUILD_PREVIEW_PULL_SCRIPT,
+    );
+    // Before the tree is promoted, so what is served is whole.
+    const at = commands.findIndex((command) => PULL.test(command));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(
+      commands.findIndex((command) => PROMOTION.test(command)),
+    );
+  });
+
+  it("records how long each step of a start took, and names no file", async () => {
+    const { session } = fakeSession();
+    const lines: string[] = [];
+    const target = new CloudflareSandboxBuildPreviewServer({
+      provider: { getSandbox: async () => session as never },
+      readyTimeoutMs: 1_000,
+      log: (line) => lines.push(line),
+    });
+    await start(target);
+    expect(lines).toHaveLength(1);
+    const recorded = JSON.parse(lines[0]!.replace("[build-preview-start] ", ""));
+    expect(recorded).toMatchObject({ buildId: "build-1", files: 1, bytes: 6 });
+    expect(Object.keys(recorded.ms)).toEqual(
+      expect.arrayContaining([
+        "container",
+        "modules",
+        "assets",
+        "worker",
+        "total",
+      ]),
+    );
+    // Already serving: nothing was started, so nothing is recorded.
+    await start(target);
+    expect(lines).toHaveLength(1);
+  });
+
+  it("serves nothing when the container could not fetch its files", async () => {
+    for (const [stderr, reason] of [
+      ["ARTIFACT_UNREADABLE: /assets/app.css", "ARTIFACT_UNREADABLE"],
+      ["ARTIFACT_INTEGRITY: /assets/app.css", "ARTIFACT_INTEGRITY"],
+      ["connect ECONNREFUSED", null],
+    ] as const) {
+      const { session, commands } = fakeSession();
+      const exec = session.exec.getMockImplementation()!;
+      session.exec.mockImplementation(async (command: string) =>
+        PULL.test(command)
+          ? ({ success: false, stderr } as never)
+          : exec(command),
+      );
+      const { server: target } = server(session as never);
+      const failure = await start(target).then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain(stderr);
+      expect(failure instanceof BuildPreviewArtifactReadError).toBe(
+        reason !== null,
+      );
+      if (reason) {
+        expect((failure as BuildPreviewArtifactReadError).reason).toBe(reason);
+      }
+      expect(commands.some((command) => PROMOTION.test(command))).toBe(false);
+      expect(session.startProcess).not.toHaveBeenCalled();
+      expect(commands.at(-1)).toMatch(/^rm -rf /);
+    }
+  });
+
+  it("reads several stored modules at once", async () => {
+    const { session } = fakeSession();
+    let reading = 0;
+    let most = 0;
+    const slow = (index: number) => {
+      const file = fixturePreviewFile(`chunks/${index}.js`, `let a = ${index};`);
+      return {
+        ...file,
+        open: async () => {
+          reading += 1;
+          most = Math.max(most, reading);
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          reading -= 1;
+          return file.open();
+        },
+      };
+    };
+    const { server: target } = server(session as never);
+    await target.start({
+      instanceId: "Cap-1",
+      artifact: {
+        ...artifact,
+        modules: Array.from({ length: 40 }, (_, index) => slow(index)),
+      },
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+    expect(most).toBeGreaterThan(4);
+    expect(most).toBeLessThanOrEqual(BUILD_PREVIEW_READ_AHEAD_FILES);
+  });
+
   it("asks a container that failed to start once more", async () => {
     const { session } = fakeSession({ running: true });
     session.listProcesses.mockRejectedValueOnce(
@@ -433,6 +632,18 @@ function sharedContainer() {
 
   const session = (by: Requester): BuildPreviewSandboxSession => ({
     exec: async (command) => {
+      const list = PULL.exec(command)?.[1];
+      if (list) {
+        const listed = files.get(list);
+        if (listed === undefined || !files.has(list.replace(/[^/]+$/, "pull.mjs"))) {
+          return { success: false, stderr: `Cannot find module '${list}'` };
+        }
+        for (const [path] of pulled(listed)) {
+          files.set(path, "");
+          wrote[by].add(top(path));
+        }
+        return { success: true };
+      }
       const stage = PROMOTION.exec(command)?.[1];
       if (stage) {
         // One command in the container: nothing comes between its check
@@ -695,7 +906,13 @@ describe("the container Build Preview of a site with a D1 database", () => {
     expect(unpack).toMatch(/> '\/workspace\/build-preview\.[0-9a-f-]+\/server\/site-migrations\/0001_auth\.sql' && \[ "\$\(sha256sum/);
     const migrate = commands.findIndex((command) => command.includes("'d1' 'migrations' 'apply'"));
     expect(migrate).toBeGreaterThan(-1);
-    expect(commands[migrate]).toBe(buildPreviewD1MigrationsCommand("AUTH_DB"));
+    // In the restore's own stage, before it becomes the tree that is served.
+    const promote = commands.findIndex((command) => PROMOTION.test(command));
+    const stage = PROMOTION.exec(commands[promote]!)![1]!;
+    expect(migrate).toBeLessThan(promote);
+    expect(commands[migrate]).toBe(
+      buildPreviewD1MigrationsCommand("AUTH_DB", stage),
+    );
     expect(commands[migrate]).toContain("env -i ");
     expect(commands[migrate]).toContain("'--local'");
     expect(commands[migrate]).not.toContain("--remote");
@@ -706,13 +923,33 @@ describe("the container Build Preview of a site with a D1 database", () => {
   it("fails the start, naming the binding, when a migration fails", async () => {
     const { session } = fakeSession();
     session.exec.mockImplementation(async (command: string) =>
-      command === buildPreviewD1MigrationsCommand("AUTH_DB")
+      command.includes("'d1' 'migrations' 'apply'")
         ? { success: false, stderr: "0001_auth.sql: near \"TABL\": syntax error" }
         : { success: true },
     );
     const { server: target } = server(session as never);
     await expect(startWithD1(target)).rejects.toThrow(/SITE_D1_MIGRATION_FAILED: AUTH_DB: 0001_auth\.sql/);
     expect(session.startProcess).not.toHaveBeenCalled();
+  });
+
+  it("migrates while the static files are still arriving", async () => {
+    const { session } = fakeSession();
+    const exec = session.exec.getMockImplementation()!;
+    const files = deferred();
+    const migrated = deferred();
+    session.exec.mockImplementation(async (command: string) => {
+      if (PULL.test(command)) await files.promise;
+      if (command.includes("'d1' 'migrations' 'apply'")) migrated.resolve();
+      return exec(command);
+    });
+    const { server: target } = server(session as never);
+    const started = startWithD1(target);
+    // Would never come if the migrations waited for the files.
+    await migrated.promise;
+    expect(session.startProcess).not.toHaveBeenCalled();
+    files.resolve();
+    await started;
+    expect(session.startProcess).toHaveBeenCalledTimes(1);
   });
 
   it("runs no migration command for a site without D1", async () => {

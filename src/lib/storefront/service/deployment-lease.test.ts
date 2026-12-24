@@ -46,6 +46,52 @@ describe("withDeploymentLease", () => {
     expect(lease.held()).toBeNull();
   });
 
+  // A browser that closes its page cancels the request, and Cloudflare stops
+  // whatever the request was doing unless it was told to finish: the release
+  // was live, and its lock stayed (staging, 2026-12-23).
+  it("is kept alive from the claim to the release", async () => {
+    const lease = createLease();
+    const kept: Promise<unknown>[] = [];
+    const uploading = deferred();
+
+    const running = withDeploymentLease({
+      storefrontId: "s1",
+      owner: "a",
+      ports: {
+        ...lease,
+        acquire: async (args) => {
+          expect(kept).toHaveLength(1);
+          return lease.acquire(args);
+        },
+        keepAlive: (work) => kept.push(work),
+      },
+      operation: () => uploading.promise,
+    });
+    await Promise.resolve();
+    expect(lease.held()).toBe("a");
+    uploading.resolve();
+    await kept[0];
+    expect(lease.held()).toBeNull();
+    await running;
+  });
+
+  it("does not make a failure of the operation an unhandled one", async () => {
+    const lease = createLease();
+    const kept: Promise<unknown>[] = [];
+    await expect(
+      withDeploymentLease({
+        storefrontId: "s1",
+        owner: "a",
+        ports: { ...lease, keepAlive: (work) => kept.push(work) },
+        operation: async () => {
+          throw new Error("upload failed");
+        },
+      }),
+    ).rejects.toThrow("upload failed");
+    await expect(kept[0]).resolves.toBeUndefined();
+    expect(lease.held()).toBeNull();
+  });
+
   // The drift this exists to prevent: A claims the pointer and stalls
   // uploading, B passes its own CAS on the value A just wrote and deploys, then
   // A's upload lands. The pointer names B's release, the Worker runs A's.

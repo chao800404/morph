@@ -217,6 +217,112 @@ describe("a request on a Build Preview host", () => {
     );
   });
 
+  describe("a static file of the build", () => {
+    const page = "<!doctype html><p>prerendered</p>";
+    const built = () =>
+      fixtureBuild({
+        files: {
+          "runtime/client/index.html": page,
+          "runtime/client/about/index.html": page,
+        },
+      });
+    const withBuild = () => {
+      const fixture = built();
+      const made = setup({ build: fixture.build });
+      return { ...made, deps: { ...made.deps, r2Bucket: fixture.r2Bucket } };
+    };
+
+    it("is answered from storage, without an instance", async () => {
+      const { deps, server } = withBuild();
+      const response = await handleBuildPreviewRequest(request("/?a=1"), deps);
+      expect(response?.status).toBe(200);
+      expect(await response?.text()).toBe(page);
+      expect(response?.headers.get("cache-control")).toBe(
+        "public, max-age=0, must-revalidate",
+      );
+      expect(response?.headers.get("x-robots-tag")).toBe("noindex");
+      expect(server.fetch).not.toHaveBeenCalled();
+      expect(server.start).not.toHaveBeenCalled();
+    });
+
+    it("is not sent again to a browser that has it", async () => {
+      const { deps } = withBuild();
+      const first = await handleBuildPreviewRequest(request("/app.css"), deps);
+      const etag = first!.headers.get("etag")!;
+      expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+      const again = await handleBuildPreviewRequest(
+        request("/app.css", { headers: { "if-none-match": etag } }),
+        deps,
+      );
+      expect(again?.status).toBe(304);
+    });
+
+    it("sends a folder's page to its slash address, query kept", async () => {
+      const { deps, server } = withBuild();
+      const response = await handleBuildPreviewRequest(
+        request("/about?a=1"),
+        deps,
+      );
+      expect(response?.status).toBe(307);
+      expect(response?.headers.get("location")).toBe("/about/?a=1");
+      expect(server.fetch).not.toHaveBeenCalled();
+    });
+
+    it("leaves a write, and a path that is no file, to the instance", async () => {
+      const { deps, server } = withBuild();
+      await handleBuildPreviewRequest(
+        request("/", { method: "POST", body: "x" }),
+        deps,
+      );
+      await handleBuildPreviewRequest(request("/api/contact"), deps);
+      expect(server.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("never answers a file the platform does not deploy", async () => {
+      const { deps, server } = withBuild();
+      await handleBuildPreviewRequest(request("/.assetsignore"), deps);
+      expect(server.fetch).toHaveBeenCalledOnce();
+    });
+
+    it("does not send bytes that are not the manifest's", async () => {
+      const fixture = built();
+      const made = setup({
+        build: fixture.build,
+        server: { fetch: vi.fn(async () => null) },
+      });
+      const deps = {
+        ...made.deps,
+        r2Bucket: {
+          get: async (key: string) => {
+            const object = await fixture.r2Bucket.get(key);
+            if (!object || !key.endsWith("/app.css")) return object;
+            const bytes = new TextEncoder().encode("body{color:blu}");
+            return { ...object, arrayBuffer: async () => bytes.buffer };
+          },
+        } as never,
+      };
+      const response = await handleBuildPreviewRequest(
+        request("/app.css"),
+        deps,
+      );
+      expect(response?.status).toBe(409);
+      expect(await response?.text()).toContain("ARTIFACT_INTEGRITY");
+    });
+
+    it("still verifies the capability first", async () => {
+      const fixture = built();
+      const made = setup({
+        build: fixture.build,
+        record: record({ revokedAt: "2026-10-06T00:00:00.000Z" }),
+      });
+      const response = await handleBuildPreviewRequest(request("/app.css"), {
+        ...made.deps,
+        r2Bucket: fixture.r2Bucket,
+      });
+      expect(response?.status).toBe(410);
+    });
+  });
+
   it("tells a container Theme its content origin on a port its egress policy sees", async () => {
     let running = false;
     const fetches: Request[] = [];

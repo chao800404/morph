@@ -1,5 +1,6 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
 import { takeNewBuildNotes } from "./build-notes";
+import { IsolatedPreviewFrame } from "./isolated-preview-frame";
 import { loadOrExplain } from "./lazy-workspace";
 import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
 import { previewRestartIntentDecision } from "@/lib/storefront/editor/preview-restart-intent";
@@ -26765,14 +26766,12 @@ export function VisualEditorShell({
             own origin, granted on the same rule as the Build Preview's.
           */}
           {releasePreviewSecurity?.enabled ? (
-            <iframe
+            <IsolatedPreviewFrame
               key={`release-preview-${releasePreview.releaseId}`}
               src={releasePreview.url}
               title={`${context.theme.name} published release`}
               sandbox={releasePreviewSecurity.sandbox}
-              referrerPolicy="no-referrer"
-              data-build-preview="release"
-              className="block size-full flex-1 border-0 bg-stone-50"
+              kind="release"
             />
           ) : null}
         </RouteFullscreenSurface>
@@ -26808,14 +26807,12 @@ export function VisualEditorShell({
             // The build's own Worker. Cross-origin is required, not assumed:
             // the same rule as a user-code Live Preview grants the frame its
             // own origin only when that origin is not the editor's.
-            <iframe
+            <IsolatedPreviewFrame
               key={`isolated-build-preview-${activeBuildPreview.id}`}
               src={activeIsolatedPreviewUrl}
               title={`${context.theme.name} build preview`}
               sandbox={isolatedPreviewSecurity.sandbox}
-              referrerPolicy="no-referrer"
-              data-build-preview="isolated"
-              className="block size-full flex-1 border-0 bg-stone-50"
+              kind="isolated"
             />
           ) : activePreviewToken && context.theme.framework !== "astro" ? (
             <iframe

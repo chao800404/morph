@@ -54,7 +54,7 @@ import {
 } from "@/lib/validations/storefront-theme";
 import { promoteTextToField } from "@/lib/storefront/service/text-promotion-write";
 import { createServerFn } from "@tanstack/react-start";
-import { env as cloudflareEnv } from "cloudflare:workers";
+import { env as cloudflareEnv, waitUntil } from "cloudflare:workers";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
 import {
@@ -784,6 +784,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             storefrontReleaseDal.acquireDeploymentLease(leaseArgs),
           release: (leaseArgs) =>
             storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
+          keepAlive: (work) => waitUntil(work),
         },
         operation: () => withPublishTimings(data, async (timings) => {
           // Decides what a deployment record means here: a skip needs the

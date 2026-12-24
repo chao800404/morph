@@ -34,6 +34,7 @@ import {
   serveBuildPreviewContent,
   type BuildPreviewCollectionPorts,
 } from "./build-preview-content";
+import { answerBuildPreviewStatic } from "./build-preview-static";
 import type { BuildPreviewServerSelection } from "./build-preview-server.factory";
 import {
   BuildPreviewInstanceUnavailableError,
@@ -50,6 +51,9 @@ import {
  * - `/_morph/content` is Core's own, answered from the build's content
  *   snapshot. It never reaches the instance, so a Theme cannot answer it
  *   for itself.
+ * - a read of one of the build's static files is answered from storage, as
+ *   Cloudflare answers it before a deployed site's Worker
+ *   (`build-preview-static.ts`).
  * - everything else goes to the capability's instance, started on demand
  *   from the build's verified artifact (the first request, or the first after
  *   an idle stop). On the way, the platform's cookies and every `x-morph-*`
@@ -403,7 +407,10 @@ export async function handleBuildPreviewRequest(
   }
 }
 
-/** The instance's answer, starting it first when there is none. */
+/**
+ * The storage's answer for a static file, else the instance's, starting it
+ * first when there is none.
+ */
 async function answerFromInstance(
   request: Request,
   url: URL,
@@ -424,7 +431,14 @@ async function answerFromInstance(
       forwardedRequest(request, url, capability, body, contentOrigin),
     );
 
-  let response = await send();
+  let response =
+    (await answerBuildPreviewStatic({
+      request,
+      url,
+      buildId: capability.buildId,
+      readBuild: deps.readBuild,
+      r2Bucket: deps.r2Bucket,
+    })) ?? (await send());
   if (!response) {
     const build = await deps.readBuild(capability.buildId);
     if (!build || !deps.r2Bucket) {

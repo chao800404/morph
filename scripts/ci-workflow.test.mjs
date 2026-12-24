@@ -1174,6 +1174,169 @@ test("only the native-Docker container jobs give new interfaces no IPv6 link-loc
   }
 });
 
+const MIRROR_STEP = "- name: Ask the Docker Hub mirror first";
+
+test("every job that builds the Sandbox image asks the Docker Hub mirror first, before any container exists", () => {
+  const builders = [
+    ...CONTAINER_JOBS,
+    {
+      key: "sandbox-prerender-smoke",
+      runStepName: "- name: Run the Sandbox prerender smoke",
+    },
+  ];
+  const keys = new Set(builders.map((job) => job.key));
+  for (const key of jobKeys(workflow)) {
+    const block = withoutComments(jobBlock(workflow, key));
+    if (!keys.has(key)) {
+      assert.ok(!block.includes("ci-docker-hub-mirror"), key);
+      continue;
+    }
+    const { runStepName } = builders.find((job) => job.key === key);
+    const at = block.indexOf(MIRROR_STEP);
+    assert.ok(at >= 0, `${key}: missing step`);
+    const step = block.slice(at, block.indexOf("\n      - name:", at));
+    assert.match(step, /^ {8}run: bash scripts\/ci-docker-hub-mirror\.sh$/m, key);
+    assert.doesNotMatch(step, /continue-on-error|\|\| true|^ {8}if:/m, key);
+    // It restarts Docker, which would take a running container with it.
+    assert.ok(at < block.indexOf(runStepName), key);
+    const linkLocal = block.indexOf(LINK_LOCAL_STEP);
+    if (linkLocal >= 0) assert.ok(at < linkLocal, key);
+  }
+});
+
+test("the Docker Hub mirror step keeps the runner's Docker settings, retries, and names the tools' proxy image at the mirror", () => {
+  const script = readFileSync(
+    fileURLToPath(new URL("./ci-docker-hub-mirror.sh", import.meta.url)),
+    "utf8",
+  );
+  const base = `docker.io/cloudflare/sandbox:1@sha256:${"a".repeat(64)}`;
+  const proxy = `cloudflare/proxy-everything:abc@sha256:${"b".repeat(64)}`;
+  const took = '["https://mirror.gcr.io/"]';
+  const run = ({
+    config,
+    mirrors = took,
+    dockerfile = `# Base\nFROM ${base}\nRUN true\n`,
+    tool = `var IMAGE = "${proxy}";\n`,
+    // How many pulls of an image fail before one works.
+    failures = {},
+  } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "docker-hub-mirror-"));
+    const file = join(dir, "daemon.json");
+    if (config !== undefined) writeFileSync(file, config);
+    writeFileSync(join(dir, "Dockerfile.sandbox"), dockerfile);
+    const plugin = join(dir, "node_modules/@cloudflare/vite-plugin/dist");
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(join(plugin, "index.mjs"), tool);
+    writeFileSync(join(dir, "github-env"), "");
+    for (const [kind, count] of Object.entries(failures))
+      writeFileSync(join(dir, `fail-${kind}`), "x".repeat(count));
+    mkdirSync(join(dir, "bin"));
+    const stub = (name, body) => {
+      writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(dir, "bin", name), 0o755);
+    };
+    stub("sudo", 'exec "$@"');
+    stub("sleep", "exit 0");
+    stub("systemctl", `echo "$*" >> "${dir}/systemctl"`);
+    stub(
+      "docker",
+      [
+        // Only a restarted Docker knows the new settings.
+        `[ -f "${dir}/systemctl" ] || exit 1`,
+        `if [ "$1" = info ]; then echo '${mirrors}'; exit 0; fi`,
+        `echo "$*" >> "${dir}/pulls"`,
+        'case "$*" in *proxy-everything*) kind=proxy ;; *) kind=base ;; esac',
+        `left="$(cat "${dir}/fail-$kind" 2> /dev/null)"`,
+        `[ -z "$left" ] && exit 0`,
+        `printf %s "\${left#x}" > "${dir}/fail-$kind"`,
+        "exit 1",
+      ].join("\n"),
+    );
+    const result = spawnSync(
+      "bash",
+      ["-c", script.replace("/etc/docker/daemon.json", file)],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+          GITHUB_ENV: join(dir, "github-env"),
+        },
+      },
+    );
+    assert.ifError(result.error);
+    const read = (name) =>
+      existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
+    return {
+      ...result,
+      config: read("daemon.json"),
+      systemctl: read("systemctl"),
+      pulls: read("pulls").split("\n").filter(Boolean),
+      githubEnv: read("github-env"),
+    };
+  };
+  const named = `MINIFLARE_CONTAINER_EGRESS_IMAGE=mirror.gcr.io/${proxy}\n`;
+
+  const fresh = run();
+  assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+  assert.deepEqual(JSON.parse(fresh.config), {
+    "registry-mirrors": ["https://mirror.gcr.io"],
+  });
+  assert.equal(fresh.systemctl, "restart docker\n");
+  assert.deepEqual(fresh.pulls, [
+    `pull --quiet ${base}`,
+    `pull --quiet mirror.gcr.io/${proxy}`,
+  ]);
+  assert.equal(fresh.githubEnv, named);
+
+  const kept = run({
+    config: '{"exec-opts":["a=b"],"registry-mirrors":["https://other.test"]}',
+  });
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.deepEqual(JSON.parse(kept.config), {
+    "exec-opts": ["a=b"],
+    "registry-mirrors": ["https://mirror.gcr.io", "https://other.test"],
+  });
+
+  const unread = run({ config: "{not json" });
+  assert.notEqual(unread.status, 0);
+  assert.equal(unread.config, "{not json");
+  assert.equal(unread.systemctl, "");
+
+  const ignored = run({ mirrors: "[]" });
+  assert.notEqual(ignored.status, 0);
+  assert.match(ignored.stdout, /::error::Docker did not come back/);
+
+  // A pull that fails and then works is not a failure.
+  const flaky = run({ failures: { base: 4, proxy: 2 } });
+  assert.equal(flaky.status, 0, flaky.stdout + flaky.stderr);
+  assert.equal(flaky.pulls.length, 8);
+  assert.equal(flaky.githubEnv, named);
+
+  const noBase = run({ failures: { base: 5 } });
+  assert.notEqual(noBase.status, 0);
+  assert.match(noBase.stdout, /::error::Could not get the Sandbox base image/);
+
+  // Without the mirror's copy the tools keep their own name for it.
+  const noProxy = run({ failures: { proxy: 5 } });
+  assert.equal(noProxy.status, 0, noProxy.stdout + noProxy.stderr);
+  assert.equal(noProxy.githubEnv, "");
+  assert.match(noProxy.stdout, /::warning::The mirror does not have/);
+
+  for (const [name, changed] of Object.entries({
+    "a base image with no digest": { dockerfile: "FROM cloudflare/sandbox:1\n" },
+    "a tool that names no proxy image": { tool: "\n" },
+    "a tool that names two": {
+      tool: `"${proxy}" "${proxy.replace("abc", "def")}"\n`,
+    },
+  })) {
+    const result = run(changed);
+    assert.notEqual(result.status, 0, name);
+    assert.match(result.stdout, /::error::/, name);
+  }
+});
+
 /**
  * Runs a step's script in a scratch directory, under `bash -e` (GitHub's
  * default) and `bash -e -o pipefail` (`shell: bash`), with stand-ins: `sudo`
@@ -1489,6 +1652,7 @@ test("the Sandbox prerender smoke is its own job: the repository's launcher, a 1
     "Setup pnpm",
     "Setup Node.js",
     "Install dependencies",
+    "Ask the Docker Hub mirror first",
     "Run the Sandbox prerender smoke",
   ]);
   const start = block.indexOf("- name: Run the Sandbox prerender smoke");

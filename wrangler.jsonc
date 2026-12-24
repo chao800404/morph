@@ -187,11 +187,20 @@
         "sandbox": { "dockerfile": "./Dockerfile.sandbox" },
       },
     },
-    // Build Preview: under 460 MiB.
+    // Build Preview: sized by CPU, not memory (under 460 MiB). Its start is
+    // Wrangler's own work, twice over where the site has a D1 database. On
+    // staging (2026-12-24, a site of 971 files and 308 MB) `basic` (1/4 vCPU)
+    // took 88 s from the request to the answer. 1 vCPU is the least a custom
+    // type takes and 3 GiB the least memory for it; a container starts only
+    // for a request the build's static files do not answer.
     {
       "class_name": "BuildPreviewSandbox",
       "image": "./Dockerfile.sandbox",
-      "instance_type": "basic",
+      "instance_type": {
+        "vcpu": 1,
+        "memory_mib": 3072,
+        "disk_mb": 4000,
+      },
     },
   ],
   // IMPORTANT: Do NOT put BETTER_AUTH_SECRET in vars!

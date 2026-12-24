@@ -32,7 +32,11 @@ export function createBuildPreviewServer(
         provider: {
           async getSandbox(name) {
             const { getSandbox } = await import("@cloudflare/sandbox");
-            return getSandbox(binding as never, name) as never;
+            // Commands share nothing, so two can run at once: in the SDK's
+            // default session each waits for the one before it.
+            return getSandbox(binding as never, name, {
+              enableDefaultSession: false,
+            }) as never;
           },
         },
       }),

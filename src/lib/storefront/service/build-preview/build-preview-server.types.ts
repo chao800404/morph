@@ -61,3 +61,18 @@ export type BuildPreviewServer = Readonly<{
   start(input: BuildPreviewInstanceStart): Promise<void>;
   stop(instanceId: string): Promise<void>;
 }>;
+
+/**
+ * A file that could not be opened as the manifest's, after the artifact was read. Here rather
+ * than beside the reading: the Worker's entry holds the container transport,
+ * and must not take in what plans a deployment with it.
+ */
+export class BuildPreviewArtifactReadError extends Error {
+  constructor(
+    readonly reason: "ARTIFACT_UNREADABLE" | "ARTIFACT_INTEGRITY",
+    message: string,
+  ) {
+    super(message);
+    this.name = "BuildPreviewArtifactReadError";
+  }
+}

@@ -79,7 +79,10 @@ vi.mock("@tanstack/react-start", () => {
   return { createServerFn: () => builder() };
 });
 vi.mock("@tanstack/react-start/server", () => ({ getRequest: vi.fn() }));
+/** The request is asked to outlive its browser while it holds the lock. */
+const waitUntil = vi.hoisted(() => vi.fn());
 vi.mock("cloudflare:workers", () => ({
+  waitUntil,
   env: {
     R2_BUCKET: {
       get: async (key: string) => {
@@ -517,6 +520,9 @@ describe("a deployer that uploads ahead of the switch", () => {
     expect(state.releases.size).toBe(1);
     expect(dal.restoreFailedPublish).not.toHaveBeenCalled();
     expect(releaseDal.releaseDeploymentLease).toHaveBeenCalledTimes(1);
+    expect(waitUntil.mock.invocationCallOrder[0]).toBeLessThan(
+      releaseDal.acquireDeploymentLease.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("restores the previous release when the activation is refused", async () => {

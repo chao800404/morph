@@ -96,4 +96,47 @@ describe("servePlatformAsset", () => {
     ).toBeNull();
     expect(binding.fetch).not.toHaveBeenCalled();
   });
+
+  // Vite puts a content hash in every name under /assets/, so the bytes behind
+  // one never change. Cloudflare's default (max-age=0, must-revalidate) makes
+  // the editor ask again for each of them on every visit.
+  const DEFAULT_CACHE = "public, max-age=0, must-revalidate";
+  const answering = (status: number) => ({
+    fetch: vi.fn(
+      async () =>
+        new Response(status === 304 ? null : "platform-bytes", {
+          status,
+          headers: { "cache-control": DEFAULT_CACHE, etag: '"abc"' },
+        }),
+    ),
+  });
+
+  it.each([200, 304])(
+    "lets a browser keep a build asset without asking again (%i)",
+    async (status) => {
+      const response = await servePlatformAsset(
+        new Request("https://admin.client.com/assets/index-BWunoh8q.js"),
+        env(answering(status)),
+      );
+      expect(response?.status).toBe(status);
+      expect(response?.headers.get("cache-control")).toBe(
+        "public, max-age=31536000, immutable",
+      );
+      expect(response?.headers.get("etag")).toBe('"abc"');
+    },
+  );
+
+  it("keeps the default for a file whose name carries no hash, and for a failed answer", async () => {
+    for (const [path, status] of [
+      ["/favicon.ico", 200],
+      ["/static/logo.svg", 200],
+      ["/assets/index-BWunoh8q.js", 500],
+    ] as const) {
+      const response = await servePlatformAsset(
+        new Request(`https://admin.client.com${path}`),
+        env(answering(status)),
+      );
+      expect(response?.headers.get("cache-control"), path).toBe(DEFAULT_CACHE);
+    }
+  });
 });

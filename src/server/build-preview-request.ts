@@ -4,6 +4,7 @@ import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront
 import { buildPreviewCollectionPorts } from "./build-preview-collections";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { handleBuildPreviewRequest } from "@/lib/storefront/service/build-preview/build-preview-request";
+import { openBuildPreviewStaticFile } from "@/lib/storefront/service/build-preview/build-preview-static";
 import { createBuildPreviewServer } from "@/lib/storefront/service/build-preview/build-preview-server.factory";
 
 /**
@@ -33,5 +34,19 @@ export function serveBuildPreviewRequest(
     },
     collectionPorts: buildPreviewCollectionPorts,
     server: () => createBuildPreviewServer(bindings),
+  });
+}
+
+/** One static file of a build, for that build's own container to serve. */
+export function openBuildPreviewFile(
+  bindings: Record<string, unknown>,
+  buildId: string,
+  path: string,
+) {
+  return openBuildPreviewStaticFile({
+    buildId,
+    path,
+    readBuild: (id) => storefrontThemeBuildDal.getBuildById(id),
+    r2Bucket: bindings.R2_BUCKET as never,
   });
 }

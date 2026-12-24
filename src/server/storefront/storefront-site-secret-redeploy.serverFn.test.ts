@@ -97,7 +97,10 @@ vi.mock("@tanstack/react-start", () => {
   return { createServerFn: () => builder() };
 });
 vi.mock("@tanstack/react-start/server", () => ({ getRequest: vi.fn() }));
+/** The request is asked to outlive its browser while it holds the lock. */
+const waitUntil = vi.hoisted(() => vi.fn());
 vi.mock("cloudflare:workers", () => ({
+  waitUntil,
   env: {
     R2_BUCKET: {
       get: async (key: string) =>
@@ -495,6 +498,7 @@ describe("redeploying the live release to apply site secrets", () => {
     expect(readDeployedThemeBuildId(metadata)).toBe(BUILD);
     // Under the storefront's deployment lease, recorded before release.
     expect(releaseDal.acquireDeploymentLease).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
     expect(
       releaseDal.recordDeployedThemeBuild.mock.invocationCallOrder[0],
     ).toBeLessThan(

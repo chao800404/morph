@@ -5,6 +5,10 @@ Worker. `deployment_lease_expires_at` is a stale-operation diagnostic threshold.
 Publish and rollback acquire the same mutex; normal settled operations release
 only their own owner. Passing the threshold never permits automatic takeover.
 
+Closing the page does not count as an interruption: Cloudflare cancels a request
+whose browser went away, so the work under the lock is kept alive (`waitUntil`,
+up to 30 seconds more) to finish and release it.
+
 If a process is interrupted, the lock intentionally remains. Do not clear it
 merely because it is old. The external Worker upload API cannot fence an old
 process, and an upload may still be running after its caller disappears.

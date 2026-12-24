@@ -45,6 +45,8 @@ export const CI_RULE_PATHS = Object.freeze([
   // Decides whether the Vitest shards together ran the whole suite.
   "scripts/check-vitest-shards.mjs",
   "scripts/check-vitest-shards.test.mjs",
+  // Where the container jobs' Docker gets the Sandbox base image.
+  "scripts/ci-docker-hub-mirror.sh",
   "scripts/ci-required-checks.mjs",
   "scripts/ci-rules.mjs",
   // Decides that main's files were already tested, so main.yml skips the suite.

@@ -12,22 +12,31 @@ import {
   serveBuildPreviewContent,
   type BuildPreviewCollectionPorts,
 } from "./build-preview-content";
+import { BUILD_PREVIEW_FILE_PATH } from "./build-preview-pull";
+import type { BuildPreviewStaticFile } from "./build-preview-static";
 
 /**
  * The outbound policy of a Build Preview container.
  *
  * The container has no internet of its own; every HTTP and HTTPS request it
  * makes is handed to this function, which runs in the Worker, outside the
- * container. Exactly one kind of request is answered: the Theme reading its
- * content, `GET <preview host>/_morph/content`, on the preview host of the
- * capability this very container serves. It is answered here, from the
- * build's content snapshot, without the request touching any network. Every
- * other request is refused with `PREVIEW_EGRESS_DENIED`.
+ * container. Two kinds of request are answered, both on the preview host of
+ * the capability this very container serves, and both here, without the
+ * request touching any network:
+ *
+ * - the Theme reading its content, `GET /_morph/content`, from the build's
+ *   content snapshot;
+ * - the container fetching the static files it is to serve,
+ *   `GET /_morph/file?path=…`, from the build's stored files
+ *   (`build-preview-pull.ts`). The build is the capability's; the request
+ *   names only a path, and only one the build serves publicly is answered.
+ *
+ * Every other request is refused with `PREVIEW_EGRESS_DENIED`.
  *
  * "This very container" is checked, not assumed: the token in the host is
  * verified like any request's, and the container it belongs to
  * (`containerIdFor(capability.id)`) must be the one asking. A Theme that
- * learned another preview's address still reads only its own content.
+ * learned another preview's address still reads only its own.
  */
 
 export type BuildPreviewEgressDeps = Readonly<{
@@ -35,6 +44,8 @@ export type BuildPreviewEgressDeps = Readonly<{
   capabilityDal: StorefrontBuildPreviewCapabilityDAL;
   contentPorts: ContentRuntimePorts;
   collectionPorts?: BuildPreviewCollectionPorts;
+  /** One static file of a build, by the path it is served at. */
+  openFile(buildId: string, path: string): Promise<BuildPreviewStaticFile>;
   /** The container id a capability's instance runs in. */
   containerIdFor(capabilityId: string): string;
   now?: Date;
@@ -50,6 +61,8 @@ export type BuildPreviewEgressDeps = Readonly<{
 const MAX_LINES_PER_CONTAINER = 20;
 const MAX_TRACKED_CONTAINERS = 200;
 const linesByContainer = new Map<string, number>();
+/** Containers whose file requests were recorded: a restore makes thousands. */
+const filesRecorded = new Set<string>();
 
 function destinationOf(request: Request): string {
   try {
@@ -96,7 +109,7 @@ function refuse(request: Request, reason: string): Response {
   const destination = destinationOf(request);
   return new Response(
     `Build Preview outbound policy refused ${destination} (${PREVIEW_EGRESS_DENIED}: ${reason}). ` +
-      "A Build Preview can read its own content and reach nothing else.\n",
+      "A Build Preview can read its own content and files and reach nothing else.\n",
     {
       status: 403,
       headers: {
@@ -125,7 +138,8 @@ export async function answerBuildPreviewEgress(
     return refused("not a URL");
   }
   const token = buildPreviewTokenFromHost(url.host, deps.env);
-  if (!token || url.pathname !== "/_morph/content") {
+  const isFile = url.pathname === BUILD_PREVIEW_FILE_PATH;
+  if (!token || (url.pathname !== "/_morph/content" && !isFile)) {
     return refused("not this preview's content");
   }
   const verified = await verifyBuildPreviewCapability({
@@ -136,6 +150,27 @@ export async function answerBuildPreviewEgress(
   if (!verified.ok) return refused(verified.reason);
   if (deps.containerIdFor(verified.capability.id) !== containerId) {
     return refused("another preview's content");
+  }
+  if (isFile) {
+    if (request.method !== "GET") return refused("not this preview's content");
+    const file = await deps.openFile(
+      verified.capability.buildId,
+      url.searchParams.get("path") ?? "",
+    );
+    if (!file.ok) {
+      if (file.reason === "NOT_IN_BUILD")
+        return refused("not a file of its build");
+      record(containerId, request, `failed: ${file.reason}`, log);
+      return new Response(file.reason, { status: 409 });
+    }
+    if (!filesRecorded.has(containerId)) {
+      if (filesRecorded.size >= MAX_TRACKED_CONTAINERS) filesRecorded.clear();
+      filesRecorded.add(containerId);
+      record(containerId, request, "answered: own files", log);
+    }
+    return new Response(file.body as BodyInit, {
+      headers: { "content-type": "application/octet-stream" },
+    });
   }
   record(containerId, request, "answered: own content", log);
   return serveBuildPreviewContent({

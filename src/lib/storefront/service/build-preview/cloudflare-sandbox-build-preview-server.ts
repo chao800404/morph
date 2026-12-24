@@ -1,4 +1,10 @@
+import type { BuildPreviewArtifactFile } from "./build-preview-artifact";
 import {
+  BUILD_PREVIEW_PULL_SCRIPT,
+  type BuildPreviewPullList,
+} from "./build-preview-pull";
+import {
+  BuildPreviewArtifactReadError,
   BuildPreviewInstanceUnavailableError,
   type BuildPreviewInstanceStart,
   type BuildPreviewServer,
@@ -8,6 +14,7 @@ import {
   sandboxPackedWriter,
   shellSingleQuote,
 } from "@/lib/storefront/compiler/sandbox-file-writer";
+import { readStoredArtifactBody } from "@/lib/storefront/compiler/stored-artifact-object";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
 import {
   BUILD_PREVIEW_D1_MIGRATIONS_ENV,
@@ -27,15 +34,24 @@ import {
  * (`build-preview-egress.ts`). It sleeps after `sleepAfter` without a
  * request, and the next request starts it again through Core.
  *
- * The build's files go from storage to the container one at a time, a large
- * one as a stream cut into parts and small ones several to a call
- * (`sandboxPackedWriter`): this isolate holds about one part's bytes,
- * whatever the build's size, and a start of 5000 files makes a few hundred
- * calls to the container rather than 5000, beside the 5000 to storage.
+ * The Worker's modules go from storage to the container a bounded few at a
+ * time: a large one as a stream cut into parts, small ones read ahead and sent
+ * several to a call (`sandboxPackedWriter`), so this isolate holds a bounded
+ * number of bytes whatever the build's size. The static files, which may be
+ * hundreds of megabytes, the container fetches itself meanwhile
+ * (`build-preview-pull.ts`).
  */
 
 export const BUILD_PREVIEW_CONTAINER_PORT = 8788;
 const ROOT = "/workspace/build-preview";
+/**
+ * How much of a restore is under way at once, in an isolate of 128 MB: small
+ * files being read, and packs being sent (3 MB each, with its base64).
+ */
+export const BUILD_PREVIEW_READ_AHEAD_FILES = 12;
+const READ_AHEAD_BYTES = 8 * 1024 * 1024;
+const READ_AHEAD_FILE_BYTES = 1024 * 1024;
+const PACKS_AT_ONCE = 3;
 /**
  * Where a large file's parts wait to be joined; never inside `ROOT`. Each
  * restore has a directory of its own, `PARTS.<its id>`.
@@ -51,6 +67,17 @@ const INVISIBLE_CHARACTER = /\p{Default_Ignorable_Code_Point}/u;
 export function buildPreviewSandboxName(instanceId: string): string {
   return `bp-${instanceId}`.toLowerCase();
 }
+
+type BuildPreviewSandboxProcess = Readonly<{
+  id?: string;
+  command?: string;
+  status?: string;
+  /** The SDK's process-aware readiness check, from inside the container. */
+  waitForPort?(
+    port: number,
+    options?: { mode?: "tcp" | "http"; timeout?: number },
+  ): Promise<void>;
+}>;
 
 /** The sandbox surface this transport uses. */
 export type BuildPreviewSandboxSession = Readonly<{
@@ -83,9 +110,7 @@ export type BuildPreviewSandboxSession = Readonly<{
     processId: string,
   ): Promise<{ stdout?: string; stderr?: string }>;
   killProcess?(processId: string): Promise<void>;
-  listProcesses(): Promise<
-    ReadonlyArray<{ id?: string; command?: string; status?: string }>
-  >;
+  listProcesses(): Promise<ReadonlyArray<BuildPreviewSandboxProcess>>;
   containerFetch(request: Request, port: number): Promise<Response>;
   setSleepAfter?(value: string | number): Promise<void>;
   destroy(): Promise<void>;
@@ -111,17 +136,51 @@ function dirname(path: string): string {
   return path.slice(0, path.lastIndexOf("/"));
 }
 
-/** Whether the preview's process is among these, other than `except`. */
-function serves(
-  processes: ReadonlyArray<{ id?: string; command?: string; status?: string }>,
+/** The preview's process among these, other than `except`. */
+function serving(
+  processes: ReadonlyArray<BuildPreviewSandboxProcess>,
   except?: string,
-): boolean {
-  return processes.some(
+): BuildPreviewSandboxProcess | undefined {
+  return processes.find(
     (process) =>
       process.command === BUILD_PREVIEW_CONTAINER_COMMAND &&
       (process.status === "running" || process.status === "starting") &&
       (except === undefined || process.id !== except),
   );
+}
+
+/**
+ * Files with their bytes, in order, small ones read before their turn. A file
+ * over `READ_AHEAD_FILE_BYTES` is opened when its turn comes and stays a
+ * stream, so what is held is bounded by the constants above.
+ */
+async function* readAhead<
+  Entry extends { file: Pick<BuildPreviewArtifactFile, "open" | "sizeBytes"> },
+>(entries: readonly Entry[]) {
+  const ahead: Array<{ entry: Entry; bytes: Promise<Uint8Array> | null }> = [];
+  let aheadBytes = 0;
+  let next = 0;
+  while (next < entries.length || ahead.length > 0) {
+    while (
+      next < entries.length &&
+      ahead.length < BUILD_PREVIEW_READ_AHEAD_FILES &&
+      aheadBytes < READ_AHEAD_BYTES
+    ) {
+      const entry = entries[next++]!;
+      const small = entry.file.sizeBytes <= READ_AHEAD_FILE_BYTES;
+      const bytes = small
+        ? entry.file.open().then((body) => readStoredArtifactBody(body))
+        : null;
+      // Reported when its turn comes; until then it is not unhandled.
+      bytes?.catch(() => undefined);
+      if (small) aheadBytes += entry.file.sizeBytes;
+      ahead.push({ entry, bytes });
+    }
+    const { entry, bytes } = ahead.shift()!;
+    const body = bytes ? await bytes : await entry.file.open();
+    if (bytes) aheadBytes -= entry.file.sizeBytes;
+    yield { entry, body };
+  }
 }
 
 // The platform's Wrangler, by its absolute path: never a Theme toolchain's,
@@ -133,15 +192,21 @@ export const BUILD_PREVIEW_CONTAINER_COMMAND = `${SANDBOX_PLATFORM_WRANGLER_BIN}
  * state `wrangler dev` then opens with the same config
  * (`server/.wrangler/state`), with an environment of its own: `env -i`, so
  * nothing of the container's but `PATH` (theme-owned-bindings-plan.md 3 f).
+ * Run in a restore's own stage: the state lies beside the config and moves
+ * with it, so the tree that is served has its database whole.
  */
-export function buildPreviewD1MigrationsCommand(binding: string): string {
+export function buildPreviewD1MigrationsCommand(
+  binding: string,
+  stage: string,
+): string {
+  const server = `${stage}/server`;
   const env = Object.entries(BUILD_PREVIEW_D1_MIGRATIONS_ENV)
     .map(([name, value]) => `${name}=${shellSingleQuote(value)}`)
     .join(" ");
-  const args = buildPreviewD1MigrationsArgs(`${ROOT}/server/wrangler.json`, binding)
+  const args = buildPreviewD1MigrationsArgs(`${server}/wrangler.json`, binding)
     .map(shellSingleQuote)
     .join(" ");
-  return `cd ${ROOT}/server && env -i PATH="$PATH" HOME=/tmp ${env} ${SANDBOX_PLATFORM_WRANGLER_BIN} ${args}`;
+  return `cd ${shellSingleQuote(server)} && env -i PATH="$PATH" HOME=/tmp ${env} ${SANDBOX_PLATFORM_WRANGLER_BIN} ${args}`;
 }
 
 /**
@@ -183,6 +248,8 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       sleepAfter?: string;
       /** Before asking a container that failed to start a second time. */
       startRetryDelayMs?: number;
+      /** Where a finished start's times are recorded; `console.info` unless given. */
+      log?: (line: string) => void;
     }>,
   ) {}
 
@@ -221,12 +288,21 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
   }
 
   private async running(session: BuildPreviewSandboxSession) {
-    return serves(await this.listProcesses(session));
+    return serving(await this.listProcesses(session));
   }
 
   async start(input: BuildPreviewInstanceStart): Promise<void> {
+    // How long each step took, recorded once the preview serves.
+    const startedAt = Date.now();
+    const took: Record<string, number> = {};
+    const timed = async <T>(step: string, work: Promise<T>): Promise<T> => {
+      const from = Date.now();
+      const result = await work;
+      took[step] = Date.now() - from;
+      return result;
+    };
     const session = await this.session(input.instanceId);
-    if (await this.running(session)) return;
+    if (await timed("container", this.running(session))) return;
 
     // Every path is checked before anything is written or read.
     const modules = input.artifact.modules.map((file) => ({
@@ -278,35 +354,102 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         `BUILD_PREVIEW_CONTAINER_PREPARE: ${prepared.stderr ?? "mkdir failed"}`,
       );
     }
-    // One file at a time, in the order the artifact's files are opened in:
-    // modules, then assets. A file is opened, read to its end and let go
-    // before the next is touched; small ones wait in a pack for the call
-    // that carries them, and each is checked in the container against the
-    // manifest's SHA-256.
-    const writer = sandboxPackedWriter(session, { partsDirectory: parts });
-    const writeStored = async (entry: (typeof modules)[number]) =>
-      writer.write({
-        path: `${stage}/${entry.path}`,
-        body: await entry.file.open(),
-        sizeBytes: entry.file.sizeBytes,
-        sha256: entry.file.sha256,
-      });
+    // Small files wait in a pack for the call that carries them, and each is
+    // checked in the container against the manifest's SHA-256.
+    const writer = sandboxPackedWriter(session, {
+      partsDirectory: parts,
+      flushConcurrency: PACKS_AT_ONCE,
+    });
+    const writeStored = async (entries: readonly (typeof modules)[number][]) => {
+      for await (const { entry, body } of readAhead(entries)) {
+        await writer.write({
+          path: `${stage}/${entry.path}`,
+          body,
+          sizeBytes: entry.file.sizeBytes,
+          sha256: entry.file.sha256,
+        });
+      }
+    };
     const writeText = (entry: (typeof platformFiles)[number]) =>
       session.writeFile(
         `${stage}/${entry.path}`,
         bytesToBase64(new TextEncoder().encode(entry.text)),
         { encoding: "base64" },
       );
+    const pullAssets = async () => {
+      if (assets.length === 0) return;
+      const list: BuildPreviewPullList = {
+        origin: `http://${new URL(input.contentOrigin).hostname}`,
+        root: `${stage}/client`,
+        files: assets.map(({ path, file }) => ({
+          path: path.slice("client".length),
+          sizeBytes: file.sizeBytes,
+          sha256: file.sha256.toLowerCase(),
+        })),
+      };
+      const script = `${parts}/pull.mjs`;
+      const listed = `${parts}/files.json`;
+      const write = (path: string, text: string) =>
+        session.writeFile(path, bytesToBase64(new TextEncoder().encode(text)), {
+          encoding: "base64",
+        });
+      await write(script, BUILD_PREVIEW_PULL_SCRIPT);
+      await write(listed, JSON.stringify(list));
+      const pulled = await session.exec(
+        `node ${shellSingleQuote(script)} ${shellSingleQuote(listed)}`,
+      );
+      if (pulled.success) return;
+      const said = (pulled.stderr ?? "").trim().slice(-600);
+      const reason = /^(ARTIFACT_UNREADABLE|ARTIFACT_INTEGRITY): /m.exec(said);
+      throw reason
+        ? new BuildPreviewArtifactReadError(
+            reason[1] as BuildPreviewArtifactReadError["reason"],
+            said,
+          )
+        : new Error(`BUILD_PREVIEW_CONTAINER_FILES: ${said}`);
+    };
+    const pulling = timed("assets", pullAssets());
+    // The site's D1 migrations, to the empty local database of this stage,
+    // while the static files are still arriving. A failing file fails the
+    // start, named.
+    const d1 = input.artifact.siteD1Migrations;
+    let migrating: Promise<void> = Promise.resolve();
+    const migrate = async () => {
+      if (!d1) return;
+      const migrated = await timed(
+        "migrations",
+        session.exec(buildPreviewD1MigrationsCommand(d1.binding, stage)),
+      );
+      if (!migrated.success) {
+        throw new Error(
+          `SITE_D1_MIGRATION_FAILED: ${d1.binding}: ${(migrated.stderr ?? "").slice(-1_500)}`,
+        );
+      }
+    };
+    // Reported below, when its turn comes; until then it is not unhandled.
+    pulling.catch(() => undefined);
     try {
-      for (const entry of modules) await writeStored(entry);
-      for (const entry of migrations) await writeStored(entry);
-      await writer.flush();
-      await writeText(platformFiles[0]!);
-      for (const entry of assets) await writeStored(entry);
-      await writer.flush();
+      await timed(
+        "modules",
+        (async () => {
+          await writeStored(modules);
+          await writeStored(migrations);
+          await writer.flush();
+          await writeText(platformFiles[0]!);
+        })(),
+      );
+      migrating = migrate();
+      migrating.catch(() => undefined);
+      await pulling;
+      await migrating;
       await writeText(platformFiles[1]!);
     } catch (error) {
+      // Nothing still on its way may land in what is about to be removed.
+      await writer.drain();
+      await Promise.allSettled([pulling, migrating]);
       await discard();
+      // Another request may have the preview serving meanwhile.
+      if (await this.running(session).catch(() => undefined)) return;
       throw error;
     }
     await session.exec(`rm -rf ${shellSingleQuote(parts)}`).catch(() => {});
@@ -323,20 +466,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     // process since; a second process would only lose the port.
     if (await this.running(session)) return;
 
-    // The site's D1 migrations, to the empty local database, before the
-    // Worker that reads it starts. A failing file fails the start, named,
-    // unless another request's process is serving already.
-    const d1 = input.artifact.siteD1Migrations;
-    if (d1) {
-      const migrated = await session.exec(buildPreviewD1MigrationsCommand(d1.binding));
-      if (!migrated.success) {
-        if (await this.running(session)) return;
-        throw new Error(
-          `SITE_D1_MIGRATION_FAILED: ${d1.binding}: ${(migrated.stderr ?? "").slice(-1_500)}`,
-        );
-      }
-    }
-
+    const processAt = Date.now();
     let settle!: (outcome: "ready" | Error) => void;
     const outcome = new Promise<"ready" | Error>((resolve) => {
       settle = resolve;
@@ -400,17 +530,41 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       // preview's process is there under another id, this request has
       // what it came for, as it would had it arrived a moment later.
       const others = await session.listProcesses().catch(() => []);
-      if (serves(others, processId)) return;
+      if (serving(others, processId)) return;
       throw new Error(
         `${result.message}${said ? `: ${said.slice(-600)}` : ""}`,
       );
     }
     await session.setSleepAfter?.(this.options.sleepAfter ?? "10m");
+    (this.options.log ?? ((line: string) => console.info(line)))(
+      `[build-preview-start] ${JSON.stringify({
+        buildId: input.artifact.buildId,
+        files: assets.length,
+        bytes: assets.reduce((sum, { file }) => sum + file.sizeBytes, 0),
+        ms: {
+          ...took,
+          worker: Date.now() - processAt,
+          total: Date.now() - startedAt,
+        },
+      })}`,
+    );
   }
 
   async fetch(instanceId: string, request: Request): Promise<Response | null> {
     const session = await this.session(instanceId);
-    if (!(await this.running(session))) return null;
+    const process = await this.running(session);
+    if (!process) return null;
+    // The process is there before its port opens, and another request may have
+    // started it a moment ago; asked too early, the SDK answers its own 500.
+    try {
+      await process.waitForPort?.(BUILD_PREVIEW_CONTAINER_PORT, {
+        mode: "tcp",
+        timeout: this.options.readyTimeoutMs ?? 60_000,
+      });
+    } catch (error) {
+      if (!(await this.running(session))) return null;
+      throw error;
+    }
     return session.containerFetch(request, BUILD_PREVIEW_CONTAINER_PORT);
   }
 
