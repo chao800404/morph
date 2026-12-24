@@ -15,6 +15,12 @@ export type ThemeWorkerDeploymentRequest = Readonly<{
    * snapshots.
    */
   manifest?: CanonicalThemeBuildManifest;
+  /**
+   * The deployment lease's `beginSwitch`. A deployer awaits it before any
+   * step of `prepare` that would replace a live script, and lets its error
+   * stop the deployment. Absent for a caller that holds no lease.
+   */
+  beginSwitch?: () => Promise<void>;
 }>;
 
 export type ThemeWorkerDeploymentFailureReason =

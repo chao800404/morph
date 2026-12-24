@@ -54,6 +54,7 @@ const dal = vi.hoisted(() => ({
 }));
 const releaseDal = vi.hoisted(() => ({
   acquireDeploymentLease: vi.fn(async () => true),
+  beginDeploymentSwitch: vi.fn(async () => true),
   releaseDeploymentLease: vi.fn(async () => undefined),
   recordDeployedThemeBuild: vi.fn(),
   getById: vi.fn(),
@@ -256,6 +257,7 @@ async function fakePublishTemplate(data: {
   }) => Promise<void>;
   deploymentPolicyRequired: boolean;
   stage: (target: unknown) => Promise<void>;
+  beforeSwitch: () => Promise<void>;
 }) {
   const active = state.active ? state.releases.get(state.active)! : null;
   const record = {
@@ -305,6 +307,7 @@ async function fakePublishTemplate(data: {
       siteSecretVersions: null,
     },
   });
+  await data.beforeSwitch();
   const id = addRelease({
     themeBuildId: BUILD,
     content: state.content,
@@ -343,6 +346,7 @@ beforeEach(() => {
     },
   );
   releaseDal.acquireDeploymentLease.mockImplementation(async () => true);
+  releaseDal.beginDeploymentSwitch.mockImplementation(async () => true);
   releaseDal.releaseDeploymentLease.mockImplementation(async () => undefined);
   releaseDal.recordDeployedThemeBuild.mockImplementation(
     async (args: {
@@ -523,6 +527,21 @@ describe("a deployer that uploads ahead of the switch", () => {
     expect(waitUntil.mock.invocationCallOrder[0]).toBeLessThan(
       releaseDal.acquireDeploymentLease.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("changes nothing when another publish took its lease over while it uploaded", async () => {
+    const prior = live();
+    releaseDal.beginDeploymentSwitch.mockImplementation(async () => false);
+    const result = await publish();
+    expect(result).toMatchObject({
+      success: false,
+      error: "RELEASE_DEPLOYMENT_BUSY",
+      message: expect.stringContaining("changed nothing on the site"),
+    });
+    expect(state.order).toEqual([`upload while ${prior} is live`]);
+    expect(state.active).toBe(prior);
+    expect(state.releases.size).toBe(1);
+    expect(dal.restoreFailedPublish).not.toHaveBeenCalled();
   });
 
   it("restores the previous release when the activation is refused", async () => {

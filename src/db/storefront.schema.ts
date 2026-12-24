@@ -96,8 +96,16 @@ export const storefronts = sqliteTable(
      * would drop whatever the platform hid there.
      */
     deploymentLeaseOwner: text("deployment_lease_owner"),
-    /** Stale diagnostic threshold only; never permits automatic takeover. */
+    /** After this a `preparing` lease may be taken over; no other may. */
     deploymentLeaseExpiresAt: integer("deployment_lease_expires_at"),
+    /**
+     * `preparing` until the holder is about to change anything a visitor or
+     * the site's data could see, then `switching`. NULL on a held lease means
+     * a server older than this column took it. See `deployment-lease.ts`.
+     */
+    deploymentLeasePhase: text("deployment_lease_phase").$type<
+      "preparing" | "switching"
+    >(),
     preferences: metadata(),
     ...timestamps,
   },

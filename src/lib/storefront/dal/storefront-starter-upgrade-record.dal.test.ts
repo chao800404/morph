@@ -365,6 +365,7 @@ beforeEach(() => {
       active_release_id text,
       deployment_lease_owner text,
       deployment_lease_expires_at integer,
+      deployment_lease_phase text,
       metadata text,
       created_at text NOT NULL,
       updated_at text NOT NULL,

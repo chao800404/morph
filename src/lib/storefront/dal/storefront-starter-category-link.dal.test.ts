@@ -447,7 +447,7 @@ beforeEach(() => {
     CREATE TABLE storefronts (
       id text PRIMARY KEY NOT NULL, sales_channel_id text NOT NULL, name text NOT NULL,
       domain text, status text NOT NULL, active_theme_id text, active_release_id text,
-      deployment_lease_owner text, deployment_lease_expires_at integer,
+      deployment_lease_owner text, deployment_lease_expires_at integer, deployment_lease_phase text,
       metadata text, created_at text NOT NULL, updated_at text NOT NULL, deleted_at text
     );
     CREATE TABLE storefront_themes (
