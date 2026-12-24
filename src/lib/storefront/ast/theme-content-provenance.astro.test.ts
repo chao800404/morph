@@ -635,6 +635,73 @@ describe("reachability follows .astro imports", () => {
     ]);
   });
 
+  describe("a layout that reads content of its own", () => {
+    const withLayout = (frontmatter: string, body = "<header>{shell.banner?.title}</header>") =>
+      analyzeAstro(
+        "src/pages/index.astro",
+        astroPage(
+          `import Shell from "../layouts/Shell.astro";\n${HOME}`,
+          "<Shell />\n<Hero {...hero} />",
+        ),
+        {
+          extraFiles: [
+            {
+              path: "src/layouts/Shell.astro",
+              content: `---\nimport { morph } from "@morph/sdk/astro";\n${frontmatter}\n---\n${body}\n`,
+            },
+          ],
+        },
+      );
+    const SHELL = { name: "Shell", section: null, claims: [] };
+
+    it.each([
+      ["the request's page", "const shell = await morph.pages.get(Astro.url.pathname);"],
+      [
+        "the page's own part",
+        'const shell = await morph.pages.get(Astro.url.pathname, { scope: "page" });',
+      ],
+      [
+        "the shared layout",
+        'const shell = await morph.layouts.get("default", { path: Astro.url.pathname });',
+      ],
+      [
+        "whether a section is hidden",
+        'const shell = await morph.pages.get(Astro.url.pathname);\nconst off = morph.pages.isHidden(shell, "banner");',
+      ],
+      [
+        "products and entries",
+        'const shell = {};\nconst goods = await morph.products.list();\nconst posts = await morph.collections.list("posts");',
+      ],
+    ])("leaves the page's fields editable when it reads %s", async (_name, frontmatter) => {
+      expect(summarize(await withLayout(frontmatter))).toEqual([SHELL, HERO_BOTH]);
+    });
+
+    it("taints what it changes, whichever page it read", async () => {
+      const analysis = await withLayout(
+        'const shell = await morph.pages.get(Astro.url.pathname);\nshell.hero.title = "changed";',
+      );
+      expect(summarize(analysis)).toEqual([SHELL, ...TAINTED]);
+      expect(analysis.taints).toContain("set|page:hero.title");
+    });
+
+    it.each([
+      ["hands the page to code", "const shell = await morph.pages.get(Astro.url.pathname);\nrework(shell);"],
+      ["hands morph to code", "const shell = {};\nrework(morph);"],
+      ["uses a method Morph does not name", "const shell = {};\nmorph.pages.patch({});"],
+      ["computes the method", "const shell = {};\nmorph.pages[name]();"],
+      ["spreads its arguments", "const shell = await morph.pages.get(...args);"],
+      [
+        "checks hiding with code of its own",
+        'const shell = await morph.pages.get(Astro.url.pathname);\nother.pages.isHidden(shell, "hero");',
+      ],
+    ])("taints the page when it %s", async (_name, frontmatter) => {
+      expect(summarize(await withLayout(frontmatter))).toEqual([
+        SHELL,
+        ...TAINTED,
+      ]);
+    });
+  });
+
   it("a reachable .astro module without a projection taints every root (fail closed)", async () => {
     const analysis = await analyzeAstro(
       "src/pages/index.astro",

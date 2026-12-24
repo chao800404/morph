@@ -683,7 +683,10 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
           <EditorAstroContentFields content={astroContent} />
         ) : null}
         {tab === "content" && astroElement ? (
-          <EditorAstroElementFields value={astroElement} />
+          <EditorAstroElementFields
+            value={astroElement}
+            pagePath={routeSourcePath}
+          />
         ) : null}
         {tab === "styles" && astroElement && astroElementSection ? (
           <EditorStyleInspector

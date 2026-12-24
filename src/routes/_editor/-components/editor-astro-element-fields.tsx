@@ -64,12 +64,16 @@ const ATTRIBUTE_FIELDS: Readonly<
 
 export function EditorAstroElementFields({
   value,
+  pagePath = null,
   className,
 }: {
   value: EditorAstroElement;
+  /** The page's own file. An element of any other one is a shared part. */
+  pagePath?: string | null;
   className?: string;
 }) {
   const { element } = value;
+  const shared = pagePath !== null && value.filePath !== pagePath;
   const attributes = element ? (ATTRIBUTE_FIELDS[element.tag] ?? []) : [];
   const texts = element?.texts ?? [];
   return (
@@ -115,6 +119,11 @@ export function EditorAstroElementFields({
       {value.unavailable ? (
         <p role="status" className="text-xs text-muted-foreground">
           {value.unavailable}
+        </p>
+      ) : null}
+      {shared ? (
+        <p data-astro-element-shared className="text-xs text-muted-foreground">
+          {`Part of ${value.filePath.slice(value.filePath.lastIndexOf("/") + 1)}. Changes apply wherever it is used.`}
         </p>
       ) : null}
       {element?.repeated ? (

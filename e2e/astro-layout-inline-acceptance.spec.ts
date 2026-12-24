@@ -66,14 +66,13 @@ import {
  *    enter canvas editing and writes nothing; the Inspector still edits the
  *    field. Astro has no field-level canvas selection or inline edit path
  *    (the frame names a section, not a field);
- * 3. row 18, safely refused: the layout's section shows the layout
- *    Document's values on every page that uses the layout, a click on it is
- *    refused (located in Code, or said in Design) and writes nothing, with
- *    no Inspector input (Core claims fields only for call sites in
- *    the page's own template, and refuses an Astro `layout` write as
+ * 3. row 18: the layout's section shows the layout Document's values on
+ *    every page that uses the layout. A click on it offers no content field
+ *    and writes nothing (Core claims fields only for call sites in the
+ *    page's own template, and refuses an Astro `layout` write as
  *    `template-kind-unsupported`). A page's own section inside the layout's
- *    slot is refused as well (no proven field). The home page is reopened
- *    from the page list ("Home /");
+ *    slot edits, though the layout reads content too. The home page is
+ *    reopened from the page list ("Home /");
  * 4. row 24's layout half: a pending layout draft (written by the harness:
  *    Design cannot make one on Astro, item 3) is sealed by a page publish,
  *    which says so before it is confirmed, and every page using the layout
@@ -150,7 +149,9 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
   const L2 = `d3-layout-2-${randomUUID()}`;
   const a1 = `d3-about-1-${randomUUID()}`;
   const a2 = `d3-about-2-${randomUUID()}`;
+  const h1 = `d3-home-1-${randomUUID()}`;
   let aboutDraft = about;
+  let homeDraft = home;
   let origin = "";
   let domainId: string | null = null;
   let release1 = "";
@@ -373,11 +374,11 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
     await frameShowing(page, '[data-d3-case="team"] h1', a2);
   });
 
-  test("row 18: the layout's section shows the layout Document on every page that uses it, and Design refuses it and the slot's section, writing nothing", async ({
+  test("row 18: the layout's section shows the layout Document on every page that uses it and Design refuses it, while the page's own section in the slot edits", async ({
     page,
   }) => {
     const record = recordEditor(page);
-    const before = drafts();
+    let before = drafts();
     await openEditorAt(page, theme!.editorPath("/"));
     let frame = await liveFrame(page);
     await expect(frame.locator('[data-d3-case="banner"] h1')).toHaveText(L1, {
@@ -389,7 +390,23 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
       { timeout: 120_000 },
     );
     await expectRefusedClick(page, record, '[data-d3-case="banner"] h1', "banner");
-    await expectRefusedClick(page, record, '[data-d3-case="hero"] h1', "hero");
+    expect(drafts()).toEqual(before);
+    // The page's own section, which the layout's `<slot />` renders once.
+    const hero = await selectCase(page, record, "hero", "hero");
+    await writeField(page, record, astroField(hero, "Title"), h1);
+    homeDraft = withProps(home, "hero", { title: h1 });
+    await expect
+      .poll(() => theme!.draft("/").document, { timeout: 60_000 })
+      .toEqual(homeDraft);
+    await frameShowing(page, '[data-d3-case="hero"] h1', h1);
+    const written = drafts();
+    expect([written.contact, written.about, written.layout]).toEqual([
+      before.contact,
+      before.about,
+      before.layout,
+    ]);
+    before = written;
+    const sent = record.writes.length;
 
     await openPageFromList(page, "/contact");
     frame = await liveFrame(page);
@@ -403,8 +420,8 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
     await openPageFromList(page, "/");
     await expect(
       (await liveFrame(page)).locator('[data-d3-case="hero"] h1'),
-    ).toHaveText(SALE, { timeout: 120_000 });
-    expect(record.writes, "nothing was written").toEqual([]);
+    ).toHaveText(h1, { timeout: 120_000 });
+    expect(record.writes.length, "nothing more was written").toBe(sent);
     expect(drafts()).toEqual(before);
   });
 
@@ -483,7 +500,7 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
     expect(headingOf(await publicPage("/about"), "team")).toBe(a3);
     // Every draft is as the publish found it.
     expect(theme!.draft(LAYOUT).document).toEqual(banner(L2));
-    expect(theme!.draft("/").document).toEqual(home);
+    expect(theme!.draft("/").document).toEqual(homeDraft);
     expect(theme!.draft("/contact").document).toEqual(contact);
   });
 });

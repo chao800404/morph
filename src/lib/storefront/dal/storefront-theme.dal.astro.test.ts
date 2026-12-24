@@ -1660,15 +1660,14 @@ describe("the D3 container fixtures, as Core's binding view reads them", () => {
       ["team", ["title", "desc"], [{ field: "desc" }, { field: "title" }]],
     ]);
   });
-  it("batch 2: inside a layout, the page's section claims no field and the layout's section is no instance of the page", async () => {
+  it("batch 2: inside a layout that reads content of its own, the page's section edits and the layout's section is no instance of the page", async () => {
     // The layout reads the request's page (`Astro.url.pathname`) and spreads
     // its `banner`, which Core answers from the layout Document. Design
     // claims call sites in the page's own template only, so the banner is
     // not offered on either page (D3 row 18, safely refused). The wrapping
     // <Shell> is an instance that renders no section. The page's own section
-    // in the layout's slot is named but claims no field: slot content renders
-    // where, and as often as, the layout's code decides, which Core does not
-    // follow into the layout (refused on the canvas as no proven field).
+    // in the layout's slot is rendered once by a plain `<slot />`, and the
+    // layout's read changes nothing of it, so its fields are the page's.
     writeFiles([
       { path: D3_SHELL_PATH, content: d3Shell() },
       { path: INDEX, content: d3ShellPage("/", "hero") },
@@ -1692,7 +1691,7 @@ describe("the D3 container fixtures, as Core's binding view reads them", () => {
         ]),
       ).toEqual([
         [D3_SHELL_PATH, null, []],
-        [D3_HERO_PATH, section, []],
+        [D3_HERO_PATH, section, ["desc", "title"]],
       ]);
     }
   });
