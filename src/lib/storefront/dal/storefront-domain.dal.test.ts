@@ -82,7 +82,7 @@ describe("storefrontDomainDal route_state lifecycle", () => {
   });
 
   it("excludes route_state='missing' from listServedRouteMappings and restores when updated back to 'ok'", async () => {
-    expect(await storefrontDomainDal.listServedRouteMappings("sf_1")).toEqual(
+    expect(await storefrontDomainDal.listServedRouteMappings("shop.example.com")).toEqual(
       expect.arrayContaining([
         { hostname: "member.example.com", routePath: "/member" },
         { hostname: "blog.example.com", routePath: "/blog" },
@@ -97,7 +97,7 @@ describe("storefrontDomainDal route_state lifecycle", () => {
     ]);
 
     // Missing is excluded (main host stops 301-ing); unverified stays served.
-    expect(await storefrontDomainDal.listServedRouteMappings("sf_1")).toEqual([
+    expect(await storefrontDomainDal.listServedRouteMappings("shop.example.com")).toEqual([
       { hostname: "blog.example.com", routePath: "/blog" },
     ]);
 
@@ -111,7 +111,7 @@ describe("storefrontDomainDal route_state lifecycle", () => {
       { id: "dom_member", routePath: "/member", routeState: "ok" },
       { id: "dom_blog", routePath: "/blog", routeState: "ok" },
     ]);
-    expect(await storefrontDomainDal.listServedRouteMappings("sf_1")).toEqual(
+    expect(await storefrontDomainDal.listServedRouteMappings("shop.example.com")).toEqual(
       expect.arrayContaining([
         { hostname: "member.example.com", routePath: "/member" },
         { hostname: "blog.example.com", routePath: "/blog" },

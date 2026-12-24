@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { servingHostDeps } from "@/lib/test-utils/serving-host";
 import {
   mkdtempSync,
   readdirSync,
@@ -524,7 +525,7 @@ describe("customer writes on the production storefront host", () => {
     const transferHandler = vi.fn(async () => new Response("transfer"));
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle: vi.fn() } as never,
-      resolverDeps: {
+      resolverDeps: servingHostDeps({
         domainDal: {
           findByHostname: async () => ({
             id: "dom_1",
@@ -555,7 +556,7 @@ describe("customer writes on the production storefront host", () => {
             manifestJson: { artifactEntry: "preview/index.html" },
           }),
         },
-      } as never,
+      }) as never,
       storefrontCustomerApiHandler: async (method, path, request) =>
         path.startsWith("customers/me")
           ? handleStoreCustomerRequest(method, path, request, {

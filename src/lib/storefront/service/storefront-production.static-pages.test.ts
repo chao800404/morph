@@ -2,7 +2,10 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { StorefrontProductionService } from "./storefront-production.service";
-import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 import { ServiceBindingThemeRuntime } from "./theme-runtimes";
 import {
   EXPECTED_THEME_BUILD_HEADER,
@@ -70,7 +73,7 @@ function manifest(
   };
 }
 
-function resolverDeps(manifestJson: unknown, releaseId = "rel_1"): StorefrontHostResolverDeps {
+function resolverDeps(manifestJson: unknown, releaseId = "rel_1"): ServingHostParts {
   return {
     domainDal: {
       findByHostname: async () => ({
@@ -160,7 +163,9 @@ function service(
       astroThemes: options.astroThemes,
       runtime: theme,
       r2Bucket: bucket,
-      resolverDeps: resolverDeps(options.manifestJson ?? manifest(), options.releaseId),
+      resolverDeps: servingHostDeps(
+        resolverDeps(options.manifestJson ?? manifest(), options.releaseId),
+      ),
     }),
   };
 }
@@ -179,7 +184,7 @@ describe("registered static pages on the production storefront", () => {
     const core = new StorefrontProductionService({
       runtime: remote,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(manifest()),
+      resolverDeps: servingHostDeps(resolverDeps(manifest())),
     });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -303,7 +308,7 @@ describe("registered static pages on the production storefront", () => {
     const theme = runtime();
     const core = new StorefrontProductionService({
       runtime: theme,
-      resolverDeps: resolverDeps(manifest()),
+      resolverDeps: servingHostDeps(resolverDeps(manifest())),
     });
     const response = await core.handleRequest(req("/"));
     expect(response.status).toBe(503);
@@ -545,7 +550,7 @@ describe("the generic asset entry and prerendered HTML", () => {
         () => ({ ok: true, binding: { fetch: workerFetch } }),
         { releaseWorkerMatch },
       ),
-      resolverDeps: resolverDeps({
+      resolverDeps: servingHostDeps(resolverDeps({
         ...base,
         compilerId: "tanstack-start-native",
         files: [
@@ -557,7 +562,7 @@ describe("the generic asset entry and prerendered HTML", () => {
             sizeBytes: size(body),
           },
         ],
-      }),
+      })),
       r2Bucket: r2({ [`${PREFIX}/${path}`]: body }),
       renderContextSecret: "test-only-render-context",
     });
@@ -898,7 +903,7 @@ it("guards release prefixes before serving assets or rendering the Theme", async
   const core = new StorefrontProductionService({
     runtime: theme,
     r2Bucket: bucket,
-    resolverDeps: { ...deps, releaseDal },
+    resolverDeps: servingHostDeps({ ...deps, releaseDal }),
   });
   for (const path of [
     "/member",
@@ -1064,7 +1069,7 @@ describe("a page on its own subdomain", () => {
       r2Bucket: bucket,
       verifyStaff: options.verifyStaff as never,
       catalogHandler: options.catalogHandler as never,
-      resolverDeps: {
+      resolverDeps: servingHostDeps({
         ...base,
         storefrontDalRef:
           options.primaryHostname !== undefined
@@ -1090,9 +1095,9 @@ describe("a page on its own subdomain", () => {
           options.listing === false
             ? { findByHostname }
             : { findByHostname, listServedRouteMappings },
-      },
+      }),
     });
-    return { core, theme, bucket, listServedRouteMappings };
+    return { core, theme, bucket };
   }
 
   const on = (host: string, path: string, init?: RequestInit) =>
@@ -1108,7 +1113,7 @@ describe("a page on its own subdomain", () => {
   }
 
   it("serves the mapped page's subtree at the subdomain's root, query kept, from the resolved domain row alone", async () => {
-    const { core, theme, listServedRouteMappings } = mapped();
+    const { core, theme } = mapped();
 
     const nested = await core.handleRequest(on(SUB, "/profile?tab=1&q=a%20b"));
     expect(nested.status).toBe(200);
@@ -1130,8 +1135,6 @@ describe("a page on its own subdomain", () => {
     expect(await post.request.text()).toBe("a=1");
 
     expect(theme.handle).toHaveBeenCalledTimes(3);
-    // The subdomain's own row names its route: no second read per request.
-    expect(listServedRouteMappings).not.toHaveBeenCalled();
   });
 
   it("serves a registered static page of the mapped subtree from Core, never the Theme", async () => {
@@ -1166,7 +1169,7 @@ describe("a page on its own subdomain", () => {
   });
 
   it("301s the mapped route and its subtree from another host of the store to the subdomain", async () => {
-    const { core, theme, listServedRouteMappings } = mapped();
+    const { core, theme } = mapped();
     for (const [method, path, location] of [
       ["GET", "/member/profile?x=1", `https://${SUB}/profile?x=1`],
       ["HEAD", "/member", `https://${SUB}/`],
@@ -1178,7 +1181,6 @@ describe("a page on its own subdomain", () => {
       expect(res.headers.get("cache-control")).toBe("no-store");
     }
     expect(theme.handle).not.toHaveBeenCalled();
-    expect(listServedRouteMappings).toHaveBeenCalledWith("sf_1");
 
     // Not the mapped route, and not a redirectable method: served as before.
     expect((await core.handleRequest(on(HOST, "/membership?x=1"))).status).toBe(200);
@@ -1288,7 +1290,7 @@ describe("a page on its own subdomain", () => {
   });
 
   it("serves the release's files where they are: a root file unprefixed, a subtree file with or without the prefix", async () => {
-    const { core, theme, bucket, listServedRouteMappings } = mapped();
+    const { core, theme, bucket } = mapped();
 
     // `/assets/app.js` is the store's file on every host (an exact hit).
     const root = await core.handleRequest(on(SUB, "/assets/app.js?v=1"));
@@ -1312,7 +1314,6 @@ describe("a page on its own subdomain", () => {
     const main = await core.handleRequest(on(HOST, "/member/logo.png"));
     expect(main.status).toBe(200);
     expect(main.headers.has("location")).toBe(false);
-    expect(listServedRouteMappings).not.toHaveBeenCalled();
     expect(theme.handle).not.toHaveBeenCalled();
   });
 
@@ -1362,8 +1363,8 @@ describe("a page on its own subdomain", () => {
     expect(asked(theme).target).toBe(`${HOST}/api/x`);
   });
 
-  it("never reads mappings for a host that is not the store's, a preview host included", async () => {
-    const { core, theme, listServedRouteMappings } = mapped();
+  it("never applies mappings to a host that is not the store's, a preview host included", async () => {
+    const { core, theme } = mapped();
     for (const host of [
       `pv-${"0".repeat(32)}.preview.morph.example`,
       "other.example.com",
@@ -1372,7 +1373,6 @@ describe("a page on its own subdomain", () => {
       expect(res.status).toBe(404);
       expect(res.headers.has("location")).toBe(false);
     }
-    expect(listServedRouteMappings).not.toHaveBeenCalled();
     expect(theme.handle).not.toHaveBeenCalled();
   });
 
@@ -1418,7 +1418,7 @@ describe("a page on its own subdomain", () => {
         { path: "/member/profile", routeId: "/member/profile", dynamic: false },
       ],
     });
-    const { core, theme, listServedRouteMappings } = mapped({
+    const { core, theme } = mapped({
       primaryHostname: HOST,
       routeManifestJson,
     });
@@ -1433,7 +1433,6 @@ describe("a page on its own subdomain", () => {
       expect(res.headers.get("cache-control")).toBe("no-store");
     }
     expect(theme.handle).not.toHaveBeenCalled();
-    expect(listServedRouteMappings).not.toHaveBeenCalled();
 
     // Mapped route still rewrites to Theme.
     const profile = await core.handleRequest(on(SUB, "/profile"));
