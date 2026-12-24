@@ -38,6 +38,8 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
+          # Nothing is installed here, so there is no pnpm store to cache.
+          package-manager-cache: false
 
       # Reads the lockfiles only: nothing is installed.
       - name: Check advisories
