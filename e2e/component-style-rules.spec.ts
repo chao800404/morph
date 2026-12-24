@@ -1,4 +1,10 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {
   EDITOR_PATH,
@@ -59,6 +65,7 @@ function PlainCssRoute() {
   return (
     <main>
       <PlainBand {...content("band")} />
+      <p data-own="">Text of the page</p>
     </main>
   );
 }
@@ -104,7 +111,7 @@ async function openRoute(page: Page) {
   await expect(heading(page)).toHaveText(TEXT, { timeout: 120_000 });
 }
 
-async function selectHeading(page: Page) {
+async function select(page: Page, target: Locator) {
   if (
     await page
       .getByRole("button", { name: "Enable section selection" })
@@ -114,8 +121,8 @@ async function selectHeading(page: Page) {
     await enableSelection(page);
   }
   expect(
-    await clickExposedElement(page, heading(page)),
-    "the heading was not exposed on the canvas",
+    await clickExposedElement(page, target),
+    "the element was not exposed on the canvas",
   ).not.toBeNull();
   await settleSelection(page);
   await openStylesTab(page);
@@ -131,11 +138,11 @@ const stored = (page: Page, path: string, expected: string, what: string) =>
     .toBe(expected);
 
 /** What the page draws, whichever document the canvas holds by then. */
-const drawn = (page: Page, value: string) =>
+const drawn = (page: Page, value: string, target = heading(page)) =>
   expect
     .poll(
       () =>
-        heading(page)
+        target
           .evaluate((node) => getComputedStyle(node).textAlign)
           .catch(() => null),
       { timeout: 90_000, message: `the page draws ${value}` },
@@ -193,7 +200,7 @@ test.describe("styles of a component on a site without Tailwind", () => {
       `${SHEET_SOURCE}${RULE} {\n  text-align: ${value};\n}\n`;
 
     await openRoute(page);
-    await selectHeading(page);
+    await select(page, heading(page));
     await expect(says("h1")).toHaveAttribute("data-overridden", "false");
 
     // The first change: a rule in the stylesheet, and the class it is for.
@@ -220,7 +227,7 @@ test.describe("styles of a component on a site without Tailwind", () => {
     // The same after a reload: nothing of it is the editor's alone.
     await openRoute(page);
     await drawn(page, "right");
-    await selectHeading(page);
+    await select(page, heading(page));
     await expect(says(RULE)).toContainText("right", { timeout: 60_000 });
 
     // Out of the stylesheet, and the site's own rule counts again.
@@ -236,5 +243,30 @@ test.describe("styles of a component on a site without Tailwind", () => {
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await stored(page, SHEET, sheet("right"), "the rule is back");
     await drawn(page, "right");
+  });
+
+  test("are written for an element of the page itself, outside every section", async ({
+    page,
+  }) => {
+    test.setTimeout(6 * 60_000);
+    const own = previewFrame(page).locator("[data-own]");
+    await openRoute(page);
+    await select(page, own);
+    await page.getByRole("button", { name: "Align right" }).first().click();
+    await stored(
+      page,
+      ROUTE,
+      ROUTE_SOURCE.replace(
+        '<p data-own="">',
+        '<p data-own="" className="plain-css-text">',
+      ),
+      "the page's element has the rule's class",
+    );
+    await expect
+      .poll(() => readThemeFile(page, scope!, SHEET), { timeout: 60_000 })
+      .toContain(".plain-css-text {\n  text-align: right;\n}\n");
+    await drawn(page, "right", own);
+    await openRoute(page);
+    await drawn(page, "right", own);
   });
 });
