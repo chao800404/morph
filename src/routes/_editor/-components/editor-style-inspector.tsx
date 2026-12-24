@@ -5205,7 +5205,9 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
               ) : null}
             </InspectorGroup>
           )}
-          <InspectorModuleStaticSections>
+          <InspectorModuleStaticSections
+            selectionKey={`${section.id}:${activeElementKey ?? ""}:${activeNodeId ?? ""}`}
+          >
             {visibleModules.has("layout") || visibleModules.has("spacing") ? (
               <LayoutInspectorModule
                 expanded={sectionsExpanded.flow}

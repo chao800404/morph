@@ -217,25 +217,33 @@ const pullArchive = async (archive) => {
   let next = 0;
   let readWaitMs = 0;
   let unpackWaitMs = 0;
-  while (next < archive.parts.length || ahead.length > 0) {
-    while (ahead.length < PARTS_AHEAD && next < archive.parts.length) {
-      const loading = load(archive.parts[next++]);
-      loading.catch(() => {});
-      ahead.push(loading);
+  try {
+    while (next < archive.parts.length || ahead.length > 0) {
+      while (ahead.length < PARTS_AHEAD && next < archive.parts.length) {
+        const loading = load(archive.parts[next++]);
+        loading.catch(() => {});
+        ahead.push(loading);
+      }
+      const asked = Date.now();
+      const bytes = await ahead.shift();
+      const held = Date.now();
+      readWaitMs += held - asked;
+      whole.update(bytes);
+      if (tar.exitCode || tar.signalCode || failure) break;
+      // A tar may be done at the archive's end marker, before its last bytes:
+      // those are still read and checked, with nobody left to take them.
+      // One that has closed its input is waited for: its exit code decides.
+      if (tar.exitCode === null && !input.write(bytes)) {
+        await Promise.race([once(input, "drain").catch(() => closed), closed]);
+      }
+      unpackWaitMs += Date.now() - held;
     }
-    const asked = Date.now();
-    const bytes = await ahead.shift();
-    const held = Date.now();
-    readWaitMs += held - asked;
-    whole.update(bytes);
-    if (tar.exitCode || tar.signalCode || failure) break;
-    // A tar may be done at the archive's end marker, before its last bytes:
-    // those are still read and checked, with nobody left to take them.
-    // One that has closed its input is waited for: its exit code decides.
-    if (tar.exitCode === null && !input.write(bytes)) {
-      await Promise.race([once(input, "drain").catch(() => closed), closed]);
-    }
-    unpackWaitMs += Date.now() - held;
+  } catch (error) {
+    // A part was not read or is not the recorded one. Whoever asked may clear
+    // the directory next, so the tar that writes there is gone first.
+    tar.kill("SIGKILL");
+    await closed.catch(() => {});
+    throw error;
   }
   const last = Date.now();
   input.end();

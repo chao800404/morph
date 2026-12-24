@@ -124,7 +124,9 @@ export function EditorCodeHistoryPanel({
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ScrollArea className="flex-1">
+      {/* The scroll area lays its content out as a table, which grows with a long
+          message instead of cutting it, and pushed the number out of the panel. */}
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="[&>div]:block!">
         <div className="space-y-0.5 p-1">
           {isLoading ? (
             <p className="px-2 py-3 text-[11px] text-muted-foreground">

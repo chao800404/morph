@@ -364,6 +364,7 @@ export function PositionInspectorModule(props: SharedProps) {
       icon={<Move className="size-3.5" />}
       expanded={props.expanded}
       onToggle={props.onToggle}
+      unused={!positioned}
     >
       <div className="space-y-3">
         <InspectorSelectControl
@@ -452,6 +453,7 @@ export function InteractionInspectorModule(
       icon={<MousePointerClick className="size-3.5" />}
       expanded={props.expanded}
       onToggle={props.onToggle}
+      unused={cursor === "auto" && transition === "none"}
     >
       <div className="space-y-3">
         <InspectorSelectControl
@@ -516,6 +518,7 @@ export function EffectsInspectorModule(
       icon={<Sun className="size-3.5" />}
       expanded={props.expanded}
       onToggle={props.onToggle}
+      unused={current === "none"}
     >
       <div className="space-y-3">
         <InspectorSelectControl
@@ -542,12 +545,14 @@ export function AppearanceInspectorModule(props: SharedProps) {
   const opacity = Math.round(
     Number.parseFloat(props.computed?.opacity || "1") * 100,
   );
+  const overflow = props.computed?.overflow || "visible";
   return (
     <InspectorModuleCard
       title="Appearance"
       icon={<Sparkles className="size-3.5" />}
       expanded={props.expanded}
       onToggle={props.onToggle}
+      unused={opacity === 100 && overflow === "visible"}
     >
       <div className="space-y-3">
         <NumberControl
@@ -573,7 +578,7 @@ export function AppearanceInspectorModule(props: SharedProps) {
         <InspectorSelectControl
           label="Overflow"
           ariaLabel="Element overflow"
-          value={props.computed?.overflow || "visible"}
+          value={overflow}
           options={["visible", "hidden", "clip", "auto", "scroll"]}
           disabled={props.disabled}
           onValueChange={(value) => {
