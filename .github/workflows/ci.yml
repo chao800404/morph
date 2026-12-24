@@ -217,8 +217,11 @@ jobs:
           node --test scripts/check-vitest-shards.test.mjs scripts/vitest-shard-sequencer.test.mjs
           node scripts/check-vitest-shards.mjs vitest-shard-artifacts
 
+  # Waits for the typecheck: it takes about 3 minutes and only the aggregate
+  # below reads it, after the much longer tests. Its runner goes to a long job.
   validate-build:
     name: Validation build
+    needs: validate-typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -561,7 +564,7 @@ jobs:
   # The file list and its exclusions live in scripts/editor-e2e-start.mjs;
   # Architecture guards checks this job against it.
   editor-e2e-full-start:
-    name: Editor E2E full Start shard ${{ matrix.shard }}/3
+    name: Editor E2E full Start shard ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     # The pinned official Playwright image carries Chromium and its operating-
     # system packages, so this job installs nothing through apt and needs no
@@ -574,7 +577,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
 
     steps:
       - name: Checkout

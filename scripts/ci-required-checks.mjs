@@ -27,10 +27,11 @@ export const REQUIRED_CHECK = "Architecture guards";
 export const VALIDATE_CHECK = "Typecheck, test, build";
 /** The short jobs wait for this one (`needs:`), so the long ones start first. */
 export const VALIDATION_TYPECHECK_CHECK = "Validation typecheck";
+export const VALIDATION_BUILD_CHECK = "Validation build";
 export const VALIDATION_CHECKS = [
   VALIDATION_TYPECHECK_CHECK,
   "Validation tests",
-  "Validation build",
+  VALIDATION_BUILD_CHECK,
 ];
 
 /**
@@ -119,6 +120,7 @@ export const EXPECTED_CI_CHECKS = [
 export const CHECK_DEPENDENCIES = {
   ...Object.fromEntries(
     [
+      VALIDATION_BUILD_CHECK,
       ...ASTRO_CONTAINER_CHECKS,
       CONTAINER_PRESENTATION_ACK_CHECK,
       SANDBOX_PRERENDER_SMOKE_CHECK,
