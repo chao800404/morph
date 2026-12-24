@@ -842,6 +842,11 @@ const note = "Written by code";
 </html>
 
 <style>
+  /* In the middle: the canvas shows a 1440 px page at its full size, and the
+     page's left edge can be outside what the window shows. */
+  main {
+    text-align: center;
+  }
   h1 {
     text-align: left;
   }
