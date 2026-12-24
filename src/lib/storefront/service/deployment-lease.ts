@@ -11,9 +11,21 @@
  * Fencing the deploy sink would be the other answer, but the sink is
  * Cloudflare's Worker upload API and it will not reject a stale writer. So the
  * exclusion has to happen before the deploy starts.
+ *
+ * A holder whose request died never releases its lease, so an expired lease
+ * can be taken over, but only while that cannot hurt. A lease has two phases:
+ *
+ * - `preparing`: checking, provisioning, uploading a version that serves
+ *   nobody. Nothing here reaches a visitor or the site's data, so an expired
+ *   lease in this phase may be taken over.
+ * - `switching`: from the holder's `beginSwitch` on. Never taken over.
+ *
+ * `beginSwitch` is one conditional write that succeeds only for the current
+ * holder, so an old holder that turns out to be alive, only slow, stops there.
+ * That is why its expiry needs no renewal while it uploads.
  */
 
-/** Diagnostic stale threshold, never permission for a second upload. */
+/** How long a `preparing` lease is held before another may take it over. */
 export const DEPLOYMENT_LEASE_TTL_MS = 10 * 60 * 1000;
 
 export type DeploymentLeasePorts = Readonly<{
@@ -22,8 +34,9 @@ export type DeploymentLeasePorts = Readonly<{
    *
    * Must be a single conditional write: reading the current holder and then
    * overwriting it reintroduces exactly the race this exists to close.
-   * An existing owner MUST NOT be displaced even past expiresAt: the external
-   * deployment sink cannot fence it. Crashed holders need verified recovery.
+   * An existing owner may be displaced only past `expiresAt` and only while
+   * its lease is still `preparing`. Past `beginSwitch` it MUST NOT be: the
+   * external deployment sink cannot fence it, so it needs verified recovery.
    */
   acquire(args: {
     storefrontId: string;
@@ -31,6 +44,11 @@ export type DeploymentLeasePorts = Readonly<{
     expiresAt: number;
     now: number;
   }): Promise<boolean>;
+  /**
+   * Moves the lease from `preparing` to `switching`, returning false when
+   * `owner` no longer holds it. One conditional write, like `acquire`.
+   */
+  beginSwitch(args: { storefrontId: string; owner: string }): Promise<boolean>;
   /** Releases only if still held by `owner`, so an expired holder cannot. */
   release(args: { storefrontId: string; owner: string }): Promise<void>;
   /**
@@ -44,6 +62,34 @@ export type DeploymentLeasePorts = Readonly<{
   keepAlive?(work: Promise<unknown>): void;
 }>;
 
+/** What the operation holding the lease is given. */
+export type HeldDeploymentLease = Readonly<{
+  /**
+   * Must be awaited before the first step that changes what the site serves
+   * or its data: a site migration, the release pointer, the Worker's live
+   * script. Throws `DeploymentLeaseLostError` when the lease was taken over
+   * meanwhile; the caller must then stop. Later calls repeat the first answer.
+   */
+  beginSwitch(): Promise<void>;
+}>;
+
+/**
+ * The lease ran out and another deployment took it over before this one had
+ * changed anything on the site.
+ */
+export class DeploymentLeaseLostError extends Error {
+  constructor() {
+    super(DEPLOYMENT_LEASE_LOST_MESSAGE);
+    this.name = "DeploymentLeaseLostError";
+  }
+}
+
+export const DEPLOYMENT_LEASE_LOST_MESSAGE =
+  "This deployment took too long and another one took over. It changed nothing on the site.";
+
+export const DEPLOYMENT_LEASE_BUSY_MESSAGE =
+  "Another deployment of this site is running. If it was interrupted, try again in 10 minutes; if it is still refused then, it stopped while going live and an operator must check the site.";
+
 export type DeploymentLeaseResult<T> =
   { acquired: true; value: T } | { acquired: false };
 
@@ -52,7 +98,8 @@ export type DeploymentLeaseResult<T> =
  *
  * The lease is released even when the operation throws: a deployment that
  * settles still has to hand the storefront back. A process crash instead
- * leaves the owner in place, deliberately blocking until verified recovery.
+ * leaves the owner in place: until the lease expires when it was still
+ * preparing, until verified recovery when it was already switching.
  */
 export function withDeploymentLease<T>(
   args: DeploymentLeaseRun<T>,
@@ -79,7 +126,7 @@ type DeploymentLeaseRun<T> = {
   ports: DeploymentLeasePorts;
   now?: number;
   ttlMs?: number;
-  operation: () => Promise<T>;
+  operation: (lease: HeldDeploymentLease) => Promise<T>;
 };
 
 async function runUnderLease<T>({
@@ -98,8 +145,16 @@ async function runUnderLease<T>({
   });
   if (!acquired) return { acquired: false };
 
+  let switching: Promise<void> | undefined;
+  const lease: HeldDeploymentLease = {
+    beginSwitch: () =>
+      (switching ??= ports.beginSwitch({ storefrontId, owner }).then((held) => {
+        if (!held) throw new DeploymentLeaseLostError();
+      })),
+  };
+
   try {
-    return { acquired: true, value: await operation() };
+    return { acquired: true, value: await operation(lease) };
   } finally {
     await ports.release({ storefrontId, owner });
   }

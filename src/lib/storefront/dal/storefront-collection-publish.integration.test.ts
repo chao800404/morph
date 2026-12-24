@@ -316,6 +316,7 @@ async function publish(
 ) {
   const { template, releaseGeneration } = await templateState(site);
   await storefrontThemeDal.publishTemplate({
+    beforeSwitch: async () => {},
     storefrontId: site.storefrontId,
     themeId: site.themeId,
     templateId: site.templateId,

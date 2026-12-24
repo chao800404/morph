@@ -1075,6 +1075,7 @@ describe("storefront theme DAL", () => {
       expect(saved).not.toBeNull();
       await expect(
         storefrontThemeDal.publishTemplate({
+          beforeSwitch: async () => {},
           storefrontId: "storefront-a",
           themeId: "theme-a",
           templateId: "policy-template",
@@ -1168,6 +1169,7 @@ describe("storefront theme DAL", () => {
       }
       await expect(
         storefrontThemeDal.publishTemplate({
+          beforeSwitch: async () => {},
           storefrontId: "storefront-a",
           themeId: "theme-a",
           templateId: "policy-template",
@@ -1235,6 +1237,7 @@ describe("storefront theme DAL", () => {
       (id, storefront_id, theme_id, revision_number, source_generation, snapshot, created_at, updated_at)
       VALUES ('22222222-2222-4222-8222-222222222222', 'storefront-a', 'theme-a', 1, 1, '[]', 'now', 'now');`);
       const publish = storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: "storefront-a",
         themeId: "theme-a",
         templateId: "policy-template",
@@ -1315,6 +1318,7 @@ describe("storefront theme DAL", () => {
         VALUES ('22222222-2222-4222-8222-222222222222', 'storefront-a', 'theme-a', 1, 1, '[]', 'now', 'now');`);
 
       const publish = storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: "storefront-a",
         themeId: "theme-a",
         templateId: "policy-template",
@@ -1399,6 +1403,7 @@ describe("storefront theme DAL", () => {
 
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: "storefront-a",
         themeId: "theme-a",
         templateId: "policy-template",
@@ -1498,6 +1503,7 @@ describe("storefront theme DAL", () => {
       .run(JSON.stringify({ version: 1, sections: [] }));
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: "storefront-a",
         themeId: "theme-a",
         templateId: "home",
@@ -2819,6 +2825,7 @@ export const Route = createFileRoute("/feed.xml")({
         (id, storefront_id, theme_id, revision_number, source_generation, snapshot, created_at, updated_at)
         VALUES ('22222222-2222-4222-8222-222222222222', 'storefront-a', 'theme-a', 1, 1, '[]', 'now', 'now');`);
       const published = await storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: "storefront-a",
         themeId: "theme-a",
         templateId: ensured.template.id,
@@ -3152,6 +3159,7 @@ export default function SiteHeader() { return <header />; }`;
 
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3221,6 +3229,7 @@ export default function SiteHeader() { return <header />; }`;
     const verified: string[] = [];
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3269,6 +3278,7 @@ export default function SiteHeader() { return <header />; }`;
     `);
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3293,6 +3303,7 @@ export default function SiteHeader() { return <header />; }`;
     );
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3344,6 +3355,7 @@ export default function SiteHeader() { return <header />; }`;
     const verified: string[] = [];
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3455,6 +3467,7 @@ export default function SiteHeader() { return <header />; }`;
     }
     const publish = (expectedSharedLayoutRevisionId: string | null) =>
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3623,6 +3636,7 @@ export default function SiteHeader() { return <header />; }`;
     `);
 
     const res = await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -3699,6 +3713,7 @@ export default function SiteHeader() { return <header />; }`;
     `);
 
     const res = await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -3741,6 +3756,7 @@ export default function SiteHeader() { return <header />; }`;
     `);
 
     const res = await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -3810,6 +3826,7 @@ export default function SiteHeader() { return <header />; }`;
     // Non-existent sourceRevisionId should fail the CAS guard
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3829,6 +3846,7 @@ export default function SiteHeader() { return <header />; }`;
     // Mismatched expectedReleaseGeneration should fail the CAS guard with RELEASE_GENERATION_CONFLICT
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -3871,6 +3889,7 @@ export default function SiteHeader() { return <header />; }`;
 
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -4787,6 +4806,7 @@ describe("preparing an untouched template for its first publish", () => {
     expect(draft).not.toBeNull();
     expect(draft?.document).toEqual(before?.templates[0]?.document);
     const result = await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       storefrontId: "storefront-a",
       themeId: "theme-a",
       templateId: "template-initial",
@@ -4840,6 +4860,7 @@ describe("preparing an untouched template for its first publish", () => {
     const layout = await prepare({ templateId: "layout-initial" });
     const publishWith = (expectedSharedLayoutRevisionId: string | null) =>
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: "storefront-a",
         themeId: "theme-a",
         templateId: "template-initial",
@@ -4978,6 +4999,7 @@ describe("publish build resolution", () => {
 
   const publish = () =>
     storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -5126,6 +5148,7 @@ describe("publish build resolution", () => {
     `);
 
     const result = await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -5205,6 +5228,7 @@ describe("publish build resolution", () => {
     };
     const publishNative = () =>
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
@@ -5866,6 +5890,7 @@ describe("publishing seals a complete snapshot", () => {
     `);
 
     await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -5955,6 +5980,7 @@ describe("publishing after a rollback", () => {
 
   const publishB = () =>
     storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -6041,6 +6067,7 @@ describe("publishing after a rollback", () => {
 
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifySourceRevision: acceptRevision,
@@ -6150,6 +6177,7 @@ describe("publishing after a rollback", () => {
     });
 
     const result = await storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifySourceRevision: acceptRevision,
@@ -7181,6 +7209,7 @@ function Home() {
     > = workspaceRevisionFiles,
   ) =>
     storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -7358,6 +7387,7 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
   }
   const publish = (files: ReadonlyArray<{ path: string; content: string }>) =>
     storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: async () => files,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -7431,6 +7461,7 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
     let renamed = false;
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         // Read after the route check's own read: the rename lands then.
         listMappedDomainRoutes: noMappedDomainRoutes,
         readSourceRevisionFiles: async () => {
@@ -7739,6 +7770,7 @@ function Home() { return <main><Hero {...content("hero")} /></main>; }`;
       )
       .get() as { generation: number };
     return storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: revisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -8035,6 +8067,7 @@ function Page() { return <main />; }`;
       )
       .get(target.templateId) as { generation: number };
     return storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: async () => files,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -8287,6 +8320,7 @@ function Page() { return <main />; }`;
         )
         .get() as { generation: number };
       return storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: async () => files,
         listMappedDomainRoutes: () =>
           storefrontDomainDal.listRouteMappings("storefront-a"),
@@ -8709,6 +8743,7 @@ function Home() {
     >,
   ) =>
     storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -8977,6 +9012,7 @@ function Home() { return <main>Home</main>; }`;
   }
   const publish = () =>
     storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: revisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -9204,6 +9240,7 @@ describe("publishing one page after a rollback", () => {
       )
       .get() as { releaseGeneration: number };
     return storefrontThemeDal.publishTemplate({
+      beforeSwitch: async () => {},
       readSourceRevisionFiles: workspaceRevisionFiles,
       listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
@@ -9424,6 +9461,7 @@ describe("publishing one page after a rollback", () => {
         )
         .get() as { releaseGeneration: number };
       return storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         readSourceRevisionFiles: workspaceRevisionFiles,
         listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,

@@ -16,6 +16,7 @@ import {
 const dal = vi.hoisted(() => ({ publishTemplate: vi.fn() }));
 const releases = vi.hoisted(() => ({
   acquireDeploymentLease: vi.fn(async () => true),
+  beginDeploymentSwitch: vi.fn(async () => true),
   releaseDeploymentLease: vi.fn(async () => undefined),
 }));
 

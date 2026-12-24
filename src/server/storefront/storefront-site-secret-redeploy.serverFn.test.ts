@@ -50,6 +50,7 @@ const dal = vi.hoisted(() => ({
 }));
 const releaseDal = vi.hoisted(() => ({
   acquireDeploymentLease: vi.fn(),
+  beginDeploymentSwitch: vi.fn(async () => true),
   releaseDeploymentLease: vi.fn(async () => undefined),
   recordDeployedThemeBuild: vi.fn(),
   getById: vi.fn(),
@@ -253,6 +254,7 @@ function addRelease(release: Release): string {
 /** A content-only publish on the live build, as the DAL answers it. */
 async function fakePublishTemplate(data: {
   stage: (target: unknown) => Promise<void>;
+  beforeSwitch: () => Promise<void>;
 }) {
   const active = state.active ? state.releases.get(state.active)! : null;
   if (active && active.content === state.content) {
@@ -270,6 +272,7 @@ async function fakePublishTemplate(data: {
       siteSecretVersions: readDeployedSiteSecretVersions(active?.metadata),
     },
   });
+  await data.beforeSwitch();
   const id = addRelease({ themeBuildId: BUILD, content: state.content, metadata: null });
   state.active = id;
   return {

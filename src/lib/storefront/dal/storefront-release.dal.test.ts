@@ -98,6 +98,7 @@ beforeEach(() => {
       active_release_id text,
       deployment_lease_owner text,
       deployment_lease_expires_at integer,
+      deployment_lease_phase text,
       updated_at text,
       deleted_at text
     );
@@ -416,7 +417,7 @@ describe("storefront release DAL", () => {
 });
 
 describe("deployment mutex DAL", () => {
-  it("refuses takeover after expiry and permits only owner release", async () => {
+  it("refuses a second holder and permits only owner release", async () => {
     sqlite.exec(
       "INSERT OR IGNORE INTO storefronts (id) VALUES ('mutex-store')",
     );
@@ -428,17 +429,81 @@ describe("deployment mutex DAL", () => {
         expiresAt: now + 1000,
       });
     expect(await claim("slow", 0)).toBe(true);
-    expect(await claim("new", 100_000)).toBe(false);
+    expect(await claim("new", 500)).toBe(false);
     await storefrontReleaseDal.releaseDeploymentLease({
       storefrontId: "mutex-store",
       owner: "new",
     });
-    expect(await claim("new", 100_001)).toBe(false);
+    expect(await claim("new", 501)).toBe(false);
     await storefrontReleaseDal.releaseDeploymentLease({
       storefrontId: "mutex-store",
       owner: "slow",
     });
-    expect(await claim("new", 100_002)).toBe(true);
+    expect(await claim("new", 502)).toBe(true);
+  });
+
+  describe("taking over an expired lease", () => {
+    const at = 1_000_000;
+    const ids = { storefrontId: "takeover-store" };
+    const claim = (owner: string, now: number) =>
+      storefrontReleaseDal.acquireDeploymentLease({
+        ...ids,
+        owner,
+        now,
+        expiresAt: now + 1000,
+      });
+    const begin = (owner: string) =>
+      storefrontReleaseDal.beginDeploymentSwitch({ ...ids, owner });
+    const lease = () =>
+      sqlite
+        .prepare(
+          "SELECT deployment_lease_owner AS owner, deployment_lease_phase AS phase, deployment_lease_expires_at AS expires FROM storefronts WHERE id = 'takeover-store'",
+        )
+        .get();
+
+    beforeEach(() => {
+      sqlite.exec("INSERT INTO storefronts (id) VALUES ('takeover-store')");
+    });
+
+    it("happens while the holder was still preparing, and only once expired", async () => {
+      expect(await claim("old", at)).toBe(true);
+      expect(await claim("new", at + 1000)).toBe(false);
+      expect(await claim("new", at + 1001)).toBe(true);
+      expect(lease()).toEqual({
+        owner: "new",
+        phase: "preparing",
+        expires: at + 2001,
+      });
+      // The second of two that waited for the same expiry.
+      expect(await claim("other", at + 1001)).toBe(false);
+    });
+
+    it("leaves the old holder unable to switch or to release", async () => {
+      await claim("old", at);
+      await claim("new", at + 1001);
+      expect(await begin("old")).toBe(false);
+      await storefrontReleaseDal.releaseDeploymentLease({ ...ids, owner: "old" });
+      expect(await begin("new")).toBe(true);
+      expect(lease()).toMatchObject({ owner: "new", phase: "switching" });
+    });
+
+    it("never happens once the holder switches, however old the lease", async () => {
+      await claim("old", at);
+      // Late, but nobody took it over: still the holder's to go on with.
+      expect(await begin("old")).toBe(true);
+      expect(await claim("new", at * 100)).toBe(false);
+      await storefrontReleaseDal.releaseDeploymentLease({ ...ids, owner: "old" });
+      expect(lease()).toEqual({ owner: null, phase: null, expires: null });
+      expect(await claim("new", at * 100)).toBe(true);
+    });
+
+    it("never happens to a lease an older server took, which has no phase", async () => {
+      sqlite.exec(
+        "UPDATE storefronts SET deployment_lease_owner = 'old', deployment_lease_expires_at = 1 WHERE id = 'takeover-store'",
+      );
+      expect(await claim("new", at)).toBe(false);
+      expect(lease()).toMatchObject({ owner: "old", phase: null });
+    });
   });
 });
 

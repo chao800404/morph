@@ -54,6 +54,8 @@ export function serverReleaseActivationPorts(
     deploymentLease: {
       acquire: (leaseArgs) =>
         storefrontReleaseDal.acquireDeploymentLease(leaseArgs),
+      beginSwitch: (leaseArgs) =>
+        storefrontReleaseDal.beginDeploymentSwitch(leaseArgs),
       release: (leaseArgs) =>
         storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
       keepAlive: (work) => waitUntil(work),

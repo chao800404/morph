@@ -310,6 +310,7 @@ describe.sequential("the public URL serves the active release's static HTML", ()
         activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
         deploymentLease: {
           acquire: (args) => storefrontReleaseDal.acquireDeploymentLease(args),
+          beginSwitch: (args) => storefrontReleaseDal.beginDeploymentSwitch(args),
           release: (args) => storefrontReleaseDal.releaseDeploymentLease(args),
         },
       },

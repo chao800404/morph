@@ -65,7 +65,11 @@ import {
   type ReleaseDeploymentOutcome,
 } from "@/lib/storefront/service/storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "@/lib/storefront/service/release-deployment-failure";
-import { withDeploymentLease } from "@/lib/storefront/service/deployment-lease";
+import {
+  DEPLOYMENT_LEASE_BUSY_MESSAGE,
+  DeploymentLeaseLostError,
+  withDeploymentLease,
+} from "@/lib/storefront/service/deployment-lease";
 import { assertPublishPublicFiles } from "@/lib/storefront/service/publish-public-files-check";
 import { withPublishTimings } from "@/lib/storefront/service/publish-timings";
 import {
@@ -782,11 +786,13 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
         ports: {
           acquire: (leaseArgs) =>
             storefrontReleaseDal.acquireDeploymentLease(leaseArgs),
+          beginSwitch: (leaseArgs) =>
+            storefrontReleaseDal.beginDeploymentSwitch(leaseArgs),
           release: (leaseArgs) =>
             storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
           keepAlive: (work) => waitUntil(work),
         },
-        operation: () => withPublishTimings(data, async (timings) => {
+        operation: (lease) => withPublishTimings(data, async (timings) => {
           // Decides what a deployment record means here: a skip needs the
           // current deployment policy unless the deployer is the local
           // operator-managed one, which uploads nothing either way. Every
@@ -802,6 +808,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           } = {};
           const result = await timings.phase("publishTemplate", () => storefrontThemeDal.publishTemplate({
             ...data,
+            beforeSwitch: () => lease.beginSwitch(),
             // The Worker is uploaded, and the site's own migrations applied,
             // while D1 still names the release that is live: the switch and
             // the activation then follow each other at once, and a refusal
@@ -890,6 +897,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 // publish runs them; a rollback never does.
                 siteMigrations: (step) =>
                   timings.phase("siteMigrations", () => siteMigrations(step)),
+                lease,
               });
               if (!outcome.success) throw new PublishStageRefused(outcome);
               staged.activate = outcome.activate;
@@ -1084,15 +1092,17 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
 
       if (!held.acquired) {
         // Nothing was written: the pointer only moves inside the lease.
-        return fail(
-          "A deployment still holds this storefront's lock. Wait for it to finish; if it was interrupted, an operator must verify it stopped before clearing the lock.",
-          { error: "RELEASE_DEPLOYMENT_BUSY" },
-        );
+        return fail(DEPLOYMENT_LEASE_BUSY_MESSAGE, {
+          error: "RELEASE_DEPLOYMENT_BUSY",
+        });
       }
       return held.value;
     } catch (error) {
       if (error instanceof PublishStageRefused) {
         return publishDeploymentFailure({ ...error.outcome, nothingSwitched: true });
+      }
+      if (error instanceof DeploymentLeaseLostError) {
+        return fail(error.message, { error: "RELEASE_DEPLOYMENT_BUSY" });
       }
       const message =
         error instanceof Error ? error.message : "Failed to publish theme";

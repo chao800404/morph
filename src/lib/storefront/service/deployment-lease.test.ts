@@ -1,17 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
+  DeploymentLeaseLostError,
   withDeploymentLease,
   type DeploymentLeasePorts,
 } from "./deployment-lease";
 
-/** In-memory stand-in for the single conditional UPDATE the DAL runs. */
+/** In-memory stand-in for the single conditional UPDATEs the DAL runs. */
 function createLease(): DeploymentLeasePorts & { held: () => string | null } {
   let owner: string | null = null;
+  let expires = 0;
+  let phase: "preparing" | "switching" = "preparing";
 
   return {
-    async acquire({ owner: next }) {
-      if (owner !== null) return false;
+    async acquire({ owner: next, expiresAt, now }) {
+      if (owner !== null && !(phase === "preparing" && expires < now))
+        return false;
       owner = next;
+      expires = expiresAt;
+      phase = "preparing";
+      return true;
+    },
+    async beginSwitch({ owner: candidate }) {
+      if (owner !== candidate || phase !== "preparing") return false;
+      phase = "switching";
       return true;
     },
     async release({ owner: candidate }) {
@@ -148,7 +159,7 @@ describe("withDeploymentLease", () => {
     expect(second).toEqual({ acquired: true, value: "second" });
   });
 
-  it("does not mistake elapsed TTL for proof that an upload stopped", async () => {
+  it("does not mistake elapsed TTL for proof that a switch stopped", async () => {
     const lease = createLease();
     await lease.acquire({
       storefrontId: "s1",
@@ -156,6 +167,7 @@ describe("withDeploymentLease", () => {
       expiresAt: 1_000,
       now: 0,
     });
+    await lease.beginSwitch({ storefrontId: "s1", owner: "crashed" });
 
     const result = await withDeploymentLease({
       storefrontId: "s1",
@@ -167,6 +179,70 @@ describe("withDeploymentLease", () => {
 
     expect(result).toEqual({ acquired: false });
     expect(lease.held()).toBe("crashed");
+  });
+
+  it("takes over from a deployment that stopped before it switched, which then cannot go on", async () => {
+    const lease = createLease();
+    const uploading = deferred();
+    const live: string[] = [];
+    const slow = withDeploymentLease({
+      storefrontId: "s1",
+      owner: "slow",
+      ports: lease,
+      now: 0,
+      ttlMs: 1_000,
+      operation: async ({ beginSwitch }) => {
+        await uploading.promise;
+        await beginSwitch();
+        live.push("slow");
+      },
+    });
+    await Promise.resolve();
+
+    const next = await withDeploymentLease({
+      storefrontId: "s1",
+      owner: "next",
+      ports: lease,
+      now: 2_000,
+      operation: async ({ beginSwitch }) => {
+        // The slow one comes back while this one still holds the lease.
+        uploading.resolve();
+        await expect(slow).rejects.toBeInstanceOf(DeploymentLeaseLostError);
+        expect(lease.held()).toBe("next");
+        await beginSwitch();
+        live.push("next");
+      },
+    });
+
+    expect(next.acquired).toBe(true);
+    expect(live).toEqual(["next"]);
+  });
+
+  it("asks once however many steps begin the switch, and repeats a refusal", async () => {
+    const lease = createLease();
+    let asked = 0;
+    const run = (answer: boolean) =>
+      withDeploymentLease({
+        storefrontId: "s1",
+        owner: "a",
+        ports: {
+          ...lease,
+          beginSwitch: async () => {
+            asked += 1;
+            return answer;
+          },
+        },
+        operation: async ({ beginSwitch }) =>
+          Promise.allSettled([beginSwitch(), beginSwitch()]),
+      });
+    expect(await run(true)).toMatchObject({
+      value: [{ status: "fulfilled" }, { status: "fulfilled" }],
+    });
+    expect(asked).toBe(1);
+    expect(await run(false)).toMatchObject({
+      value: [{ status: "rejected" }, { status: "rejected" }],
+    });
+    expect(asked).toBe(2);
   });
 
   it("releases the lease when the deployment throws", async () => {

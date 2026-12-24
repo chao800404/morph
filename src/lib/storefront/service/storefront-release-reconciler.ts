@@ -84,7 +84,9 @@ export type ReleaseActivationFailureReason =
   | "PLAN_REJECTED"
   | "DEPLOY_FAILED"
   | "SITE_MIGRATION_REFUSED"
-  | "ACTIVATION_CONFLICT";
+  | "ACTIVATION_CONFLICT"
+  /** Another deployment holds, or took over, the storefront's lease. */
+  | "DEPLOYMENT_BUSY";
 
 /**
  * Which rule refused, under PLAN_REJECTED, what the deployer reported,
@@ -122,8 +124,12 @@ export type ReleaseActivationResult =
     };
 
 import {
+  DEPLOYMENT_LEASE_BUSY_MESSAGE,
+  DeploymentLeaseLostError,
   withDeploymentLease,
   type DeploymentLeasePorts,
+  type DeploymentLeaseResult,
+  type HeldDeploymentLease,
 } from "./deployment-lease";
 
 export type ReleaseReconcilerPorts = Readonly<{
@@ -458,7 +464,10 @@ export type ReleaseDeploymentOutcome =
     }
   | {
       success: false;
-      reason: Exclude<ReleaseActivationFailureReason, "ACTIVATION_CONFLICT">;
+      reason: Exclude<
+        ReleaseActivationFailureReason,
+        "ACTIVATION_CONFLICT" | "DEPLOYMENT_BUSY"
+      >;
       detail?: ReleaseDeploymentFailureDetail;
       message: string;
       /** With SITE_MIGRATION_REFUSED: the file, error, bookmark or confirmation asked for. */
@@ -634,6 +643,8 @@ export async function stageReleaseArtifact(args: {
   >;
   r2Bucket?: R2BucketLike;
   siteMigrations?: ReleaseSiteMigrationStep;
+  /** The lease this runs under; its loss is thrown, not returned. */
+  lease?: HeldDeploymentLease;
 }): Promise<StagedReleaseDeployment> {
   const { release } = args;
   const deployable = deployableBuild(
@@ -655,6 +666,7 @@ async function stageDeployableRelease(args: {
   >;
   r2Bucket?: R2BucketLike;
   siteMigrations?: ReleaseSiteMigrationStep;
+  lease?: HeldDeploymentLease;
   provision: boolean;
 }): Promise<StagedReleaseDeployment> {
   const { release, build } = args;
@@ -718,6 +730,8 @@ async function stageDeployableRelease(args: {
     };
   }
 
+  let leaseLost: DeploymentLeaseLostError | undefined;
+  const { lease } = args;
   const request: ThemeWorkerDeploymentRequest = {
     plan: planned.plan,
     artifactPrefix: build.artifactPrefix,
@@ -725,6 +739,17 @@ async function stageDeployableRelease(args: {
     releaseId: release.id,
     themeBuildId: build.id,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
+    ...(lease
+      ? {
+          // A deployer reports a failed step as its own kind of failure, so
+          // the loss is kept here to be told apart.
+          beginSwitch: () =>
+            lease.beginSwitch().catch((error: unknown) => {
+              if (error instanceof DeploymentLeaseLostError) leaseLost = error;
+              throw error;
+            }),
+        }
+      : {}),
   };
   let activate = () => args.deployer.deploy(request);
   if (args.deployer.prepare) {
@@ -732,8 +757,10 @@ async function stageDeployableRelease(args: {
     try {
       prepared = await args.deployer.prepare(request);
     } catch {
+      if (leaseLost) throw leaseLost;
       return DEPLOYMENT_THREW;
     }
+    if (leaseLost) throw leaseLost;
     if (!prepared.success) {
       return {
         success: false,
@@ -746,6 +773,9 @@ async function stageDeployableRelease(args: {
   }
 
   if (args.siteMigrations) {
+    // A migration changes the site's data, and its container runs on without
+    // its caller.
+    await lease?.beginSwitch();
     let migrated: SiteMigrationOutcome;
     try {
       migrated = await args.siteMigrations({
@@ -853,19 +883,29 @@ export async function activateReleaseWithDeployment(args: {
   }
 
   const owner = `activate:${args.releaseId}:${crypto.randomUUID()}`;
-  const held = await withDeploymentLease({
-    storefrontId: release.storefrontId,
-    owner,
-    ports: lease,
-    operation: () => activateReleaseWithDeploymentUnsynchronised(args, owner),
-  });
+  let held: DeploymentLeaseResult<ReleaseActivationResult>;
+  try {
+    held = await withDeploymentLease({
+      storefrontId: release.storefrontId,
+      owner,
+      ports: lease,
+      operation: (heldLease) =>
+        activateReleaseWithDeploymentUnsynchronised(args, owner, heldLease),
+    });
+  } catch (error) {
+    if (!(error instanceof DeploymentLeaseLostError)) throw error;
+    return {
+      success: false,
+      reason: "DEPLOYMENT_BUSY",
+      message: error.message,
+    };
+  }
 
   if (!held.acquired) {
     return {
       success: false,
-      reason: "ACTIVATION_CONFLICT",
-      message:
-        "A deployment still holds this storefront's lock. Wait for it to finish; if it was interrupted, an operator must verify it stopped before clearing the lock.",
+      reason: "DEPLOYMENT_BUSY",
+      message: DEPLOYMENT_LEASE_BUSY_MESSAGE,
     };
   }
   return held.value;
@@ -936,6 +976,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
     astroThemes?: boolean;
   },
   owner?: string,
+  lease?: HeldDeploymentLease,
 ): Promise<ReleaseActivationResult> {
   const release = await args.ports.getRelease(args.releaseId);
   if (!release) {
@@ -975,6 +1016,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
         message: "Cannot verify the sealed static site.",
       };
     }
+    await lease?.beginSwitch();
     try {
       await args.ports.activateRelease({
         storefrontId: release.storefrontId,
@@ -1019,8 +1061,10 @@ async function activateReleaseWithDeploymentUnsynchronised(
     r2Bucket: args.r2Bucket,
     // A rollback binds what is mapped; it never creates a resource.
     provision: false,
+    ...(lease ? { lease } : {}),
   });
   if (!staged.success) return staged;
+  await lease?.beginSwitch();
 
   // 2. Claim the slot. Losing here means another activation is already in
   //    flight, and this one must not touch the deployed script.

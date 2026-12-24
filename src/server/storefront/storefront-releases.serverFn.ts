@@ -112,6 +112,9 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
       });
 
       if (!result.success) {
+        if (result.reason === "DEPLOYMENT_BUSY") {
+          return fail(result.message, { error: "RELEASE_DEPLOYMENT_BUSY" });
+        }
         if (result.reason === "ACTIVATION_CONFLICT") {
           return fail(
             "Another release was activated. Refresh release history before retrying.",

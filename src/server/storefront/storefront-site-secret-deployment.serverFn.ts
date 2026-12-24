@@ -104,7 +104,10 @@ export const redeploySiteForSecretsFn = createServerFn({ method: "POST" })
       });
 
       if (!result.success) {
-        if (result.reason === "ACTIVATION_CONFLICT") {
+        if (
+          result.reason === "ACTIVATION_CONFLICT" ||
+          result.reason === "DEPLOYMENT_BUSY"
+        ) {
           return fail(REDEPLOY_CONFLICT_MESSAGE, {
             error: "SITE_REDEPLOY_CONFLICT",
           });

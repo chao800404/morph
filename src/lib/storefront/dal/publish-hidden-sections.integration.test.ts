@@ -209,6 +209,7 @@ async function publish(
   seeded: Seeded,
   extra: {path:string;content:string}[] = [],
   stage?: Parameters<typeof storefrontThemeDal.publishTemplate>[0]["stage"],
+  beforeSwitch: () => Promise<void> = async () => {},
 ) {
   const draft = await templateDraft(seeded.templateId);
   const { generation } = (await first<{ generation: number }>(
@@ -216,6 +217,7 @@ async function publish(
     seeded.themeId,
   ))!;
   return storefrontThemeDal.publishTemplate({
+    beforeSwitch,
     storefrontId: seeded.storefrontId,
     themeId: seeded.themeId,
     templateId: seeded.templateId,
@@ -546,6 +548,29 @@ describe("what a publish stages before it switches the release", () => {
     expect(await templateDraft(seeded.templateId)).toEqual(draft);
   });
 
+  it("stops after staging, with nothing written, when it may not switch", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const before = await liveState(seeded.storefrontId);
+    const draft = await templateDraft(seeded.templateId);
+    const order: string[] = [];
+    await expect(
+      publish(
+        seeded,
+        [],
+        async () => {
+          order.push("stage");
+        },
+        async () => {
+          order.push("switch");
+          throw new Error("LEASE_LOST");
+        },
+      ),
+    ).rejects.toThrow("LEASE_LOST");
+    expect(order).toEqual(["stage", "switch"]);
+    expect(await liveState(seeded.storefrontId)).toEqual(before);
+    expect(await templateDraft(seeded.templateId)).toEqual(draft);
+  });
+
   it("is not asked for a publish that already lost its precondition", async () => {
     const seeded = await seedTheme({ templateNewsletterShown: true });
     const draft = await templateDraft(seeded.templateId);
@@ -554,6 +579,7 @@ describe("what a publish stages before it switches the release", () => {
     // the batch is this one's to lose.
     await expect(
       storefrontThemeDal.publishTemplate({
+        beforeSwitch: async () => {},
         storefrontId: seeded.storefrontId,
         themeId: seeded.themeId,
         templateId: seeded.templateId,
