@@ -432,6 +432,9 @@ does more than upload a Worker, and each part can fail on its own:
   (`morph-theme-builds`). A deployment that registers the producer but not the
   consumer accepts builds and never runs them, which looks like a hung build
   rather than a misconfiguration.
+  Builds share it with release previews and with packages installed ahead of a
+  publish: where Themes may build with packages of their own, a saved change
+  of them starts one build container about 20 seconds after the last edit.
 
 ## The .astro parser Workers
 
