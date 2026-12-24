@@ -59,6 +59,7 @@ export type DirectUploadWorkerBinding =
   | { type: "json"; name: string; json: unknown }
   | { type: "secret_text"; name: string; text: string }
   | { type: "assets"; name: string }
+  | { type: "images"; name: string }
   | { type: "d1"; name: string; database_id: string }
   | { type: "r2_bucket"; name: string; bucket_name: string }
   | { type: "kv_namespace"; name: string; namespace_id: string }
@@ -498,6 +499,10 @@ export function buildDirectUploadWorkerMetadata(
     }
   }
 
+  if (plan.imagesBinding) {
+    bindings.push({ type: "images", name: plan.imagesBinding });
+  }
+
   if (options.buildMatch) {
     bindings.push({
       type: "plain_text",
@@ -712,6 +717,7 @@ export function verifyCandidateVersionBindings(
         break;
       }
       case "assets":
+      case "images":
       case "secret_text":
         break;
     }

@@ -1481,3 +1481,54 @@ describe("a build that turns the Worker's own cache on", () => {
     }
   });
 });
+
+describe("a build that resizes pictures through Cloudflare Images", () => {
+  const plan = (
+    target: ThemeWorkerDeploymentTarget,
+    config: Record<string, unknown>,
+  ) =>
+    planThemeWorkerDeployment({
+      target,
+      storefrontId: "sf_1",
+      manifest: manifest(),
+      workerConfig: { ...REAL_WORKER_CONFIG, ...config },
+    });
+
+  it("is deployed with that binding, by its name, in a Build Preview too", () => {
+    for (const target of ["production", "build-preview"] as const) {
+      const planned = plan(target, { images: { binding: "PICTURES" } });
+      if (!planned.success) throw new Error(planned.message);
+      expect(wranglerDeployConfig(planned.plan)).toMatchObject({
+        images: { binding: "PICTURES" },
+      });
+      const { metadata, expectedBindings } = buildDirectUploadWorkerMetadata(
+        planned.plan,
+      );
+      const binding = { type: "images", name: "PICTURES" };
+      expect(metadata.bindings).toContainEqual(binding);
+      expect(expectedBindings).toContainEqual(binding);
+    }
+  });
+
+  it("has none when the build names none", () => {
+    const planned = plan("production", {});
+    if (!planned.success) throw new Error(planned.message);
+    expect(wranglerDeployConfig(planned.plan)).not.toHaveProperty("images");
+    expect(
+      buildDirectUploadWorkerMetadata(planned.plan).metadata.bindings,
+    ).not.toContainEqual(expect.objectContaining({ type: "images" }));
+  });
+
+  it("is refused under a name that is Morph's or already taken", () => {
+    for (const config of [
+      { images: { binding: "MORPH_IMAGES" } },
+      { images: { binding: "ASSETS" }, assets: { binding: "ASSETS" } },
+      { images: { binding: "IMAGES", remote: true } },
+    ]) {
+      expect(plan("production", config)).toMatchObject({
+        success: false,
+        reason: "INVALID_WORKER_CONFIG",
+      });
+    }
+  });
+});

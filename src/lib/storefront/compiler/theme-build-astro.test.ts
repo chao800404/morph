@@ -8,6 +8,7 @@ import { astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtu
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import { nativeBuildResult } from "./native-build-result";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
+import { readThemeBuildOutputText } from "./theme-build-outputs";
 import { withThemeMorphSdkIdentity } from "./theme-morph-sdk";
 import { withThemeWorkerGuardIdentity } from "./theme-worker-guard-version";
 import { ASTRO_HIDE_GUARD_VERSION } from "../theme-framework/astro-hide-guard";
@@ -172,16 +173,17 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
   });
 
   const refusals: [string, Record<string, unknown>, string][] = [
-    [
-      "an Images binding",
-      { images: { binding: "IMAGES" } },
-      "ASTRO_IMAGES_BINDING_UNSUPPORTED",
-    ],
-    [
-      "an Images binding under previews",
-      { previews: { images: { binding: "IMAGES" } } },
-      "ASTRO_IMAGES_BINDING_UNSUPPORTED",
-    ],
+    ...[
+      { remote: true, binding: "IMAGES" },
+      { binding: "MORPH_IMAGES" },
+      { binding: "not a name" },
+      { binding: "IMAGES", account: "x" },
+      {},
+    ].map((images): [string, Record<string, unknown>, string] => [
+      `an Images binding Morph has not checked (${JSON.stringify(images)})`,
+      { images },
+      "NATIVE_BINDINGS_UNMAPPED",
+    ]),
     [
       "a cache setting Morph decides",
       { cache: { enabled: true, cross_version_cache: true } },
@@ -206,6 +208,19 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
         metadata: { siteBindings: { bindings: [{ name: binding, type: "kv" }] } },
       });
     }
+  });
+
+  // The adapter's default, for `<Image>` on pages rendered on demand.
+  it("keeps the Images binding the adapter adds, and declares nothing for it", async () => {
+    const images = { images: { binding: "PICTURES" } };
+    const artifact = await collectNativeAstroArtifact(
+      astroOutputs({ ...images, previews: images }),
+    );
+    expect(artifact).not.toHaveProperty("metadata.siteBindings");
+    const config = artifact.files.get("runtime/server/wrangler.json")!;
+    expect(JSON.parse(await readThemeBuildOutputText(config))).toMatchObject(
+      images,
+    );
   });
 
   it("accepts the settings the plan names as the way out", async () => {

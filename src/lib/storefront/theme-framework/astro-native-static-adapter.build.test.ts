@@ -3,8 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import sharp from "sharp";
 import { unstable_startWorker } from "wrangler";
 import { heldThemeBuildOutputFiles } from "../compiler/theme-build-artifact-file.test-support";
+import { noisyPng } from "../theme-image.test-support";
 import { collectNativeAstroArtifact } from "./astro-native-build";
 import {
   astroArtifactLeaks,
@@ -140,7 +142,9 @@ async function collected(
 /** Runs the collected Worker with its assets, as the artifact describes it. */
 async function withWorker<T>(
   held: ReadonlyMap<string, Uint8Array | string>,
-  use: (request: (path: string) => Promise<Response>) => Promise<T>,
+  use: (
+    request: (path: string, init?: RequestInit) => Promise<Response>,
+  ) => Promise<T>,
 ): Promise<T> {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "astro-static-adapter-"),
@@ -165,6 +169,7 @@ async function withWorker<T>(
         compatibility_date: own.compatibility_date,
         compatibility_flags: own.compatibility_flags,
         assets: { directory: "../client", binding: "ASSETS" },
+        ...(own.images ? { images: own.images } : {}),
       }),
     );
     worker = await unstable_startWorker({
@@ -173,8 +178,8 @@ async function withWorker<T>(
     });
     await worker.ready;
     const url = await worker.url;
-    return await use((name) =>
-      fetch(new URL(name, url), { redirect: "manual" }),
+    return await use((name, init) =>
+      fetch(new URL(name, url), { redirect: "manual", ...init }),
     );
   } finally {
     await worker?.dispose();
@@ -236,19 +241,71 @@ describe.each(TOOLCHAINS)(
     );
 
     it.skipIf(!installed)(
-      "keeps the refusal of the adapter's defaults when an integration's route is rendered on demand",
+      "keeps the adapter's Images binding when only an integration's route is rendered on demand",
       BUILD,
       async () => {
-        const source = files(config(", live"));
+        const { held } = await collected(files(config(", live")), modules);
+        expect(workerOf(held).images).toEqual({ binding: "IMAGES" });
+      },
+    );
+
+    it.skipIf(!installed)(
+      "keeps the adapter's Images binding for a page rendered on demand, and resizes its picture through it",
+      BUILD,
+      async () => {
+        const page = (rendering: string) => `---
+import { Image } from "astro:assets";
+import photo from "../photo.png";
+${rendering}
+---
+<html><body><Image src={photo} width={40} alt="photo" /></body></html>
+`;
+        const source = [
+          ...files(),
+          {
+            path: "src/pages/shop.astro",
+            content: page("export const prerender = false;"),
+          },
+          { path: "src/pages/built.astro", content: page("") },
+        ];
         const run = await runAstroPrerenderBuild({
           files: source,
+          before: [{ path: "src/photo.png", content: noisyPng(160, 80) }],
           inspectorHook: true,
           toolchainModules: modules,
         });
         expect(run.exitCode, run.output).toBe(0);
-        await expect(
-          collectNativeAstroArtifact(run.outputs, run.nonce, source),
-        ).rejects.toThrow("ASTRO_IMAGES_BINDING_UNSUPPORTED");
+        const artifact = await collectNativeAstroArtifact(
+          run.outputs,
+          run.nonce,
+          source,
+        );
+        const held = await heldThemeBuildOutputFiles(artifact.files);
+        expect(workerOf(held).images).toEqual({ binding: "IMAGES" });
+
+        const picture = async (response: Response) => {
+          expect(response.status).toBe(200);
+          const { format, width, height } = await sharp(
+            await response.arrayBuffer(),
+          ).metadata();
+          return { format, width, height };
+        };
+        const small = { format: "webp", width: 40, height: 20 };
+        await withWorker(held, async (request) => {
+          for (const [name, address] of [
+            ["/shop", /src="(\/_image\?[^"]+)"/],
+            // A page made at build time names a picture made then.
+            ["/built/", /src="(\/_astro\/[^"]+\.webp)"/],
+          ] as const) {
+            const html = await (await request(name)).text();
+            const src = html
+              .match(address)?.[1]
+              ?.replaceAll("&#38;", "&")
+              .replaceAll("&amp;", "&");
+            expect(src, html).toBeTruthy();
+            expect(await picture(await request(src!)), name).toEqual(small);
+          }
+        });
       },
     );
 

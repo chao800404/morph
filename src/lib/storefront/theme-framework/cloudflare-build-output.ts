@@ -17,6 +17,7 @@ import type {
   DeclaredSiteSecret,
   SiteBindingDeclaration,
 } from "../site-bindings/site-binding-types";
+import { imagesBindingNameProblem } from "./theme-images-binding";
 
 /**
  * Reading the Cloudflare Build Output (`.cloudflare/output/v1/`).
@@ -105,6 +106,8 @@ export type CloudflareBuildOutputWorker = Readonly<{
   compatibilityFlags: readonly string[];
   /** The name the Worker reads its static assets through. */
   assetsBinding: string | null;
+  /** The name of its Images binding (theme-images-binding.ts). */
+  imagesBinding: string | null;
   /** `manifest.mainModule`, or null for a Worker with assets only. */
   mainModule: string | null;
   /** Whether the Worker's own cache is on (`cache.enabled`). */
@@ -164,6 +167,7 @@ export function checkCloudflareBuildOutputWorker(
     );
   }
   let assetsBinding: string | null = null;
+  let imagesBinding: string | null = null;
   let mainModule: string | null = null;
   const siteBindings: DeclaredSiteBinding[] = [];
   const siteSecrets: DeclaredSiteSecret[] = [];
@@ -269,6 +273,7 @@ export function checkCloudflareBuildOutputWorker(
         const resources: string[] = [];
         const variables: string[] = [];
         const assets: string[] = [];
+        const images: string[] = [];
         let firstRefusal: string | null = null;
         for (const [name, binding] of Object.entries(value)) {
           // `DEV_X: dev && bindings.secret()` is `false` in a production
@@ -277,6 +282,19 @@ export function checkCloudflareBuildOutputWorker(
           const type = isRecord(binding) ? binding.type : undefined;
           if (type === "assets") {
             assets.push(name);
+            continue;
+          }
+          if (type === "images") {
+            const problem =
+              Object.keys(binding as object).some((field) => field !== "type")
+                ? "has options Morph has not checked"
+                : imagesBindingNameProblem(name);
+            if (problem)
+              throw refusal(
+                "NATIVE_BINDINGS_UNMAPPED",
+                `${EMITTED_LABEL} declares the Images binding ${name}, which ${problem}. Change it in ${AUTHOR_CONFIG}.`,
+              );
+            images.push(name);
             continue;
           }
           if (typeof type === "string" && VARIABLE_TYPES.has(type)) {
@@ -312,6 +330,13 @@ export function checkCloudflareBuildOutputWorker(
             `${EMITTED_LABEL} declares the variable${variables.length === 1 ? "" : "s"} ${listed(variables)}. Morph deploys an Astro Theme Worker without variables yet, so the published site would read ${variables.length === 1 ? "it" : "them"} as undefined while the build read a value. Remove ${variables.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG} and write the value in the Theme's source, or declare it as a secret.`,
           );
         }
+        if (images.length > 1) {
+          throw refusal(
+            "NATIVE_BINDINGS_UNMAPPED",
+            `${EMITTED_LABEL} declares ${images.length} Images bindings (${listed(images)}); a Theme Worker has one. Keep one in ${AUTHOR_CONFIG}.`,
+          );
+        }
+        imagesBinding = images[0] ?? null;
         if (assets.length > 1) {
           throw refusal(
             "NATIVE_BINDINGS_UNMAPPED",
@@ -391,7 +416,7 @@ export function checkCloudflareBuildOutputWorker(
     bindings: siteBindings,
     secrets: siteSecrets,
     ignoredRoutingKeys,
-    otherNames: assetsBinding ? [assetsBinding] : [],
+    otherNames: [assetsBinding, imagesBinding].filter((name) => name !== null),
     file: EMITTED_LABEL,
   });
   if ("ok" in declaration) throw new Error(declaration.message);
@@ -400,6 +425,7 @@ export function checkCloudflareBuildOutputWorker(
     compatibilityDate,
     compatibilityFlags: flags as string[],
     assetsBinding,
+    imagesBinding,
     mainModule,
     cachePages: isRecord(config.cache) && config.cache.enabled === true,
     siteBindings: declaration,
@@ -473,17 +499,9 @@ function checkBuildOutputRecord(text: string): void {
   }
 }
 
-/**
- * The checked Worker config of a Cloudflare Build Output, and the config as
- * the build wrote it (for a framework's own refusals, made first).
- *
- * `refuseFirst` is given the raw config before Morph's own table reads it, so
- * a framework can name its own setting (Astro's session and image bindings)
- * instead of a generic binding refusal.
- */
+/** The checked Worker config of a Cloudflare Build Output. */
 export async function readCloudflareBuildOutputWorker(
   input: ThemeBuildOutputsInput,
-  refuseFirst?: (worker: Readonly<Record<string, unknown>>) => void,
 ): Promise<CloudflareBuildOutputWorker> {
   const outputs = asThemeBuildOutputs(input);
   const record = await outputs.readText(CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH);
@@ -509,7 +527,6 @@ export async function readCloudflareBuildOutputWorker(
   } catch {
     worker = null;
   }
-  if (isRecord(worker)) refuseFirst?.(worker);
   // No Worker but the Theme's own: an auxiliary Worker would be deployed by
   // nothing, and the prerender Worker leaves its config only.
   for (const file of outputs.values()) {
@@ -532,10 +549,9 @@ export async function readCloudflareBuildOutputWorker(
  */
 export async function collectCloudflareBuildOutputArtifact(
   input: ThemeBuildOutputsInput,
-  refuseFirst?: (worker: Readonly<Record<string, unknown>>) => void,
 ): Promise<NativeThemeArtifact> {
   const outputs = asThemeBuildOutputs(input);
-  const worker = await readCloudflareBuildOutputWorker(outputs, refuseFirst);
+  const worker = await readCloudflareBuildOutputWorker(outputs);
   const main = worker.mainModule;
   if (
     main === null ||
@@ -620,6 +636,7 @@ export function cloudflareBuildOutputWranglerConfig(
     | "compatibilityDate"
     | "compatibilityFlags"
     | "assetsBinding"
+    | "imagesBinding"
     | "cachePages"
   >,
 ): Record<string, unknown> {
@@ -632,6 +649,9 @@ export function cloudflareBuildOutputWranglerConfig(
       directory: "../client",
       ...(worker.assetsBinding ? { binding: worker.assetsBinding } : {}),
     },
+    ...(worker.imagesBinding
+      ? { images: { binding: worker.imagesBinding } }
+      : {}),
     ...(worker.cachePages ? { cache: { enabled: true } } : {}),
   };
 }
