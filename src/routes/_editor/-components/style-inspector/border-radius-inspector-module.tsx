@@ -78,6 +78,9 @@ export function BorderRadiusInspectorModule({
 }: BorderRadiusInspectorModuleProps) {
   const [borderWidthExpanded, setBorderWidthExpanded] = useState(true);
   const [radiusExpanded, setRadiusExpanded] = useState(true);
+  const unused = [...Object.values(borderWidth), ...Object.values(radius)].every(
+    (length) => !length.value,
+  );
 
   return (
     <InspectorModuleCard
@@ -85,6 +88,7 @@ export function BorderRadiusInspectorModule({
       icon={<Paintbrush className="size-3.5" />}
       expanded={expanded}
       onToggle={onToggle}
+      unused={unused}
     >
       <div className="space-y-3">
         <InspectorDisclosureField

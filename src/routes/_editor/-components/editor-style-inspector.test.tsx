@@ -2818,7 +2818,8 @@ describe("EditorStyleInspector selection content", () => {
 
     expect(screen.queryByRole("button", { name: "Design" })).toBeNull();
     expect(screen.getByText("Sizing")).toBeTruthy();
-    expect(screen.getByText("Appearance")).toBeTruthy();
+    // Nothing in Appearance is set, so it is one line until it is opened.
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     const overflow = screen.getByRole("combobox", { name: "Element overflow" });
     const opacityLabel = screen.getByText("Opacity");
     const overflowLabel = overflow
@@ -3053,7 +3054,12 @@ describe("EditorStyleInspector selection content", () => {
       ).toBeTruthy();
     }
     expect(screen.getByText("Sizing").closest("button")).toBeNull();
-    expect(screen.getByText("Appearance").closest("button")).toBeNull();
+    // Nothing in it is set: the one section here that is a single line.
+    expect(
+      screen
+        .getByRole("button", { name: "Appearance" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(screen.getByText("Typography").closest("button")).toBeNull();
     // Content fields are no longer part of this view; that they still render,
     // and only in the content view, is asserted where the split is tested.
