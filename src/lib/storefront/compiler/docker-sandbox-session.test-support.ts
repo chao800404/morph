@@ -89,7 +89,7 @@ export function dockerSandboxProvider(
   options: DockerSandboxProviderOptions,
 ): CloudflareSandboxProvider {
   return {
-    async getSandbox(_binding, sandboxId) {
+    async getSandbox(sandboxId) {
       const name = `${options.namePrefix}-${randomBytes(4).toString("hex")}`;
       options.onStart?.(name);
       // The image's own entrypoint is the SDK's control server; the runner's

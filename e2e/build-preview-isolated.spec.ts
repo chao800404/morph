@@ -19,7 +19,7 @@ import {
  * The isolated Build Preview, in a real container.
  *
  * Building the Theme runs in the build container; previewing the result runs
- * the build's own Worker in a `BuildPreviewSandbox` container of its own, on
+ * the build's own Worker in a `BuildPreviewContainer` container of its own, on
  * a `bp-<token>` host, reached through Core. This is the one place that
  * chain runs for real: the transport and policy tests use a stand-in sandbox.
  *

@@ -44,7 +44,6 @@ import {
 } from "./theme-build-outputs";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
-import type { Sandbox } from "@cloudflare/sandbox";
 import {
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   createThemePrerenderContent,
@@ -223,16 +222,13 @@ export interface CloudflareSandboxSession {
   sealFileTransfers?(): Promise<void>;
 }
 
+/** The container of one job, by its id. */
 export interface CloudflareSandboxProvider {
-  getSandbox(
-    binding: unknown,
-    sandboxId: string,
-  ): Promise<CloudflareSandboxSession>;
+  getSandbox(sandboxId: string): Promise<CloudflareSandboxSession>;
 }
 
 export type CloudflareSandboxViteRunnerOptions =
   SandboxViteThemeBuildRunnerOptions & {
-    sandboxBinding?: unknown;
     sandboxProvider?: CloudflareSandboxProvider;
     /**
      * Where a Theme's installed packages are kept for later containers
@@ -395,7 +391,6 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   private readonly maxOutputFileBytes: number;
   private readonly maxLogLines: number;
   private readonly approvedDependencies: Set<string>;
-  private readonly sandboxBinding?: unknown;
   private readonly sandboxProvider?: CloudflareSandboxProvider;
   private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
   private readonly sourceBlobKey?: (digest: string) => string;
@@ -445,7 +440,6 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         `THEME_DEPENDENCY_VERSION_MISSING: ${missingVersions.join(", ")}`,
       );
     }
-    this.sandboxBinding = options.sandboxBinding;
     this.sandboxProvider = options.sandboxProvider;
     this.dependencyArchiveStore = options.dependencyArchiveStore;
     this.sourceBlobKey = options.sourceBlobKey;
@@ -798,11 +792,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       let acquire: (() => Promise<CloudflareSandboxSession>) | null = null;
       if (this.sandboxProvider) {
         const provider = this.sandboxProvider;
-        acquire = () => provider.getSandbox(this.sandboxBinding, input.buildId);
-      } else if (this.sandboxBinding) {
-        const { getSandbox } = await import("@cloudflare/sandbox");
-        const binding = this.sandboxBinding as DurableObjectNamespace<Sandbox>;
-        acquire = async () => getSandbox(binding, input.buildId) as any;
+        acquire = () => provider.getSandbox(input.buildId);
       }
       if (acquire) {
         const acquireStartedAt = Date.now();

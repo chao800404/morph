@@ -995,6 +995,14 @@ followed by a JSON object:
   `MORPH_PREVIEW_CONTAINER` to `sandbox` and deploy; open previews start
   again under it. Under that class, the Sandbox SDK's own `Stale preview URL
   blocked` warnings carry the same sandbox id as `previewId`.
+- Builds, package installs, deployments and site migrations run under the
+  `BuildContainer` Durable Object, Build Previews under
+  `BuildPreviewContainer`; their own lines are `storefront.build.container`
+  and `storefront.build-preview.container`. To go back to the Sandbox SDK's
+  `Sandbox` and `BuildPreviewSandbox`, set `MORPH_BUILD_CONTAINER` to
+  `sandbox` and deploy. At most five builds and two package installs ahead of
+  one run at once (`max_concurrency` in `wrangler.jsonc`); the rest wait in
+  their queue.
 - The browser console adds `[preview-lifecycle]` lines for each Live Preview
   phase change, including automatic reconnects and why they happened.
 - `[preview-observe] proxy` lines record every preview response with an error

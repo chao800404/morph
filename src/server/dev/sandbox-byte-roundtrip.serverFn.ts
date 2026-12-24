@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createServerFn } from "@tanstack/react-start";
 import { fail, ok } from "@/lib/db/server-result";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
+import { buildSession } from "@/lib/storefront/service/build-session";
 import { isProductionEnvironment } from "@/lib/storefront/service/storefront-domain-provider";
 import {
   runByteRoundTrip,
@@ -27,10 +28,9 @@ export const runSandboxByteRoundTrip = createServerFn({ method: "POST" })
     );
     if (refusal) return fail(refusal, { error: "SANDBOX_ROUNDTRIP_DISABLED" });
 
-    const { getSandbox } = await import("@cloudflare/sandbox");
     // Its own container: never a preview's, a build's or a deployment's.
     const sandboxId = `byte-roundtrip-${randomUUID()}`;
-    const sandbox = getSandbox(vars.Sandbox as never, sandboxId);
+    const sandbox = await buildSession(vars, sandboxId);
     const startedAt = Date.now();
     try {
       const result = await runByteRoundTrip(

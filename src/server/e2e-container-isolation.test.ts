@@ -63,13 +63,17 @@ describe("e2eWorkerConfig", () => {
     const configured = [...block.slice(0, block.indexOf("\n  ],")).matchAll(/"class_name": "(\w+)"/g)].map(
       (match) => match[1],
     );
-    expect(configured).toEqual(["Sandbox", "PreviewSandbox", "PreviewContainer", "BuildPreviewSandbox"]);
-    expect([...block.matchAll(/"(?:image|dockerfile)": "([^"]+)"/g)].slice(0, 4).map((m) => m[1])).toEqual([
-      "./Dockerfile.sandbox",
-      "./Dockerfile.sandbox",
-      "./Dockerfile.sandbox",
-      "./Dockerfile.sandbox",
+    expect(configured).toEqual([
+      "Sandbox",
+      "PreviewSandbox",
+      "PreviewContainer",
+      "BuildPreviewSandbox",
+      "BuildContainer",
+      "BuildPreviewContainer",
     ]);
+    expect([...block.matchAll(/"(?:image|dockerfile)": "([^"]+)"/g)].slice(0, configured.length).map((m) => m[1])).toEqual(
+      configured.map(() => "./Dockerfile.sandbox"),
+    );
   });
 
   it("adds no service without the parser opt-in", () => {

@@ -83,7 +83,6 @@ function deployer(session: any, overrides: any = {}) {
     sandboxProvider: {
       getSandbox: validatingGetSandbox(sandboxPackAware(session)),
     },
-    sandboxBinding: {},
     r2Bucket: r2(),
     credentials: { apiToken: TOKEN, accountId: ACCOUNT },
     ...overrides,
@@ -140,8 +139,8 @@ describe("sandbox id guard in the fake provider", () => {
     const get = validatingGetSandbox(session);
     const old = `deploy-${uuid()}-${uuid()}`;
     expect(old.length).toBeGreaterThan(63);
-    await expect(get({}, old)).rejects.toThrow(/1-63 characters/);
-    await expect(get({}, "deploy_SF.1")).rejects.toThrow(/lowercase DNS label/);
+    await expect(get(old)).rejects.toThrow(/1-63 characters/);
+    await expect(get("deploy_SF.1")).rejects.toThrow(/lowercase DNS label/);
     expect(sandboxIdViolation("deploy-" + "a".repeat(32))).toBeNull();
   });
 
@@ -152,7 +151,7 @@ describe("sandbox id guard in the fake provider", () => {
     const real = validatingGetSandbox(session);
     for (const bad of [`deploy-${uuid()}-${uuid()}`, "deploy_SF.1"]) {
       const result = await deployer(session, {
-        sandboxProvider: { getSandbox: (b: unknown) => real(b, bad) },
+        sandboxProvider: { getSandbox: () => real(bad) },
       }).deploy(request);
       expect(result).toMatchObject({ success: false, reason: "DEPLOY_ERROR" });
     }
@@ -738,7 +737,6 @@ describe("SandboxWranglerThemeWorkerDeployer with the release/Worker build match
     const getSandbox = vi.fn(validatingGetSandbox(session));
     const result = await new SandboxWranglerThemeWorkerDeployer({
       sandboxProvider: { getSandbox },
-      sandboxBinding: {},
       r2Bucket: r2(),
       credentials: { apiToken: TOKEN, accountId: ACCOUNT },
       releaseWorkerMatch: true,

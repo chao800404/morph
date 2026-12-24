@@ -1,4 +1,9 @@
 import { isProductionEnvironment } from "../storefront-domain-provider";
+import {
+  buildContainersBound,
+  buildPreviewContainersBound,
+  buildPreviewSession,
+} from "../build-session";
 import { previewContainersBound } from "../preview-session";
 import type { BuildPreviewServer } from "./build-preview-server.types";
 import { LocalBuildPreviewServerClient } from "./local-build-preview-client";
@@ -7,8 +12,8 @@ import { CloudflareSandboxBuildPreviewServer } from "./cloudflare-sandbox-build-
 /**
  * Which `BuildPreviewServer` this environment has, chosen the way
  * `theme-preview-server.factory` chooses the Live Preview's: by the bindings
- * present, never by a flag. `BuildPreviewSandbox` bound means the container
- * transport. Containers bound but not that class is refused by name rather
+ * present, never by a flag. A Build Preview class bound (build-session.ts)
+ * means the container transport. Containers bound but not that is refused by name rather
  * than run under another class's policy or handed to the local transport.
  * Without containers, the operator-started helper process serves, outside
  * production only.
@@ -24,30 +29,22 @@ function readString(value: unknown): string | null {
 export function createBuildPreviewServer(
   bindings: Record<string, unknown>,
 ): BuildPreviewServerSelection {
-  const binding = bindings.BuildPreviewSandbox;
-  if (binding) {
+  if (buildPreviewContainersBound(bindings)) {
     return {
       enabled: true,
       server: new CloudflareSandboxBuildPreviewServer({
         provider: {
-          async getSandbox(name) {
-            const { getSandbox } = await import("@cloudflare/sandbox");
-            // Commands share nothing, so two can run at once: in the SDK's
-            // default session each waits for the one before it.
-            return getSandbox(binding as never, name, {
-              enableDefaultSession: false,
-            }) as never;
-          },
+          getSandbox: (name) => buildPreviewSession(bindings, name),
         },
       }),
     };
   }
-  if (previewContainersBound(bindings) || bindings.Sandbox) {
+  if (previewContainersBound(bindings) || buildContainersBound(bindings)) {
     return {
       enabled: false,
       reason: "BUILD_PREVIEW_SANDBOX_UNBOUND",
       message:
-        "Build Preview needs the BuildPreviewSandbox binding, which runs previews under their own outbound policy.",
+        "Build Preview needs the BuildPreviewContainer binding, which runs previews under their own outbound policy.",
     };
   }
   const origin = readString(bindings.MORPH_LOCAL_THEME_PREVIEW_ORIGIN);

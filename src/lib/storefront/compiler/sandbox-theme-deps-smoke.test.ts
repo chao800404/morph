@@ -201,12 +201,11 @@ describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
     const docker = dockerSandboxProvider({ image: IMAGE, namePrefix: NAME_PREFIX });
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       astroThemes: true,
-      sandboxBinding: {},
       maxDurationMs: 300_000,
       dependencyArchiveStore: store,
       sandboxProvider: {
-        async getSandbox(binding, id) {
-          const session = await docker.getSandbox(binding, id);
+        async getSandbox(id) {
+          const session = await docker.getSandbox(id);
           sessions.push(session);
           // Kept until the test has read what the build left; removed in
           // afterAll.
@@ -278,7 +277,7 @@ describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
       namePrefix: `${NAME_PREFIX}-offline`,
       runArgs: ["--network", "none"],
     });
-    const session = await offline.getSandbox({}, "preview");
+    const session = await offline.getSandbox("preview");
     sessions.push(session);
     const reached = await session.exec(
       "curl -sS -m 5 -o /dev/null https://registry.npmjs.org/ms",
@@ -373,12 +372,11 @@ export default defineConfig({
     });
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       astroThemes: true,
-      sandboxBinding: {},
       maxDurationMs: 300_000,
       dependencyArchiveStore: memoryDependencyArchiveStore(),
       sandboxProvider: {
-        async getSandbox(binding, id) {
-          const session = await docker.getSandbox(binding, id);
+        async getSandbox(id) {
+          const session = await docker.getSandbox(id);
           owned.push(session);
           return { ...session, destroy: async () => {} };
         },
@@ -478,12 +476,11 @@ describe.skipIf(!IMAGE).each([
   it("builds with the lockfile's packages", async () => {
     const docker = dockerSandboxProvider({ image: IMAGE, namePrefix: `${NAME_PREFIX}-start-${by}` });
     const runner = new CloudflareSandboxViteThemeBuildRunner({
-      sandboxBinding: {},
       maxDurationMs: 600_000,
       dependencyArchiveStore: archive,
       sandboxProvider: {
-        async getSandbox(binding, id) {
-          const session = await docker.getSandbox(binding, id);
+        async getSandbox(id) {
+          const session = await docker.getSandbox(id);
           owned.push(session);
           return { ...session, destroy: async () => {} };
         },
@@ -553,7 +550,7 @@ describe.skipIf(!IMAGE).each([
       namePrefix: `${NAME_PREFIX}-start-${by}-offline`,
       runArgs: ["--network", "none"],
     });
-    const session = await offline.getSandbox({}, "preview");
+    const session = await offline.getSandbox("preview");
     owned.push(session);
     const lines: string[] = [];
     const addLog = (_level: string, message: string) => void lines.push(message);
@@ -651,7 +648,7 @@ export const prerender = true;
           runArgs,
         });
         return async (id: string) => {
-          const session = await docker.getSandbox({}, id);
+          const session = await docker.getSandbox(id);
           owned.push(session);
           return { ...session, destroy: async () => {} };
         };
@@ -659,10 +656,9 @@ export const prerender = true;
       const online = provider("build");
       const result = await new CloudflareSandboxViteThemeBuildRunner({
         astroThemes: true,
-        sandboxBinding: {},
         maxDurationMs: 600_000,
         dependencyArchiveStore: archive,
-        sandboxProvider: { getSandbox: (_binding, id) => online(id) },
+        sandboxProvider: { getSandbox: (id) => online(id) },
       }).run(
         materializeThemeBuildInput({
           build: {

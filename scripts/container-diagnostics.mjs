@@ -45,7 +45,9 @@ export const TRACE_MARKER = "MORPH_PREVIEW_REQUEST_TRACE";
 const CLASS_ROLES = new Map([
   ["PreviewContainer", "preview"],
   ["PreviewSandbox", "preview"],
+  ["BuildPreviewContainer", "build-preview"],
   ["BuildPreviewSandbox", "build-preview"],
+  ["BuildContainer", "theme-build"],
   ["Sandbox", "theme-build"],
 ]);
 
@@ -57,7 +59,7 @@ const CLASS_ROLES = new Map([
 export function containerRole(name) {
   const match =
     typeof name === "string"
-      ? /-(PreviewContainer|PreviewSandbox|BuildPreviewSandbox|Sandbox)-([0-9a-f]{64})(-proxy)?$/.exec(
+      ? /-(PreviewContainer|PreviewSandbox|BuildPreviewContainer|BuildPreviewSandbox|BuildContainer|Sandbox)-([0-9a-f]{64})(-proxy)?$/.exec(
           name.replace(/^\//, ""),
         )
       : null;

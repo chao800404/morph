@@ -21,8 +21,10 @@
     來源：`developers.cloudflare.com/containers/api/durable-object-container/` 的 `exec` 一節。
   - 真正的界線是容器本身。已核對：每次建置與每個預覽各用自己的容器；共用的套件快照只在沒有執行過 Theme 程式碼的容器中製作；Theme 程式碼執行的容器沒有平台憑證。
   - 工具鏈清單仍只是相容性與來源核對，不是防竄改。
-- [ ] 建置、部署與 Build Preview 的容器仍使用 Sandbox SDK 0.12.14
-  - 0.x 的錯誤與安全性修正只到 2026-12-31；已部署的仍會繼續運作。Live Preview 已改用新的容器介面，其餘要跟上。
+- [x] 建置、部署與 Build Preview 的容器改用平台自己的容器介面（2026-12-25），不再依賴 Sandbox SDK 0.x
+  - 新類別是 `BuildContainer` 與 `BuildPreviewContainer`；同時建置最多 5 個、預先安裝套件最多 2 個。
+- [ ] 移除 Sandbox SDK 0.12.14 與它的舊容器類別（`Sandbox`、`PreviewSandbox`、`BuildPreviewSandbox`）
+  - 目前留著當退路（`MORPH_BUILD_CONTAINER=sandbox`、`MORPH_PREVIEW_CONTAINER=sandbox`）。0.x 的錯誤與安全性修正只到 2026-12-31；新類別在雲端用過一段時間、確定不需要退路後移除。
 - [ ] 容器規格（#157）在雲端的實際驗證，以及最壞情況用量：`max_instances`、`sleepAfter` 各套用在哪些容器類別、同時開啟的預覽數上限。
 - [ ] 上線當週跑一次 `pnpm check:dependency-advisories`，並複查 `scripts/dependency-advisories.json` 的例外。平時每週自動檢查一次。
 

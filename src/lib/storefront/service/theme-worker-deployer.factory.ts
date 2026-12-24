@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { readSiteSecretsForDeploy } from "../secrets/storefront-secrets.server";
+import { buildContainersBound, buildSession } from "./build-session";
 import { CloudflareDirectUploadThemeWorkerDeployer } from "./cloudflare-direct-upload-theme-worker-deployer";
 import { SandboxWranglerThemeWorkerDeployer } from "./sandbox-wrangler-theme-worker-deployer";
 import { isProductionEnvironment } from "./storefront-domain-provider";
@@ -22,7 +23,6 @@ import {
 export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
   const bindings = env as unknown as Record<string, unknown>;
 
-  const sandboxBinding = bindings.Sandbox;
   const r2Bucket = bindings.R2_BUCKET;
   const apiToken =
     typeof bindings.CLOUDFLARE_API_TOKEN === "string"
@@ -52,7 +52,9 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
 
   const directUpload = bindings.MORPH_DIRECT_UPLOAD_DEPLOY === "1";
   const missing: string[] = [];
-  if (!directUpload && !sandboxBinding) missing.push("Sandbox container binding");
+  if (!directUpload && !buildContainersBound(bindings)) {
+    missing.push("Sandbox container binding");
+  }
   if (!r2Bucket) missing.push("R2_BUCKET binding");
   if (!apiToken) missing.push("CLOUDFLARE_API_TOKEN");
   if (!accountId) missing.push("CLOUDFLARE_ACCOUNT_ID");
@@ -79,7 +81,7 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
   }
 
   return new SandboxWranglerThemeWorkerDeployer({
-    sandboxBinding,
+    sandboxProvider: { getSandbox: (id) => buildSession(bindings, id) },
     r2Bucket: r2Bucket as never,
     credentials: { apiToken, accountId },
     // Off unless MORPH_RELEASE_WORKER_MATCH=1; the same switch Core reads

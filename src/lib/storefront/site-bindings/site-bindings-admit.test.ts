@@ -514,7 +514,6 @@ function harness(options: {
   });
   const deployer = new SandboxWranglerThemeWorkerDeployer({
     sandboxProvider: { getSandbox: validatingGetSandbox(sandboxPackAware(session)) },
-    sandboxBinding: {},
     r2Bucket: {
       get: vi.fn(async () => ({
         arrayBuffer: async () => new TextEncoder().encode("bytes").buffer,

@@ -11,7 +11,8 @@ import {
 } from "@/lib/storefront/compiler/sandbox-build-start";
 
 /**
- * The Durable Object class Theme build containers run under (binding
+ * The Durable Object class Theme build containers ran under before
+ * `BuildContainer`; the way back (build-session.ts). (Binding
  * `Sandbox`, class name `Sandbox`, as before: the name is what Wrangler's
  * migrations know, so it is kept).
  *

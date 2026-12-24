@@ -393,7 +393,6 @@ export type ThemeDeploymentCredentials = Readonly<{
 }>;
 
 export type SandboxWranglerDeployerOptions = Readonly<{
-  sandboxBinding?: unknown;
   sandboxProvider?: CloudflareSandboxProvider;
   r2Bucket?: R2BucketLike;
   credentials?: ThemeDeploymentCredentials;
@@ -638,16 +637,7 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       );
 
       if (this.options.sandboxProvider) {
-        sandbox = await this.options.sandboxProvider.getSandbox(
-          this.options.sandboxBinding,
-          sessionId,
-        );
-      } else if (this.options.sandboxBinding) {
-        const { getSandbox } = await import("@cloudflare/sandbox");
-        sandbox = getSandbox(
-          this.options.sandboxBinding as never,
-          sessionId,
-        ) as unknown as CloudflareSandboxSession;
+        sandbox = await this.options.sandboxProvider.getSandbox(sessionId);
       } else {
         return {
           success: false,

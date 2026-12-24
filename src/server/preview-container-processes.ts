@@ -1,5 +1,5 @@
 /**
- * Background processes of a `PreviewContainer`, by plain shell commands.
+ * Background processes of a `ContainerObject`, by plain shell commands.
  *
  * `exec` answers when its command ends, and a Live Preview's dev server
  * outlives the request that started it and the Durable Object's memory. So
@@ -125,11 +125,15 @@ exit 0`,
 export const PROCESS_PORT_EXITED = 3;
 export const PROCESS_PORT_TIMEOUT = 4;
 
-/** Ends 0 once the port answers, 3 if the process ended, 4 after the time. */
+/**
+ * Ends 0 once the port answers, 3 if the process ended, 4 after the time.
+ * With `tcp` a connection is enough: a request would run the site's code.
+ */
 export function waitForPortCommand(
   id: string,
   port: number,
   options: Readonly<{
+    mode?: "tcp" | "http";
     path?: string;
     statusMin?: number;
     statusMax?: number;
@@ -141,8 +145,12 @@ export function waitForPortCommand(
     `${ALIVE}
 end=$((SECONDS + $6))
 while :; do
-  code=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "http://localhost:$2$3")
-  [ "$code" -ge "$4" ] && [ "$code" -le "$5" ] && exit 0
+  if [ "$7" = tcp ]; then
+    (exec 3<> "/dev/tcp/localhost/$2") 2>/dev/null && exit 0
+  else
+    code=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "http://localhost:$2$3")
+    [ "$code" -ge "$4" ] && [ "$code" -le "$5" ] && exit 0
+  fi
   [ ! -f "$1/exit" ] && alive "$(cat "$1/pid" 2>/dev/null)" || exit ${PROCESS_PORT_EXITED}
   [ "$SECONDS" -lt "$end" ] || exit ${PROCESS_PORT_TIMEOUT}
   sleep 0.1
@@ -153,6 +161,7 @@ done`,
     String(options.statusMin ?? 200),
     String(options.statusMax ?? 399),
     String(options.timeoutSeconds),
+    options.mode ?? "http",
   );
 }
 

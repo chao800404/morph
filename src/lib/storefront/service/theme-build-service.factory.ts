@@ -15,6 +15,7 @@ import { themeRevisionStore } from "@/lib/storefront/storage/theme-storage.serve
 import type { ThemeRevisionStore } from "@/lib/storefront/storage/theme-storage.types";
 import { astroParserForToolchainId } from "@/lib/storefront/source-language/astro-parser-client";
 import { planAstroHideGuards } from "@/lib/storefront/theme-framework/astro-hide-plan";
+import { buildContainersBound, buildSession } from "./build-session";
 import { ThemeBuildService } from "./theme-build.service";
 import { isProductionEnvironment } from "./storefront-domain-provider";
 
@@ -50,19 +51,21 @@ export function createServerThemeBuildService(options?: {
 }): ThemeBuildService {
   let runner = options?.runner;
   let artifactStore = options?.artifactStore;
-  const astroThemes = astroThemesEnabled(
-    env as unknown as Record<string, unknown>,
-  );
+  const bindings = env as unknown as Record<string, unknown>;
+  const astroThemes = astroThemesEnabled(bindings);
+  const sandboxProvider = buildContainersBound(bindings)
+    ? { getSandbox: (id: string) => buildSession(bindings, id) }
+    : undefined;
 
   if (
     runner === undefined &&
     artifactStore === undefined &&
-    (env as any)?.Sandbox &&
+    sandboxProvider &&
     (env as any)?.R2_BUCKET
   ) {
     const configuredDependencies = cmsConfig.theme?.dependencies;
     runner = new CloudflareSandboxViteThemeBuildRunner({
-      sandboxBinding: (env as any).Sandbox,
+      sandboxProvider,
       approvedDependencies: configuredDependencies
         ? Object.keys(configuredDependencies)
         : undefined,
@@ -103,8 +106,8 @@ export function createServerThemeBuildService(options?: {
     options?.revisionStore ?? themeRevisionStore,
     // Addressed by build id, the same way the runner acquires its session, so a
     // cancel from another request reaches the container that is building.
-    (env as any)?.Sandbox
-      ? new CloudflareSandboxThemeBuildTerminator((env as any).Sandbox)
+    sandboxProvider
+      ? new CloudflareSandboxThemeBuildTerminator(sandboxProvider)
       : undefined,
     undefined,
     // D3: an Astro build's Hide guards, planned with the `.astro` parser of
