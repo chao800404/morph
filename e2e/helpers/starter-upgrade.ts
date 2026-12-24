@@ -157,9 +157,9 @@ export const OLDER = STOREFRONT_STARTER_TEMPLATE_VERSION - 1;
  * which no pre-pages module exports, so the current root beside one is a
  * workspace no Theme has: neither Starter 32 nor any before it wrote that
  * root, and the upgrade replaces the root only beside the current content
- * module. Starter 34 moved the toolchain pins and no other file, so a Theme
- * recorded at 33 that kept its own pre-pages module still holds Starter 32's
- * root. An empty list where the shared Theme is already on an older Starter
+ * module. Starter 34 moved the toolchain pins and Starter 35 changed only the
+ * picture sections, so a Theme recorded at 34 that kept its own pre-pages
+ * module still holds Starter 32's root. An empty list where the shared Theme is already on an older Starter
  * (the client lane's Starter 31), whose root is that Starter's own.
  */
 export function olderStarterRoot(
@@ -167,12 +167,12 @@ export function olderStarterRoot(
 ): Array<{ path: string; content: string }> {
   if (LANE_STARTER !== STOREFRONT_STARTER_TEMPLATE_VERSION) return [];
   expect(original[ROOT_ROUTE], ROOT_ROUTE).toBe(STARTER_THEME_ROOT_ROUTE_SOURCE);
-  // A decision, not a drift: a Starter after 34 that changes the root again
+  // A decision, not a drift: a Starter after 35 that changes the root again
   // changes which root such a Theme holds.
   expect(
     STOREFRONT_STARTER_TEMPLATE_VERSION,
     "the last Starter known to leave the root as Starter 33 wrote it",
-  ).toBe(34);
+  ).toBe(35);
   return [{ path: ROOT_ROUTE, content: LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE }];
 }
 
