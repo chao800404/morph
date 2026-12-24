@@ -1,3 +1,4 @@
+import { THEME_LOCKFILE_PATHS } from "../theme-framework/theme-package-files";
 import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import {
@@ -113,7 +114,7 @@ export async function previewConfigIdentity(
 /** The files that choose an Astro toolchain (theme-toolchain-selection.ts). */
 const ASTRO_TOOLCHAIN_PATHS = [
   "package.json",
-  "package-lock.json",
+  ...THEME_LOCKFILE_PATHS,
   "cloudflare.config.ts",
 ] as const;
 

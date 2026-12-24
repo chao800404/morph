@@ -1186,8 +1186,15 @@ export function nativeProjectFileWarnings(
   for (const path of paths) {
     if (!isIgnoredNativeProjectFile(path)) continue;
     const base = baseName(path);
+    const settings = isPackageManagerConfigPath(path) && base !== ".npmrc";
     warnings.push(
-      base === ".npmrc"
+      settings
+        ? {
+            code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+            path,
+            message: `${path} is a package manager configuration. Morph does not include it in the build or deployment. ${path === "pnpm-workspace.yaml" || path === ".yarnrc.yml" ? "The install of the Theme's packages reads it, and the build log names any setting it does not use." : "Theme packages are installed with Morph's own settings."}`,
+          }
+        : base === ".npmrc"
         ? {
             code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
             path,
@@ -1261,9 +1268,8 @@ export function nativeLocalSettingsFileKind(
  *   variables and secrets, Vite inlines `VITE_*` values from them into the
  *   client bundle, and the Cloudflare plugin copies them beside the built
  *   Worker for `vite preview`;
- * - package manager configuration other than `.npmrc`: it could choose the
- *   registry, credentials and install scripts. Morph installs a Theme's
- *   packages itself.
+ * - pnpm's hook file (`.pnpmfile.*`): code the install would run. Morph
+ *   installs a Theme's packages itself.
  *
  * Example variables and `.npmrc` are left to
  * `isIgnoredNativeProjectFile`/`nativeProjectFileWarnings`: they are not
@@ -1286,7 +1292,7 @@ function refuseNativeProjectFilesWith(
     if (kind === "package-manager") {
       return refuseNativeBuild(
         "NATIVE_PACKAGE_MANAGER_CONFIG",
-        `The project has ${path}, a package manager's configuration. Morph installs a Theme's packages itself, from its own registry settings and without install scripts, so the file would have no effect and is not taken into the build. Remove ${path}.`,
+        `The project has ${path}, a package manager's configuration. Morph installs a Theme's packages itself and does not take this file into the install, so the packages would not be the ones it describes. Remove ${path}.`,
       );
     }
     if (kind === "variables") {

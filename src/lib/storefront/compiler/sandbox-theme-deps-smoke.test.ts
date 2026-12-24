@@ -56,11 +56,14 @@ import { materializeThemeBuildInput } from "./theme-build-materializer";
 import type { ThemeBuildRunnerResult } from "./theme-build-runner.types";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
+  MANAGED_LOCKFILES,
   START_DEPS_MARKER,
   THEME_DEPS_MARKER,
   THEME_DEPS_PROBE_PATH,
   memoryDependencyArchiveStore,
+  managedProjectFiles,
   startDependencyFixtureFiles,
+  startPnpmFixtureFiles,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
 import { isBinaryWorkspaceFile } from "./theme-sandbox-workspace";
@@ -454,9 +457,13 @@ export default defineConfig({
  * function makes with another, so a second React, a package left out of the
  * server bundle, or one the import guard refuses all fail here.
  */
-describe.skipIf(!IMAGE)("a TanStack Start Theme's own packages in the Sandbox image", () => {
+describe.skipIf(!IMAGE).each([
+  ["npm", startDependencyFixtureFiles],
+  // pnpm's own layout: what a package did not declare, it cannot load.
+  ["pnpm", startPnpmFixtureFiles],
+] as const)("a TanStack Start Theme's own packages, by %s, in the Sandbox image", (by, fixture) => {
   const START = themeToolchainForFramework("tanstack-start");
-  const files = startDependencyFixtureFiles();
+  const files = fixture();
   const archive = memoryDependencyArchiveStore();
   const owned: CloudflareSandboxSession[] = [];
   let result: ThemeBuildRunnerResult;
@@ -469,7 +476,7 @@ describe.skipIf(!IMAGE)("a TanStack Start Theme's own packages in the Sandbox im
   });
 
   it("builds with the lockfile's packages", async () => {
-    const docker = dockerSandboxProvider({ image: IMAGE, namePrefix: `${NAME_PREFIX}-start` });
+    const docker = dockerSandboxProvider({ image: IMAGE, namePrefix: `${NAME_PREFIX}-start-${by}` });
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxBinding: {},
       maxDurationMs: 600_000,
@@ -543,7 +550,7 @@ describe.skipIf(!IMAGE)("a TanStack Start Theme's own packages in the Sandbox im
   it("previews on the archived set, in a container without a network", async () => {
     const offline = dockerSandboxProvider({
       image: IMAGE,
-      namePrefix: `${NAME_PREFIX}-start-offline`,
+      namePrefix: `${NAME_PREFIX}-start-${by}-offline`,
       runArgs: ["--network", "none"],
     });
     const session = await offline.getSandbox({}, "preview");
@@ -600,3 +607,120 @@ describe.skipIf(!IMAGE)("a TanStack Start Theme's own packages in the Sandbox im
     expect(served.stdout).toMatch(/dep=\/\S*zustand\S* status=200/);
   }, 900_000);
 });
+
+/**
+ * The same Astro 7.5 project installed by pnpm, both Yarns and Bun, each from
+ * the lockfile it wrote itself, by the version Morph fetches for it: the
+ * frozen install and `astro build` in a build container, then the set from its
+ * archive in a container without a network, with nothing of the manager left
+ * in it.
+ */
+describe
+  .skipIf(!IMAGE)
+  .each(Object.keys(MANAGED_LOCKFILES) as (keyof typeof MANAGED_LOCKFILES)[])(
+  "an Astro Theme installed by %s in the Sandbox image",
+  (lock) => {
+    const files = [
+      ...managedProjectFiles(lock),
+      {
+        path: "src/pages/index.astro",
+        content: `---
+import ms from "ms";
+export const prerender = true;
+---
+<html><body><p>{"managed-" + ms("2 days")}</p></body></html>
+`,
+      },
+    ];
+    const toolchain = selectThemeToolchain("astro", files);
+    const archive = memoryDependencyArchiveStore();
+    const owned: CloudflareSandboxSession[] = [];
+
+    afterAll(async () => {
+      for (const session of owned) await session.destroy().catch(() => {});
+    });
+
+    it("builds, and its archive is the whole set", async () => {
+      const planned = planThemeDependencyInstall(files, toolchain);
+      if (!planned.ok || !planned.install) throw new Error(JSON.stringify(planned));
+      const install = planned.install;
+      const provider = (kind: string, runArgs: string[] = []) => {
+        const docker = dockerSandboxProvider({
+          image: IMAGE,
+          namePrefix: `${NAME_PREFIX}-${lock}-${kind}`,
+          runArgs,
+        });
+        return async (id: string) => {
+          const session = await docker.getSandbox({}, id);
+          owned.push(session);
+          return { ...session, destroy: async () => {} };
+        };
+      };
+      const online = provider("build");
+      const result = await new CloudflareSandboxViteThemeBuildRunner({
+        astroThemes: true,
+        sandboxBinding: {},
+        maxDurationMs: 600_000,
+        dependencyArchiveStore: archive,
+        sandboxProvider: { getSandbox: (_binding, id) => online(id) },
+      }).run(
+        materializeThemeBuildInput({
+          build: {
+            id: "0b1c2d3e-0000-4000-8000-0000000a7506",
+            storefrontId: "store",
+            themeId: "theme",
+            sourceRevisionId: "rev",
+            status: "queued",
+            inputHash: null,
+            compilerId: null,
+            compilerVersion: null,
+            contentPublicationId: null,
+            framework: "astro",
+            inputHashFormat: 2,
+            toolchainId: toolchain.id,
+          } as StorefrontThemeBuildDTO,
+          revision: {
+            id: "rev",
+            storefrontId: "store",
+            themeId: "theme",
+            revisionNumber: 1,
+            snapshot: files,
+          } as unknown as StorefrontThemeRevisionDTO,
+          astroThemes: true,
+        }),
+      );
+      if (!result.success) {
+        throw new Error(
+          `${result.errorMessage}\n${(result.logs ?? []).map((line) => line.message).join("\n").slice(-4000)}`,
+        );
+      }
+      const page = result.artifacts.find((file) => file.path === "runtime/client/index.html")!;
+      expect(text(await page.read())).toContain("managed-172800000");
+
+      const session = await provider("offline", ["--network", "none"])("preview");
+      const addLog = () => {};
+      expect(
+        await prepareSandboxToolchain(session, toolchain, addLog, { link: false }),
+      ).toEqual({ ok: true });
+      expect(
+        await installThemeDependencies(session, install, {
+          install: false,
+          store: archive,
+          addLog,
+        }),
+      ).toEqual({ ok: true, source: "archive" });
+      const found = await session.exec(
+        [
+          `node -e 'const r=require("module").createRequire("/workspace/x.js");console.log(r("ms/package.json").version, r("astro/package.json").version)'`,
+          `ls -A ${install.root}; ls -A ${install.root}/.home 2>/dev/null; du -sm ${install.root} | cut -f1`,
+        ].join("\n"),
+        { cwd: "/workspace" },
+      );
+      const [versions, ...left] = found.stdout!.trim().split("\n");
+      expect(versions, found.stderr).toBe("2.1.3 7.5.2");
+      const size = Number(left.pop());
+      console.info(`${lock}: ${size} MB; ${left.join(" ")}`);
+      expect(left.filter((name) => /cache|store|manager|bun$|yarn$|pnpm$/.test(name))).toEqual([]);
+    }, 900_000);
+  },
+);

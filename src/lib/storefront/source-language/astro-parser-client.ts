@@ -203,7 +203,7 @@ export function astroParserForToolchainId(
  * The parser for a snapshot of an Astro Theme's source: its toolchain chosen
  * from these files by `selectThemeToolchain`, as a new build and a Live
  * Preview of the same files choose it. `files` must be the whole snapshot
- * the call reads (its package.json and package-lock.json decide).
+ * the call reads (its package.json and its lockfile decide).
  *
  * Stricter than the selection in one case: a lockfile that installs an
  * `astro` minor with no toolchain of its own. The selection then names the
@@ -221,7 +221,7 @@ export function astroParserForFiles(
     return {
       status: "unbound",
       code: "toolchain-unsupported",
-      detail: `Morph has no .astro parser for this Theme: its package-lock.json installs astro ${locked}, and no registered Astro toolchain is on that minor`,
+      detail: `Morph has no .astro parser for this Theme: its lockfile installs astro ${locked}, and no registered Astro toolchain is on that minor`,
     };
   }
   return astroParserForToolchain(env, toolchain);

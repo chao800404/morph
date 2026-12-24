@@ -77,6 +77,70 @@ export function astro75ProjectFiles(
   ];
 }
 
+const managedLockfile = (path: string) =>
+  readFileSync(join(import.meta.dirname, "__fixtures__", path), "utf8");
+
+/**
+ * The lockfile each package manager itself wrote for the Astro 7.5 project
+ * with `ms` added, and the version Morph installs it with. pnpm and Bun wrote
+ * theirs from npm's; Yarn, which cannot, is told the platform's versions.
+ */
+export const MANAGED_LOCKFILES = {
+  pnpm: {
+    path: "pnpm-lock.yaml",
+    content: managedLockfile("theme-deps-astro-7.5/pnpm/pnpm-lock.yaml"),
+    version: "10.34.5",
+  },
+  yarn: {
+    path: "yarn.lock",
+    content: managedLockfile("theme-deps-astro-7.5/yarn/yarn.lock"),
+    version: "4.12.0",
+  },
+  "yarn-classic": {
+    path: "yarn.lock",
+    content: managedLockfile("theme-deps-astro-7.5/yarn-classic/yarn.lock"),
+    version: "1.22.22",
+  },
+  bun: {
+    path: "bun.lock",
+    content: managedLockfile("theme-deps-astro-7.5/bun/bun.lock"),
+    version: "1.4.4",
+  },
+} as const;
+export type ManagedLockfile = keyof typeof MANAGED_LOCKFILES;
+
+/** The Astro 7.5 project with `ms`, installed by another manager than npm. */
+export function managedProjectFiles(
+  lock: ManagedLockfile,
+  manifest: Readonly<Record<string, unknown>> = {},
+): { path: string; content: string }[] {
+  const own = JSON.parse(ASTRO_75_PROJECT_MANIFEST);
+  return [
+    ...astro75ProjectFiles("shop").filter(
+      (file) => !/^package(?:-lock)?\.json$/.test(file.path),
+    ),
+    {
+      path: "package.json",
+      content: `${JSON.stringify(
+        {
+          ...own,
+          dependencies: { ...own.dependencies, ms: "2.1.3" },
+          ...(lock.startsWith("yarn")
+            ? { resolutions: { vite: "8.4.4", "@cloudflare/vite-plugin": "2.0.3" } }
+            : {}),
+          ...manifest,
+        },
+        null,
+        2,
+      )}\n`,
+    },
+    {
+      path: MANAGED_LOCKFILES[lock].path,
+      content: MANAGED_LOCKFILES[lock].content,
+    },
+  ];
+}
+
 /** What a build's HTML holds when `ms` resolved and `postinstall` ran. */
 export const THEME_DEPS_MARKER = "deps-smoke-172800000-morph-postinstall-ran";
 
@@ -336,6 +400,17 @@ import { routeTree } from "./routeTree.gen";
 
 export const getRouter = () => createRouter({ routeTree });
 `;
+
+/** The Start fixture with the lockfile `pnpm import` made of npm's. */
+export function startPnpmFixtureFiles(): { path: string; content: string }[] {
+  return [
+    ...startDependencyFixtureFiles({ lockfile: null }),
+    {
+      path: "pnpm-lock.yaml",
+      content: managedLockfile("theme-deps-start/pnpm/pnpm-lock.yaml"),
+    },
+  ];
+}
 
 export function startDependencyFixtureFiles(
   overrides: Readonly<{ manifest?: string; lockfile?: string | null }> = {},

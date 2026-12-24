@@ -1,3 +1,4 @@
+import { hasThemeLockfile } from "@/lib/storefront/theme-framework/theme-package-files";
 import type { Monaco } from "@monaco-editor/react";
 import type { editor, Position } from "monaco-editor";
 import { buildThemeRouteRegistry } from "@/lib/storefront/compiler/theme-route-registry";
@@ -1949,12 +1950,12 @@ export function configureThemeTypeScript(
     (packageName) => !hasGeneratedRoot(packageName),
   );
   defaults.setEagerModelSync(true);
-  // A root package-lock.json means the project installs its own packages
+  // A root lockfile means the project installs its own packages
   // (theme-dependency-install.ts). Morph has types only for the packages it
   // provides, so every import of another one, and every value that comes from
   // it, would be reported as an error the project does not have.
-  const installsOwnPackages = workspaceFiles.some(
-    (file) => file.path === "package-lock.json",
+  const installsOwnPackages = hasThemeLockfile(
+    workspaceFiles.map((file) => file.path),
   );
   defaults.setDiagnosticsOptions({
     noSemanticValidation: installsOwnPackages,

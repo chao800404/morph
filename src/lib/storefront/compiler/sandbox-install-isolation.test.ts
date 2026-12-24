@@ -250,10 +250,22 @@ describe("a package is installed while Morph runs in one place only", () => {
         site.line <= home!.end,
     );
     expect(inside.length).toBeGreaterThan(0);
-    // `npm ci`, never a verb that resolves a range.
-    for (const site of inside) {
-      expect(site.text, site.text).toMatch(/\bnpm ci\b/);
-      expect(site.text, site.text).not.toMatch(/\bnpm (?:install|i|add)\b/);
+    // Each manager's frozen install, never a verb that resolves a range. The
+    // one other: pnpm, Yarn or Bun itself, fetched at an exact version.
+    const verbs = inside.flatMap((site) =>
+      site.text.split(/(?=\b(?:npm|pnpm|yarn|bun) (?:ci|install|i|add|exec|dlx)\b)/),
+    );
+    const commands = verbs.filter(
+      (text) =>
+        /^(?:npm|pnpm|yarn|bun) (?:ci|install|i|add|exec|dlx)\b/.test(text) &&
+        // The two messages that say npm's own install did not succeed.
+        !/^npm ci (?:refused the lockfile|failed for)/.test(text),
+    );
+    expect(commands).toHaveLength(6);
+    for (const command of commands) {
+      expect(command, command).toMatch(
+        /^npm ci |^npm install --prefix \.npm-cache\/manager --no-save --no-audit --no-fund \$\{spec\}|^(?:pnpm|yarn|bun) install --(?:frozen-lockfile|immutable)\b/,
+      );
     }
     const body = withoutComments(source)
       .split("\n")
@@ -449,11 +461,12 @@ const PACKAGE_MANAGER_CONFIGS = [
 ] as const;
 
 /**
- * `.npmrc` is the one such file a Theme may keep: it stays source, and never
- * reaches a workspace. It is not without effect: Core reads the root one
- * for three install-behaviour keys and refuses a key that names a registry
- * or a credential (`readThemeNpmrc`; theme-dependency-install.test.ts). The
- * others are refused as paths.
+ * A Theme may keep its package manager's settings file: it stays source, and
+ * never reaches a workspace. It is not without effect: Core reads the root
+ * one for a fixed list of install-behaviour keys and refuses a key that names
+ * a registry or a credential (`readThemeNpmrc`; `chooseThemePackageManager`;
+ * theme-package-manager.test.ts). `.pnpmfile.*` is code, and is refused as a
+ * path.
  */
 describe("a package manager's configuration never reaches a workspace", () => {
   it("names each such file, at any depth and in any case", () => {
@@ -467,10 +480,10 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("refuses package-manager configuration as a path, except .npmrc, which is kept as source", () => {
+  it("refuses package-manager configuration that is code as a path, and keeps settings as source", () => {
     for (const name of PACKAGE_MANAGER_CONFIGS) {
       for (const path of [name, `packages/app/${name}`]) {
-        if (name === ".npmrc") {
+        if (!name.startsWith(".pnpmfile")) {
           expect(refuseThemeWorkspacePath(path), path).toBeNull();
           expect(
             refuseThemeWorkspacePath(path, { ownStartConfig: true }),
@@ -494,13 +507,13 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("refuses a native build of a project that holds one, except .npmrc, which no workspace gets", () => {
+  it("refuses a native build of a project that holds such code; settings no workspace gets", () => {
     for (const name of PACKAGE_MANAGER_CONFIGS) {
       const plan = planNativeStartBuild([
         ...NATIVE_PROJECT,
         { path: name, content: "ignore-scripts=false\n" },
       ]);
-      if (name === ".npmrc") {
+      if (!name.startsWith(".pnpmfile")) {
         expect(plan, name).toMatchObject({ ok: true });
         if (!plan.ok) continue;
         expect(

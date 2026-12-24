@@ -1,11 +1,18 @@
 import type { ThemeToolchain } from "../theme-framework/theme-toolchains";
 import { sha256 } from "./theme-compiler-hasher";
+import type { LockedThemePackage } from "./theme-lockfiles";
+import {
+  PNPM_NPMRC_KEYS,
+  chooseThemePackageManager,
+  relockCommand,
+  type ThemePackageManager,
+} from "./theme-package-manager";
 
 /**
  * A Theme's own packages (owner decision, 2026-12-15).
  *
  * A Theme project's packages are trusted like its source: what its
- * `package-lock.json` names is installed exactly, lifecycle scripts included,
+ * lockfile names is installed exactly, lifecycle scripts included,
  * with no per-package approval. What Morph still holds:
  *
  * - a lockfile is required and must agree with `package.json`; Morph never
@@ -21,7 +28,9 @@ import { sha256 } from "./theme-compiler-hasher";
  * the two files and answers a plan or a refusal. It runs nothing.
  *
  * Scope: Astro Themes and TanStack Start Themes with their own Vite config,
- * npm's `package-lock.json` (lockfileVersion 2 or 3). A Start Theme that
+ * npm's `package-lock.json` (lockfileVersion 2 or 3), and pnpm's, Yarn's and
+ * Bun's lockfiles, each installed by its own manager
+ * (theme-package-manager.ts). A Start Theme that
  * declares nothing its toolchain lacks, or whose lockfile Morph cannot
  * install from, keeps the toolchain link (`LINKS_WHEN_REFUSED`).
  */
@@ -63,15 +72,6 @@ export const THEME_BUILD_DEPENDENCY_ROOT = `${THEME_DEPENDENCY_ROOT}/build`;
 
 export const THEME_PACKAGE_MANIFEST_PATH = "package.json";
 export const THEME_PACKAGE_LOCK_PATH = "package-lock.json";
-
-/** Lockfiles of package managers v1 does not install with. */
-const UNSUPPORTED_LOCKFILES = [
-  "pnpm-lock.yaml",
-  "yarn.lock",
-  "bun.lock",
-  "bun.lockb",
-  "npm-shrinkwrap.json",
-] as const;
 
 /**
  * Advice in a refusal, never a command Morph runs. Spelled from parts so the
@@ -219,8 +219,10 @@ export type ThemeDependencyInstall = Readonly<{
   root: string;
   /** `package.json` as the install reads it: the Theme's, without scripts. */
   installManifest: string;
-  /** `package-lock.json`, as the Theme wrote it. */
+  /** The lockfile, as the Theme wrote it. */
   lockfile: string;
+  /** Whose lockfile it is, and who installs it; npm where there is none. */
+  manager?: ThemePackageManager;
   /** Every package name the lockfile installs, sorted. */
   packageNames: readonly string[];
   /**
@@ -632,22 +634,30 @@ function planOwnPackages(
     }
   }
 
+  const outside = packagesOutside(
+    declaredPackages(manifestText) ?? [],
+    toolchain,
+  );
+  // With nothing of its own to install it is linked, whoever's lockfile.
+  if (lockText === undefined && outside.length === 0) {
+    return { ok: true, install: null };
+  }
+  const choice = manifest ? chooseThemePackageManager(byPath, manifest) : null;
+  if (choice?.kind === "refused") return refuse(choice.code, choice.message);
+  if (manifest && choice?.kind === "manager") {
+    return planManagedPackages(choice, manifest, toolchain, pinned, byPath);
+  }
+
   if (lockText === undefined) {
-    const outside = packagesOutside(
-      declaredPackages(manifestText) ?? [],
-      toolchain,
-    );
-    if (outside.length === 0) return { ok: true, install: null };
-    const other = UNSUPPORTED_LOCKFILES.filter((path) => byPath.has(path));
-    if (other.length > 0) {
+    if (byPath.has("npm-shrinkwrap.json")) {
       return refuse(
         "THEME_DEPS_LOCKFILE_UNSUPPORTED",
-        `The Theme has ${other.join(", ")}, and Morph installs from npm's package-lock.json only. Run ${RELOCK} and add package-lock.json to the Theme.`,
+        `The Theme has npm-shrinkwrap.json, and Morph installs from package-lock.json. Run ${RELOCK} and add package-lock.json to the Theme.`,
       );
     }
     return refuse(
       "THEME_DEPS_LOCKFILE_MISSING",
-      `package.json declares ${outside.slice(0, 8).join(", ")}${outside.length > 8 ? ` and ${outside.length - 8} more` : ""}, which Morph's ${toolchain.framework} toolchain does not hold, and the Theme has no package-lock.json. Morph installs exactly what a lockfile names: run ${RELOCK} and add package-lock.json to the Theme.`,
+      `package.json declares ${outside.slice(0, 8).join(", ")}${outside.length > 8 ? ` and ${outside.length - 8} more` : ""}, which Morph's ${toolchain.framework} toolchain does not hold, and the Theme has no lockfile. Morph installs exactly what a lockfile names: run ${RELOCK} and add package-lock.json to the Theme, or add pnpm's, Yarn's or Bun's.`,
     );
   }
 
@@ -919,28 +929,9 @@ function planOwnPackages(
     );
   }
 
-  const scripts = stringMap(manifest.scripts);
-  const rootScripts = THEME_ROOT_INSTALL_SCRIPTS.filter(
-    (event) => (scripts[event] ?? "").trim() !== "",
-  );
-  // `npm run <name>` also runs `pre<name>` and `post<name>`. For a name
-  // Morph asks for by itself (`preinstall` where there is no `install`,
-  // `prepublish`), that is a script `npm ci` would never run. Refused where
-  // it would run, rather than run with npm's `--ignore-scripts`: that flag
-  // reaches the script's own environment, so an `npm run build` inside it
-  // would lose its `prebuild`, which `npm ci` does not do either.
-  for (const run of themeRootScriptRuns(rootScripts)) {
-    const extra = [`pre${run.script}`, `post${run.script}`].find(
-      (name) =>
-        !run.events.includes(name) && (scripts[name] ?? "").trim() !== "",
-    );
-    if (extra) {
-      return refuse(
-        "THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED",
-        `package.json declares the script "${extra}". npm's own install never runs it, but Morph runs the Theme's "${run.script}" script with \`npm run ${run.script}\`, which would. Rename or remove "${extra}"; if it must run, call it from "${run.script}".`,
-      );
-    }
-  }
+  const scripts = rootInstallScripts(manifest);
+  if (!scripts.ok) return scripts;
+  const { rootScripts } = scripts;
   // What the install itself reads: the Theme's manifest without its scripts,
   // so the installed set depends on the two dependency records alone and the
   // Theme's own scripts run later, in the workspace they were written for.
@@ -978,6 +969,271 @@ function planOwnPackages(
       supplyFrom,
     },
   };
+}
+
+/** The root lifecycle scripts a manifest declares, or why they cannot run. */
+function rootInstallScripts(
+  manifest: Record<string, unknown>,
+):
+  | Readonly<{ ok: true; rootScripts: readonly string[] }>
+  | Extract<ThemeDependencyPlan, { ok: false }> {
+  const scripts = stringMap(manifest.scripts);
+  const rootScripts = THEME_ROOT_INSTALL_SCRIPTS.filter(
+    (event) => (scripts[event] ?? "").trim() !== "",
+  );
+  // `npm run <name>` also runs `pre<name>` and `post<name>`. For a name
+  // Morph asks for by itself (`preinstall` where there is no `install`,
+  // `prepublish`), that is a script `npm ci` would never run. Refused where
+  // it would run, rather than run with npm's `--ignore-scripts`: that flag
+  // reaches the script's own environment, so an `npm run build` inside it
+  // would lose its `prebuild`, which `npm ci` does not do either.
+  for (const run of themeRootScriptRuns(rootScripts)) {
+    const extra = [`pre${run.script}`, `post${run.script}`].find(
+      (name) =>
+        !run.events.includes(name) && (scripts[name] ?? "").trim() !== "",
+    );
+    if (extra) {
+      return {
+        ok: false,
+        code: "THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED",
+        message: `THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED: package.json declares the script "${extra}". npm's own install never runs it, but Morph runs the Theme's "${run.script}" script with \`npm run ${run.script}\`, which would. Rename or remove "${extra}"; if it must run, call it from "${run.script}".`,
+      };
+    }
+  }
+  return { ok: true, rootScripts };
+}
+
+/** The commit a public GitHub address names, however a manager writes it. */
+const GITHUB_COMMIT = new RegExp(
+  [
+    "^https://codeload\\.github\\.com/[^/]+/[^/]+/tar\\.gz/[0-9a-f]{40}$",
+    "^(?:git\\+)?(?:https://|ssh://git@|git@)github\\.com[/:][^/]+/[^/#]+#(?:commit=)?[0-9a-f]{40}$",
+    // Bun writes a commit short, beside a digest of what it holds.
+    "^(?:github:|git\\+https://github\\.com/)[^/]+/[^/#]+#[0-9a-f]{7,40}$",
+  ].join("|"),
+);
+const PUBLIC_TARBALL = /^https:\/\/registry\.(?:npmjs\.org|yarnpkg\.com)\//;
+
+/**
+ * The plan for a Theme installed by pnpm, Yarn or Bun: the same rules npm's
+ * lockfile is held to above, asked of what these lockfiles can say. They
+ * name versions, not places, so the copy a Theme builds on is the one its
+ * `package.json` declares, and what a platform package is given is read from
+ * its own dependencies. That the lockfile agrees with `package.json` is the
+ * frozen install's to say.
+ */
+function planManagedPackages(
+  choice: Extract<
+    ReturnType<typeof chooseThemePackageManager>,
+    { kind: "manager" }
+  >,
+  manifest: Record<string, unknown>,
+  toolchain: PlanToolchain,
+  pinned: Readonly<{ framework: readonly string[]; tools: readonly string[] }>,
+  files: ReadonlyMap<string, string>,
+): ThemeDependencyPlan {
+  const { manager, packages, lockfile } = choice;
+  const { lockfilePath: lock, name: by } = manager;
+  const relock = relockCommand[by];
+  const add = (spec: string) => `\`${by} add ${spec}\``;
+  if (manifest.workspaces !== undefined) {
+    return refuse(
+      "THEME_DEPS_MANIFEST_INVALID",
+      "package.json declares workspaces, which Morph does not install yet. A Theme is one package.",
+    );
+  }
+  const npmrc = readThemeNpmrc(files.get(THEME_NPMRC_PATH));
+  if (!npmrc.ok) return { ok: false, code: npmrc.code, message: npmrc.message };
+
+  for (const locked of packages) {
+    const owned = [locked.name, locked.installedAs].find(isPlatformOwnedName);
+    if (owned) {
+      return refuse(
+        "THEME_DEPS_PLATFORM_PACKAGE",
+        `${lock} installs "${owned}". Morph supplies its own SDK to every build and proves the Theme reads that copy; remove "${owned}" from package.json and the lockfile.`,
+      );
+    }
+    const { source } = locked;
+    if (source === null || PUBLIC_TARBALL.test(source)) {
+      if (locked.pinned) continue;
+      return refuse(
+        "THEME_DEPS_SOURCE_NOT_ALLOWED",
+        `${lock} records no integrity for "${locked.name}". Write the lockfile again: ${relock}.`,
+      );
+    }
+    if (GITHUB_COMMIT.test(source) && locked.pinned) continue;
+    if (/github(?:\.com|:)/.test(source)) {
+      return refuse(
+        "THEME_DEPS_GIT_REF_UNPINNED",
+        `"${locked.name}" is installed from GitHub without a full commit id. Pin it to a 40-character commit: "github:owner/repo#<commit>".`,
+      );
+    }
+    let host = "another source";
+    try {
+      host = new URL(source.replace(/^git\+/, "")).host || host;
+    } catch {
+      // Never echoed: an address may carry a token.
+    }
+    return refuse(
+      "THEME_DEPS_SOURCE_NOT_ALLOWED",
+      `"${locked.name}" is installed from ${host}. Morph installs from the public npm registry and from pinned public GitHub commits; a private registry is not supported yet, and a token never belongs in Theme source.`,
+    );
+  }
+
+  /** Each version of a package the lockfile installs, once. */
+  const versionsOf = (name: string) => [
+    ...new Map(
+      packages
+        .filter((locked) => locked.name === name)
+        .map((locked) => [locked.version, locked] as const),
+    ).values(),
+  ];
+  const count = new Set(packages.map(({ name, version }) => `${name}@${version}`)).size;
+  if (count > MAX_LOCKED_PACKAGES) {
+    return refuse(
+      "THEME_DEPS_LIMIT_EXCEEDED",
+      `${lock} installs ${count} packages; the limit is ${MAX_LOCKED_PACKAGES}.`,
+    );
+  }
+
+  const declared = new Set([
+    ...Object.keys(stringMap(manifest.dependencies)),
+    ...Object.keys(stringMap(manifest.devDependencies)),
+    ...Object.keys(stringMap(manifest.optionalDependencies)),
+  ]);
+  // Declared, not only installed: pnpm lets a project import nothing else.
+  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
+  const required = [
+    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []),
+    ...(supplied ? [supplied] : []),
+  ].find((name) => !declared.has(name) || versionsOf(name).length === 0);
+  if (required) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `package.json does not declare "${required}", which Morph builds this Theme with: run ${add(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
+    );
+  }
+
+  const warnings: string[] = [];
+  const platform = [...pinned.framework, ...pinned.tools];
+  for (const name of platform) {
+    const certified = toolchain.directDependencies[name];
+    if (!certified) {
+      if (!pinned.framework.includes(name)) continue;
+      return refuse(
+        "UNSUPPORTED_THEME_TOOLCHAIN",
+        `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of "${name}", so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
+      );
+    }
+    const minor = certified.split(".").slice(0, 2).join(".");
+    const fits = ({ version, source }: LockedThemePackage) =>
+      source === null &&
+      (CERTIFIED_BY_MINOR.has(name)
+        ? version.startsWith(`${minor}.`) && /^\d+\.\d+\.\d+$/.test(version)
+        : version === certified);
+    const versions = versionsOf(name);
+    if (versions.length === 0) continue;
+    const others = versions.filter((locked) => !fits(locked));
+    const nested = NESTED_COPY_ALLOWED.has(name);
+    const loads = nested
+      ? packages.find(
+          (locked) =>
+            platform.includes(locked.name) &&
+            locked
+              .dependency(name)
+              .some((version) => others.some((other) => other.version === version)),
+        )
+      : undefined;
+    if (others.length === versions.length || (others.length > 0 && !nested) || loads) {
+      return refuse(
+        "UNSUPPORTED_THEME_TOOLCHAIN",
+        `${lock} installs ${name} ${others.map(({ version }) => version || "from another source").join(" and ")}${loads ? ` for ${loads.name}` : ""}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${CERTIFIED_BY_MINOR.has(name) ? `${minor}.x` : certified}. ${pin(name, certified)}`,
+      );
+    }
+    if (others.length > 0) {
+      warnings.push(
+        `A package installs its own ${name} ${others.map(({ version }) => version).join(" and ")}. The Theme itself is built with ${name} ${certified}, the version Morph builds and proves ${toolchain.framework} Themes with; what that package does with its own copy is not covered by that.`,
+      );
+    }
+    // One version, but pnpm makes a copy of it for every set of peers.
+    if (!nested && pinned.framework.includes(name) && versions[0]!.copies > 1) {
+      return refuse("UNSUPPORTED_THEME_TOOLCHAIN", secondCopy(name));
+    }
+  }
+
+  const single = SINGLE_COPY[toolchain.framework] ?? [];
+  for (const name of single) {
+    const versions = versionsOf(name);
+    if (versions.length > 1 || (versions[0]?.copies ?? 0) > 1) {
+      return refuse("UNSUPPORTED_THEME_TOOLCHAIN", secondCopy(name));
+    }
+  }
+  const singleVersions = single.map((name) => versionsOf(name)[0]?.version);
+  if (new Set(singleVersions).size > 1) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `${lock} installs ${single.map((name, at) => `${name} ${singleVersions[at]}`).join(" and ")}, which must be the same version. Set both to one version in package.json, then write the lockfile again: ${relock}.`,
+    );
+  }
+
+  const scripts = rootInstallScripts(manifest);
+  if (!scripts.ok) return scripts;
+  const { scripts: _scripts, ...withoutScripts } = manifest;
+  const installManifest = `${JSON.stringify(withoutScripts, null, 2)}\n`;
+  const installKey = sha256(
+    JSON.stringify({
+      policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
+      toolchainId: toolchain.id,
+      manifest: sha256(installManifest),
+      lockfile: sha256(lockfile),
+      manager,
+    }),
+  );
+  return {
+    ok: true,
+    install: {
+      mode: "install",
+      policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
+      installKey,
+      root: `${THEME_DEPENDENCY_ROOT}/${installKey}`,
+      installManifest,
+      lockfile,
+      manager,
+      packageNames: [
+        ...new Set([
+          ...packages.flatMap(({ name, installedAs }) => [name, installedAs]),
+          ...declared,
+        ]),
+      ].sort(),
+      suppliedPackages: [],
+      rootScripts: scripts.rootScripts,
+      npmFlags: [],
+      ignoredNpmrcKeys: [
+        ...npmrc.ignored.filter(
+          (key) => by !== "pnpm" || !PNPM_NPMRC_KEYS.has(key),
+        ),
+        ...choice.ignored,
+      ],
+      warnings,
+      supplyFrom: null,
+    },
+  };
+
+  /** How to lock `name` at one version, with this manager. */
+  function pin(name: string, version: string): string {
+    if (declared.has(name)) {
+      return `Run ${add(`${name}@${version}`)} and save package.json and ${lock} together.`;
+    }
+    // Another package brings it, so `add` would only put a second one beside it.
+    const entry = `"${name}": "${version}"`;
+    return by === "pnpm"
+      ? `Add ${entry} under "overrides" in pnpm-workspace.yaml, then write the lockfile again: ${relock}; and save both files together.`
+      : `Add ${entry} under "resolutions" in package.json, then write the lockfile again: ${relock}; and save both files together.`;
+  }
+
+  function secondCopy(name: string): string {
+    return `${lock} installs more than one copy of ${name}, and a ${toolchain.framework} Theme runs on one. Make every package use the same version and the same peers of it, then write the lockfile again: ${relock}.`;
+  }
 }
 
 /** What of an install enters a build's input hash and a preview's workspace. */

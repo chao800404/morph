@@ -1,3 +1,4 @@
+import { hasThemeLockfile } from "./theme-framework/theme-package-files";
 import {
   buildThemeRouteRegistry,
   type ThemeRouteRecord,
@@ -173,7 +174,7 @@ function deriveRouter(
   // toolchain's pins.
   const paths = files.map((file) => normalizePath(file.path));
   const ownPackages =
-    paths.includes("package-lock.json") && paths.some(isThemeStartConfigPath);
+    hasThemeLockfile(paths) && paths.some(isThemeStartConfigPath);
   const packageDiagnostics = ownPackages
     ? []
     : validateThemeStartPackageContract(

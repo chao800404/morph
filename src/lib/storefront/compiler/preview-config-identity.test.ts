@@ -12,6 +12,9 @@ import { isThemePreviewRestartPath } from "./theme-start-toolchain";
 const ASTRO_TOOLCHAIN_PATHS = [
   "package.json",
   "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
   "cloudflare.config.ts",
 ];
 

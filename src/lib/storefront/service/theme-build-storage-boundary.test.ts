@@ -359,13 +359,18 @@ describe("the toolchain a new Astro build records", () => {
   const lock = (version: string) =>
     JSON.stringify({ packages: { "node_modules/astro": { version } } });
 
-  it("is chosen from the lockfile alone when that names an Astro", async () => {
+  it("is chosen from the lockfiles alone when one names an Astro", async () => {
     for (const toolchain of themeToolchainsForFramework("astro")) {
       const chosen = await request({
         "package-lock.json": lock(toolchain.directDependencies.astro!),
       });
       expect(chosen.id.toolchainId).toBe(toolchain.id);
-      expect(chosen.read).toEqual(["package-lock.json"]);
+      expect(chosen.read).toEqual([
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+      ]);
     }
   });
 

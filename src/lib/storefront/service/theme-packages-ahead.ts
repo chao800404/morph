@@ -2,16 +2,12 @@ import { env, waitUntil } from "cloudflare:workers";
 import type { CloudflareSandboxSession } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-theme-build-runner";
 import { r2ThemeDependencyArchiveStore } from "@/lib/storefront/compiler/r2-theme-dependency-archive-store";
 import { sha256 } from "@/lib/storefront/compiler/theme-compiler-hasher";
-import {
-  THEME_NPMRC_PATH,
-  THEME_PACKAGE_LOCK_PATH,
-  THEME_PACKAGE_MANIFEST_PATH,
-  planThemeDependencyInstall,
-} from "@/lib/storefront/compiler/theme-dependency-install";
+import { planThemeDependencyInstall } from "@/lib/storefront/compiler/theme-dependency-install";
 import { installThemePackagesAhead } from "@/lib/storefront/compiler/theme-packages-ahead";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
 import { previewsWithOwnStartConfig } from "@/lib/storefront/theme-framework/tanstack-start-native-preview";
+import { THEME_PACKAGE_FILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
 import { selectThemeToolchain } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 import {
   astroThemesEnabled,
@@ -32,12 +28,6 @@ import {
  * One that finds the packages changed since does nothing: a later one is on
  * its way. So a run of edits installs once, at its end.
  */
-const PACKAGE_PATHS = [
-  THEME_PACKAGE_MANIFEST_PATH,
-  THEME_PACKAGE_LOCK_PATH,
-  THEME_NPMRC_PATH,
-] as const;
-
 const QUIET_SECONDS = 20;
 
 type AheadBindings = {
@@ -70,11 +60,11 @@ async function packagesDigest(storefrontId: string, themeId: string) {
   const saved = await storefrontThemeFileDal.listSavedFiles(
     storefrontId,
     themeId,
-    PACKAGE_PATHS,
+    THEME_PACKAGE_FILE_PATHS,
   );
   return sha256(
     JSON.stringify(
-      PACKAGE_PATHS.map((path) => saved.get(path)?.content ?? null),
+      THEME_PACKAGE_FILE_PATHS.map((path) => saved.get(path)?.content ?? null),
     ),
   );
 }

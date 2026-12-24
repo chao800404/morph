@@ -1,4 +1,5 @@
 import type { ThemeFrameworkId } from "./theme-framework.types";
+import type { THEME_LOCKFILE_PATHS } from "./theme-package-files";
 import {
   astroCloudflareSetup,
   themeToolchainForFramework,
@@ -14,7 +15,7 @@ import {
  * A framework with one toolchain has that one. Astro has one per supported
  * minor, and the project says which it was written for, in this order:
  *
- * 1. its `package-lock.json`: the minor of the `astro` it installs. The
+ * 1. its lockfile: the minor of the `astro` it installs. The
  *    install itself then holds that copy to the toolchain's exact version
  *    (theme-dependency-install.ts);
  * 2. its `package.json`: the minor its `astro` range starts at, then the
@@ -35,8 +36,23 @@ type SelectionFile = Readonly<{ path: string; content?: unknown }>;
 export const ASTRO_CLOUDFLARE_CONFIG_PATH = "cloudflare.config.ts";
 const WRANGLER_CONFIG_PATHS = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 
-/** The one file that decides alone, where it names an Astro version. */
-export const THEME_LOCKFILE_PATH = "package-lock.json";
+/**
+ * The files that decide alone, where one names an Astro version; the first
+ * that does. One line of each is read, not the whole: this is asked on every
+ * sync of a Live Preview, and the plan reads the lockfile it installs.
+ */
+const LOCKED_ASTRO: Readonly<
+  Record<(typeof THEME_LOCKFILE_PATHS)[number], (text: string) => string | null>
+> = {
+  "package-lock.json": (text) => {
+    const locked = record(record(parseObject(text)?.packages)["node_modules/astro"]);
+    return typeof locked.version === "string" ? locked.version : null;
+  },
+  "pnpm-lock.yaml": (text) => /^ {2}'?astro@(\d[^:'(]*)/m.exec(text)?.[1] ?? null,
+  "yarn.lock": (text) =>
+    /^"?astro@[^\n]*:\r?\n {2}version:? "?(\d[^\s"]*)/m.exec(text)?.[1] ?? null,
+  "bun.lock": (text) => /^\s*"astro": \["astro@(\d[^"]*)"/m.exec(text)?.[1] ?? null,
+};
 /** Every other file `selectThemeToolchain` looks at. */
 export const THEME_TOOLCHAIN_HINT_PATHS: readonly string[] = [
   "package.json",
@@ -91,17 +107,18 @@ function newestWithSetup(
 }
 
 /**
- * The `astro` version a Theme's `package-lock.json` installs, or null when
+ * The `astro` version a Theme's lockfile installs, or null when
  * the files have no lockfile naming one.
  */
 export function lockedAstroVersion(
   files: readonly SelectionFile[],
 ): string | null {
-  const lock = parseObject(
-    files.find((file) => file.path === THEME_LOCKFILE_PATH)?.content,
-  );
-  const locked = record(record(lock?.packages)["node_modules/astro"]).version;
-  return typeof locked === "string" ? locked : null;
+  for (const [path, read] of Object.entries(LOCKED_ASTRO)) {
+    const content = files.find((file) => file.path === path)?.content;
+    const version = typeof content === "string" ? read(content) : null;
+    if (version !== null) return version;
+  }
+  return null;
 }
 
 /** Whether two Astro versions share a minor (`7.5.2` and `7.5.0`). */
@@ -124,9 +141,8 @@ function selectAstroToolchain(
             minorOf(toolchain.directDependencies.astro ?? "") === minor,
         ) ?? null);
 
-  const lock = parseObject(byPath.get(THEME_LOCKFILE_PATH));
-  const locked = record(record(lock?.packages)["node_modules/astro"]).version;
-  if (typeof locked === "string") {
+  const locked = lockedAstroVersion(files);
+  if (locked !== null) {
     const lockedMinor = minorOf(locked);
     const match = byMinor(lockedMinor);
     if (match) return match;
