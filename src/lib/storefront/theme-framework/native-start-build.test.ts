@@ -598,7 +598,7 @@ export default defineConfig({
 
 /** What a plugin could serve in place of the SDK: none of Morph's code. */
 const IMPOSTOR_SDK =
-  "export const isMorphError = () => false; export const createMorph = () => null; export class MorphError extends Error {}";
+  "export const isMorphError = () => false; export const createMorph = () => null; export const morphImage = () => ({ src: \"\" }); export class MorphError extends Error {}";
 
 /**
  * Builds the Starter plus `BARE_SDK_ROUTE` under `viteConfig`, as a runner
@@ -936,7 +936,7 @@ export const Route = createFileRoute("/dead-sdk")({
       );
       expect(built).toMatchObject({ ok: false, stage: "collect" });
       expect((built as { message: string }).message).toMatch(
-        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/routes\/bare-sdk\.tsx, (client|ssr) environment: resolved to src\/impostor-sdk\.ts\)\. Remove the alias or plugin\.$/,
+        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/(routes\/bare-sdk|components\/\w+)\.tsx, (client|ssr) environment: resolved to src\/impostor-sdk\.ts\)\. Remove the alias or plugin\.$/,
       );
     },
     BUILD_BUDGET_MS,
@@ -952,7 +952,7 @@ export const Route = createFileRoute("/dead-sdk")({
       );
       expect(built).toMatchObject({ ok: false, stage: "collect" });
       expect((built as { message: string }).message).toMatch(
-        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts leaves "@morph\/sdk" external \(src\/routes\/bare-sdk\.tsx, client environment\)/,
+        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts leaves "@morph\/sdk" external \(src\/(routes\/bare-sdk|components\/\w+)\.tsx, client environment\)/,
       );
     },
     BUILD_BUDGET_MS,
@@ -968,7 +968,7 @@ export const Route = createFileRoute("/dead-sdk")({
       );
       expect(built).toMatchObject({ ok: false, stage: "collect" });
       expect((built as { message: string }).message).toMatch(
-        /^NATIVE_PROOF_SDK_RESOLUTION: the (client|ssr) environment imports @morph\/sdk \(src\/routes\/bare-sdk\.tsx\), but the code the build wrote for it does not reach Morph's copy of it\./,
+        /^NATIVE_PROOF_SDK_RESOLUTION: the (client|ssr) environment imports @morph\/sdk \(src\/(routes\/bare-sdk|components\/\w+)\.tsx\), but the code the build wrote for it does not reach Morph's copy of it\./,
       );
     },
     BUILD_BUDGET_MS,
@@ -1027,7 +1027,7 @@ export const Route = createFileRoute("/lazy-sdk")({
       );
       expect(built).toMatchObject({ ok: false, stage: "collect" });
       expect((built as { message: string }).message).toMatch(
-        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/(lazy-sdk\.js|routes\/bare-sdk\.tsx), (client|ssr) environment(, dynamic import)?: resolved to src\/impostor-sdk\.ts\)/,
+        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/(lazy-sdk\.js|routes\/bare-sdk\.tsx|components\/\w+\.tsx), (client|ssr) environment(, dynamic import)?: resolved to src\/impostor-sdk\.ts\)/,
       );
     },
     BUILD_BUDGET_MS,
