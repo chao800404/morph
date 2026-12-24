@@ -220,14 +220,76 @@ describe("ContentFieldControl", () => {
     ).toBeTruthy();
   });
 
-  it("shows a repeated field and offers nothing to edit it with", () => {
-    control({ type: "array", fields: { name: { type: "text" } } }, [
-      { name: "a" },
-      { name: "b" },
+  it("edits, adds, moves and removes the rows of a repeated field", () => {
+    let latest: unknown;
+    const definition = {
+      type: "array",
+      label: "Team",
+      minRows: 1,
+      maxRows: 3,
+      fields: {
+        name: { type: "text", label: "Name" },
+        years: { type: "number", label: "Years" },
+      },
+    } as const;
+    function Held() {
+      const [value, setValue] = useState<unknown>([
+        { id: "a", name: "Ann", years: 1 },
+        { id: "b", name: "Bo", years: 2 },
+      ]);
+      latest = value;
+      return (
+        <ContentFieldControl
+          name="team"
+          definition={definition}
+          value={value}
+          onChange={setValue}
+        />
+      );
+    }
+    renderControl(<Held />);
+    const button = (name: string) =>
+      screen.getAllByRole<HTMLButtonElement>("button", { name });
+    fireEvent.change(screen.getAllByLabelText("Name")[1]!, {
+      target: { value: "Bob" },
+    });
+    fireEvent.change(screen.getAllByLabelText("Years")[1]!, {
+      target: { value: "" },
+    });
+    expect(latest).toEqual([
+      { id: "a", name: "Ann", years: 1 },
+      { id: "b", name: "Bob" },
     ]);
-    expect(screen.getByText(/^2 rows\./)).toBeTruthy();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(button("Move up")[0]!.disabled).toBe(true);
+    fireEvent.click(button("Move up")[1]!);
+    fireEvent.click(button("Add")[0]!);
+    expect(latest).toEqual([
+      { id: "b", name: "Bob" },
+      { id: "a", name: "Ann", years: 1 },
+      { id: expect.stringMatching(/^morph-/), name: "", years: 0 },
+    ]);
+    expect(button("Add")[0]!.disabled).toBe(true);
+    fireEvent.click(button("Remove")[1]!);
+    fireEvent.click(button("Remove")[1]!);
+    expect(latest).toEqual([{ id: "b", name: "Bob" }]);
+    expect(button("Remove")[0]!.disabled).toBe(true);
+  });
+
+  it("holds a save back for a row's number that is no number", () => {
+    const onValidityChange = vi.fn();
+    renderControl(
+      <ContentFieldControl
+        name="team"
+        definition={{ type: "array", fields: { years: { type: "number" } } }}
+        value={[{ id: "a", years: 1 }]}
+        onChange={vi.fn()}
+        onValidityChange={onValidityChange}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("years"), {
+      target: { value: "abc" },
+    });
+    expect(onValidityChange).toHaveBeenLastCalledWith(false);
   });
 
   it("disables its control", () => {
