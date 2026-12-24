@@ -1419,6 +1419,60 @@ return (async () => {
       ]);
     });
 
+    it("is answered when an earlier revision's read had already brought its update", async () => {
+      // Two files saved one after the other (a style's rule, then its class):
+      // both are written by the time the first is read, and the second read
+      // finds nothing left to take.
+      const both = [
+        { sequence: 1, payload: { type: "update", updates: [] } },
+        { sequence: 2, payload: { type: "update", updates: [] } },
+      ];
+      const { acknowledge, applyPayload, posted } = await plainApply(
+        [
+          { sequence: 0, unaffected: 0, affecting: 0 },
+          { sequence: 2, unaffected: 0, affecting: 2, entries: both },
+          { sequence: 2, unaffected: 0, affecting: 2, entries: [] },
+        ],
+        undefined,
+        true,
+      );
+      expect(applyPayload).toHaveBeenCalledTimes(2);
+      expect(acknowledge).toHaveBeenCalledOnce();
+      expect(posted).toEqual([]);
+    });
+
+    it("stays failed when only the earlier revision's file was seen", async () => {
+      const one = [{ sequence: 1, payload: { type: "update", updates: [] } }];
+      const { acknowledge, posted } = await plainApply(
+        [
+          { sequence: 0, unaffected: 0, affecting: 0 },
+          { sequence: 1, unaffected: 0, affecting: 1, entries: one },
+          { sequence: 1, unaffected: 0, affecting: 1, entries: [] },
+        ],
+        undefined,
+        true,
+      );
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(posted).toEqual([
+        { type: "morph:storefront-preview-theme-files-failed", styleRevision: 2 },
+      ]);
+    });
+
+    it("stays failed when a file a page may show came after what was taken", async () => {
+      const one = [{ sequence: 1, payload: { type: "update", updates: [] } }];
+      const { acknowledge, posted } = await plainApply(
+        [
+          { sequence: 0, unaffected: 0, affecting: 0 },
+          { sequence: 1, unaffected: 0, affecting: 1, entries: one },
+          { sequence: 1, unaffected: 0, affecting: 2, entries: [] },
+        ],
+        undefined,
+        true,
+      );
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(posted).toHaveLength(1);
+    });
+
     it("never stands in for a fixed page's route tree", async () => {
       const { acknowledge, posted } = await plainApply(
         [

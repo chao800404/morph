@@ -480,9 +480,9 @@ export function useAstroElementEditing(input: {
         return;
       }
       inputRef.current.resetStyle();
-      const { path, before, after, elements: next, key } = removal;
-      if (next) {
-        write(file, { source: after, elements: next, key }, "Style ·", false);
+      const { path, before, after, view } = removal;
+      if (view) {
+        write(file, { source: after, ...view }, "Style ·", false);
         return;
       }
       inputRef.current.commit({

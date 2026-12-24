@@ -325,10 +325,23 @@ export function setCssDeclaration(
   if (!left || !sameRule(left, rule)) return null;
   if (value === null) {
     return next.slice(left.bodyStart, left.bodyEnd).trim() === ""
-      ? withoutRange(next, left.start, left.end)
+      ? withoutRange(next, ...aloneInMedia(next, left))
       : next;
   }
   return insertDeclaration(next, left, `${property}: ${value};`);
+}
+
+/** A rule with every `@media` it stands alone in. */
+function aloneInMedia(css: string, rule: CssRuleSource): [number, number] {
+  let { start, end } = rule;
+  while (rule.media !== null && !rule.conditional) {
+    const open = /@media\b[^{};@]*\{\s*$/.exec(css.slice(0, start));
+    const close = /^\s*\}/.exec(css.slice(end));
+    if (!open || !close) break;
+    start = open.index;
+    end += close[0].length;
+  }
+  return [start, end];
 }
 
 function insertDeclaration(

@@ -111,6 +111,23 @@ describe("changing one declaration", () => {
       ),
     ).toBe("a { b: c }\n");
   });
+
+  it("takes the media query out with its last rule, not with a comment", () => {
+    const phone = (inside: string) =>
+      `a { b: c }\n@media (max-width: 760px) {\n  .x {\n    color: red;\n  }\n${inside}}\n`;
+    expect(setCssDeclaration(phone(""), 1, "color", null)).toBe("a { b: c }\n");
+    expect(
+      setCssDeclaration(`/* an @media rule */\n${phone("")}`, 1, "color", null),
+    ).toBe("/* an @media rule */\na { b: c }\n");
+    expect(setCssDeclaration(phone("  /* phones */\n"), 1, "color", null)).toBe(
+      "a { b: c }\n@media (max-width: 760px) {\n  /* phones */\n}\n",
+    );
+    expect(
+      setCssDeclaration(phone("  .y {\n    d: e;\n  }\n"), 1, "color", null),
+    ).toBe(
+      "a { b: c }\n@media (max-width: 760px) {\n  .y {\n    d: e;\n  }\n}\n",
+    );
+  });
 });
 
 describe("adding a rule", () => {

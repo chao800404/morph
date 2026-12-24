@@ -1,0 +1,240 @@
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import {
+  EDITOR_PATH,
+  clickExposedElement,
+  enableSelection,
+  openStylesTab,
+  previewFrame,
+  settleSelection,
+} from "./helpers";
+import {
+  insertThrowawayTheme,
+  recordedOrSpecPreviewRuntime,
+} from "./helpers/throwaway-theme";
+import { THEMES, serverFn } from "./native-acceptance";
+import {
+  readThemeFile,
+  themeScopeFromEditorPath,
+  writeThemeFiles,
+  type ThemeScope,
+} from "./native-compat";
+
+/**
+ * Design's style panel on a TanStack Start site without Tailwind.
+ *
+ * A Tailwind class would mean nothing there, so a style is a rule in the
+ * site's own stylesheet for a class only that element has. The page has to
+ * draw it, the panel has to say which rule counts and where it stands, and
+ * taking it out or undoing it has to bring the site's own rule back.
+ *
+ * Runs on a Theme of its own in the runner-owned database.
+ */
+test.skip(
+  !EDITOR_PATH || !process.env.MORPH_E2E_STATE_DIR,
+  "Needs the runner-owned throwaway store.",
+);
+
+const shared = EDITOR_PATH ? themeScopeFromEditorPath(EDITOR_PATH) : null;
+let scope: ThemeScope | null = null;
+let editorPath: string | null = null;
+
+const ROUTE_PATH = "/plain-css";
+const ROUTE = "src/routes/plain-css.tsx";
+const COMPONENT = "src/components/PlainBand.tsx";
+/** The stylesheet the Starter's root route imports. */
+const SHEET = "src/styles/global.css";
+const TEXT = "Plain CSS heading";
+const RULE = ".plain-band-heading";
+
+const ROUTE_SOURCE = `import { createFileRoute } from "@tanstack/react-router";
+import { content } from "../morph/content";
+import PlainBand from "../components/PlainBand";
+
+export const Route = createFileRoute("${ROUTE_PATH}")({
+  component: PlainCssRoute,
+});
+
+function PlainCssRoute() {
+  return (
+    <main>
+      <PlainBand {...content("band")} />
+    </main>
+  );
+}
+`;
+const COMPONENT_SOURCE = `export const contentFields = {
+  title: { type: "text", label: "Band title" },
+} as const;
+
+export default function PlainBand({ title = "${TEXT}" }: { title?: string }) {
+  return (
+    <section>
+      <h1 data-plain="">{title}</h1>
+    </section>
+  );
+}
+`;
+const SHEET_SOURCE = `body {
+  margin: 0;
+}
+
+h1 {
+  text-align: left;
+}
+`;
+
+async function signedInPage(browser: Browser) {
+  const { baseURL, storageState } = test.info().project.use;
+  const context = await browser.newContext({ baseURL, storageState });
+  return context.newPage();
+}
+
+const heading = (page: Page) => previewFrame(page).locator("[data-plain]");
+
+async function openRoute(page: Page) {
+  const url = new URL(editorPath!, "http://placeholder");
+  url.searchParams.set("routePath", ROUTE_PATH);
+  await page.goto(`${url.pathname}${url.search}`, {
+    waitUntil: "domcontentloaded",
+  });
+  await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect(heading(page)).toHaveText(TEXT, { timeout: 120_000 });
+}
+
+async function selectHeading(page: Page) {
+  if (
+    await page
+      .getByRole("button", { name: "Enable section selection" })
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await enableSelection(page);
+  }
+  expect(
+    await clickExposedElement(page, heading(page)),
+    "the heading was not exposed on the canvas",
+  ).not.toBeNull();
+  await settleSelection(page);
+  await openStylesTab(page);
+}
+
+/** The stored file, once it is `expected`. */
+const stored = (page: Page, path: string, expected: string, what: string) =>
+  expect
+    .poll(() => readThemeFile(page, scope!, path), {
+      timeout: 60_000,
+      message: what,
+    })
+    .toBe(expected);
+
+/** What the page draws, whichever document the canvas holds by then. */
+const drawn = (page: Page, value: string) =>
+  expect
+    .poll(
+      () =>
+        heading(page)
+          .evaluate((node) => getComputedStyle(node).textAlign)
+          .catch(() => null),
+      { timeout: 90_000, message: `the page draws ${value}` },
+    )
+    .toBe(value);
+
+test.describe("styles of a component on a site without Tailwind", () => {
+  test.describe.configure({ mode: "serial" });
+
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(180_000);
+    const page = await signedInPage(browser);
+    await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
+    scope = { ...shared!, themeId: randomUUID() };
+    insertThrowawayTheme({
+      ...scope,
+      name: `component-style-rules-${scope.themeId}`,
+      previewRuntime: recordedOrSpecPreviewRuntime(),
+    });
+    const editor = (await serverFn(page, THEMES, "getStorefrontThemeEditor", {
+      ...scope,
+    })) as {
+      success: boolean;
+      data?: { templates: Array<{ id: string; type: string }> };
+    };
+    expect(editor.success, JSON.stringify(editor)).toBe(true);
+    const home = editor.data!.templates.find(
+      (template) => template.type === "index",
+    );
+    editorPath = `/store/${scope.storefrontId}/themes/${scope.themeId}/editor?templateId=${home!.id}`;
+    const saved = await writeThemeFiles(page, scope, [
+      { path: ROUTE, content: ROUTE_SOURCE },
+      { path: COMPONENT, content: COMPONENT_SOURCE },
+      { path: SHEET, content: SHEET_SOURCE },
+    ]);
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+    await page.context().close();
+  });
+
+  test("are rules in the site's stylesheet, which the page draws, the panel names, and Remove and Undo take back", async ({
+    page,
+  }) => {
+    test.setTimeout(8 * 60_000);
+    const rule = (selector: string) =>
+      page.locator(`[data-applied-rule="${selector}"]`);
+    const says = (selector: string) =>
+      rule(selector).locator('[data-applied-property="text-align"]');
+    const align = (side: string) =>
+      page.getByRole("button", { name: `Align ${side}` }).first();
+    const withClass = COMPONENT_SOURCE.replace(
+      '<h1 data-plain="">',
+      '<h1 data-plain="" className="plain-band-heading">',
+    );
+    const sheet = (value: string) =>
+      `${SHEET_SOURCE}${RULE} {\n  text-align: ${value};\n}\n`;
+
+    await openRoute(page);
+    await selectHeading(page);
+    await expect(says("h1")).toHaveAttribute("data-overridden", "false");
+
+    // The first change: a rule in the stylesheet, and the class it is for.
+    await align("center").click();
+    await stored(page, SHEET, sheet("center"), "the stylesheet has the rule");
+    await stored(
+      page,
+      COMPONENT,
+      withClass,
+      "the heading has the rule's class",
+    );
+    await drawn(page, "center");
+    await expect(rule(RULE).getByText("Set here")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(says("h1")).toHaveAttribute("data-overridden", "true");
+
+    // The next one is the same rule's.
+    await align("right").click();
+    await stored(page, SHEET, sheet("right"), "the same rule, the new value");
+    await drawn(page, "right");
+    await expect(says(RULE)).toContainText("right", { timeout: 60_000 });
+
+    // The same after a reload: nothing of it is the editor's alone.
+    await openRoute(page);
+    await drawn(page, "right");
+    await selectHeading(page);
+    await expect(says(RULE)).toContainText("right", { timeout: 60_000 });
+
+    // Out of the stylesheet, and the site's own rule counts again.
+    await rule(RULE)
+      .getByRole("button", { name: `Remove text-align from ${RULE}` })
+      .click();
+    await stored(page, SHEET, SHEET_SOURCE, "the rule is out of the file");
+    await drawn(page, "left");
+    await expect(rule(RULE)).toHaveCount(0, { timeout: 60_000 });
+    await expect(says("h1")).toHaveAttribute("data-overridden", "false");
+
+    // Undo puts it back.
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await stored(page, SHEET, sheet("right"), "the rule is back");
+    await drawn(page, "right");
+  });
+});

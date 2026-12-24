@@ -772,6 +772,37 @@ describe("an Astro canvas click edits the page's own source", () => {
     expect(within(elementPanel()!).queryByRole("textbox")).toBeNull();
   });
 
+  it("is selected again on the way back from Code, and no other element is", async () => {
+    await settled();
+    clickLead();
+    await waitFor(() => expect(elementPanel()).not.toBeNull());
+    const mode = (name: string) =>
+      fireEvent.click(
+        within(document.querySelector("header")!).getByRole("button", { name }),
+      );
+    mode("Code");
+    await waitFor(() => expect(elementPanel()).toBeNull());
+    mode("Design");
+    await flush();
+    expect(elementPanel()).toBeNull();
+    // The frame's answer to what Design asked for, not a click.
+    clickLead(3);
+    await waitFor(() => expect(elementPanel()).not.toBeNull());
+
+    mode("Code");
+    await waitFor(() => expect(elementPanel()).toBeNull());
+    mode("Design");
+    await flush();
+    locatedClick(
+      5,
+      `${ASTRO_PAGE}:5:3`,
+      astroPreviewSourceHash(ASTRO_SOURCE),
+      "h1",
+    );
+    await flush();
+    expect(elementPanel()).toBeNull();
+  });
+
   it("deletes the element from the source and lets the selection go", async () => {
     await settled();
     clickLead();

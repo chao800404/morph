@@ -1390,7 +1390,9 @@ export function patchElementClassNameResult(
     return {
       code:
         sourceCode.slice(0, insertPos) +
-        ` className=${JSON.stringify(nextClasses)} ` +
+        (/\s/.test(sourceCode[insertPos - 1]!) ? "" : " ") +
+        `className=${JSON.stringify(nextClasses)}` +
+        (element.isSelfClosing ? " " : "") +
         sourceCode.slice(insertPos),
       editable: true,
     };

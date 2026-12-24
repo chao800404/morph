@@ -522,7 +522,10 @@ export function replaceInAstroSource(
   change: Replacement,
 ): { source: string; elements: AstroElement[] } {
   const next = replaced(source, change);
-  return { source: next, elements: carriedOver(next, elements, change, within) };
+  return {
+    source: next,
+    elements: carriedOver(next, elements, change, within),
+  };
 }
 
 function editAttribute(
@@ -775,6 +778,35 @@ export function tailwindStylesReach(
   files: readonly Readonly<{ path: string; content: string }>[],
   path: string,
 ): boolean {
+  const { byPath, closure } = importGraph(files);
+  const isTailwind = (file: string) =>
+    /\.(css|pcss|scss|astro)$/.test(file) &&
+    /@import\s+(?:url\(\s*)?["']tailwindcss|@tailwind\s+utilities/.test(
+      byPath.get(file) ?? "",
+    );
+  // Every TanStack Start page is drawn inside the root route.
+  if (!path.endsWith(".astro")) {
+    return [path, ...startRootRoutes(byPath)].some((from) =>
+      [...closure(from)].some(isTailwind),
+    );
+  }
+  const pages = [...byPath.keys()].filter(
+    (file) => /^src\/pages\/.*\.astro$/.test(file) && closure(file).has(path),
+  );
+  return (pages.length > 0 ? pages : [path]).every((page) =>
+    [...closure(page)].some(isTailwind),
+  );
+}
+
+export const startRootRoutes = (files: ReadonlyMap<string, string>) =>
+  [...files.keys()].filter((file) =>
+    /^src\/routes\/__root\.[jt]sx$/.test(file),
+  );
+
+/** What each file of a Theme imports, in the order it says so. */
+export function importGraph(
+  files: readonly Readonly<{ path: string; content: string }>[],
+) {
   const byPath = new Map(files.map((file) => [file.path, file.content]));
   const imports = new Map<string, string[]>();
   const importsOf = (from: string): string[] => {
@@ -797,17 +829,7 @@ export function tailwindStylesReach(
       for (const target of importsOf(next)) seen.add(target);
     return seen;
   };
-  const isTailwind = (file: string) =>
-    /\.(css|pcss|scss|astro)$/.test(file) &&
-    /@import\s+(?:url\(\s*)?["']tailwindcss|@tailwind\s+utilities/.test(
-      byPath.get(file) ?? "",
-    );
-  const pages = [...byPath.keys()].filter(
-    (file) => /^src\/pages\/.*\.astro$/.test(file) && closure(file).has(path),
-  );
-  return (pages.length > 0 ? pages : [path]).every((page) =>
-    [...closure(page)].some(isTailwind),
-  );
+  return { byPath, importsOf, closure };
 }
 
 function resolveImport(
@@ -818,7 +840,7 @@ function resolveImport(
   let base: string;
   if (specifier.startsWith(".")) {
     base = from.slice(0, from.lastIndexOf("/") + 1) + specifier;
-  } else if (/^[@~]\//.test(specifier)) {
+  } else if (/^[@~#]\//.test(specifier)) {
     base = "src/" + specifier.slice(2);
   } else if (specifier.startsWith("/src/")) {
     base = specifier.slice(1);

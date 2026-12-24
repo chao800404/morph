@@ -292,13 +292,19 @@ vi.mock("./editor-assistant-panel", async (importOriginal) => {
           <RealPanel {...props} />
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              if (stylePatchTarget.styles) {
+                props.onPreviewSelectionStyle?.(
+                  stylePatchTarget.styles,
+                  stylePatchTarget.elementName,
+                );
+              }
               props.onUpdateThemeFileStyle?.(
                 stylePatchTarget.filePath,
                 stylePatchTarget.elementName,
                 (prevClasses) => `${prevClasses} p-8`,
-              )
-            }
+              );
+            }}
           >
             Apply a style patch
           </button>
@@ -351,6 +357,8 @@ const getThemeEditor = vi.hoisted(() => vi.fn());
 const stylePatchTarget = vi.hoisted(() => ({
   filePath: "src/components/Hero.tsx",
   elementName: "99:1",
+  /** The CSS the patch is for, as a control previews it first. */
+  styles: null as Record<string, string> | null,
 }));
 
 vi.mock(
@@ -761,6 +769,7 @@ function renderShellWithHero(
   selectedSection?: string,
   editorContext = context,
   providedClient?: QueryClient,
+  otherFiles: Readonly<Record<string, string>> = {},
 ) {
   const client = providedClient ?? readyQueryClient();
   client.setQueryData(
@@ -779,6 +788,18 @@ function renderShellWithHero(
           createdAt: "2026-08-20T00:00:00.000Z",
           updatedAt: "2026-08-20T00:00:00.000Z",
         },
+        ...Object.entries(otherFiles).map(([path, text]) => ({
+          id: `file-${path}`,
+          storefrontId: "storefront-1",
+          themeId: "theme-1",
+          path,
+          content: text,
+          mimeType: "text/plain",
+          isEntry: false,
+          version: 1,
+          createdAt: "2026-08-20T00:00:00.000Z",
+          updatedAt: "2026-08-20T00:00:00.000Z",
+        })),
       ],
       tree: [
         {

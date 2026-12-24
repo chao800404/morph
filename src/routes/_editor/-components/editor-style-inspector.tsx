@@ -2526,6 +2526,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
         (declaredStyle && property.startsWith("margin") ? "" : undefined),
     });
   };
+  /** One side's computed value for them all; none where rules set them apart. */
+  const allSides = (...sides: (string | undefined)[]) =>
+    declaredStyle && sides.some((side) => side !== sides[0])
+      ? undefined
+      : sides[0];
   const effectiveFontSizeLength = resolveLength({
     className: targetClassName,
     sources: [{ property: "font-size", prefix: "text" }],
@@ -2582,7 +2587,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       className: containerClassName,
       sources: [{ property: "padding", prefix: "p" }],
       targetVariants,
-      computedValue: containerComputedStyle?.paddingTop,
+      computedValue: allSides(
+        containerComputedStyle?.paddingTop,
+        containerComputedStyle?.paddingRight,
+        containerComputedStyle?.paddingBottom,
+        containerComputedStyle?.paddingLeft,
+      ),
       optimisticValue: optimisticValue("paddingAll"),
       fallbackValue: effectivePaddingAll,
     }),
@@ -2641,7 +2651,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       className: containerClassName,
       sources: [{ property: "margin", prefix: "m" }],
       targetVariants,
-      computedValue: containerComputedStyle?.marginTop,
+      computedValue: allSides(
+        containerComputedStyle?.marginTop,
+        containerComputedStyle?.marginRight,
+        containerComputedStyle?.marginBottom,
+        containerComputedStyle?.marginLeft,
+      ),
       optimisticValue: optimisticValue("marginAll"),
       fallbackValue: 0,
       allowAuto: true,
@@ -2877,7 +2892,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       className: containerClassName,
       sources: [{ property: "border-width", prefix: "border" }],
       targetVariants,
-      computedValue: containerComputedStyle?.borderTopWidth,
+      computedValue: allSides(
+        containerComputedStyle?.borderTopWidth,
+        containerComputedStyle?.borderRightWidth,
+        containerComputedStyle?.borderBottomWidth,
+        containerComputedStyle?.borderLeftWidth,
+      ),
       optimisticValue: optimisticValue("borderWidth"),
       fallbackValue: effectiveBorderWidth,
     }),

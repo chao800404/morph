@@ -1,4 +1,5 @@
 import type { InspectorOverride } from "./inspector-modules";
+import type { AppliedStyleReport } from "./preview-style-rules";
 
 export const SELECTION_KINDS = [
   "root",
@@ -182,6 +183,8 @@ export type EditorSelectionDescriptor = {
   parentComputed: Record<string, string> | null;
   sectionComputed: Record<string, string> | null;
   inspectorOverride: InspectorOverride;
+  /** The page's CSS rules for the element, when the preview says them. */
+  styleRules?: AppliedStyleReport | null;
 };
 
 const TEXT_KINDS = new Set<SelectionKind>([

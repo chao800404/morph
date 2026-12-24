@@ -52,12 +52,12 @@ Astro 與 TanStack Start 官方寫法在預覽與發布大多可用；編輯器�
 
 畫布編輯（2026-12-24）：
 - Astro 頁面、版面與元件的 `.astro` 原始碼，可以在畫布點選後直接改文字與樣式。
-- 樣式一律寫成 class：有 Tailwind 的頁面寫 Tailwind class，沒有的寫進同一個檔案的 CSS 規則（含手機、平板專用），不寫元素的 `style`、不加 `!important`。面板列出套用的規則，標示哪些在這裡設定、哪些被蓋過。
+- 樣式一律寫成 class：有 Tailwind 的頁面寫 Tailwind class，沒有的寫成 CSS 規則（含手機、平板專用；Astro 寫在同一個檔案，Start 寫在網站自己的樣式檔），不寫元素的 `style`、不加 `!important`。面板列出套用的規則，標示哪些在這裡設定、哪些被蓋過。
 - Astro 版面讀取內容時，頁面自己的欄位仍可編輯。
 - Start 網站使用官方的 Vite 設定、伺服器入口或 request middleware 時，仍可隱藏區塊。
 
 仍有的缺口：
-- Start 頁面沒有 Tailwind 時，還不能從面板寫 CSS 規則。
+- Start 網站既沒有 Tailwind、也沒有任何樣式檔時，面板寫的 class 不會有效果。
 - Astro 共用版面自己的內容區塊還不能在畫布編輯。
 - Start 網站直接從 `@morph/sdk` 讀取內容、或使用自己的 root 時，隱藏仍會拒絕。
 
