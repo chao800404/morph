@@ -1,0 +1,62 @@
+[
+  {
+    "advisory": "GHSA-5gmw-xhrv-c9v3",
+    "package": "tinypool",
+    "reviewBy": "2027-03-31",
+    "reason": "Vitest's worker pool. Runs only the repository's own tests; nothing deployed holds it. Fixed by Vitest 4."
+  },
+  {
+    "advisory": "GHSA-85c8-ppgw-ccpr",
+    "package": "tinypool",
+    "reviewBy": "2027-03-31",
+    "reason": "As GHSA-5gmw-xhrv-c9v3."
+  },
+  {
+    "advisory": "GHSA-42h4-gpjh-8xhf",
+    "package": "domutils",
+    "reviewBy": "2027-03-31",
+    "reason": "In the app it reads the HTML of Morph's own email templates; in the Astro toolchains, the site's own files. Neither is a document an outsider writes. htmlparser2 asks for domutils 3."
+  },
+  {
+    "advisory": "GHSA-67qx-9g9r-35qr",
+    "package": "domutils",
+    "reviewBy": "2027-03-31",
+    "reason": "getFeed() is not called. Otherwise as GHSA-42h4-gpjh-8xhf."
+  },
+  {
+    "advisory": "GHSA-37g9-w4hg-h9qr",
+    "package": "ws",
+    "reviewBy": "2027-03-31",
+    "reason": "Toolchains only: Miniflare's own connection to workerd on the container's loopback. Miniflare pins it exactly."
+  },
+  {
+    "advisory": "GHSA-wq5f-xc86-pv6w",
+    "package": "sharp",
+    "reviewBy": "2027-03-31",
+    "reason": "Start toolchain only: Miniflare's stand-in for the Images binding, which a build and a Live Preview do not call. Miniflare pins it exactly."
+  },
+  {
+    "advisory": "GHSA-xjj6-f33q-929c",
+    "package": "undici",
+    "reviewBy": "2027-03-31",
+    "reason": "Start toolchain only: Miniflare's client for its own loopback workerd. It connects to no other server. Miniflare pins it exactly."
+  },
+  {
+    "advisory": "GHSA-4w7w-5xrc-9h26",
+    "package": "undici",
+    "reviewBy": "2027-03-31",
+    "reason": "Start toolchain only: Miniflare's client for its own loopback workerd. It connects to no other server. Miniflare pins it exactly."
+  },
+  {
+    "advisory": "GHSA-2m5v-pch6-74hx",
+    "package": "undici",
+    "reviewBy": "2027-03-31",
+    "reason": "Start toolchain only: Miniflare's client for its own loopback workerd. It connects to no other server. Miniflare pins it exactly."
+  },
+  {
+    "advisory": "GHSA-qrxm-fqhp-jwvm",
+    "package": "undici",
+    "reviewBy": "2027-03-31",
+    "reason": "Start toolchain only: Miniflare's client for its own loopback workerd. It connects to no other server. Miniflare pins it exactly."
+  }
+]

@@ -79,7 +79,7 @@ export function createThemeWorkerBundleGuard(options: {
   // The CommonJS plugin's wrappers around a file: the only virtual ids that
   // wrap a path a worker bundle may hold, placed by that path.
   const COMMONJS_WRAPPER = /\?commonjs-[a-z-]+$/;
-  // Vite's own patterns, on the full id; where Vite 7.3.5 and 8.3.3 differ,
+  // Vite's own patterns, on the full id; where Vite 7 and 8 differ,
   // the one that leaves less unchecked.
   const CSS = /\.(css|less|sass|scss|styl|stylus|pcss|postcss|sss)(?:$|\?)/;
   const WORKER_WRAPPER = /(?:\?|&)(?:worker|sharedworker)(?:&|$)/;

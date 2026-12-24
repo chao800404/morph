@@ -19,7 +19,7 @@ import { THEME_START_TOOLCHAIN } from "./theme-start-toolchain";
  * names the toolchain of its time (react-start 1.168.32, Vite 7.3.5). A Live
  * Preview never installs or reads those: it serves the Theme with the one
  * toolchain Morph installs, which since 2026-12-10 is react-start 1.170.0 on
- * Vite 8.3.3, taken from sandbox/toolchains/ and not from the Morph app's own
+ * Vite 8.3.8, taken from sandbox/toolchains/ and not from the Morph app's own
  * packages (still Vite 7).
  *
  * Nothing is mocked: a real dev server from the toolchain's Vite serves the
@@ -74,7 +74,7 @@ describe("the Starter 31 client Theme on the Vite 8 toolchain", () => {
     };
     expect(own.dependencies["@tanstack/react-start"]).toBe("1.168.32");
     expect(own.devDependencies.vite).toBe("7.3.5");
-    expect(THEME_START_TOOLCHAIN.vite).toBe("8.3.3");
+    expect(THEME_START_TOOLCHAIN.vite).toBe("8.3.8");
   });
 
   it("previews as the client runtime, compiles its routes and styles, and takes an edit", async () => {
@@ -120,11 +120,11 @@ describe("the Starter 31 client Theme on the Vite 8 toolchain", () => {
         "utf8",
       ),
     ) as { version: string };
-    expect(served.version).toBe("8.3.3");
+    expect(served.version).toBe("8.3.8");
     const manifest = JSON.parse(
       await fs.readFile(path.join(workspace, "package.json"), "utf8"),
     ) as { dependencies: Record<string, string> };
-    expect(manifest.dependencies.vite).toBe("8.3.3");
+    expect(manifest.dependencies.vite).toBe("8.3.8");
     expect(manifest.dependencies["@tanstack/react-start"]).toBe("1.170.0");
 
     // The preview document, and the Theme's own modules compiled by Vite 8.

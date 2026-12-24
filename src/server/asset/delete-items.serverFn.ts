@@ -7,6 +7,7 @@ import {
   batchSoftDeleteItemsInD1,
   findAssetUsageInD1,
 } from "@/lib/asset/dal/asset-batch.dal";
+import { describeAssetUsage } from "@/lib/asset/asset-usage";
 import { parseDeleteItemsInput } from "./input-validation";
 import { DB_FANOUT_CONCURRENCY } from "@/lib/db/concurrency";
 import { bulkOperationLimits } from "@/lib/db/operation-limits";
@@ -133,21 +134,18 @@ export const deleteItems = createServerFn({ method: "POST" })
       };
     }
 
-    const usage = await findAssetUsageInD1(uniqueAssetIds);
-    if (
-      !detachReferences &&
-      (usage.productCount > 0 || usage.variantCount > 0)
-    ) {
-      const productLabel = `${usage.productCount} product${usage.productCount === 1 ? "" : "s"}`;
-      const variantLabel = `${usage.variantCount} variant${usage.variantCount === 1 ? "" : "s"}`;
-      const examples = [...usage.productTitles, ...usage.variantTitles]
-        .slice(0, 5)
-        .join(", ");
+    const [records, drafts] = await Promise.all([
+      findAssetUsageInD1(uniqueAssetIds),
+      storefrontContentPublicationDal.findDraftAssetUsage(uniqueAssetIds),
+    ]);
+    const usage = { ...records, drafts };
+    const consequence = describeAssetUsage(usage);
+    if (!detachReferences && consequence) {
       return {
         success: false as const,
         requiresConfirmation: true as const,
         message: "Some assets are currently in use",
-        description: `Deleting this selection will remove its media from ${productLabel} and ${variantLabel}.${examples ? ` Affected records include: ${examples}.` : ""} The products and variants themselves will not be deleted.`,
+        description: consequence,
         usage,
       };
     }

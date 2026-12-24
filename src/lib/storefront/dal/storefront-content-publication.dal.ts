@@ -34,6 +34,7 @@ import {
 import { parseCollectionsDeclaration } from "../collections/collection-declaration";
 import { normalizeDocumentRowIds } from "../editor/normalize-row-ids";
 import { DEPLOYED_THEME_BUILD_METADATA_KEY } from "../service/theme-worker-deployment-state";
+import { collectMediaAssetIds } from "../theme-media-verification";
 import { collectVisitorMediaKeys } from "../service/published-media-authorization";
 import type { PublishedDocument } from "../service/storefront-content-runtime";
 import { assetReferenceKey } from "../service/storefront-media-delivery";
@@ -1816,6 +1817,90 @@ export const storefrontContentPublicationDal = {
       for (const id of found.keys()) if (wanted.has(id)) referenced.add(id);
     }
     return referenced;
+  },
+
+  /**
+   * The drafts that use any of these assets, by the name an author knows each
+   * one by. Unlike published content they can still be changed, so this is
+   * for a warning. An entry in the trash is not one.
+   */
+  async findDraftAssetUsage(assetIds: readonly string[]): Promise<string[]> {
+    if (assetIds.length === 0) return [];
+    const db = await getDb();
+    const [templates, pages, entries] = await Promise.all([
+      db
+        .select({
+          name: storefrontThemeTemplates.name,
+          routePath: storefrontThemeTemplates.routePath,
+          content: storefrontThemeTemplates.document,
+        })
+        .from(storefrontThemeTemplates)
+        .innerJoin(
+          storefrontThemes,
+          eq(storefrontThemeTemplates.themeId, storefrontThemes.id),
+        )
+        .where(
+          and(
+            isNull(storefrontThemeTemplates.deletedAt),
+            isNull(storefrontThemes.deletedAt),
+          ),
+        ),
+      db
+        .select({
+          handle: storefrontPages.handle,
+          content: storefrontPageRevisions.document,
+        })
+        .from(storefrontPages)
+        .innerJoin(
+          storefrontPageRevisions,
+          eq(storefrontPages.draftRevisionId, storefrontPageRevisions.id),
+        )
+        .where(isNull(storefrontPages.deletedAt)),
+      db
+        .select({
+          collection: storefrontCollections.key,
+          slug: storefrontCollectionItems.slug,
+          content: storefrontCollectionItemRevisions.data,
+        })
+        .from(storefrontCollectionItems)
+        .innerJoin(
+          storefrontCollections,
+          eq(storefrontCollectionItems.collectionId, storefrontCollections.id),
+        )
+        .innerJoin(
+          storefrontCollectionItemRevisions,
+          eq(
+            storefrontCollectionItems.draftRevisionId,
+            storefrontCollectionItemRevisions.id,
+          ),
+        )
+        .where(
+          and(
+            isNull(storefrontCollectionItems.deletedAt),
+            isNull(storefrontCollections.deletedAt),
+            sql`${storefrontCollectionItems.status} <> 'archived'`,
+          ),
+        ),
+    ]);
+    const drafts = [
+      ...templates.map((row) => ({
+        label: row.routePath ?? row.name,
+        content: row.content as unknown,
+      })),
+      ...pages.map((row) => ({
+        label: `/pages/${row.handle}`,
+        content: row.content as unknown,
+      })),
+      ...entries.map((row) => ({
+        label: `${row.collection}/${row.slug}`,
+        content: row.content as unknown,
+      })),
+    ];
+    const using = drafts.filter(({ content }) => {
+      const held = collectMediaAssetIds(parseStoredDocument(content));
+      return assetIds.some((id) => held.has(id));
+    });
+    return [...new Set(using.map(({ label }) => label))];
   },
 
   async getPublishedPageDocument(data: {
