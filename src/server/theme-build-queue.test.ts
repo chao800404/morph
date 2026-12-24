@@ -20,6 +20,11 @@ vi.mock("@/lib/storefront/dal/storefront-theme-dependency.dal", () => ({
 const runReleasePreviewCapture = vi.fn();
 vi.mock("./release-preview-capture", () => ({ runReleasePreviewCapture }));
 
+const runThemePackagesAhead = vi.fn();
+vi.mock("@/lib/storefront/service/theme-packages-ahead", () => ({
+  runThemePackagesAhead,
+}));
+
 const {
   dispatchThemeBuild,
   processThemeBuildQueue,
@@ -74,6 +79,24 @@ describe("processThemeBuildQueue", () => {
 
     expect(executeQueuedBuild).not.toHaveBeenCalled();
     expect(queued.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it("installs packages ahead once, whatever comes of it", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => undefined);
+    runThemePackagesAhead.mockRejectedValueOnce(new Error("no container"));
+    const packages = message({
+      type: "theme-packages",
+      packages: "a".repeat(64),
+    });
+    executeQueuedBuild.mockClear();
+
+    await processThemeBuildQueue({ messages: [packages] });
+
+    expect(runThemePackagesAhead).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ packages: "a".repeat(64) }),
+    );
+    expect(packages.ack).toHaveBeenCalledTimes(1);
+    expect(executeQueuedBuild).not.toHaveBeenCalled();
   });
 
   it("acknowledges a malformed message instead of poisoning the queue", async () => {

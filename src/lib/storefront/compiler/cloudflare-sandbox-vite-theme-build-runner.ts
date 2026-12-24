@@ -86,6 +86,7 @@ import {
 } from "../theme-framework/theme-toolchains";
 import {
   installThemeDependencies,
+  type ThemeDependencyArchiveInProgress,
   prepareSandboxToolchain,
   runThemeRootInstallScripts,
   type ThemeDependencyArchiveStore,
@@ -122,7 +123,8 @@ import {
 import type { ThemeBuildBinaryFile } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import {
   SANDBOX_START_BUDGET_MS,
-  SandboxStartProbeError,
+  destroyBuildSandbox,
+  probeBuildSandbox,
   startBuildSandbox,
   type SandboxStartProbeResult,
 } from "./sandbox-build-start";
@@ -159,6 +161,8 @@ export type CloudflareSandboxExecResult = {
 
 export type CloudflareSandboxReadFileOptions = {
   encoding?: "utf-8" | "none" | "utf8" | "binary";
+  /** A session `createSession` made; the container's default one without. */
+  sessionId?: string;
 };
 
 export type CloudflareSandboxReadFileResult = {
@@ -168,6 +172,9 @@ export type CloudflareSandboxReadFileResult = {
     | ReadableStream<Uint8Array>
     | AsyncIterable<Uint8Array>;
 };
+
+/** The session the packages' archive is read through while the build runs. */
+const ARCHIVE_SESSION_ID = "morph-packages-archive";
 
 /**
  * Formal contract for Cloudflare Sandbox container sessions.
@@ -196,6 +203,12 @@ export interface CloudflareSandboxSession {
     },
   ): Promise<CloudflareSandboxExecResult>;
   killProcess?(pid?: number): Promise<void>;
+  /**
+   * A second session of the container. One session does one thing at a time:
+   * a file read in the build's own waits for the command running there
+   * (measured on the image: 8.7 s behind a `sleep 10`, 0.3 s beside it).
+   */
+  createSession?(options: { id: string }): Promise<unknown>;
   destroy(): Promise<void>;
   /**
    * The start probe, run inside the build Sandbox's Durable Object
@@ -453,7 +466,16 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
    */
   async run(input: ThemeBuildRunnerInput): Promise<ThemeBuildRunnerResult> {
     const startTime = Date.now();
-    const result = await this.runWithin(input, startTime);
+    let result = await this.runWithin(input, startTime);
+    if (result === "packages-superseded") {
+      // Another build of the same lockfile stored its set while this one was
+      // building on its own. What is published stands on the stored set, so
+      // it is built again, on that one, and stores nothing beside it.
+      result = await this.runWithin(input, startTime, { storeFirst: true });
+    }
+    if (result === "packages-superseded") {
+      throw new Error("a build that stores its packages first was superseded");
+    }
     if (result.success || !this.deadlineOf(startTime).exceeded()) return result;
     const message = themeBuildDeadlineMessage(this.deadlineMs);
     return {
@@ -478,7 +500,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   private async runWithin(
     input: ThemeBuildRunnerInput,
     startTime: number,
-  ): Promise<ThemeBuildRunnerResult> {
+    /** Whether the packages' archive is stored before the build starts. */
+    { storeFirst = false }: { storeFirst?: boolean } = {},
+  ): Promise<ThemeBuildRunnerResult | "packages-superseded"> {
     const logs: ThemeBuildRunnerLog[] = [];
 
     const addLog = (level: "info" | "warn" | "error", message: string) => {
@@ -752,32 +776,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // returns, so the session outlives it: the result's `release` destroys
     // it. Every other way out destroys it here.
     let handedOver = false;
-    // Strictly destroy sandbox container session. Bounded, and recorded
-    // when it cannot be confirmed: a timed-out command is not proof that its
-    // process stopped, and an unconfirmed teardown is not reported as done.
-    const destroySession = async (
-      session: CloudflareSandboxSession,
-    ): Promise<void> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          session.destroy(),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("did not finish within 30000 ms")),
-              30_000,
-            );
-          }),
-        ]);
-      } catch (destroyError) {
-        addLog(
-          "warn",
-          `Sandbox teardown could not be confirmed: ${destroyError instanceof Error ? destroyError.message : String(destroyError)}`,
-        );
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    };
+    // The archive of packages just installed, while it is being stored.
+    let archive: ThemeDependencyArchiveInProgress | null = null;
+    const destroySession = (session: CloudflareSandboxSession) =>
+      destroyBuildSandbox(session, addLog);
     const keepUntilReleased = (
       result: ThemeBuildRunnerResult,
     ): ThemeBuildRunnerResult => {
@@ -811,22 +813,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         const startDeadline = startTime + SANDBOX_START_BUDGET_MS;
         sandbox = await startBuildSandbox({
           acquire,
-          probe: async (session) => {
-            const timeout = Math.max(
-              1,
-              Math.min(60_000, startDeadline - Date.now()),
-            );
-            if (!session.probeStart) {
-              return session.exec("true", {
-                cwd: "/",
-                timeout,
-                timeoutMs: timeout,
-              });
-            }
-            const probed = await session.probeStart(timeout);
-            if (!probed.ok) throw new SandboxStartProbeError(probed);
-            return probed;
-          },
+          probe: (session) => probeBuildSandbox(session, startDeadline),
           destroy: (session) => session.destroy(),
           stillRunning: input.stillRunning,
           deadline: startDeadline,
@@ -901,6 +888,20 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             pullArchive: (archive) =>
               pullSandboxFiles(sandboxSession, { archive }),
             beforeInstall: () => binaries.seal(),
+            stillRunning: input.stillRunning,
+            openSecondReader:
+              sandboxSession.createSession && !storeFirst
+                ? async () => {
+                    await sandboxSession.createSession!({ id: ARCHIVE_SESSION_ID });
+                    return {
+                      readFile: (path) =>
+                        sandboxSession.readFile(path, {
+                          encoding: "none",
+                          sessionId: ARCHIVE_SESSION_ID,
+                        }),
+                    };
+                  }
+                : undefined,
             onTimings: (timings) => {
               console.info(JSON.stringify({
                 scope: "storefront.theme.dependencies.timings",
@@ -928,6 +929,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             durationMs: Date.now() - startTime,
           };
         }
+        archive = installed.archive ?? null;
       }
       // Packages are in place and the Theme's own code runs next: this
       // container reads nothing more through a transfer.
@@ -966,20 +968,38 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         input = { ...input, files: guarded.files, guardedFiles: undefined };
       }
       if (input.buildMode === "native") {
-        const built = keepUntilReleased(
-          await this.runNativeBuild(input, {
-            toolchain,
-            dependencyInstall,
-            sandbox: sandboxSession,
-            dependencyMs,
-            binaries,
-            loadBinary,
-            binaryFiles,
-            addLog,
+        const result = await this.runNativeBuild(input, {
+          toolchain,
+          dependencyInstall,
+          sandbox: sandboxSession,
+          dependencyMs,
+          binaries,
+          loadBinary,
+          binaryFiles,
+          addLog,
+          logs,
+          startTime,
+        });
+        // A build ends only with its packages' archive: a success stands on it,
+        // and after a failure of the Theme's own the next build restores it.
+        const archived = await archive?.settled;
+        archive = null;
+        if (result.success && archived && !archived.ok) {
+          if (archived.superseded) return "packages-superseded";
+          return {
+            success: false,
+            errorMessage: archived.message,
+            diagnosticsJson: {
+              stage: "theme-dependencies",
+              errors: [
+                { severity: "error", message: archived.message, code: archived.code },
+              ],
+            },
             logs,
-            startTime,
-          }),
-        );
+            durationMs: Date.now() - startTime,
+          };
+        }
+        const built = keepUntilReleased(result);
         return ownPackagesNotUsed && !built.success
           ? {
               ...built,
@@ -1392,6 +1412,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         durationMs: Date.now() - startTime,
       };
     } finally {
+      // Nothing may still be reading a container that is destroyed.
+      archive?.abandon();
+      await archive?.settled;
       // Unless a successful result now owns the session (destroyed by its
       // `release`), it ends here.
       if (sandbox && !handedOver) await destroySession(sandbox);
