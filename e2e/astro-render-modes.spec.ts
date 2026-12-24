@@ -598,6 +598,11 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await page.getByRole("button", { name: "Design", exact: true }).click();
     await expect(code).toBeHidden({ timeout: 60_000 });
     await expectServerIslandInFrame(page);
+    // The hint lies over the heading. While it slides away it still takes a
+    // click there, and Playwright reports a click no frame heard as done.
+    await expect(page.getByText(SERVER_ISLAND_HINT)).toHaveCount(0, {
+      timeout: 30_000,
+    });
     // The heading beside it is still selected for Design.
     const again = await selectCase(page, record, "hero", "hero");
     await expect(astroField(again, "Title")).toHaveValue(
