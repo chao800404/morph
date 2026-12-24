@@ -148,7 +148,7 @@ export function EditorCodeSearchPanel({
           : "Search across the Theme workspace"}
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="[&>div]:block!">
         {query && matches.length === 0 ? (
           <p className="px-4 py-8 text-center text-xs text-muted-foreground">
             No results found

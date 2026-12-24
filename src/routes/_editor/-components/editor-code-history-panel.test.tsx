@@ -60,6 +60,26 @@ function renderPanel(overrides?: Partial<Parameters<typeof EditorCodeHistoryPane
 }
 
 describe("the source history panel", () => {
+  it("cuts a long message to the panel instead of pushing the number out", () => {
+    // The scroll area's content box is a table by default and grows with it.
+    const { container } = render(
+      <EditorCodeHistoryPanel
+        revisions={revisions}
+        isLoading={false}
+        selectedRevisionNumber={null}
+        onSelectRevision={() => {}}
+        plan={null}
+        isPlanLoading={false}
+        onRollback={() => {}}
+        isRollingBack={false}
+      />,
+    );
+
+    expect(
+      container.querySelector("[data-slot=scroll-area-viewport]")?.className,
+    ).toContain("[&>div]:block!");
+  });
+
   it("names the files a restore would bring back", () => {
     renderPanel();
 
