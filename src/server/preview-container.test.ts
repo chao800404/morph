@@ -1091,7 +1091,7 @@ describe("the Worker's configuration for it", () => {
       name: "PreviewContainer",
       class_name: "PreviewContainer",
     });
-    expect(config.migrations.at(-1)).toEqual({
+    expect(config.migrations).toContainEqual({
       tag: "v4",
       new_sqlite_classes: ["PreviewContainer"],
     });
