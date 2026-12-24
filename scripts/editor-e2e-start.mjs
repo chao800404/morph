@@ -24,37 +24,29 @@
 export const START_PREVIEW_JOB_NAME = "Editor E2E full Start preview";
 
 /**
- * Whole-file shards (3 full Start jobs). Allocated longest-first from the
- * per-file test seconds of four green main runs (45588760709, 45597575633,
- * 45585207449, 45574695693), which projects 665 / 664 / 652 s of test bodies
- * where the previous plan projected 703 / 395 / 883 s. Projections from shared
- * runners; each shard job adds roughly two to four minutes of fixed setup.
- * Rebalanced after binding-acceptance-c and -p were each split in two (CI
- * shard balance; the halves stay beside their former file): the same four
- * runs' means (45752063562, 45742039495, 45700554199, 45695370096, full Start
- * jobs) project 658 / 679 / 679 s where the previous plan projected 658 / 656 /
- * 703 s. Projections, not a measured run.
+ * Whole-file shards (4 full Start jobs), allocated from each file's mean test
+ * seconds in three green runs (51583541171, 51592999857, 51602955377), which
+ * project 585 / 642 / 643 / 609 s of test bodies. component-style-rules has
+ * its present five tests in run 51623724379 only (137 s on a slow runner), so
+ * it counts as 100 s, scaled by loader-data-binding in the same job.
+ * Projections, not a measured run: the same file takes up to 1.6 times as long
+ * on a slow runner, and each job adds two to four minutes of fixed setup.
+ * With three jobs, the first ran into Playwright's global timeout in run
+ * 51623724379 (1234 s, three tests not run).
+ *
+ * Start only (LANE_EXCLUSIVE_SPECS in editor-e2e-shards.mjs):
+ * - starter-upgrade-start: the Starter upgrades that apply the current Starter
+ *   (D, B, Q, R, and an unrecorded Starter 31 Theme switched to Full Start
+ *   then upgraded);
+ * - content-module-restore-start: from Starter 32 the restore command writes a
+ *   module that needs the full Start preview; the client lane checks the
+ *   refusal in a file of its own.
  */
 export const START_PREVIEW_SHARDS = [
-  // navigation-matrix: its Start preview cells took ~2.6 min locally (the
-  // spec was added to the then-shortest shard).
-  ["loader-data-binding.spec.ts", "native-compat-preview.spec.ts", "spread-override-binding.spec.ts", "navigation-matrix.spec.ts", "number-link-fields.spec.ts"],
-  // starter-upgrade-start: the Starter upgrades that apply the current
-  // Starter (D, B, Q, R, and an unrecorded Starter 31 Theme switched to Full
-  // Start then upgraded), Start only (LANE_EXCLUSIVE_SPECS in
-  // editor-e2e-shards.mjs). Split from starter-upgrade.spec.ts on this shard;
-  // not measured on its own.
-  ["code-controlled-field.spec.ts", "binding-acceptance-c.spec.ts", "binding-acceptance-c-rest.spec.ts", "preview-start-bridge-interruption.spec.ts", "starter-upgrade.spec.ts", "starter-upgrade-start.spec.ts", "history-back-controlled-repro.spec.ts"],
-  // selection-field-frame-navigated: accepted on full Start by the user's
-  // decision; added to what was then the shortest shard.
-  // content-module-restore: added after the projection above, to its
-  // shortest shard (652 s); about 51 s on the editor shards (durations file),
-  // not measured under Start. From Starter 32 the restore command writes a
-  // module that needs the full Start preview, so the successful restore is
-  // content-module-restore-start, Start only (LANE_EXCLUSIVE_SPECS in
-  // editor-e2e-shards.mjs); the client lane checks the refusal in a file of
-  // its own.
-  ["binding-acceptance-p.spec.ts", "binding-acceptance-p-rest.spec.ts", "selection-field-frame-navigated.spec.ts", "author-pick-supersedes-follow.spec.ts", "content-module-restore.spec.ts", "content-module-restore-start.spec.ts"],
+  ["loader-data-binding.spec.ts", "code-controlled-field.spec.ts"],
+  ["native-compat-preview.spec.ts", "selection-field-frame-navigated.spec.ts", "binding-acceptance-p-rest.spec.ts"],
+  ["starter-upgrade-start.spec.ts", "binding-acceptance-c.spec.ts", "binding-acceptance-c-rest.spec.ts", "content-module-restore.spec.ts", "content-module-restore-start.spec.ts"],
+  ["binding-acceptance-p.spec.ts", "component-style-rules.spec.ts", "spread-override-binding.spec.ts", "navigation-matrix.spec.ts", "starter-upgrade.spec.ts", "number-link-fields.spec.ts", "history-back-controlled-repro.spec.ts", "preview-start-bridge-interruption.spec.ts", "author-pick-supersedes-follow.spec.ts"],
 ];
 export const START_PREVIEW_SHARD_COUNT = START_PREVIEW_SHARDS.length;
 

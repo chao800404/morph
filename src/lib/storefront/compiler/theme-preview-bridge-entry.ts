@@ -1578,7 +1578,7 @@ function sendSelectionReport(item) {
       computedStyle: styleOf(item.element),
       parentComputedStyle: styleOf(item.element.parentElement ?? item.element),
       sectionComputedStyle: styleOf(item.section ?? item.element),
-      ...(/\\.astro:/.test(item.element.dataset.morphLoc ?? "")
+      ...(/\\.(?:astro|[jt]sx):/.test(item.element.dataset.morphLoc ?? "")
         ? { styleRules: appliedStyleRules(item.element) }
         : {}),
       // Where it sits in this document, which only this side can measure: the
@@ -1820,6 +1820,19 @@ function previewHmrWritesOf(value) {
     affecting: value?.affecting ?? 0,
   };
 }
+/**
+ * What a revision took but did not answer for, a newer one being asked for
+ * by then: how far the relay's count was, and how many revisions did so.
+ * Files saved one right after the other are all in the first one's read, and
+ * the last one's then finds nothing left to take.
+ */
+let takenForNewerRevision = null;
+function leaveToNewerRevision(writes) {
+  takenForNewerRevision = {
+    affecting: writes.affecting,
+    revisions: (takenForNewerRevision?.revisions ?? 0) + 1,
+  };
+}
 let previewHmrApplyQueue = Promise.resolve();
 /**
  * Set once Vite's client reports a hot update it could not import. The page's
@@ -2045,10 +2058,21 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
       entries.length === 0 &&
       writes.unaffected > previewHmrWrites.unaffected &&
       writes.affecting === previewHmrWrites.affecting;
-    if (onlyUnusedFiles && !fixedPage) {
+    // Everything written was taken with an earlier revision, which left the
+    // answer to this one. Each of them wrote a file, so were there not one
+    // more than they are, this one's was not seen.
+    const takenEarlier =
+      entries.length === 0 &&
+      takenForNewerRevision !== null &&
+      writes.affecting === takenForNewerRevision.affecting &&
+      writes.affecting + writes.unaffected -
+        previewHmrWrites.affecting - previewHmrWrites.unaffected >
+        takenForNewerRevision.revisions;
+    if ((onlyUnusedFiles || takenEarlier) && !fixedPage) {
       // Superseded: its files are left for the newer revision to answer for.
       if (pendingStyleRevision === styleRevision) {
         previewHmrWrites = writes;
+        takenForNewerRevision = null;
         acknowledgePendingStyleRevision();
       }
       return;
@@ -2122,9 +2146,11 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
           "[preview-fixed-route] outcome=superseded revision=" + styleRevision +
           " stage=acknowledge",
         );
+        leaveToNewerRevision(writes);
         return;
       }
       previewHmrWrites = writes;
+      takenForNewerRevision = null;
       // After a failed module import nothing was applied: the acknowledgement
       // logs that outcome instead.
       if (!reloadingAfterFailedHotUpdate) {
@@ -2166,7 +2192,10 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
     }
     if (pendingStyleRevision === styleRevision) {
       previewHmrWrites = writes;
+      takenForNewerRevision = null;
       acknowledgePendingStyleRevision();
+    } else {
+      leaveToNewerRevision(writes);
     }
   }).catch((err) => {
     if (fixedPage) {

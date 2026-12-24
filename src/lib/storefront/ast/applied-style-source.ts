@@ -1,5 +1,5 @@
 /**
- * Where each style of an element of an `.astro` file is written.
+ * Where each style of an element is written.
  *
  * The page names the rules its browser matched; each is looked for in the
  * Theme's own files, so the Style panel can say which one decides, open it in
@@ -25,6 +25,10 @@ import {
   unwrappedSelector,
   type AstroStyleTarget,
 } from "./astro-element-style";
+import {
+  ownClassesInSheets,
+  type SheetStyleTarget,
+} from "./sheet-element-style";
 import {
   cssPropertyCovers,
   normalizedCss,
@@ -57,6 +61,28 @@ export type AppliedStyleSource = Readonly<{
 }>;
 
 type SourceFile = Readonly<{ path: string; content: string }>;
+
+/** An element of an `.astro` file, or of a component styled by stylesheets. */
+export type StyleTarget = AstroStyleTarget | SheetStyleTarget;
+
+function classesOf(target: StyleTarget): readonly string[] {
+  if ("sheet" in target) return target.classes;
+  const element = target.elements.find((entry) => entry.key === target.key);
+  return element?.attributes.class.state === "literal"
+    ? element.attributes.class.value.split(/\s+/).filter(Boolean)
+    : [];
+}
+
+/** Says of a rule whether it is for the selected element alone. */
+function ownRules(target: StyleTarget): (rule: AppliedStyleRule) => boolean {
+  if (!("sheet" in target)) return (rule) => isOwnAppliedRule(target, rule);
+  const own = ownClassesInSheets(target);
+  return (rule) =>
+    fileOf(rule, target.files) !== null &&
+    rule.selectors.some((selector) =>
+      own.some((name) => selector.endsWith(`.${name}`)),
+    );
+}
 
 /** The CSS of a file, and where in the file each piece begins. */
 type Sheet = Readonly<{
@@ -109,19 +135,18 @@ const fileOf = (
 };
 
 /** The rule's place in the Theme; null unless there is exactly one. */
-function locate(
-  rule: AppliedStyleRule,
-  target: AstroStyleTarget,
-): Located | null {
+function locate(rule: AppliedStyleRule, target: StyleTarget): Located | null {
   const file = fileOf(rule, target.files);
   if (!file) return null;
-  const content = file.path === target.path ? target.source : file.content;
+  const view =
+    !("sheet" in target) && file.path === target.path ? target : null;
+  const content = view?.source ?? file.content;
   const named = new Set(
     rule.selectors.map((entry) => normalizedCss(withoutAstroScope(entry))),
   );
   const found = sheetsOf(
     { path: file.path, content },
-    file.path === target.path ? target.elements : null,
+    view?.elements ?? null,
   ).flatMap((sheet) =>
     (readCssRules(content.slice(sheet.start, sheet.end)) ?? []).flatMap(
       (entry, index) =>
@@ -154,17 +179,14 @@ const isUtility = (selector: string, classes: readonly string[]) => {
 
 /** The rules that style the element now, the strongest first. */
 export function appliedStyleSources(
-  target: AstroStyleTarget,
+  target: StyleTarget,
   /** Leaves out what no file of the site says, as Tailwind's own rules. */
   writtenOnly = false,
 ): AppliedStyleSource[] {
   const { report } = target;
   if (!report) return [];
-  const element = target.elements.find((entry) => entry.key === target.key);
-  const classes =
-    element?.attributes.class.state === "literal"
-      ? element.attributes.class.value.split(/\s+/).filter(Boolean)
-      : [];
+  const classes = classesOf(target);
+  const isOwn = ownRules(target);
   const places = new Map(
     report.rules
       .filter((rule) => rule.active)
@@ -193,7 +215,7 @@ export function appliedStyleSources(
     .flatMap(({ rule, entry }) => {
       const located = places.get(rule) ?? null;
       if (writtenOnly && !located) return [];
-      const own = isOwnAppliedRule(target, rule);
+      const own = isOwn(rule);
       const from = located ? located.sheet.start + located.rule.start : null;
       const before = located?.file.content.slice(0, from!).split("\n");
       return [
@@ -218,7 +240,7 @@ export function appliedStyleSources(
               mine !== undefined &&
               other.rule !== rule &&
               outranksContender(mine, other) &&
-              (isOwnAppliedRule(target, other.rule) ||
+              (isOwn(other.rule) ||
                 (!places.get(other.rule) &&
                   isUtility(other.selector, classes)));
             return {
@@ -256,13 +278,12 @@ export type AppliedStyleRemoval = Readonly<{
   before: string;
   after: string;
   /** The selected element's file, when it is the one that changed. */
-  elements: readonly AstroElement[] | null;
-  key: string;
+  view: Readonly<{ elements: readonly AstroElement[]; key: string }> | null;
 }>;
 
 /** Takes one declaration of a rule out of the file it is in. */
 export function removeAppliedDeclaration(
-  target: AstroStyleTarget,
+  target: StyleTarget,
   rule: AppliedStyleRule,
   property: string,
 ): AppliedStyleRemoval | null {
@@ -282,7 +303,7 @@ export function removeAppliedDeclaration(
     if (next === null) return null;
     css = next;
   }
-  if (file.path !== target.path || !sheet.block) {
+  if ("sheet" in target || file.path !== target.path || !sheet.block) {
     return {
       path: file.path,
       before: file.content,
@@ -290,8 +311,7 @@ export function removeAppliedDeclaration(
         file.content.slice(0, sheet.start) +
         css +
         file.content.slice(sheet.end),
-      elements: null,
-      key: target.key,
+      view: null,
     };
   }
   const at = target.elements.findIndex((entry) => entry.key === target.key);
@@ -305,7 +325,6 @@ export function removeAppliedDeclaration(
     path: file.path,
     before: file.content,
     after: written.source,
-    elements: written.elements,
-    key: written.elements[at]!.key,
+    view: { elements: written.elements, key: written.elements[at]!.key },
   };
 }

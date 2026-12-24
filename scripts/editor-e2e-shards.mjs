@@ -103,6 +103,8 @@ export const EDITOR_SHARDS = [
     "source-asset.spec.ts",
     "row-component-content.spec.ts",
     // Added after the duration measurement above; not in its projection.
+    "component-style-rules.spec.ts",
+    // Added after the duration measurement above; not in its projection.
     "unstored-list-canvas-reorder.spec.ts",
     // Added after the duration measurement above; not in its projection. Its
     // client-only preview cells run here (~1.6 min locally); its public cells

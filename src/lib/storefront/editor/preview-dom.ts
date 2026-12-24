@@ -1398,8 +1398,29 @@ function isThemeComponentSourcePath(path: string | undefined): boolean {
 }
 
 /**
- * A field a Theme component renders outside every section, named for the
- * page the editor asked for.
+ * An element outside every section as the page's own: where it stands in the
+ * Theme's source, and no field. The document's own elements are not one, nor
+ * is markup of no Theme file.
+ */
+function pageElement(item: SelectableInfo): SelectableInfo | null {
+  if (/^(?:html|head|body)$/i.test(item.element.tagName)) return null;
+  if (!/^src\/(?!morph\/).+\.[jt]sx:\d+:\d+$/.test(item.sourceLocation ?? "")) {
+    return null;
+  }
+  return {
+    ...item,
+    elementKey: null,
+    fieldKey: null,
+    field: null,
+    fieldPath: null,
+    descendantFields: [],
+    bindingState: undefined,
+  };
+}
+
+/**
+ * A field a Theme component renders outside every section, or an element of
+ * the Theme's own source there, named for the page the editor asked for.
  *
  * A page whose root route owns the document (a full Start preview, the
  * current Starter) has no root element of its own for an unsectioned click
@@ -1411,9 +1432,10 @@ function isThemeComponentSourcePath(path: string | undefined): boolean {
  *
  * Narrow on purpose. Only once the editor's route was applied in this
  * document (`routePath`, never read from the page), only for an element of
- * this document that carries a field marker of its own, inside a Theme
- * component's markup, outside the editor's overlays and outside every section
- * — a hidden one included. Plain markup stays unselectable.
+ * this document outside the editor's overlays and outside every section — a
+ * hidden one included. A field is named only where the element carries a
+ * marker of its own inside a Theme component's markup; any other element is
+ * what its source says it is, for its styles and its place in Code.
  */
 export function resolvePageStandIn(
   target: EventTarget | null,
@@ -1439,16 +1461,19 @@ export function resolvePageStandIn(
   }
   const item = resolveSelectable(target);
   if (!item || item.sectionId !== null || item.section !== null) return null;
-  if (item.descendantFields.length > 0) return null;
-  const binding = previewFieldBinding(item.element);
-  if (!binding || !item.fieldKey || !item.fieldPath) return null;
   const component = item.element.closest<HTMLElement>(
     "[data-morph-source-file]",
   );
-  if (!isThemeComponentSourcePath(component?.dataset.morphSourceFile)) {
-    return null;
-  }
-  return { ...item, sectionId: routePath };}
+  const named =
+    item.descendantFields.length === 0 &&
+    previewFieldBinding(item.element) &&
+    item.fieldKey &&
+    item.fieldPath &&
+    isThemeComponentSourcePath(component?.dataset.morphSourceFile)
+      ? item
+      : pageElement(item);
+  return named && { ...named, sectionId: routePath };
+}
 
 function previewContentBindingState(
   element: HTMLElement,

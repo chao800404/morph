@@ -166,6 +166,9 @@ presentation」與「單一 content instance presentation」：
 - Visual Editor 產生的 instance override 不得寫入 `src/styles/global.css`，不得建立
   `<Component>.morph.css`，也不得把巨大 arbitrary selector 重複塞入每個 JSX
   `className`。global stylesheet 只保留真正的 global import、token 與 reset。
+- 例外：網站沒有 Tailwind 時（`tailwindStylesReach` 為 false），utility class 沒有作用，
+  style 修改改寫成網站自己樣式檔的規則，選擇器是只有該 element 使用的 class
+  （`sheet-element-style.ts`）；仍不寫 inline `style`、不加 `!important`、不建立新的樣式檔。
 - 只有在 AST 能證明目標位於可識別的 `.map()` callback，且 `className` 是靜態
   字串、缺省 attribute，或只含靜態字串與受支援 instance lookup 的 `cn(...)` 時，
   才能自動寫入。其他動態 expression 必須保留 component logic 並導向 Code Mode。

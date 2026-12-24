@@ -206,7 +206,7 @@ test("CI uses Node 24 actions and keeps the project runtime on Node 22", () => {
   assert.equal(nodes.length, setups.length);
 });
 
-test("validation runs independently with the complete original commands", () => {
+test("validation runs in parallel with the complete original commands", () => {
   const runners = [
     ["validate-typecheck", ["Validation typecheck"]],
     ["validate-test-shard", VITEST_SHARD_CHECKS],
@@ -232,10 +232,11 @@ test("validation runs independently with the complete original commands", () => 
   for (const [index, [key, names]] of runners.entries()) {
     const block = withoutComments(jobBlock(workflow, key));
     assert.deepEqual(jobCheckNames(workflow, key), names);
-    assert.doesNotMatch(
-      block,
-      /^ {4}(?:needs|if):/m,
-      `${key} must run independently`,
+    // The build alone waits, for the typecheck: see the runner count below.
+    assert.deepEqual(
+      [...block.matchAll(/^ {4}(?:needs|if):.*$/gm)].map((m) => m[0].trim()),
+      key === "validate-build" ? ["needs: validate-typecheck"] : [],
+      `${key} must not wait for anything else`,
     );
     assert.doesNotMatch(block, /^\s+(?:continue-on-error|if):/m);
     const actual = [...block.matchAll(/^ {8}run: (.+)$/gm)].map((m) => m[1]);
@@ -1842,6 +1843,7 @@ test("the jobs that start at once fit the 20 runners, and only short ones wait",
     (key) => needs(key) === "validate-typecheck",
   );
   assert.deepEqual(waiting, [
+    "validate-build",
     "editor-e2e-container-presentation-ack",
     "editor-e2e-container-astro",
     "sandbox-prerender-smoke",

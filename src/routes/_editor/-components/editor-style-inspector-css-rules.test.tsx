@@ -81,6 +81,8 @@ describe("the Style panel of an element that CSS rules style", () => {
     expect(value("Top margin")).toBe("5");
     expect(value("Left margin")).toBe("12");
     expect(value("Bottom margin")).toBe("0");
+    // Its sides differ: one side's margin is not said of them all.
+    expect(value("Section margin")).toBe("0");
     expect(value("Element maximum width")).toBe("30");
     expect(screen.getByDisplayValue("#0a141e")).toBeTruthy();
     expect(screen.getByLabelText("Font family").textContent).toContain(

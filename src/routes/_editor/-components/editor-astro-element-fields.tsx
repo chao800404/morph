@@ -54,6 +54,18 @@ export type EditorAstroElement = Readonly<{
   onOpenInCode: () => void;
 }>;
 
+/** What the fields need of an element, whichever framework's page it is on. */
+export type EditorElementFieldsValue = Pick<
+  EditorAstroElement,
+  | "resetKey"
+  | "filePath"
+  | "selection"
+  | "element"
+  | "unavailable"
+  | "onEdit"
+  | "onOpenInCode"
+>;
+
 const ATTRIBUTE_FIELDS: Readonly<
   Record<string, readonly (readonly [AstroElementAttributeName, string])[]>
 > = {
@@ -72,14 +84,16 @@ export function EditorAstroElementFields({
   pagePath = null,
   className,
 }: {
-  value: EditorAstroElement;
+  value: EditorElementFieldsValue;
   /** The page's own file. An element of any other one is a shared part. */
   pagePath?: string | null;
   className?: string;
 }) {
   const { element } = value;
   const shared = pagePath !== null && value.filePath !== pagePath;
-  const attributes = element ? (ATTRIBUTE_FIELDS[element.tag] ?? []) : [];
+  const attributes = element
+    ? (ATTRIBUTE_FIELDS[element.renders ?? element.tag] ?? [])
+    : [];
   const texts = element?.texts ?? [];
   return (
     <section

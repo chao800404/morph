@@ -781,6 +781,9 @@ import {
   useAstroElementEditing,
   type AstroSourceCommit,
 } from "./use-astro-element-editing";
+import { useComponentCssRules } from "./use-component-css-rules";
+import { useComponentElementEditing } from "./use-component-element-editing";
+import type { SheetStyleResult } from "@/lib/storefront/ast/sheet-element-style";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
 import { useEarlyPreviewSignIn } from "./use-early-preview-sign-in";
@@ -16375,14 +16378,80 @@ export function VisualEditorShell({
     clearAstroElement();
   }, [clearAstroElement, editorMode, search.routePath]);
 
+  const componentCssRules = useComponentCssRules({
+    enabled: context.theme.framework !== "astro",
+    files: effectiveThemeFiles,
+    selection: editableSelection,
+    viewport: search.viewport,
+    readSource: (path) =>
+      useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        path
+      ]?.localContent,
+    commit: commitThemeSourceEdit,
+    resetStyle: resetPreviewSelectionStyle,
+  });
+  const { sheetFor: styleSheetFor, edit: editComponentCssRules } =
+    componentCssRules;
+  const pageElement = useComponentElementEditing({
+    files: effectiveThemeFiles,
+    selection: editableSelection,
+    readSource: (path) =>
+      useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        path
+      ]?.localContent ??
+      effectiveThemeFilesRef.current.find((file) => file.path === path)
+        ?.content,
+    commit: commitThemeSourceEdit,
+    onOpenInCode: (path, line, column) =>
+      handleJumpToCodeRef.current(path, line, column),
+    onDeselected: () => {
+      previewSelection.forget();
+      setActiveSelection(null);
+      setActiveComputedStyleRevision(0);
+    },
+  });
+
   const handleUpdateThemeFileStyle = useCallback(
     (
       filePath: string,
       elementName: string,
-      updater: (prevClasses: string) => string,
+      classUpdater: (prevClasses: string) => string,
       instanceTarget?: ThemeInstanceStyleTarget,
     ) => {
       if (refuseSectionTemplateWrite(filePath)) return;
+      // Without Tailwind the style is a rule, and the element gets at most
+      // the class that rule is for.
+      const pendingStyle = pendingSelectionStyleRef.current;
+      const ruleChanges =
+        styleSheetFor(filePath) === null
+          ? null
+          : pendingStyle?.targetElement === elementName
+            ? pendingStyle.styles
+            : {};
+      if (ruleChanges && Object.keys(ruleChanges).length === 0) {
+        toast.info(
+          "This site does not use Tailwind, so this style has to be written in Code.",
+        );
+        return;
+      }
+      const ruleEdits: SheetStyleResult[] = [];
+      const updater = !ruleChanges
+        ? classUpdater
+        : (previous: string) => {
+            const edit = editComponentCssRules(
+              filePath,
+              previous.split(/\s+/).filter(Boolean),
+              ruleChanges,
+            );
+            ruleEdits.push(edit);
+            return edit.ok && edit.addClass
+              ? `${previous} ${edit.addClass}`.trim()
+              : previous;
+          };
       const workspaceFileSnapshot = useThemeWorkspaceStore
         .getState()
         .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId);
@@ -16539,7 +16608,22 @@ export function VisualEditorShell({
         updatedContent = patchResult.code;
       }
 
-      if (updatedContent !== targetCurrentSource) {
+      const ruleEdit = ruleEdits.at(-1);
+      if (ruleEdit && !ruleEdit.ok) {
+        // Nothing was written, so the canvas goes back to what the page says.
+        pendingSelectionStyleRef.current = null;
+        resetPreviewSelectionStyle();
+        toast.warning(
+          ruleEdit.reason === "important"
+            ? `${ruleEdit.by ?? "A rule"} sets this with !important. Change it in Code.`
+            : "This site's CSS could not be read. Edit it in Code.",
+        );
+        return;
+      }
+      const writesComponent = ruleEdit
+        ? ruleEdit.addClass !== null
+        : updatedContent !== targetCurrentSource;
+      if (writesComponent || (ruleEdit && ruleEdit.after !== ruleEdit.before)) {
         const selection = previewSelection.currentTarget();
         const selectionKey = [
           selection?.sectionId ?? "",
@@ -16558,17 +16642,34 @@ export function VisualEditorShell({
             (value) => value !== "",
           );
         pendingSelectionStyleRef.current = null;
+        const label = `Style · ${elementName}`;
+        // The rule before the class that gives it an element: either alone
+        // changes nothing on the page, and undoing the class undoes the style.
+        const ruleRevision =
+          ruleEdit && ruleEdit.after !== ruleEdit.before
+            ? commitThemeSourceEdit({
+                path: ruleEdit.sheet,
+                before: ruleEdit.before,
+                after: ruleEdit.after,
+                label,
+                shown: canKeepPreviewTree,
+              })
+            : undefined;
+        if (!writesComponent) return ruleRevision;
         return commitThemeSourceEdit({
           path: targetFilePath,
           before: targetCurrentSource,
           after: updatedContent,
-          label: `Style · ${elementName}`,
+          label,
           shown: canKeepPreviewTree,
         });
       }
     },
     [
       commitThemeSourceEdit,
+      editComponentCssRules,
+      resetPreviewSelectionStyle,
+      styleSheetFor,
       leaveGuard,
       getScopedOpKey,
       effectiveThemeFiles,
@@ -18185,15 +18286,24 @@ export function VisualEditorShell({
         message.sectionId.startsWith(PREVIEW_SOURCE_SECTION_PREFIX)
       ) {
         // The frame's answer to a request of the editor's own is not a click
-        // by the author, so it neither selects nor deselects (finding 7
-        // deliberately leaves this return as it is). It does say how the
-        // selected element is drawn now.
+        // by the author, so it leaves the section's status as it is (finding
+        // 7). It does say how the selected element is drawn now, and which
+        // one it is after Code, where none was.
         if (!previewSelection.isNewCanvasIntent(message)) {
+          const remembered = previewSelection.currentTarget()?.sourceLocation;
           if (
             previewSelection.acceptReport(message, { anyStyleRevision: true })
               .accepted
           ) {
-            astroElementEditingRef.current.refresh(message);
+            const editing = astroElementEditingRef.current;
+            if (editing.inspector) {
+              editing.refresh(message);
+            } else if (
+              editorModeRef.current === "design" &&
+              remembered === (message.sourceLocation ?? null)
+            ) {
+              editing.select(message);
+            }
           }
           return;
         }
@@ -18485,6 +18595,7 @@ export function VisualEditorShell({
         parentComputed: parentComputedStyle,
         sectionComputed: sectionComputedStyle,
         inspectorOverride,
+        styleRules: message.styleRules ?? null,
       });
       setActiveComputedStyleRevision(message.styleRevision);
 
@@ -27954,6 +28065,8 @@ export function VisualEditorShell({
           astroElement={
             isImmutableBuildPreview ? null : astroElementEditing.inspector
           }
+          pageElement={isImmutableBuildPreview ? null : pageElement}
+          componentCssRules={componentCssRules.selected}
           collectionEntry={
             collectionEntryRoutePath !== null &&
             // Core parses one Astro source at a time: a static page's

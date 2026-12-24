@@ -122,8 +122,6 @@ describe("resolvePageStandIn (in the preview)", () => {
   });
 
   it.each([
-    ["plain markup with no field marker", "plain"],
-    ["a field in the route's own markup", "route-field"],
     ["a field in the platform's copied modules", "platform"],
     ["an element inside a section, which the section answers for", "sectioned"],
     ["a field inside a hidden section", "hidden-field"],
@@ -134,6 +132,60 @@ describe("resolvePageStandIn (in the preview)", () => {
     expect(
       resolvePageStandIn(byId(id), { routePath: "/explicit", owns }),
     ).toBeNull();
+  });
+
+  it.each([
+    ["a component's markup with no field marker", "plain", "P"],
+    ["a field in the route's own markup", "route-field", "H2"],
+  ])("names %s as an element of the page, with no field", (_name, id, tag) => {
+    const { byId, owns } = mountPage();
+    const item = resolvePageStandIn(byId(id), {
+      routePath: "/explicit",
+      owns,
+    });
+    expect(item?.element).toBe(byId(id));
+    expect(item?.element.tagName).toBe(tag);
+    expect(item).toMatchObject({
+      sectionId: "/explicit",
+      sourceLocation: byId(id).dataset.morphLoc,
+      fieldKey: null,
+      field: null,
+      fieldPath: null,
+      elementKey: null,
+      descendantFields: [],
+    });
+  });
+
+  it("names an element around fields as an element of the page, with none of them", () => {
+    const { byId, owns } = mountPage();
+    const item = resolvePageStandIn(byId("title").parentElement, {
+      routePath: "/explicit",
+      owns,
+    });
+    expect(item).toMatchObject({
+      sourceLocation: "src/components/Hero.tsx:10:5",
+      fieldKey: null,
+      descendantFields: [],
+    });
+  });
+
+  it("gives nothing for the document itself, or for markup of no Theme file", () => {
+    const { owns } = mountPage();
+    const page = { routePath: "/explicit", owns };
+    document.body.dataset.morphLoc = "src/routes/__root.tsx:20:7";
+    expect(resolvePageStandIn(document.body, page)).toBeNull();
+    delete document.body.dataset.morphLoc;
+    for (const loc of [
+      "",
+      "src/morph/preview/Widget.tsx:1:1",
+      "node_modules/x/a.tsx:1:1",
+      "src/pages/index.astro:1:1",
+    ]) {
+      const element = document.createElement("p");
+      if (loc) element.dataset.morphLoc = loc;
+      document.body.appendChild(element);
+      expect(resolvePageStandIn(element, page)).toBeNull();
+    }
   });
 
   it("gives nothing for what the editor's overlays own, even placed inside a component", () => {

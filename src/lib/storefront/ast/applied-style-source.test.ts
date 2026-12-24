@@ -234,9 +234,9 @@ describe("taking a declaration out", () => {
     expect(removal).toMatchObject({
       path: PAGE,
       after: source.replace("  .title { color: red; }\n", ""),
-      key: "7:1",
+      view: { key: "7:1" },
     });
-    expect(removal.elements).toEqual(await read(removal.after));
+    expect(removal.view!.elements).toEqual(await read(removal.after));
     expect(removeAppliedDeclaration(before, other, "color")!.after).toBe(
       source.replace("    color: blue;\n", ""),
     );
@@ -266,7 +266,7 @@ describe("taking a declaration out", () => {
     expect(removeAppliedDeclaration(before, inPart, "color")).toMatchObject({
       path: "src/components/Part.astro",
       after: part.replace(" color: blue;", ""),
-      elements: null,
+      view: null,
     });
     expect(
       removeAppliedDeclaration(before, inSheet, "margin-top"),

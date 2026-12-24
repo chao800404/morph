@@ -86,11 +86,14 @@ async function openForm(page: Page) {
     waitUntil: "domcontentloaded",
   });
   // The list is drawn by the server first; a click before the page is ready
-  // for one does nothing.
+  // for one does nothing. One that opened the form is not made again, however
+  // late the address follows: the form covers the list.
   await expect(async () => {
-    await page
-      .getByRole("cell", { name: PATH, exact: true })
-      .click({ timeout: 2_000 });
+    if (!page.url().includes("themePage=")) {
+      await page
+        .getByRole("cell", { name: PATH, exact: true })
+        .click({ timeout: 2_000 });
+    }
     await expect(page).toHaveURL(/themePage=/, { timeout: 2_000 });
   }).toPass({ timeout: 60_000 });
   const form = page.getByTestId("theme-page-content");

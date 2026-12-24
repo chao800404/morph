@@ -1,0 +1,128 @@
+import { useCallback, useMemo, useRef } from "react";
+import { toast } from "sonner";
+
+import {
+  editAstroElement,
+  findAstroElement,
+  type AstroElementEdit,
+} from "@/lib/storefront/ast/astro-element-source";
+import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
+import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
+import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
+import type { EditorElementFieldsValue } from "./editor-astro-element-fields";
+
+type SourceFile = Readonly<{ path: string; content: string }>;
+
+/**
+ * Editing an element of a Start page's own source, outside every section, in
+ * the Content tab: its text, link and picture are the author's literals.
+ *
+ * The element is the canvas selection itself, so its styles are edited as any
+ * other selection's are. One that is a field is left to that field.
+ */
+export function useComponentElementEditing(input: {
+  files: readonly SourceFile[];
+  selection: EditorSelectionDescriptor | null;
+  /** The newest source of a file, ahead of a render. */
+  readSource: (path: string) => string | undefined;
+  commit: (edit: {
+    path: string;
+    before: string;
+    after: string;
+    label: string;
+    shown: boolean;
+  }) => unknown;
+  onOpenInCode: (path: string, line: number, column: number) => void;
+  /** The element is gone, or somewhere else in the file. */
+  onDeselected: () => void;
+}): EditorElementFieldsValue | null {
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const { files, selection } = input;
+
+  const place = useMemo(() => {
+    if (
+      !selection ||
+      !isPageStandInId(selection.sectionId) ||
+      selection.isSection ||
+      selection.fieldKey ||
+      selection.fieldPath
+    ) {
+      return null;
+    }
+    const match = /^(.+\.[jt]sx):(\d+:\d+)$/.exec(
+      selection.sourceLocation ?? "",
+    );
+    return match ? { path: match[1]!, key: match[2]! } : null;
+  }, [selection]);
+  const path = place?.path;
+  const key = place?.key;
+
+  const source = files.find((file) => file.path === path)?.content;
+  const elements = useMemo(
+    () => (source === undefined ? null : readComponentElements(source)),
+    [source],
+  );
+
+  const onEdit = useCallback(
+    (edit: AstroElementEdit) => {
+      if (!path || !key) return;
+      const before = inputRef.current.readSource(path);
+      const held = before === undefined ? null : readComponentElements(before);
+      const result = held && editAstroElement(before!, held, key, edit);
+      if (!result?.ok) {
+        toast.warning(
+          result?.reason === "dynamic"
+            ? "This value is controlled in code. Edit it in Code."
+            : result?.reason === "not-found"
+              ? "This element is no longer in the file. Select it again."
+              : "This change cannot be made safely here. Edit it in Code.",
+        );
+        return;
+      }
+      if (result.source === before) return;
+      const tag = findAstroElement(held!, key)!.tag;
+      inputRef.current.commit({
+        path,
+        before: before!,
+        after: result.source,
+        label: `${
+          edit.type === "remove"
+            ? "Delete"
+            : edit.type === "move"
+              ? "Move"
+              : edit.type === "text"
+                ? "Text ·"
+                : `${edit.name} ·`
+        } <${tag}>`,
+        shown: false,
+      });
+      if (result.key !== key) inputRef.current.onDeselected();
+    },
+    [key, path],
+  );
+
+  const onOpenInCode = useCallback(() => {
+    if (!path || !key) return;
+    const [line, column] = key.split(":").map(Number);
+    inputRef.current.onOpenInCode(path, line!, column!);
+  }, [key, path]);
+
+  return useMemo(() => {
+    if (!path || !key || !selection) return null;
+    const element = findAstroElement(elements ?? [], key) ?? null;
+    return {
+      resetKey: `${path}:${key}`,
+      filePath: path,
+      selection,
+      element,
+      unavailable: element
+        ? null
+        : elements
+          ? "This element is no longer in the file. Select it again."
+          : "This file could not be read for Design. Edit it in Code.",
+      onEdit,
+      onOpenInCode,
+    };
+  }, [elements, key, onEdit, onOpenInCode, path, selection]);
+}

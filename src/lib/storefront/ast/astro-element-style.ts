@@ -87,7 +87,7 @@ export type AstroStyleResult =
       by?: string;
     }>;
 
-const cssName = (property: string) =>
+export const cssName = (property: string) =>
   property.startsWith("--")
     ? property
     : property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
@@ -162,7 +162,7 @@ export const unwrappedSelector = (selector: string) => {
 };
 
 /** Whether the rule is for the one element that has one of `classes`. */
-const isOwn = (rule: CssRuleSource, classes: readonly string[]) => {
+export const isOwnRule = (rule: CssRuleSource, classes: readonly string[]) => {
   const { selector } = unwrappedSelector(rule.selector);
   return (
     !rule.conditional &&
@@ -219,7 +219,7 @@ export function sameMedia(one: string | null, other: string | null): boolean {
 }
 
 /** Sets one property in the sheet's rules for the element. */
-function placeDeclaration(
+export function placeDeclaration(
   css: string,
   property: string,
   value: string,
@@ -228,7 +228,7 @@ function placeDeclaration(
   const rules = readCssRules(css);
   if (!rules) return UNREADABLE;
   const own = rules.flatMap((rule, index) => {
-    const range = isOwn(rule, classes) ? mediaWidthRange(rule.media) : null;
+    const range = isOwnRule(rule, classes) ? mediaWidthRange(rule.media) : null;
     return range ? [{ rule, index, range }] : [];
   });
   const candidates = own
@@ -425,16 +425,16 @@ const KIND: Readonly<Record<string, string>> = {
 };
 
 /** A readable name no file has: `about-heading`, `about-heading-2`. */
-function newClassName(
+export function newClassName(
   path: string,
   tag: string,
   files: readonly SourceFile[],
 ): string {
-  const parts = path.replace(/\.astro$/, "").split("/");
+  const parts = path.replace(/\.(?:astro|[jt]sx)$/, "").split("/");
   const last = parts.at(-1)!;
   const file = last === "index" ? (parts.at(-2) ?? "") : last;
   const page =
-    file === "pages"
+    file === "pages" || file === "routes"
       ? "home"
       : file
           .replace(/([a-z\d])([A-Z])/g, "$1-$2")
@@ -449,8 +449,8 @@ function newClassName(
 }
 
 /** Which of its classes only this element has: in its file, and in the site. */
-function ownClasses(
-  { source, path, files }: AstroStyleTarget,
+export function ownClassesIn(
+  { source, path, files }: Pick<AstroStyleTarget, "source" | "path" | "files">,
   given: readonly string[],
 ) {
   const markup = markupOf(source);
@@ -480,7 +480,7 @@ export function isOwnAppliedRule(
 ): boolean {
   const element = findAstroElement(target.elements, target.key);
   if (!element || !rule.source?.includes(target.path)) return false;
-  const { alone } = ownClasses(target, classNames(element));
+  const { alone } = ownClassesIn(target, classNames(element));
   return rule.selectors.some((selector) => {
     const plain = withoutAstroScope(selector);
     return alone.some((name) => plain.endsWith(`.${name}`));
@@ -508,7 +508,7 @@ export function editAstroElementStyle(edit: AstroStyleEdit): AstroStyleResult {
     ...edit.files.filter((file) => file.path !== edit.path),
     { path: edit.path, content: source },
   ];
-  const { alone, aloneEverywhere } = ownClasses(edit, given);
+  const { alone, aloneEverywhere } = ownClassesIn(edit, given);
 
   const changes = Object.entries(edit.changes).map(
     ([property, value]) => [cssName(property), value] as const,
@@ -545,7 +545,7 @@ export function editAstroElementStyle(edit: AstroStyleEdit): AstroStyleResult {
   const holding = blocks
     .filter((block) =>
       readCssRules(source.slice(block.start, block.end))?.some((rule) =>
-        isOwn(rule, classesFor(block)),
+        isOwnRule(rule, classesFor(block)),
       ),
     )
     .at(-1);
