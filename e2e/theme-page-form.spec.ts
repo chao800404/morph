@@ -85,7 +85,14 @@ async function openForm(page: Page) {
   await page.goto("/dashboard/pages?q=e2e-page", {
     waitUntil: "domcontentloaded",
   });
-  await page.getByRole("cell", { name: PATH, exact: true }).click();
+  // The list is drawn by the server first; a click before the page is ready
+  // for one does nothing.
+  await expect(async () => {
+    await page
+      .getByRole("cell", { name: PATH, exact: true })
+      .click({ timeout: 2_000 });
+    await expect(page).toHaveURL(/themePage=/, { timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
   const form = page.getByTestId("theme-page-content");
   await expect(form).toBeVisible({ timeout: 60_000 });
   return form;
@@ -94,8 +101,8 @@ async function openForm(page: Page) {
 test("a Theme page is filled in by the fields its components declare", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(180_000);
   let form = await openForm(page);
-  await expect(page).toHaveURL(/themePage=/);
   await expect(form.getByRole("heading", { name: "Team intro" })).toBeVisible();
   const heading = form.getByRole("textbox", { name: "Heading" });
   await expect(heading).toHaveValue("Our team");
@@ -107,7 +114,10 @@ test("a Theme page is filled in by the fields its components declare", async ({
     body: await page.screenshot(),
     contentType: "image/png",
   });
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  // The development server's Devtools badge covers the right of the button.
+  await page
+    .getByRole("button", { name: "Save", exact: true })
+    .click({ position: { x: 8, y: 8 } });
   await expect(form).toBeHidden({ timeout: 30_000 });
   await expect(page).not.toHaveURL(/themePage=/);
 
