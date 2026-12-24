@@ -119,7 +119,10 @@ test("a Theme page is filled in by the fields its components declare", async ({
     .getByRole("button", { name: "Save", exact: true })
     .click({ position: { x: 8, y: 8 } });
   await expect(form).toBeHidden({ timeout: 30_000 });
-  await expect(page).not.toHaveURL(/themePage=/);
+  await page.waitForURL(
+    (url) =>
+      url.pathname === "/dashboard/pages" && !url.searchParams.has("themePage"),
+  );
 
   form = await openForm(page);
   await expect(form.getByRole("textbox", { name: "Heading" })).toHaveValue(
