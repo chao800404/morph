@@ -324,6 +324,10 @@ export function resolveAstroDesignSelection(
           candidate.identity.end === clicked.end,
       )
     : undefined;
+  // Of the page's own file: what it puts inside the component.
+  if (instance && request.sourceDigest === view.routeSourceDigest) {
+    return { status: "refused", hint: OUTSIDE_SECTION_HINT };
+  }
   if (!instance || instance.componentDigest !== request.sourceDigest) {
     return {
       status: "refused",

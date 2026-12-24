@@ -172,6 +172,7 @@ export function SizingInspectorModule(
   props: SharedProps & {
     sourceClassName: string;
     targetVariants: readonly string[];
+    declaredStyle?: (property: string) => string | undefined;
     optimisticWidth?: string | number;
     optimisticHeight?: string | number;
     optimisticMinWidth?: string | number;
@@ -184,6 +185,7 @@ export function SizingInspectorModule(
     className: props.sourceClassName,
     sources: [{ property: "width", prefix: "w" }],
     targetVariants: props.targetVariants,
+    declaredValue: props.declaredStyle?.("width"),
     computedValue: props.computed?.width,
     optimisticValue: props.optimisticWidth,
     allowAuto: true,
@@ -193,6 +195,7 @@ export function SizingInspectorModule(
     className: props.sourceClassName,
     sources: [{ property: "height", prefix: "h" }],
     targetVariants: props.targetVariants,
+    declaredValue: props.declaredStyle?.("height"),
     computedValue: props.computed?.height,
     optimisticValue: props.optimisticHeight,
     allowAuto: true,
@@ -202,6 +205,7 @@ export function SizingInspectorModule(
     className: props.sourceClassName,
     sources: [{ property: "min-width", prefix: "min-w" }],
     targetVariants: props.targetVariants,
+    declaredValue: props.declaredStyle?.("min-width"),
     computedValue: props.computed?.minWidth,
     optimisticValue: props.optimisticMinWidth,
   });
@@ -209,6 +213,7 @@ export function SizingInspectorModule(
     className: props.sourceClassName,
     sources: [{ property: "min-height", prefix: "min-h" }],
     targetVariants: props.targetVariants,
+    declaredValue: props.declaredStyle?.("min-height"),
     computedValue: props.computed?.minHeight,
     optimisticValue: props.optimisticMinHeight,
   });
@@ -216,6 +221,7 @@ export function SizingInspectorModule(
     className: props.sourceClassName,
     sources: [{ property: "max-width", prefix: "max-w" }],
     targetVariants: props.targetVariants,
+    declaredValue: props.declaredStyle?.("max-width"),
     computedValue: props.computed?.maxWidth,
     optimisticValue: props.optimisticMaxWidth,
     allowNone: true,
@@ -225,6 +231,7 @@ export function SizingInspectorModule(
     className: props.sourceClassName,
     sources: [{ property: "max-height", prefix: "max-h" }],
     targetVariants: props.targetVariants,
+    declaredValue: props.declaredStyle?.("max-height"),
     computedValue: props.computed?.maxHeight,
     optimisticValue: props.optimisticMaxHeight,
     allowNone: true,

@@ -1,16 +1,28 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
   astroElementsAsComponentMeta,
   editAstroElement,
   findAstroElement,
-  mergeInlineStyle,
   tailwindStylesReach,
   type AstroElement,
   type AstroElementEdit,
 } from "@/lib/storefront/ast/astro-element-source";
+import {
+  editAstroElementStyle,
+  ownsDecidingStyle,
+  type StyleTier,
+} from "@/lib/storefront/ast/astro-element-style";
+import {
+  appliedStyleSources,
+  removeAppliedDeclaration,
+} from "@/lib/storefront/ast/applied-style-source";
+import type {
+  AppliedStyleReport,
+  AppliedStyleRule,
+} from "@/lib/storefront/editor/preview-style-rules";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-preview-locate";
 
@@ -35,6 +47,8 @@ type Selected = Readonly<{
   key: string;
   descriptor: EditorSelectionDescriptor;
   styleRevision: number;
+  /** The page's rules for it, as the frame last drew it. */
+  styleRules: AppliedStyleReport | null;
 }>;
 
 const descriptorOf = (
@@ -77,12 +91,16 @@ export function useAstroElementEditing(input: {
   files: readonly SourceFile[];
   /** The newest source of a file, ahead of a render. */
   readSource: (path: string) => string | undefined;
+  /** The width the canvas shows, which a style is written for. */
+  viewport: StyleTier;
   commit: (change: AstroSourceCommit) => number | void;
   postStyle: (
     styles: Record<string, string>,
     targetElement: string,
     sourceLocation: string,
   ) => void;
+  /** The frame stops showing what `postStyle` sent. */
+  resetStyle: () => void;
   onOpenInCode: (path: string, line: number, column: number) => void;
   /** The element left the page's source: the frame's selection goes too. */
   onDeselected: () => void;
@@ -193,6 +211,7 @@ export function useAstroElementEditing(input: {
           sourceLocation: `${path}:${key}`,
         },
         styleRevision: message.styleRevision,
+        styleRules: message.styleRules ?? null,
       });
       return true;
     },
@@ -214,6 +233,7 @@ export function useAstroElementEditing(input: {
               sectionComputed: message.sectionComputedStyle,
             },
             styleRevision: message.styleRevision,
+            styleRules: message.styleRules ?? null,
           }
         : current,
     );
@@ -224,29 +244,32 @@ export function useAstroElementEditing(input: {
     setSelected(null);
   }, []);
 
-  const apply = useCallback(
-    (edit: AstroElementEdit, shown = false): number | void => {
-      const target = selectedRef.current;
-      if (!target) return;
-      const before = inputRef.current.readSource(target.filePath);
-      if (before === undefined) return;
-      const hash = astroPreviewSourceHash(before);
-      const held = heldElements(target.filePath, hash);
-      if (!held) {
-        toast.info("Reading this file. Try again in a moment.");
-        return;
-      }
-      const result = editAstroElement(before, held, target.key, edit);
-      if (!result.ok) {
-        toast.warning(
-          result.reason === "dynamic"
-            ? "This value is controlled in code. Edit it in Code."
-            : result.reason === "not-found"
-              ? "This element is no longer in the file. Select it again."
-              : "This change cannot be made safely here. Edit it in Code.",
-        );
-        return;
-      }
+  /** The selected element's file as it is now, once it has been read. */
+  const current = useCallback(() => {
+    const target = selectedRef.current;
+    const before = target && inputRef.current.readSource(target.filePath);
+    if (!target || before === undefined || before === null) return null;
+    const hash = astroPreviewSourceHash(before);
+    const held = heldElements(target.filePath, hash);
+    if (!held) {
+      toast.info("Reading this file. Try again in a moment.");
+      return null;
+    }
+    return { target, before, hash, held };
+  }, [heldElements]);
+
+  /** Writes what an edit made of the file, and goes on with its elements. */
+  const write = useCallback(
+    (
+      { target, before, hash }: NonNullable<ReturnType<typeof current>>,
+      result: Readonly<{
+        source: string;
+        elements: readonly AstroElement[] | null;
+        key: string | null;
+      }>,
+      label: string,
+      shown: boolean,
+    ): number | void => {
       if (result.source === before) return;
       if (result.elements) {
         const nextHash = astroPreviewSourceHash(result.source);
@@ -275,35 +298,69 @@ export function useAstroElementEditing(input: {
           },
         });
       }
-      const tag = `<${target.descriptor.tagName ?? "element"}>`;
       return inputRef.current.commit({
         path: target.filePath,
         before,
         after: result.source,
-        label:
-          edit.type === "remove"
-            ? `Delete ${tag}`
-            : edit.type === "move"
-              ? `Move ${tag}`
-              : edit.type === "text"
-                ? `Text · ${tag}`
-                : edit.name === "class" || edit.name === "style"
-                  ? `Style · ${tag}`
-                  : `${edit.name} · ${tag}`,
+        label: `${label} <${target.descriptor.tagName ?? "element"}>`,
         shown,
       });
     },
-    [clear, heldElements, queryClient, storefrontId, themeId],
+    [clear, queryClient, storefrontId, themeId],
+  );
+
+  const apply = useCallback(
+    (edit: AstroElementEdit, shown = false): number | void => {
+      const file = current();
+      if (!file) return;
+      const result = editAstroElement(
+        file.before,
+        file.held,
+        file.target.key,
+        edit,
+      );
+      if (!result.ok) {
+        toast.warning(
+          result.reason === "dynamic"
+            ? "This value is controlled in code. Edit it in Code."
+            : result.reason === "not-found"
+              ? "This element is no longer in the file. Select it again."
+              : "This change cannot be made safely here. Edit it in Code.",
+        );
+        return;
+      }
+      return write(
+        file,
+        result,
+        edit.type === "remove"
+          ? "Delete"
+          : edit.type === "move"
+            ? "Move"
+            : edit.type === "text"
+              ? "Text ·"
+              : edit.name === "class" || edit.name === "style"
+                ? "Style ·"
+                : `${edit.name} ·`,
+        shown,
+      );
+    },
+    [current, write],
   );
 
   const tailwind = useMemo(
     () => selected !== null && tailwindStylesReach(files, selected.filePath),
     [files, selected?.filePath, selected !== null],
   );
-  const styleTarget =
-    tailwind && element?.attributes.class.state !== "dynamic"
-      ? ("class" as const)
-      : ("inline" as const);
+  const styleTarget = tailwind ? ("class" as const) : ("rule" as const);
+
+  // What the frame was shown is for the width it was changed at.
+  const { viewport } = input;
+  const shownAtRef = useRef(viewport);
+  useEffect(() => {
+    if (shownAtRef.current === viewport) return;
+    shownAtRef.current = viewport;
+    if (selectedRef.current) inputRef.current.resetStyle();
+  }, [viewport]);
 
   const previewStyle = useCallback(
     (styles: Record<string, string>, targetElement: string) => {
@@ -323,18 +380,26 @@ export function useAstroElementEditing(input: {
     ): number | void => {
       const styles = pendingStylesRef.current;
       pendingStylesRef.current = {};
-      const target = selectedRef.current;
-      const before = target && inputRef.current.readSource(target.filePath);
-      if (!target || before === undefined || before === null) return;
-      const current = findAstroElement(
-        heldElements(target.filePath, astroPreviewSourceHash(before)) ?? [],
-        target.key,
-      );
+      const file = current();
+      if (!file) return;
+      const { target, before, held } = file;
       const complete =
         Object.keys(styles).length > 0 &&
         Object.values(styles).every((value) => value !== "");
-      if (styleTarget === "class") {
-        const attribute = current?.attributes.class;
+      const edit = {
+        source: before,
+        elements: held,
+        key: target.key,
+        path: target.filePath,
+        files: inputRef.current.files,
+        tier: inputRef.current.viewport,
+        changes: styles,
+        report: target.styleRules,
+      };
+      // A style is said once: where a rule of the element's own already
+      // decides it, a class beside it would change nothing.
+      if (styleTarget === "class" && !ownsDecidingStyle(edit)) {
+        const attribute = findAstroElement(held, target.key)?.attributes.class;
         const classes = updater(
           attribute?.state === "literal" ? attribute.value : "",
         ).trim();
@@ -353,27 +418,82 @@ export function useAstroElementEditing(input: {
         );
         return;
       }
-      const attribute = current?.attributes.style;
-      const merged = mergeInlineStyle(
-        attribute?.state === "literal" ? attribute.value : "",
-        styles,
-      );
-      if (merged === null) {
+      const result = editAstroElementStyle(edit);
+      if (!result.ok) {
+        // Nothing was written, so the canvas goes back to what the page says.
+        inputRef.current.resetStyle();
         toast.warning(
-          "This element's style could not be read. Edit it in Code.",
+          result.reason === "dynamic"
+            ? "This element's class is set in code. Style it in Code."
+            : result.reason === "important"
+              ? `${result.by ?? "A rule"} sets this with !important. Change it in Code.`
+              : result.reason === "not-found"
+                ? "This element is no longer in the file. Select it again."
+                : "This file's CSS could not be read. Edit it in Code.",
         );
         return;
       }
-      return apply(
-        {
-          type: "attribute",
-          name: "style",
-          value: merged === "" ? null : merged,
-        },
-        complete,
-      );
+      return write(file, result, "Style ·", complete);
     },
-    [apply, heldElements, styleTarget],
+    [apply, current, styleTarget, write],
+  );
+
+  const appliedStyles = useMemo(
+    () =>
+      selected?.styleRules && source !== undefined && elements && element
+        ? appliedStyleSources(
+            {
+              source,
+              elements,
+              key: selected.key,
+              path: selected.filePath,
+              files,
+              report: selected.styleRules,
+            },
+            // Tailwind's own rules are the classes the panel already lists.
+            styleTarget === "class",
+          )
+        : [],
+    [element, elements, files, selected, source, styleTarget],
+  );
+  const removeStyle = useCallback(
+    (rule: AppliedStyleRule, property: string) => {
+      const file = current();
+      if (!file) return;
+      const removal = removeAppliedDeclaration(
+        {
+          source: file.before,
+          elements: file.held,
+          key: file.target.key,
+          path: file.target.filePath,
+          files: inputRef.current.files.map((entry) => ({
+            path: entry.path,
+            content: inputRef.current.readSource(entry.path) ?? entry.content,
+          })),
+          report: file.target.styleRules,
+        },
+        rule,
+        property,
+      );
+      if (!removal) {
+        toast.warning("This rule has changed. Edit it in Code.");
+        return;
+      }
+      inputRef.current.resetStyle();
+      const { path, before, after, elements: next, key } = removal;
+      if (next) {
+        write(file, { source: after, elements: next, key }, "Style ·", false);
+        return;
+      }
+      inputRef.current.commit({
+        path,
+        before,
+        after,
+        label: `Remove ${property}`,
+        shown: false,
+      });
+    },
+    [current, write],
   );
 
   const meta = useMemo(
@@ -407,6 +527,8 @@ export function useAstroElementEditing(input: {
             unavailable,
             meta,
             styleTarget,
+            appliedStyles,
+            onRemoveStyle: removeStyle,
             onEdit: (edit) => void apply(edit),
             onPreviewStyle: previewStyle,
             onUpdateStyle: updateStyle,
@@ -414,11 +536,13 @@ export function useAstroElementEditing(input: {
           }
         : null,
     [
+      appliedStyles,
       apply,
       element,
       meta,
       openInCode,
       previewStyle,
+      removeStyle,
       selected,
       styleTarget,
       unavailable,

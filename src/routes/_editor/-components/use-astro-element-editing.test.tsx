@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
 import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-preview-locate";
+import type { AppliedStyleReport } from "@/lib/storefront/editor/preview-style-rules";
 import type { PreviewSelectionReport } from "./use-preview-selection";
 
 const readElements = vi.hoisted(() => vi.fn());
@@ -65,6 +66,8 @@ function setup(source: string, element: AstroElement, css = "") {
     return 7;
   });
   const postStyle = vi.fn();
+  const resetStyle = vi.fn();
+  let viewport: "desktop" | "mobile" = "desktop";
   const client = new QueryClient();
   const view = renderHook(
     () =>
@@ -73,8 +76,10 @@ function setup(source: string, element: AstroElement, css = "") {
         themeId: "t",
         files,
         readSource: (path) => files.find((file) => file.path === path)?.content,
+        viewport,
         commit,
         postStyle,
+        resetStyle,
         onOpenInCode: vi.fn(),
         onDeselected: vi.fn(),
       }),
@@ -84,7 +89,7 @@ function setup(source: string, element: AstroElement, css = "") {
       ),
     },
   );
-  const click = (version = source) =>
+  const click = (version = source, styleRules?: AppliedStyleReport) =>
     view.result.current.select({
       sectionId: `source:${PATH}`,
       sourceFilePath: PATH,
@@ -94,9 +99,10 @@ function setup(source: string, element: AstroElement, css = "") {
       className: "",
       kind: "paragraph",
       styleRevision: 0,
+      styleRules,
     } as unknown as PreviewSelectionReport);
-  const selected = async () => {
-    act(() => void expect(click()).toBe(true));
+  const selected = async (styleRules?: AppliedStyleReport) => {
+    act(() => void expect(click(source, styleRules)).toBe(true));
     await waitFor(() =>
       expect(view.result.current.inspector?.element).not.toBeNull(),
     );
@@ -110,7 +116,11 @@ function setup(source: string, element: AstroElement, css = "") {
       inspector.onUpdateStyle(PATH, "1:1", (classes) => `${classes} ${add}`);
       view.rerender();
     });
-  return { view, commit, postStyle, click, selected, style };
+  const show = (width: "desktop" | "mobile") => {
+    viewport = width;
+    view.rerender();
+  };
+  return { view, commit, postStyle, resetStyle, click, selected, style, show };
 }
 
 const FRONTMATTER_CSS = `<style>@import "tailwindcss";</style>`;
@@ -118,10 +128,10 @@ const FRONTMATTER_CSS = `<style>@import "tailwindcss";</style>`;
 beforeEach(() => vi.clearAllMocks());
 
 describe("styling an element of an Astro page", () => {
-  it("writes a declaration on the element where the page has no Tailwind", async () => {
+  it("writes a class and its rule where the page has no Tailwind", async () => {
     const run = setup("<p>Hi</p>", paragraph());
     await run.selected();
-    expect(run.view.result.current.inspector!.styleTarget).toBe("inline");
+    expect(run.view.result.current.inspector!.styleTarget).toBe("rule");
 
     run.style({ "font-weight": "700" }, "lg:font-bold");
     expect(run.postStyle).toHaveBeenCalledWith(
@@ -131,7 +141,8 @@ describe("styling an element of an Astro page", () => {
     );
     expect(run.commit).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        after: '<p style="font-weight: 700">Hi</p>',
+        after:
+          '<p class="home-text">Hi</p>\n\n<style>\n.home-text {\n  font-weight: 700;\n}\n</style>\n',
         shown: true,
         label: "Style · <p>",
       }),
@@ -141,7 +152,8 @@ describe("styling an element of an Astro page", () => {
     run.style({ color: "red", "font-weight": "" }, "lg:text-red-500");
     expect(run.commit).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        after: '<p style="color: red">Hi</p>',
+        after:
+          '<p class="home-text">Hi</p>\n\n<style>\n.home-text {\n  color: red;\n}\n</style>\n',
         // The canvas still draws the weight it was shown.
         shown: false,
       }),
@@ -176,15 +188,56 @@ describe("styling an element of an Astro page", () => {
     );
   });
 
-  it("styles an element whose class is computed on the element itself", async () => {
+  it("leaves an element whose class is computed to Code", async () => {
     const source = `<p class={x}>Hi</p>${FRONTMATTER_CSS}`;
     const run = setup(source, paragraph({ class: { state: "dynamic" } }, 13));
     await run.selected();
     run.style({ color: "red" }, "text-red-500");
-    expect(run.commit).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        after: `<p style="color: red" class={x}>Hi</p>${FRONTMATTER_CSS}`,
-      }),
+    expect(run.commit).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.stringContaining("controlled in code"),
+    );
+  });
+
+  const says = (
+    selector: string,
+    value: string,
+    important = false,
+  ): AppliedStyleReport => ({
+    width: 1440,
+    rules: [
+      {
+        source: `/workspace/${PATH}?astro&type=style&index=0&lang.css`,
+        selectors: [selector],
+        media: null,
+        active: true,
+        layer: null,
+        declarations: [{ property: "color", value, important }],
+      },
+    ],
+  });
+
+  it("writes for the width the canvas shows, which stops showing another's", async () => {
+    const run = setup("<p>Hi</p>", paragraph());
+    await run.selected();
+    run.style({ color: "red" }, "x");
+    expect(run.resetStyle).not.toHaveBeenCalled();
+    run.show("mobile");
+    expect(run.resetStyle).toHaveBeenCalledTimes(1);
+    run.style({ color: "blue" }, "x");
+    expect(run.commit.mock.lastCall![0].after).toContain(
+      "@media (max-width: 767px) {\n  .home-text {\n    color: blue;",
+    );
+  });
+
+  it("goes back to the page's own where the site says it with !important", async () => {
+    const run = setup("<p>Hi</p>", paragraph());
+    await run.selected(says("p", "blue", true));
+    run.style({ color: "red" }, "x");
+    expect(run.commit).not.toHaveBeenCalled();
+    expect(run.resetStyle).toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith(
+      "p sets this with !important. Change it in Code.",
     );
   });
 

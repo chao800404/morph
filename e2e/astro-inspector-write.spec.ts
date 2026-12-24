@@ -431,16 +431,33 @@ test.describe("Astro D3 shapes: field-wise, aliases, a literal before the spread
       // nothing here, and the p shows the component's own default.
       { section: "p2", label: "Desc", field: "desc", shows: "h1", keeps: null },
       // Row 3, Start c3: renamed destructuring; the renamed title is edited.
-      { section: "c3", label: "Title", field: "title", shows: "h1", keeps: "p" },
+      {
+        section: "c3",
+        label: "Title",
+        field: "title",
+        shows: "h1",
+        keeps: "p",
+      },
       // Row 4, Start c4a: a literal before the spread, the stored section
       // holding the key: the spread's value shows and is edited.
-      { section: "c4a", label: "Title", field: "title", shows: "h1", keeps: "p" },
+      {
+        section: "c4a",
+        label: "Title",
+        field: "title",
+        shows: "h1",
+        keeps: "p",
+      },
     ] as const;
     let expected = home;
     const values: Record<string, string> = {};
     for (const [index, edit] of edits.entries()) {
       const sentBeforeClick = record.writes.length;
-      const content = await selectCase(page, record, edit.section, edit.section);
+      const content = await selectCase(
+        page,
+        record,
+        edit.section,
+        edit.section,
+      );
       if (edit.section === "p2") {
         await expect(
           content.locator('[data-astro-field-code-controlled="title"]'),
@@ -512,8 +529,12 @@ test.describe("Astro D3 shapes: field-wise, aliases, a literal before the spread
       values.p1!,
       { timeout: 180_000 },
     );
-    await expect(frame.locator('[data-d3-case="p2"] h1')).toHaveText(values.p2!);
-    await expect(frame.locator('[data-d3-case="c3"] h1')).toHaveText(values.c3!);
+    await expect(frame.locator('[data-d3-case="p2"] h1')).toHaveText(
+      values.p2!,
+    );
+    await expect(frame.locator('[data-d3-case="c3"] h1')).toHaveText(
+      values.c3!,
+    );
     await expect(frame.locator('[data-d3-case="c4a"] h1')).toHaveText(
       values.c4a!,
     );
@@ -882,6 +903,12 @@ const note = "Written by code";
         })
         .toBe(expected);
     const select = async (name: string, tag: string) => {
+      // The canvas is covered while an edit's page is on its way, so nobody can
+      // click it then; a click sent into the frame would reach the page that
+      // is about to go.
+      await expect(page.getByText("Syncing Theme source…")).toBeHidden({
+        timeout: 60_000,
+      });
       const frame = await liveFrame(page);
       await ensureSelection(page, frame);
       await frame.locator(`[data-own="${name}"]`).click();
@@ -911,25 +938,67 @@ const note = "Written by code";
     await frameShowing(page, '[data-own="title"]', "Second words");
     await expect(field("text-0")).toHaveValue("Second words");
 
-    // 2. Style: this site has no Tailwind, so the element's own `style`,
-    //    which wins over the page's rule.
+    // 2. Style: this site has no Tailwind, so a class of the element's own and
+    //    its rule in the page's `<style>`. The page's rule for `h1` stays, and
+    //    the panel says which of the two counts.
     await openStylesTab(page);
+    const rule = (selector: string) =>
+      page.locator(`[data-applied-rule="${selector}"]`);
+    const says = (selector: string) =>
+      rule(selector).locator('[data-applied-property="text-align"]');
+    await expect(says("h1")).toHaveAttribute("data-overridden", "false");
+    const drawn = (value: string) =>
+      expect
+        .poll(
+          async () =>
+            (await liveFrame(page))
+              .locator('[data-own="title"]')
+              .evaluate((node) => getComputedStyle(node).textAlign)
+              .catch(() => null),
+          { timeout: 120_000, message: "the page draws the style" },
+        )
+        .toBe(value);
     await page.getByRole("button", { name: "Align center" }).first().click();
-    expected = expected.replace(
-      '<h1 data-own="title">',
-      '<h1 style="text-align: center" data-own="title">',
-    );
-    await stored(expected, "the heading has the style, and nothing else moved");
-    await expect
-      .poll(
-        async () =>
-          (await liveFrame(page))
-            .locator('[data-own="title"]')
-            .evaluate((node) => getComputedStyle(node).textAlign)
-            .catch(() => null),
-        { timeout: 120_000, message: "the page draws the style" },
+    expected = expected
+      .replace(
+        '<h1 data-own="title">',
+        '<h1 class="home-heading" data-own="title">',
       )
-      .toBe("center");
+      .replace(
+        "\n</style>",
+        "\n  .home-heading {\n    text-align: center;\n  }\n</style>",
+      );
+    await stored(expected, "the heading has a class and its rule");
+    await drawn("center");
+    await expect(rule(".home-heading").getByText("Set here")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(says("h1")).toHaveAttribute("data-overridden", "true");
+    //    The next change is to the same rule, and taking it out leaves the
+    //    page's own.
+    await page.getByRole("button", { name: "Align right" }).first().click();
+    await stored(
+      expected.replace(
+        ".home-heading {\n    text-align: center",
+        ".home-heading {\n    text-align: right",
+      ),
+      "the same rule says the new value",
+    );
+    await drawn("right");
+    await expect(says(".home-heading")).toContainText("right", {
+      timeout: 60_000,
+    });
+    await rule(".home-heading")
+      .getByRole("button", { name: "Remove text-align from .home-heading" })
+      .click();
+    expected = expected.replace(
+      "\n  .home-heading {\n    text-align: center;\n  }",
+      "",
+    );
+    await stored(expected, "the rule is out of the file");
+    await drawn("left");
+    await expect(rule(".home-heading")).toHaveCount(0, { timeout: 60_000 });
+    await expect(says("h1")).toHaveAttribute("data-overridden", "false");
 
     // 3. Text an expression writes has no input.
     await select("note", "p");
@@ -962,7 +1031,8 @@ const note = "Written by code";
     );
     await expect
       .poll(
-        async () => (await liveFrame(page)).locator('[data-own="gone"]').count(),
+        async () =>
+          (await liveFrame(page)).locator('[data-own="gone"]').count(),
         { timeout: 120_000, message: "the element is off the page" },
       )
       .toBe(0);

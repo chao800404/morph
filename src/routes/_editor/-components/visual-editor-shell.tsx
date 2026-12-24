@@ -16352,7 +16352,9 @@ export function VisualEditorShell({
       ]?.localContent ??
       effectiveThemeFilesRef.current.find((file) => file.path === path)
         ?.content,
+    viewport: search.viewport,
     commit: commitThemeSourceEdit,
+    resetStyle: resetPreviewSelectionStyle,
     postStyle: (styles, targetElement, sourceLocation) => {
       postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
         type: "morph:storefront-preview-update-selection-style",

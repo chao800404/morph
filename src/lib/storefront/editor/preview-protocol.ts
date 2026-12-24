@@ -18,6 +18,11 @@ import {
   installPreviewDocumentRestoreGuard,
 } from "./preview-channel-bootstrap";
 
+import {
+  readAppliedStyleReport,
+  type AppliedStyleReport,
+} from "./preview-style-rules";
+
 export type { PreviewSpacingOverlayMode } from "./spacing-overlay";
 
 export type PreviewSectionProps =
@@ -605,6 +610,11 @@ export type PreviewSelectionMessage = {
    * a selection made in the tree can be brought into view.
    */
   documentRect?: { top: number; height: number } | null;
+  /**
+   * The page's CSS rules that match the element, for an element of an
+   * `.astro` file. Absent from a bridge that does not report them.
+   */
+  styleRules?: AppliedStyleReport | null;
 };
 
 /**
@@ -2265,6 +2275,11 @@ export function parsePreviewToEditorMessage(
         parentComputedStyle: value.parentComputedStyle,
         sectionComputedStyle: value.sectionComputedStyle,
         documentRect: readDocumentRect(value.documentRect),
+        // Only a help in writing a style: one that cannot be read is left out
+        // rather than costing the author the selection.
+        ...(value.styleRules === undefined
+          ? {}
+          : { styleRules: readAppliedStyleReport(value.styleRules) }),
       };
     }
     case "morph:storefront-preview-open-file-history":

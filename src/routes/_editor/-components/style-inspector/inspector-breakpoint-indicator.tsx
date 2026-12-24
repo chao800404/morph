@@ -1,17 +1,29 @@
-export type InspectorBreakpointLabel = "Base" | "md" | "lg";
+export type InspectorBreakpointLabel =
+  "Base" | "md" | "lg" | "Tablet" | "Phone";
 
 export function inspectorBreakpointLabel(
   viewport: "desktop" | "tablet" | "mobile",
+  /** Rules are for every width, and a narrower one's go over them. */
+  cssRules = false,
 ): InspectorBreakpointLabel {
+  if (cssRules) {
+    return viewport === "desktop"
+      ? "Base"
+      : viewport === "tablet"
+        ? "Tablet"
+        : "Phone";
+  }
   return viewport === "desktop" ? "lg" : viewport === "tablet" ? "md" : "Base";
 }
 
 export function InspectorBreakpointIndicator({
   viewport,
+  cssRules,
 }: {
   viewport: "desktop" | "tablet" | "mobile";
+  cssRules?: boolean;
 }) {
-  const label = inspectorBreakpointLabel(viewport);
+  const label = inspectorBreakpointLabel(viewport, cssRules);
 
   return (
     <span

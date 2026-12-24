@@ -363,17 +363,15 @@ describe("the Style panel's view", () => {
     expect(
       meta.locationMap[byTag(elements, "h1").key]!.classNameOffsets,
     ).toBeUndefined();
-    // Without Tailwind the element's style is what is written: a computed
-    // class does not lock it.
-    const inline = astroElementsAsComponentMeta(elements, "inline");
-    expect(inline.locationMap[byTag(elements, "div").key]).toMatchObject({
+    // Without Tailwind its classes are not utilities, and a computed one
+    // still locks it.
+    const rules = astroElementsAsComponentMeta(elements, "rule");
+    expect(rules.locationMap[byTag(elements, "p").key]).toMatchObject({
       className: "",
+      classNameOffsets: { isExpression: false },
     });
     expect(
-      inline.locationMap[byTag(elements, "div").key]!.classNameOffsets,
-    ).toBeUndefined();
-    expect(
-      inline.locationMap[byTag(elements, "section").key]!.classNameOffsets,
+      rules.locationMap[byTag(elements, "div").key]!.classNameOffsets,
     ).toMatchObject({ isExpression: true });
   });
 });

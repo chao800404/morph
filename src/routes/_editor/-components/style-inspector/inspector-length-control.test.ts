@@ -52,6 +52,23 @@ describe("Inspector length controls", () => {
     expect(inspectorLengthUtility("ml", "auto")).toBe("ml-auto");
   });
 
+  it("says what a CSS rule says, or how that is drawn", () => {
+    const maxWidth = (declaredValue: string | undefined) =>
+      resolveInspectorLength({
+        className: "",
+        sources: [{ property: "max-width", prefix: "max-w" }],
+        targetVariants: [],
+        computedValue: "600px",
+        declaredValue,
+        allowNone: true,
+        noneWhenUnset: true,
+      });
+    expect(maxWidth("30em")).toEqual({ unit: "em", value: 30 });
+    expect(maxWidth("min(600px, 90vw)")).toEqual({ unit: "px", value: 600 });
+    expect(maxWidth("none")).toEqual({ unit: "none", value: null });
+    expect(maxWidth(undefined)).toEqual({ unit: "none", value: null });
+  });
+
   it("uses Auto for unset sizing and gives optimistic edits priority", () => {
     expect(
       resolveInspectorLength({

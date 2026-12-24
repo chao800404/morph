@@ -404,6 +404,12 @@ type EditorStyleInspectorProps = {
     styles: Record<string, string>,
     targetElement: string,
   ) => void;
+  /** The rules that style the element, shown with the Style controls. */
+  cssRules?: React.ReactNode;
+  /** Styles are written as CSS rules: the page has no Tailwind utilities. */
+  writesCssRules?: boolean;
+  /** What the rule that decides `property` says; "" where a shorthand does. */
+  declaredStyle?: (property: string) => string | undefined;
   /**
    * Typing in a field, for the canvas to show before it is saved. Names the
    * section this Inspector is bound to (`section.id`); the editor posts it
@@ -759,7 +765,7 @@ function computedFontFamilyKind(
     return "mono";
   }
   if (
-    normalized.includes("serif") ||
+    normalized.replaceAll("sans-serif", "").includes("serif") ||
     normalized.includes("georgia") ||
     normalized.includes("times")
   ) {
@@ -999,6 +1005,9 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   editableNodes,
   activeComputedStyleRevision = 0,
   activeViewport = "mobile",
+  cssRules,
+  writesCssRules = false,
+  declaredStyle,
   onUpdateThemeFileStyle,
   onPreviewSelectionStyle,
   onPreviewSelectionField,
@@ -2441,10 +2450,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
     });
   };
   const sectionClassName = sectionElementMeta?.className || "";
-  const hasResolvedContainerSource = isSelectedNode
-    ? Boolean(targetElementMeta)
-    : Boolean(sectionElementMeta);
-  const hasResolvedTextSource = Boolean(targetElementMeta);
+  // Where rules style the page, the element's classes do not say what is unset.
+  const hasResolvedContainerSource =
+    !writesCssRules &&
+    (isSelectedNode ? Boolean(targetElementMeta) : Boolean(sectionElementMeta));
+  const hasResolvedTextSource = !writesCssRules && Boolean(targetElementMeta);
 
   const fontSizeDetailed = parseTailwindFontSizeDetailed(targetClassName);
   const isComplexFontSize = fontSizeDetailed.type === "complex";
@@ -2504,7 +2514,19 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       : activeViewport === "tablet"
         ? ["md"]
         : [];
-  const effectiveFontSizeLength = resolveInspectorLength({
+  const resolveLength = (
+    args: Parameters<typeof resolveInspectorLength>[0],
+  ) => {
+    const property = args.sources[0]!.property;
+    return resolveInspectorLength({
+      ...args,
+      declaredValue:
+        declaredStyle?.(property) ??
+        // The browser has a margin of its own for some elements.
+        (declaredStyle && property.startsWith("margin") ? "" : undefined),
+    });
+  };
+  const effectiveFontSizeLength = resolveLength({
     className: targetClassName,
     sources: [{ property: "font-size", prefix: "text" }],
     targetVariants,
@@ -2556,7 +2578,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       ? effectivePaddingTop
       : sourcePaddingAll);
   const effectivePaddingLengths = {
-    all: resolveInspectorLength({
+    all: resolveLength({
       className: containerClassName,
       sources: [{ property: "padding", prefix: "p" }],
       targetVariants,
@@ -2564,7 +2586,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("paddingAll"),
       fallbackValue: effectivePaddingAll,
     }),
-    top: resolveInspectorLength({
+    top: resolveLength({
       className: containerClassName,
       sources: [
         { property: "padding-top", prefix: "pt" },
@@ -2576,7 +2598,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("paddingTop"),
       fallbackValue: effectivePaddingTop,
     }),
-    bottom: resolveInspectorLength({
+    bottom: resolveLength({
       className: containerClassName,
       sources: [
         { property: "padding-bottom", prefix: "pb" },
@@ -2588,7 +2610,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("paddingBottom"),
       fallbackValue: effectivePaddingBottom,
     }),
-    left: resolveInspectorLength({
+    left: resolveLength({
       className: containerClassName,
       sources: [
         { property: "padding-left", prefix: "pl" },
@@ -2600,7 +2622,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("paddingLeft"),
       fallbackValue: effectivePaddingLeft,
     }),
-    right: resolveInspectorLength({
+    right: resolveLength({
       className: containerClassName,
       sources: [
         { property: "padding-right", prefix: "pr" },
@@ -2615,7 +2637,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   };
 
   const effectiveMarginLengths = {
-    all: resolveInspectorLength({
+    all: resolveLength({
       className: containerClassName,
       sources: [{ property: "margin", prefix: "m" }],
       targetVariants,
@@ -2624,7 +2646,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       fallbackValue: 0,
       allowAuto: true,
     }),
-    top: resolveInspectorLength({
+    top: resolveLength({
       className: containerClassName,
       sources: [
         { property: "margin-top", prefix: "mt" },
@@ -2637,7 +2659,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       fallbackValue: 0,
       allowAuto: true,
     }),
-    bottom: resolveInspectorLength({
+    bottom: resolveLength({
       className: containerClassName,
       sources: [
         { property: "margin-bottom", prefix: "mb" },
@@ -2650,7 +2672,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       fallbackValue: 0,
       allowAuto: true,
     }),
-    left: resolveInspectorLength({
+    left: resolveLength({
       className: containerClassName,
       sources: [
         { property: "margin-left", prefix: "ml" },
@@ -2663,7 +2685,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       fallbackValue: 0,
       allowAuto: true,
     }),
-    right: resolveInspectorLength({
+    right: resolveLength({
       className: containerClassName,
       sources: [
         { property: "margin-right", prefix: "mr" },
@@ -2722,7 +2744,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           containerComputedStyle?.backgroundColor,
         ) ??
         propString("backgroundColor") ??
-        "#fafaf9"));
+        (writesCssRules ? "" : "#fafaf9")));
   const effectiveTextPaint =
     optimisticString("textPaint") ??
     sourceTextPaint ??
@@ -2791,7 +2813,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
     ),
   };
   const effectiveBorderRadiusLengths = {
-    all: resolveInspectorLength({
+    all: resolveLength({
       className: containerClassName,
       sources: [{ property: "border-radius", prefix: "rounded" }],
       targetVariants,
@@ -2799,7 +2821,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("borderRadius"),
       fallbackValue: effectiveBorderRadii.all,
     }),
-    topLeft: resolveInspectorLength({
+    topLeft: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-radius-top-left", prefix: "rounded-tl" },
@@ -2810,7 +2832,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("borderRadiusTopLeft"),
       fallbackValue: effectiveBorderRadii.topLeft,
     }),
-    topRight: resolveInspectorLength({
+    topRight: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-radius-top-right", prefix: "rounded-tr" },
@@ -2821,7 +2843,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("borderRadiusTopRight"),
       fallbackValue: effectiveBorderRadii.topRight,
     }),
-    bottomRight: resolveInspectorLength({
+    bottomRight: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-radius-bottom-right", prefix: "rounded-br" },
@@ -2832,7 +2854,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("borderRadiusBottomRight"),
       fallbackValue: effectiveBorderRadii.bottomRight,
     }),
-    bottomLeft: resolveInspectorLength({
+    bottomLeft: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-radius-bottom-left", prefix: "rounded-bl" },
@@ -2851,7 +2873,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       ? 0
       : (parsePx(containerComputedStyle?.borderTopWidth) ?? 0));
   const effectiveBorderWidthLengths = {
-    all: resolveInspectorLength({
+    all: resolveLength({
       className: containerClassName,
       sources: [{ property: "border-width", prefix: "border" }],
       targetVariants,
@@ -2859,7 +2881,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       optimisticValue: optimisticValue("borderWidth"),
       fallbackValue: effectiveBorderWidth,
     }),
-    top: resolveInspectorLength({
+    top: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-width-top", prefix: "border-t" },
@@ -2871,7 +2893,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       fallbackValue:
         parsePx(containerComputedStyle?.borderTopWidth) ?? effectiveBorderWidth,
     }),
-    bottom: resolveInspectorLength({
+    bottom: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-width-bottom", prefix: "border-b" },
@@ -2884,7 +2906,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
         parsePx(containerComputedStyle?.borderBottomWidth) ??
         effectiveBorderWidth,
     }),
-    left: resolveInspectorLength({
+    left: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-width-left", prefix: "border-l" },
@@ -2897,7 +2919,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
         parsePx(containerComputedStyle?.borderLeftWidth) ??
         effectiveBorderWidth,
     }),
-    right: resolveInspectorLength({
+    right: resolveLength({
       className: containerClassName,
       sources: [
         { property: "border-width-right", prefix: "border-r" },
@@ -3562,8 +3584,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           </div>
         )}
 
+      {view === "styles" ? cssRules : null}
+
       {/* Advanced source classes */}
-      {view === "styles" && visibleModules.has("source-style") && (
+      {view === "styles" &&
+        !writesCssRules &&
+        visibleModules.has("source-style") && (
         <InspectorGroup
           title={`Tailwind CSS Classes · ${tailwindClassCount}`}
           icon={<Code2 className="size-3.5" />}
@@ -5112,7 +5138,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           data-inspector-module="Styles"
           className="relative rounded-xl bg-background shadow-xs overflow-hidden"
         >
-          <InspectorBreakpointIndicator viewport={activeViewport} />
+          <InspectorBreakpointIndicator
+            viewport={activeViewport}
+            cssRules={writesCssRules}
+          />
           {visibleModules.has("media") && (
             <InspectorGroup
               title="Media"
@@ -5717,6 +5746,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                 computed={containerComputedStyle}
                 sourceClassName={containerClassName}
                 targetVariants={targetVariants}
+                declaredStyle={declaredStyle}
                 optimisticWidth={optimisticValue("width")}
                 optimisticHeight={optimisticValue("height")}
                 optimisticMinWidth={optimisticValue("minWidth")}
