@@ -5,6 +5,7 @@ import type {
 import { parseAstroInstanceIdentity } from "../theme-framework/astro-preview-locate";
 import type {
   AstroBindingFailureClass,
+  AstroRouteBindingInstance,
   AstroRouteBindingsView,
 } from "../source-language/astro-route-bindings";
 
@@ -332,6 +333,18 @@ export function resolveAstroDesignSelection(
       ),
     };
   }
+  return astroInstanceDesignSelection(instance, request.marker);
+}
+
+/**
+ * What an instance Core confirmed can be edited as, under `identity`: the
+ * section and fields its claims prove. The canvas asks it for the instance
+ * that was clicked, the dashboard's page form for each one of the page.
+ */
+export function astroInstanceDesignSelection(
+  instance: AstroRouteBindingInstance,
+  identity: string,
+): Exclude<AstroDesignSelection, { status: "checking" }> {
   const pageInput = instance.serverIsland ? instance.pageInput : undefined;
   if (instance.serverIsland && !pageInput) {
     return { status: "refused", hint: SERVER_ISLAND_HINT };
@@ -370,7 +383,7 @@ export function resolveAstroDesignSelection(
   return {
     status: "confirmed",
     sectionId: instance.section,
-    identity: request.marker,
+    identity,
     componentDigest: instance.componentDigest,
     componentRef: instance.componentRef,
     sectionType: instance.sectionType,

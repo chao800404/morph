@@ -93,6 +93,9 @@ export const EDITOR_SHARDS = [
     // Added after the duration measurement above; not in its projection.
     // Dashboard only (no preview): the Theme's content collections.
     "content-collections.spec.ts",
+    // Added after the duration measurement above; not in its projection.
+    // Dashboard only (no preview): a Theme page's content form.
+    "theme-page-form.spec.ts",
   ],
   [
     "preview-error-recovery.spec.ts",

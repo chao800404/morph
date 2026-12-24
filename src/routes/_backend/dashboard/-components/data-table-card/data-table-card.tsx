@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { PointerActivationConstraints, PointerSensor } from "@dnd-kit/dom";
 import { DragDropProvider } from "@dnd-kit/react";
 import { isSortable } from "@dnd-kit/react/sortable";
+import { ChevronRight } from "lucide-react";
 import {
   useCallback,
   useMemo,
@@ -126,6 +127,17 @@ export interface DataTableCardProps<TRow> {
   onRowPreload?: (row: TRow) => void;
   /** Limits row navigation when only some rows have a valid destination. */
   isRowClickable?: (row: TRow) => boolean;
+  /**
+   * Rows that belong under another, in the same columns: a chevron before
+   * the parent's first cell opens them. Which are open is the feature's
+   * state, so it can load what it shows when it is asked to.
+   */
+  subRows?: {
+    hasSubRows: (row: TRow) => boolean;
+    isOpen: (row: TRow) => boolean;
+    onToggle: (row: TRow) => void;
+    getSubRows: (row: TRow) => TRow[];
+  };
   pagination?: DataTablePaginationInfo;
   /** Namespaced URL state for a second independently paginated table. */
   searchScope?: DataTableScope;
@@ -180,6 +192,7 @@ export const DataTableCard = <TRow,>({
   onRowClick,
   onRowPreload,
   isRowClickable,
+  subRows,
   isPending,
   errorMessage,
   onRetry,
@@ -327,6 +340,12 @@ export const DataTableCard = <TRow,>({
   const someRowsSelected = selectableRows.some((row) =>
     selection?.selectedIds.has(getRowId(row)),
   );
+  const shownRows = rows.flatMap((row) => [
+    { row, nested: false },
+    ...(subRows?.hasSubRows(row) && subRows.isOpen(row)
+      ? subRows.getSubRows(row).map((child) => ({ row: child, nested: true }))
+      : []),
+  ]);
   const tableContent = (
     <Table className={tableClassName}>
       <TableHeader>
@@ -366,7 +385,8 @@ export const DataTableCard = <TRow,>({
         </TableRow>
       </TableHeader>
       <TableBody preserveLastRowBorder={layout === "fill" || !pagination}>
-        {rows.map((row) => {
+        {shownRows.map(({ row, nested }) => {
+          const hasSubRows = !nested && Boolean(subRows?.hasSubRows(row));
           const rowIsClickable =
             Boolean(onRowClick) && (isRowClickable?.(row) ?? true);
 
@@ -431,9 +451,43 @@ export const DataTableCard = <TRow,>({
                   />
                 </TableCell>
               ) : null}
-              {visibleColumns.map((column) => (
+              {visibleColumns.map((column, columnIndex) => (
                 <TableCell key={column.key} className={column.className}>
-                  {column.cell(row)}
+                  {columnIndex === 0 && (nested || hasSubRows) ? (
+                    <div
+                      className={cn("flex items-center", nested && "pl-5")}
+                    >
+                      {hasSubRows ? (
+                        // In the cell's own padding, so every title lines up.
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="-ml-5 size-5 shrink-0"
+                          aria-label={
+                            subRows?.isOpen(row)
+                              ? "Collapse row"
+                              : "Expand row"
+                          }
+                          aria-expanded={Boolean(subRows?.isOpen(row))}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            subRows?.onToggle(row);
+                          }}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <ChevronRight
+                            className={cn(
+                              "size-4 transition-transform",
+                              subRows?.isOpen(row) && "rotate-90",
+                            )}
+                          />
+                        </Button>
+                      ) : null}
+                      {column.cell(row)}
+                    </div>
+                  ) : (
+                    column.cell(row)
+                  )}
                 </TableCell>
               ))}
               {hasRowActions && (

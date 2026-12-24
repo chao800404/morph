@@ -136,18 +136,22 @@ export const storefrontPageDal = {
       document: storefrontPageDocumentSchema.parse(row.document),
     }));
   },
-  async listPage(options: {
+  /**
+   * The CMS Pages at places `offset` to `offset + limit` of the sorted list,
+   * and how many match. `createdAt` is there for the caller that merges them
+   * with the Theme's own pages (`storefront-page-list.ts`).
+   */
+  async listRange(options: {
+    storefrontId: string;
     query?: string | null;
     sortBy: "title" | "createdAt" | "updatedAt";
     sortOrder: "asc" | "desc";
-    page: number;
+    offset: number;
     limit: number;
   }) {
-    const storefront = await activeStorefront();
-    if (!storefront) return { pages: [], total: 0 };
     const db = await getDb();
     const conditions: SQL[] = [
-      eq(storefrontPages.storefrontId, storefront.id),
+      eq(storefrontPages.storefrontId, options.storefrontId),
       isNull(storefrontPages.deletedAt),
     ];
     if (options.query?.trim()) {
@@ -173,10 +177,13 @@ export const storefrontPageDal = {
         .where(condition)
         .orderBy(options.sortOrder === "asc" ? asc(column) : desc(column))
         .limit(options.limit)
-        .offset((options.page - 1) * options.limit),
+        .offset(options.offset),
     ]);
     return {
-      pages: rows.map(toStorefrontPageSummaryDTO),
+      pages: rows.map((row) => ({
+        ...toStorefrontPageSummaryDTO(row),
+        createdAt: row.createdAt,
+      })),
       total: Number(counts[0]?.value ?? 0),
     };
   },

@@ -144,6 +144,8 @@ export const dashboardSearchSchema = z.object({
   collection: z.string().max(64).optional(),
   /** Shows that collection's trash (deleted items) instead of its list. */
   trash: z.boolean().optional(),
+  /** Pages: the address of the Theme page whose content form is open. */
+  themePage: z.string().max(512).optional(),
   q: z.string().optional(),
   /**
    * A scalar keeps old/shareable single-sort URLs valid. Assets promotes these
