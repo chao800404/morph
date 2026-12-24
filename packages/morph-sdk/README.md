@@ -167,6 +167,47 @@ const { hero } = home;
 - **AsyncLocalStorage on Workers.** The official `@astrojs/cloudflare` adapter already adds `nodejs_als` to the Worker config it writes, when no ALS-capable flag is set. Morph adds nothing.
 - **Build identity.** An Astro build names the SDK it carries in its compiler version, as a Start build does: `<astro>+morph-sdk.<16 hex>`.
 
+## Pictures
+
+Morph serves the pictures of published content and of products at six widths:
+320, 640, 960, 1280, 1920 and 2560 pixels. `morphImage` writes the attributes
+that let the browser take the one it needs:
+
+```jsx
+import { morphImage } from "@morph/sdk";
+
+<img
+  {...morphImage(hero.image, { sizes: "(min-width: 60rem) 50vw, 100vw" })}
+  alt={hero.image.alt}
+/>
+```
+
+- It takes an address, an image field's `{ src, alt }`, or a product's picture.
+  The same object works on an `<img>` in an Astro file.
+- `sizes` says how wide the picture is shown. Left out, it is `100vw`.
+- Pictures load lazily. Give the first large picture of a page
+  `{ priority: true }`.
+- `width` and `height` are written when Morph knows the picture's size, so the
+  page does not move while it loads. Content whose picture was chosen before
+  this existed has none until the picture is chosen again; `width` and `height`
+  can also be given as options. Style the picture with `height: auto` where
+  only its width is set.
+- An address Morph does not serve (another site's, a file of the Theme, the
+  editor's preview) is left as it is, without a `srcset`. A plain `<img>` is
+  never rewritten.
+- In Design the picture is selected as its field either way. The Position
+  control also needs `src` written as its own attribute, as the Starter does:
+  `src={image.src} srcSet={morphImage(image.src).srcSet} sizes="50vw"`.
+- The helper reads no content, so a component that takes it can still be hidden
+  and published. Taking anything else of the SDK in a component cannot.
+- In an Astro Theme, a picture that is a file of the Theme belongs to Astro's
+  own `<Image>`.
+
+What is sent: WebP where the browser takes it, else the picture's own format;
+never larger than the original. SVG, GIF, AVIF, animated pictures and files over
+20 MB are sent as they are, and so is any picture whose resize fails. A width
+that is not one of the six is answered with 400.
+
 ## How a Theme gets the SDK
 
 A Theme does not install the SDK or own its files. The platform puts a copy in each build workspace, so the code a Theme runs is the code these tests ran.

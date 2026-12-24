@@ -299,6 +299,30 @@ describe("classifyHideCapability: refused before hiding", () => {
     });
   });
 
+  it("lets a component take the SDK's picture helper, which reads nothing, and no more of the SDK", () => {
+    const withImport = (statement: string) =>
+      theme(contentRoute(`  return <Hero {...content("h1")} />;`), [
+        {
+          path: "src/components/Hero.tsx",
+          content: `${statement}\n${HERO}`,
+        },
+      ]);
+    expect(
+      classify(withImport(`import { morphImage } from "@morph/sdk";`), "h1"),
+    ).toMatchObject({ kind: "supported" });
+    for (const statement of [
+      `import { morphImage, createMorph } from "@morph/sdk";`,
+      `import * as sdk from "@morph/sdk";`,
+      `export { morphImage } from "@morph/sdk";`,
+      `import { morph } from "@morph/sdk/start";`,
+    ]) {
+      expect(classify(withImport(statement), "h1"), statement).toMatchObject({
+        kind: "unsupported",
+        reason: "untraced-use",
+      });
+    }
+  });
+
   it("H8: an @morph/sdk/start loader is not proven by B1 yet, so no call site is found", () => {
     const files = theme(
       loaderRoute(

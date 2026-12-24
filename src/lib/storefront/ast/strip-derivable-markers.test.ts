@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { stripDerivableMarkers } from "./strip-derivable-markers";
 import {
   LEGACY_STARTER_THEME_PRODUCT_DETAIL_MARKED_SOURCE,
+  LEGACY_STARTER_THEME_PRODUCT_DETAIL_ONE_SIZE_IMAGE_SOURCE,
   LEGACY_STARTER_THEME_PRODUCT_LIST_MARKED_SOURCE,
-  starterThemeCatalogSource,
+  LEGACY_STARTER_THEME_PRODUCT_LIST_ONE_SIZE_IMAGE_SOURCE,
 } from "../starter-theme-catalog-files";
 
 const strip = (content: string, path = "src/components/Thing.tsx") =>
@@ -56,15 +57,16 @@ export default function Principles({ label = "Why we choose differently" }: Prin
     }
   });
 
-  // The transform has to agree with the copy the Starter now ships, or the two
-  // routes to a clean file would disagree about what clean means.
-  it("lands on the source the generator already writes", () => {
+  // The transform has to agree with the copy the Starter shipped without the
+  // markers, or the two routes to a clean file would disagree about what clean
+  // means. That copy is recognised by the upgrade, which adds the sizes.
+  it("lands on the source the generator wrote until the pictures got their sizes", () => {
     expect(
       strip(LEGACY_STARTER_THEME_PRODUCT_LIST_MARKED_SOURCE)?.content,
-    ).toBe(starterThemeCatalogSource("src/components/ProductList.tsx"));
+    ).toBe(LEGACY_STARTER_THEME_PRODUCT_LIST_ONE_SIZE_IMAGE_SOURCE);
     expect(
       strip(LEGACY_STARTER_THEME_PRODUCT_DETAIL_MARKED_SOURCE)?.content,
-    ).toBe(starterThemeCatalogSource("src/components/ProductDetail.tsx"));
+    ).toBe(LEGACY_STARTER_THEME_PRODUCT_DETAIL_ONE_SIZE_IMAGE_SOURCE);
   });
 
   it("keeps a marker the compiler cannot reproduce", () => {

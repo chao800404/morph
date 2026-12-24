@@ -103,8 +103,14 @@ import {
  *     `@tailwindcss/vite` is brought to the new ones; a version the author
  *     chose stays and the build reports it. No source file changes, and the
  *     preview runtime rule is 32's.
+ * 35: untouched `Hero`, `CategoryShowcase`, `ImageWithText`, `ProductList` and
+ *     `ProductDetail` components give each picture a `srcSet` (`morphImage`
+ *     from `@morph/sdk`) and `sizes`, so a published page sends a phone a
+ *     picture of its own width. The picture's address, its fields and its
+ *     position are read as before, and a picture Morph does not serve keeps
+ *     its one address. The preview runtime rule is 32's.
  */
-export const STOREFRONT_STARTER_TEMPLATE_VERSION = 34;
+export const STOREFRONT_STARTER_TEMPLATE_VERSION = 35;
 
 const imageSrc = "/static/storefront/theme-preview-default.png";
 

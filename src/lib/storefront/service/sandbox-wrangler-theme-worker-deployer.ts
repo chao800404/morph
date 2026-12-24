@@ -312,6 +312,7 @@ export function wranglerDeployConfig(
     // the one it was before, byte for byte. `wrangler deploy` turns the cache
     // off for a config without it.
     ...(plan.cachePages ? { cache: { enabled: true } } : {}),
+    ...(plan.imagesBinding ? { images: { binding: plan.imagesBinding } } : {}),
     no_bundle: true,
     rules: [{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }],
     // No public address of its own. Morph Core reaches the Theme Worker

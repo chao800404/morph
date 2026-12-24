@@ -110,6 +110,9 @@ export type MorphProductAsset = Readonly<{
   id: string;
   name: string;
   url: string;
+  /** The picture's own size in pixels, where the store knows it. */
+  width?: number | null;
+  height?: number | null;
 }>;
 
 export type MorphProduct = MorphProductListItem &

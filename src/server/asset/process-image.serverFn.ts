@@ -1,4 +1,5 @@
 import { assetDal } from "@/lib/asset/dal/asset.dal";
+import { pictureSize } from "@/lib/asset/picture-size";
 import {
   checkProcessedImage,
   processedImageRejectionMessage,
@@ -45,6 +46,7 @@ export const processImage = createServerFn({ method: "POST" })
       };
     }
 
+    const measured = pictureSize(new Uint8Array(arrayBuffer));
     const fileId = crypto.randomUUID();
     const fileName = `${fileId}.png`;
     const key = `assets/${fileName}`;
@@ -78,6 +80,9 @@ export const processImage = createServerFn({ method: "POST" })
         await assetDal.updateProcessedImage(assetId, {
           url: r2Url,
           size: croppedFile.size,
+          // The picture it replaces had another size.
+          width: measured?.width ?? null,
+          height: measured?.height ?? null,
           mimeType: "image/png",
           metadata: { version: 1, r2Key: key },
           updatedBy: user.id,
@@ -107,6 +112,7 @@ export const processImage = createServerFn({ method: "POST" })
         originalName: `${newName}.png`,
         mimeType: "image/png",
         size: croppedFile.size,
+        ...measured,
         url: r2Url,
         metadata: { version: 1, r2Key: key },
         uploadedBy: user.id,

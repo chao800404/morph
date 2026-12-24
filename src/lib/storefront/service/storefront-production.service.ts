@@ -20,6 +20,11 @@ import {
   type PublishedMediaPorts,
 } from "./storefront-media-delivery";
 import {
+  requestedImageWidth,
+  serveImageWidth,
+  type ImageVariantRuntime,
+} from "./storefront-image-variant";
+import {
   PRODUCTION_ARTIFACT_POLICY,
   sanitizeArtifactPath,
   serveThemeArtifact,
@@ -457,6 +462,8 @@ export type StorefrontProductionServiceOptions = Readonly<{
   }>;
   /** Required to serve published CMS media on the merchant hostname. */
   mediaPorts?: PublishedMediaPorts;
+  /** Resizes published pictures; without it a width answers the original. */
+  imageVariants?: ImageVariantRuntime;
   catalogHandler?: (
     request: Request,
     resolved: ResolvedStorefrontHost,
@@ -1029,15 +1036,20 @@ export class StorefrontProductionService {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return errorResponse(405, "Method not allowed.");
     }
-    if (!this.options.mediaPorts || !this.options.r2Bucket) {
+    const { mediaPorts, r2Bucket } = this.options;
+    if (!mediaPorts || !r2Bucket) {
       return errorResponse(503, "Storefront media is not configured.");
     }
+    const params = new URL(request.url).searchParams;
+    const width = requestedImageWidth(params);
+    if (width === "invalid")
+      return errorResponse(400, "Unsupported image width.");
 
     const lookup = await lookupPublishedMedia({
       assetId,
-      storageKey: new URL(request.url).searchParams.get("version"),
+      storageKey: params.get("version"),
       publicationId: resolved.contentPublicationId,
-      ports: this.options.mediaPorts,
+      ports: mediaPorts,
       // The release's own source: collection media is authorised by its
       // declaration, as the release's collection reads are answered.
       source: {
@@ -1050,42 +1062,61 @@ export class StorefrontProductionService {
     // an unpublished id should be able to distinguish.
     if (lookup.status !== "found") return errorResponse(404, "Not found.");
 
-    const object = await this.options.r2Bucket.get(lookup.storageKey);
-    if (!object) return errorResponse(404, "Not found.");
+    const { storageKey } = lookup;
+    const entity = `${resolved.releaseId}:${encodeURIComponent(storageKey)}`;
+    // Bytes are immutable for an asset id, and the release id in the tag
+    // keeps a rollback from serving a stale cache entry under the same URL.
+    const cacheControl = "public, max-age=300, must-revalidate";
+    const missing = () => errorResponse(404, "Not found.");
+    const load = () => r2Bucket.get(storageKey);
+    const original = (
+      object: NonNullable<Awaited<ReturnType<typeof load>>>,
+      body: typeof object.body,
+    ) => {
+      const headers = new Headers();
+      // The stored asset row is the type authority; R2 metadata is a fallback
+      // for objects written before a type was recorded.
+      const contentType =
+        lookup.contentType ??
+        object.httpMetadata?.contentType ??
+        "application/octet-stream";
+      headers.set("Content-Type", contentType);
+      headers.set("Cache-Control", cacheControl);
+      headers.set("ETag", `"${entity}"`);
+      headers.set("X-Content-Type-Options", "nosniff");
+      // Never inline: a stored SVG is script-capable, and this route has no
+      // session to lose but the storefront's own origin to protect. Isolated
+      // too, whatever its stored verdict.
+      if (isSvgContentType(headers.get("Content-Type"))) {
+        applyLibrarySvgHeaders(headers, null, { inlineAllowed: false });
+      }
 
-    const headers = new Headers();
-    // The stored asset row is the type authority; R2 metadata is a fallback
-    // for objects written before a type was recorded.
-    const contentType =
-      lookup.contentType ??
-      object.httpMetadata?.contentType ??
-      "application/octet-stream";
-    headers.set("Content-Type", contentType);
-    // Bytes are immutable for an asset id, and the release id keeps a rollback
-    // from serving a stale cache entry under the same URL.
-    headers.set("Cache-Control", "public, max-age=300, must-revalidate");
-    headers.set(
-      "ETag",
-      `"${resolved.releaseId}:${encodeURIComponent(lookup.storageKey)}"`,
-    );
-    headers.set("X-Content-Type-Options", "nosniff");
-    // Never inline: a stored SVG is script-capable, and this route has no
-    // session to lose but the storefront's own origin to protect. Isolated
-    // too, whatever its stored verdict.
-    if (isSvgContentType(headers.get("Content-Type"))) {
-      applyLibrarySvgHeaders(headers, null, { inlineAllowed: false });
+      if (request.headers.get("if-none-match") === headers.get("ETag")) {
+        return new Response(null, { status: 304, headers });
+      }
+
+      return new Response(request.method === "HEAD" ? null : body, {
+        status: 200,
+        headers,
+      });
+    };
+
+    if (width !== null) {
+      return serveImageWidth({
+        ...this.options.imageVariants,
+        request,
+        width,
+        storageKey,
+        entity,
+        cacheControl,
+        load,
+        original,
+        missing,
+      });
     }
-
-    if (request.headers.get("if-none-match") === headers.get("ETag")) {
-      return new Response(null, { status: 304, headers });
-    }
-
-    return new Response(request.method === "HEAD" ? null : object.body, {
-      status: 200,
-      headers,
-    });
+    const object = await load();
+    return object ? original(object, object.body) : missing();
   }
-
 
   /**
    * Serves a page the active release registered as static HTML, or returns

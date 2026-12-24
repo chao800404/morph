@@ -40,6 +40,10 @@ import { storefrontContentScopedRead } from "../service/storefront-content-read"
 import { normalizeRoutePath } from "../theme-template-routes";
 import { normalizeThemeSourcePath } from "./theme-content-binding";
 import { parseThemeSourceAst } from "./theme-source-ast";
+import {
+  importsOnlySdkImage,
+  withoutSdkImageImports,
+} from "./sdk-image-import";
 import type { HideRefusalReason } from "./theme-hide-capability";
 import {
   ASTRO_TRUSTED_MORPH_SOURCE,
@@ -367,7 +371,8 @@ function otherReaders(
     const path = normalizeThemeSourcePath(file.path);
     if (path === routeFile || !path.startsWith("src/")) continue;
     const reads =
-      SDK_NAME.test(file.content) || CONTENT_ENDPOINT.test(file.content);
+      SDK_NAME.test(withoutSdkImageImports(file.content)) ||
+      CONTENT_ENDPOINT.test(file.content);
     if (!reads) continue;
     if (!PAGE_FILE.test(path) || CONTENT_ENDPOINT.test(file.content)) {
       return `${path} reads content itself`;
@@ -467,6 +472,12 @@ export function classifyAstroHideCapability(args: {
     if (node.type !== "ImportDeclaration") continue;
     const source = String(node.source?.value ?? "");
     if (!SDK_NAME.test(source)) continue;
+    const names = (node.specifiers ?? []).map((specifier: AnyNode) =>
+      specifier.type === "ImportSpecifier"
+        ? String(specifier.imported?.name ?? specifier.imported?.value)
+        : "",
+    );
+    if (importsOnlySdkImage(source, names)) continue;
     if (source !== ASTRO_TRUSTED_MORPH_SOURCE) {
       return unsupported("unsupported-shape", `the page imports ${source}`);
     }

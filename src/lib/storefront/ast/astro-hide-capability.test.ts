@@ -228,6 +228,32 @@ const { hero } = about;`,
     ).toMatchObject({ kind: "supported" });
   });
 
+  it("lets a component and the page itself take the SDK's picture helper, which reads nothing", async () => {
+    const picture = {
+      path: "src/components/Picture.astro",
+      content: `---\nimport { morphImage } from "@morph/sdk";\nconst { image } = Astro.props;\n---\n<img {...morphImage(image)} alt="" />\n`,
+    };
+    const withHelper = page(
+      `import { morphImage } from "@morph/sdk";
+const home = await morph.pages.get("/");
+const { hero } = home;
+const logo = morphImage("/logo.png");`,
+      `<Hero {...hero} /><img {...logo} alt="" />`,
+    );
+    expect(await classify(BASE, [picture])).toMatchObject({ kind: "supported" });
+    expect(await classify(withHelper, [picture])).toMatchObject({
+      kind: "supported",
+    });
+    expect(
+      await classify(BASE, [
+        {
+          ...picture,
+          content: picture.content.replace("{ morphImage }", "{ morphImage, createMorph }"),
+        },
+      ]),
+    ).toMatchObject({ kind: "unsupported", reason: "component-reads-content" });
+  });
+
   it("canonicalizes another page's read as Core's content read does (query, hash, dot segments)", async () => {
     for (const target of ["/?preview=1", "/#top", "/./", "/index/..", "/?"]) {
       const mirror = {

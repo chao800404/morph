@@ -124,7 +124,7 @@ export async function runAstroPrerenderBuild(options: {
   /** The nonce the workspace's files are written with. */
   nonce?: string;
   /** Files already in the workspace before the build, e.g. stale records. */
-  before?: readonly Readonly<{ path: string; content: string }>[];
+  before?: readonly Readonly<{ path: string; content: string | Uint8Array }>[];
   /**
    * Load the module hook a native build loads first, which gives every
    * `cloudflare(...)` `inspectorPort: false` (tanstack-start-native-wrapper.ts).

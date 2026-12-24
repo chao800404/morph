@@ -1,5 +1,10 @@
 import { parse } from "@babel/parser";
 import {
+  morphImage,
+  type MorphImageOptions,
+  type MorphImageSource,
+} from "../../../packages/morph-sdk/src/image";
+import {
   Fragment,
   cloneElement,
   createElement,
@@ -7,6 +12,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { morphImageSpreadPicture } from "@/lib/storefront/ast/sdk-image-import";
 import { SAFE_THEME_INLINE_ROUTE_COMPONENT } from "@/lib/storefront/compiler/theme-route-registry";
 import {
   TANSTACK_ROUTER_MODULE,
@@ -492,6 +498,21 @@ function evaluateCall(
       node.arguments.map((argument: any) =>
         evaluateExpression(argument, env, context),
       ),
+    );
+  }
+
+  // The SDK's own helper, run as the published page runs it: it reads nothing
+  // but its arguments.
+  if (
+    node.callee?.type === "Identifier" &&
+    node.callee.name === "morphImage"
+  ) {
+    const [image, options] = (node.arguments ?? []).map((argument: any) =>
+      evaluateExpression(argument, env, context),
+    );
+    return morphImage(
+      image as MorphImageSource,
+      (options ?? undefined) as MorphImageOptions | undefined,
     );
   }
 
@@ -1105,6 +1126,11 @@ function inferElementFieldKey(
   }
 
   for (const attribute of node.openingElement?.attributes ?? []) {
+    const picture = morphImageSpreadPicture(attribute);
+    const fromPicture =
+      picture &&
+      accept(inferBoundPropName(picture, inMap ? itemVariableName : null));
+    if (fromPicture) return fromPicture;
     if (
       attribute?.type !== "JSXAttribute" ||
       attribute.name?.type !== "JSXIdentifier" ||

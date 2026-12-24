@@ -32,6 +32,34 @@ describe("verifyThemeMediaValue", () => {
     });
   });
 
+  // Content saved before sizes existed must come back as it was saved.
+  it("writes the library's size, and only where the caller named one", () => {
+    const sized = { ...asset, width: 1600, height: 900 };
+    const media = {
+      source: "asset" as const,
+      mediaType: "image" as const,
+      assetId: "a1",
+      url: "/assets/real.png",
+    };
+    expect(verifyThemeMediaValue({ media, asset: sized })).toEqual({
+      ok: true,
+      value: media,
+    });
+    expect(
+      verifyThemeMediaValue({
+        media: { ...media, width: 1, height: 1 },
+        asset: sized,
+      }),
+    ).toEqual({ ok: true, value: { ...media, width: 1600, height: 900 } });
+    // A size the library does not know is not taken from the caller.
+    expect(
+      verifyThemeMediaValue({
+        media: { ...media, width: 1, height: 1 },
+        asset,
+      }),
+    ).toEqual({ ok: true, value: media });
+  });
+
   it("refuses an id that names nothing", () => {
     expect(
       verifyThemeMediaValue({

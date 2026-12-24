@@ -198,6 +198,15 @@ const PAGE_SECTIONS = [
   "starter-principles",
   "starter-story",
 ].map((slot) => `src/components/page-sections/index/${slot}/index.tsx`);
+/** The sections whose picture got its sizes at 35, in both of their places. */
+const PICTURE_SECTIONS = [
+  "src/components/page-sections/index/starter-categories/index.tsx",
+  "src/components/page-sections/index/starter-hero/index.tsx",
+  "src/components/page-sections/index/starter-story/index.tsx",
+  "src/components/sections/CategoryShowcase.tsx",
+  "src/components/sections/Hero.tsx",
+  "src/components/sections/ImageWithText.tsx",
+];
 const MANIFEST = "morph.theme.json";
 
 describe("Starter history fixtures", () => {
@@ -223,11 +232,12 @@ describe("Starter history fixtures", () => {
     );
   });
 
-  it("v28 is the current Starter apart from the files versions 29 and 30 changed, and the pins and root 33 changed", () => {
+  it("v28 is the current Starter apart from the files versions 29, 30, 33 and 35 changed", () => {
     const { differs, extra, missing } = diffAgainstCurrent(workspace(28));
     expect({ differs, extra, missing }).toEqual({
       differs: [
         "package.json",
+        ...PICTURE_SECTIONS,
         "src/layouts/StorefrontLayout.tsx",
         "src/morph/content.ts",
         "src/routes/__root.tsx",
@@ -237,10 +247,15 @@ describe("Starter history fixtures", () => {
     });
   });
 
-  it("v29 is the current Starter apart from the one file version 30 changed, and the pins and root 33 changed", () => {
+  it("v29 is the current Starter apart from the files versions 30, 33 and 35 changed", () => {
     const { differs, extra, missing } = diffAgainstCurrent(workspace(29));
     expect({ differs, extra, missing }).toEqual({
-      differs: ["package.json", "src/morph/content.ts", "src/routes/__root.tsx"],
+      differs: [
+        "package.json",
+        ...PICTURE_SECTIONS,
+        "src/morph/content.ts",
+        "src/routes/__root.tsx",
+      ],
       extra: [],
       missing: [],
     });
@@ -393,7 +408,7 @@ describe("upgrading whole Starter workspaces from history", () => {
         // The pins are ones an earlier Starter wrote, so the refusal says
         // what brings them forward, after naming each mismatch as before.
         expect(old).toThrow(
-          /must equal the supported version [0-9.]+\. Apply the Starter upgrade \(Starter 34\) in the editor before building again: package\.json still has toolchain versions an earlier Starter wrote\.$/,
+          /must equal the supported version [0-9.]+\. Apply the Starter upgrade \(Starter 35\) in the editor before building again: package\.json still has toolchain versions an earlier Starter wrote\.$/,
         );
       }
     });

@@ -53,8 +53,9 @@ import { insertThrowawayTheme } from "./helpers/throwaway-theme";
  *       the current Starter's upgrade) and the live site stays on the
  *       release it had: a baseline the test publishes itself from the
  *       current Starter, before it installs v28's files. The review lists
- *       exactly the files versions 29, 30, 33 and 34 changed (the pins, the
- *       layout, the content module and the root); after it is applied the
+ *       exactly the files versions 29, 30, 33, 34 and 35 changed (the pins,
+ *       the layout, the content module, the root and the picture sections);
+ *       after it is applied the
  *       workspace is the current Starter (package.json equal as JSON). A new
  *       build is published as R1; the home page and a non-home route render,
  *       a draft edit does not leak, and rolling back to the baseline serves
@@ -147,7 +148,7 @@ const ROOT = "src/routes/__root.tsx";
  * match `starter-history-upgrade.test.ts`); a new Starter version changes
  * them, and this check makes that a decision rather than a drift.
  */
-const UPGRADE_TARGET_STARTER = 34;
+const UPGRADE_TARGET_STARTER = 35;
 /**
  * The files versions 29 (the layout) and 30 (the content module) changed.
  * Version 31 (#433) changed no file: it re-offers the content migration to
@@ -159,9 +160,19 @@ const UPGRADE_TARGET_STARTER = 34;
  * address no route matches); v28's root is Starter 32's, untouched beside
  * the Starter's own content module, so the upgrade replaces it. Version 34
  * moves the toolchain pins again (Start 1.170 on Vite 8) and no other file:
- * package.json is already in each list.
+ * package.json is already in each list. Version 35 gives the picture sections
+ * their picture's sizes, in the section library and in the home page's own
+ * copies; v20 has neither yet, and its flat components are in its list.
  */
-const V28_REVIEW = [PACKAGE, LAYOUT, CONTENT, ROOT];
+const PICTURE_SECTIONS = [
+  "src/components/page-sections/index/starter-categories/index.tsx",
+  "src/components/page-sections/index/starter-hero/index.tsx",
+  "src/components/page-sections/index/starter-story/index.tsx",
+  "src/components/sections/CategoryShowcase.tsx",
+  "src/components/sections/Hero.tsx",
+  "src/components/sections/ImageWithText.tsx",
+];
+const V28_REVIEW = [PACKAGE, LAYOUT, CONTENT, ROOT, ...PICTURE_SECTIONS];
 const MANIFEST = "morph.theme.json";
 /** A Starter route that is not the home page. */
 const OTHER_ROUTE = "/order-transfer";
@@ -448,7 +459,7 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
     expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(UPGRADE_TARGET_STARTER);
     expect(starterVersion({ scope })).toBe(STOREFRONT_STARTER_TEMPLATE_VERSION);
     // Equal to the current Starter, apart from exactly the files versions
-    // 29, 30, 33 and 34 changed.
+    // 29, 30, 33, 34 and 35 changed.
     for (const file of V28.files) {
       if (V28_REVIEW.includes(file.path)) {
         expect(original[file.path], file.path).not.toBe(file.content);
@@ -737,7 +748,8 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
       expect(unchanged.releases).toBe(releasesBefore);
       await expectPublicSite(storefront, baselineMarker, []);
 
-      // The reviewed upgrade: the files versions 29, 30, 33 and 34 changed.
+      // The reviewed upgrade: the files versions 29, 30, 33, 34 and 35
+      // changed.
       const { after } = await reviewAndApply(page, run, V28_REVIEW);
       // As the unit test holds for v28: package.json has the current pins,
       // serialised by the upgrade with a trailing newline; every other file

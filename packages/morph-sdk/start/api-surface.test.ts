@@ -64,10 +64,12 @@ import type {
 import * as start from "./index";
 
 const CORE_RUNTIME_EXPORTS = [
+  "MORPH_IMAGE_WIDTHS",
   "MorphError",
   "auth",
   "createMorph",
   "isMorphError",
+  "morphImage",
   "storage",
 ];
 const START_RUNTIME_EXPORTS = [

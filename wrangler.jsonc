@@ -47,6 +47,12 @@
   "observability": {
     "enabled": true,
   },
+  // Resizes published pictures (storefront-image-variant.ts). Free up to
+  // 5,000 (picture, width) pairs a month; past that, or without the binding,
+  // the original is sent.
+  "images": {
+    "binding": "IMAGES",
+  },
   "d1_databases": [
     {
       "binding": "DATABASE",

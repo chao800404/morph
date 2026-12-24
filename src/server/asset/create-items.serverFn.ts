@@ -2,6 +2,7 @@ import { svgValidationMetadata } from "@/lib/asset/svg-delivery";
 import { assetFolderDal } from "@/lib/asset/dal/asset-folder.dal";
 import { CreateAssetFolderDTO } from "@/lib/asset/dto/asset-folder.dto";
 import { AssetInsertDTO } from "@/lib/asset/dto/asset.dto";
+import { PICTURE_HEADER_BYTES, pictureSize } from "@/lib/asset/picture-size";
 import {
   assetFolderCreateSchema,
   assetMetadataSchema,
@@ -404,6 +405,14 @@ async function internalCreateAsset(
         uploadedKeys.push(key);
 
         const duration = durations[index] ?? undefined;
+        const measured =
+          assetType === "image"
+            ? pictureSize(
+                new Uint8Array(
+                  await file.slice(0, PICTURE_HEADER_BYTES).arrayBuffer(),
+                ),
+              )
+            : null;
         const r2Url = `/${key}`;
         const nameWithoutExtension = file.name.replace(/\.[^/.]+$/, "");
 
@@ -419,6 +428,7 @@ async function internalCreateAsset(
           uploadedBy: user.id,
           updatedBy: user.id,
           duration,
+          ...measured,
           metadata: assetMetadataSchema.parse({ version: 1, r2Key: key }),
         };
 

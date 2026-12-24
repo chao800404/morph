@@ -19,6 +19,8 @@ export type ProductVariantAssetRow = {
   rank: number;
   name: string;
   url: string;
+  width: number | null;
+  height: number | null;
 };
 export type ProductVariantInventoryKitRow = ProductVariantInventoryItemDTO & {
   variantId: string;
@@ -57,7 +59,13 @@ export const toProductVariantDTO = (
   assets: assetRows
     .filter((asset) => asset.variantId === row.id)
     .sort((a, b) => a.rank - b.rank)
-    .map((asset) => ({ id: asset.assetId, name: asset.name, url: asset.url })),
+    .map((asset) => ({
+      id: asset.assetId,
+      name: asset.name,
+      url: asset.url,
+      width: asset.width,
+      height: asset.height,
+    })),
   inventoryKit: inventoryKitRows
     .filter((item) => item.variantId === row.id)
     .map(({ variantId: _variantId, ...item }) => item),

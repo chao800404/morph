@@ -1,0 +1,6 @@
+{
+  "bot": {
+    "issues": { "enabled": false },
+    "pullRequests": { "enabled": false }
+  }
+}

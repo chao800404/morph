@@ -4663,7 +4663,8 @@ export default function EditorialIntro({
   {
     path: "src/components/CategoryShowcase.tsx",
     mimeType: "text/typescript",
-    content: `import type { ThemeContentFields } from "../morph/content-fields";
+    content: `import { morphImage } from "@morph/sdk";
+import type { ThemeContentFields } from "../morph/content-fields";
 import ThemeLink from "../morph/link";
 
 export type CategoryShowcaseLink = {
@@ -4733,6 +4734,9 @@ export default function CategoryShowcase({
             <div className="aspect-[4/5] overflow-hidden bg-stone-800">
               <img
                 src={item.image?.src ?? item.imageSrc ?? "/static/storefront/theme-preview-default.png"}
+                srcSet={morphImage(item.image?.src ?? item.imageSrc).srcSet}
+                sizes="(min-width: 1024px) 42vw, 120vw"
+                loading="lazy"
                 alt={item.image?.alt ?? item.imageAlt ?? "Collection item"}
                 style={{ objectPosition: item.imagePosition ?? "center" }}
                 className="size-full object-cover opacity-80 transition-transform duration-500 ease-out group-hover:scale-[1.025]"
@@ -4763,7 +4767,8 @@ export default function CategoryShowcase({
   {
     path: "src/components/ImageWithText.tsx",
     mimeType: "text/typescript",
-    content: `import type { ThemeContentFields } from "../morph/content-fields";
+    content: `import { morphImage } from "@morph/sdk";
+import type { ThemeContentFields } from "../morph/content-fields";
 import ThemeLink from "../morph/link";
 
 export type ImageWithTextLink = {
@@ -4814,6 +4819,9 @@ export default function ImageWithText({
       >
         <img
           src={image?.src ?? imageSrc ?? "/static/storefront/theme-preview-default.png"}
+          srcSet={morphImage(image?.src ?? imageSrc).srcSet}
+          sizes="(min-width: 1024px) max(55vw, 60rem), max(110vw, 32rem)"
+          loading="lazy"
           alt={image?.alt ?? imageAlt ?? "Image with text"}
           style={{ objectPosition: imagePosition }}
           className="size-full scale-110 object-cover"

@@ -1,4 +1,8 @@
-import type { ThemeMediaKind, ThemeMediaValue } from "./theme-media";
+import {
+  themeMediaSize,
+  type ThemeMediaKind,
+  type ThemeMediaValue,
+} from "./theme-media";
 
 /**
  * Checks asset-backed media against the asset it claims to be.
@@ -18,6 +22,8 @@ export type VerifiableAsset = Readonly<{
   id: string;
   type: string;
   url: string;
+  width?: number | null;
+  height?: number | null;
 }>;
 
 export type MediaVerification =
@@ -54,9 +60,19 @@ export function verifyThemeMediaValue({
     return { ok: false, reason: "wrong-asset-type" };
   }
 
+  // The size is the library's too, never the caller's. It is written only
+  // where the caller named one, as the picker does: adding it to content that
+  // had none would hand the editor back something other than it saved.
+  const { width: _width, height: _height, ...claimed } = media;
+  const sized = media.mediaType === "image" && "width" in themeMediaSize(media);
   return {
     ok: true,
-    value: { ...media, assetId: asset.id, url: asset.url },
+    value: {
+      ...claimed,
+      assetId: asset.id,
+      url: asset.url,
+      ...(sized ? themeMediaSize(asset) : {}),
+    },
   };
 }
 
