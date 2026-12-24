@@ -1,12 +1,10 @@
-import {
-  BuildPreviewArtifactReadError,
-  type BuildPreviewArtifactFile,
-} from "./build-preview-artifact";
+import type { BuildPreviewArtifactFile } from "./build-preview-artifact";
 import {
   BUILD_PREVIEW_PULL_SCRIPT,
   type BuildPreviewPullList,
 } from "./build-preview-pull";
 import {
+  BuildPreviewArtifactReadError,
   BuildPreviewInstanceUnavailableError,
   type BuildPreviewInstanceStart,
   type BuildPreviewServer,

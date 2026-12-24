@@ -1,3 +1,4 @@
+import { BuildPreviewArtifactReadError } from "./build-preview-server.types";
 import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
@@ -79,16 +80,7 @@ export type BuildPreviewArtifactFile = Readonly<{
   open(): Promise<StoredArtifactBody>;
 }>;
 
-/** A file that could not be opened as the manifest's, after the artifact was read. */
-export class BuildPreviewArtifactReadError extends Error {
-  constructor(
-    readonly reason: "ARTIFACT_UNREADABLE" | "ARTIFACT_INTEGRITY",
-    message: string,
-  ) {
-    super(message);
-    this.name = "BuildPreviewArtifactReadError";
-  }
-}
+export { BuildPreviewArtifactReadError };
 
 export type BuildPreviewArtifact = Readonly<{
   buildId: string;
