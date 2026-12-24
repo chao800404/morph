@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // As in preview-container.test.ts: what the runtime does with a container is
@@ -18,6 +19,8 @@ import {
   SandboxStartProbeError,
 } from "@/lib/storefront/compiler/sandbox-build-start";
 import { BuildContainer, BuildContainerEgress } from "./build-container";
+import { ONCE_READ } from "./container-object";
+import { newPreviewProcessId } from "./preview-container-processes";
 import {
   FAKE_IMAGE,
   FakeContainer,
@@ -198,8 +201,46 @@ describe("a build's commands", () => {
     expect(container.running).toBe(false);
   });
 
+  // moby/moby#53614: unread, about 1.5 MB locks Docker up for good.
+  it("lets nothing that may write a lot begin before its output is read", async () => {
+    const { object, container } = setUp();
+    await object.mkdir("/a");
+    container.commands.length = 0;
+    container.inputs.length = 0;
+    container.answer = () => ({ stdout: "x".repeat(1_500_000) });
+    expect((await object.exec("vite build")).stdout).toHaveLength(1_500_000);
+    expect((await object.readFile("/a")).content).toHaveLength(1_500_000);
+    expect((await object.listFiles("/a")).success).toBe(true);
+    const { stdout, stderr } = await object.getProcessLogs(
+      newPreviewProcessId(),
+    );
+    expect(stdout.length + stderr.length).toBe(3_000_000);
+    expect(container.commands).toHaveLength(5);
+    expect(container.commands[1]).toEqual(["cat", "--", "/a"]);
+    for (const input of container.inputs) {
+      expect(await new Response(input).text()).toBe("\n");
+    }
+  });
+
+  it("holds a command back in a real shell, and then runs it as it was given", async () => {
+    const script = 'printf "%s|" "$@"; cat; exit 7';
+    const child = spawn("bash", [
+      ...["-c", ONCE_READ, "morph"],
+      ...["bash", "-c", script, "x", "a b", "$(id)", "c'\nd"],
+    ]);
+    let written = "";
+    child.stdout.on("data", (chunk) => (written += chunk));
+    const ended = new Promise((resolve) => child.on("close", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(written).toBe("");
+    child.stdin.end("\nits own input");
+    expect(await ended).toBe(7);
+    expect(written).toBe("a b|$(id)|c'\nd|its own input");
+  });
+
   it("hands a large file on as a stream, and a small one as it is", async () => {
     const { object, container } = setUp();
+    await object.mkdir("/");
     container.answer = () => ({ stdout: "x".repeat(17 * 1024 * 1024) });
     const large = await object.readFile("/a", { encoding: "none" });
     expect(large.content).toBeInstanceOf(ReadableStream);

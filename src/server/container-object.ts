@@ -57,6 +57,18 @@ const PROCESS_START_LIMIT_MS = 30_000;
 const COMMAND_ANSWER_MARGIN_MS = 15_000;
 const READ_AS_STREAM_BYTES = 16 * 1024 * 1024;
 
+/**
+ * Holds a command back until its output is read: `run` writes the line it
+ * waits for, and the runtime takes that only after it began to read.
+ *
+ * `wrangler dev` asks Docker how a command is doing before it reads anything
+ * of it. A command that wrote about 1.5 MB and ended by then (measured
+ * 2026-12-25: 1,520 and 1,600 KB) has Docker wait for its reader while
+ * holding the lock that question needs. Neither gets on, and every later
+ * request for the container waits behind them (moby/moby#53614).
+ */
+export const ONCE_READ = 'read -r _; exec "$@"';
+
 /** Names one container: a port exposed in the one before is not this one's. */
 const RUNTIME = "morph:container-runtime";
 const SLEEP_AFTER = "morph:container-sleep-after";
@@ -419,18 +431,25 @@ export abstract class ContainerObject<Env> extends DurableObject<Env> {
       env?: Record<string, string>;
       input?: Uint8Array;
       limitMs?: number;
+      /** It may write a lot: see `ONCE_READ`. */
+      muchOutput?: boolean;
     }> = {},
   ): Promise<{ exitCode: number; stdout: ArrayBuffer; stderr: ArrayBuffer }> {
-    const { input, env, limitMs, ...rest } = options;
+    const { input, env, limitMs, muchOutput, ...rest } = options;
+    const stdin = [
+      ...(muchOutput ? ["\n"] : []),
+      ...(input ? [input as Uint8Array<ArrayBuffer>] : []),
+    ];
     let process: ContainerExecProcess | undefined;
     const answered = (async () => {
-      process = await this.container.exec(argv, {
-        ...rest,
-        env: { ...this.settings().env, ...env },
-        ...(input
-          ? { stdin: new Blob([input as Uint8Array<ArrayBuffer>]).stream() }
-          : {}),
-      });
+      process = await this.container.exec(
+        muchOutput ? ["bash", "-c", ONCE_READ, "morph", ...argv] : argv,
+        {
+          ...rest,
+          env: { ...this.settings().env, ...env },
+          ...(stdin.length ? { stdin: new Blob(stdin).stream() } : {}),
+        },
+      );
       const { exitCode, stdout, stderr } = await process.output();
       return { exitCode, stdout, stderr };
     })();
@@ -515,6 +534,7 @@ export abstract class ContainerObject<Env> extends DurableObject<Env> {
       {
         cwd: options.cwd ?? WORKSPACE,
         env: options.env,
+        muchOutput: true,
         ...(limitMs ? { limitMs: limitMs + COMMAND_ANSWER_MARGIN_MS } : {}),
       },
     ).finally(() => this.commandsRunning.delete(use));
@@ -559,7 +579,9 @@ export abstract class ContainerObject<Env> extends DurableObject<Env> {
     options?: { encoding?: string } | "utf8" | "binary",
   ): Promise<{ content: string | Uint8Array | ReadableStream<Uint8Array> }> {
     const encoding = typeof options === "string" ? options : options?.encoding;
-    const bytes = new Uint8Array(await this.must(["cat", "--", path]));
+    const bytes = new Uint8Array(
+      await this.must(["cat", "--", path], { muchOutput: true }),
+    );
     if (encoding === "none") {
       return {
         content:
@@ -596,15 +618,18 @@ export abstract class ContainerObject<Env> extends DurableObject<Env> {
     files: Array<{ absolutePath: string; type: string }>;
   }> {
     await this.ensureStarted();
-    const ran = await this.run([
-      "find",
-      root,
-      "-mindepth",
-      "1",
-      ...(options?.recursive ? [] : ["-maxdepth", "1"]),
-      "-printf",
-      "%y %p\\0",
-    ]);
+    const ran = await this.run(
+      [
+        "find",
+        root,
+        "-mindepth",
+        "1",
+        ...(options?.recursive ? [] : ["-maxdepth", "1"]),
+        "-printf",
+        "%y %p\\0",
+      ],
+      { muchOutput: true },
+    );
     const type: Record<string, string> = {
       f: "file",
       d: "directory",
@@ -650,8 +675,8 @@ export abstract class ContainerObject<Env> extends DurableObject<Env> {
     id: string,
   ): Promise<{ stdout: string; stderr: string }> {
     const [stdout, stderr] = await Promise.all([
-      this.must(processLogCommand(id, "stdout")),
-      this.must(processLogCommand(id, "stderr")),
+      this.must(processLogCommand(id, "stdout"), { muchOutput: true }),
+      this.must(processLogCommand(id, "stderr"), { muchOutput: true }),
     ]);
     return { stdout: text(stdout), stderr: text(stderr) };
   }

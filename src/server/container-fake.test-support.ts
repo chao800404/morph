@@ -1,3 +1,5 @@
+import { ONCE_READ } from "./container-object";
+
 /** The one image each class is given, as the runtime names it. */
 export const FAKE_IMAGE = "registry.example/sandbox@sha256:1";
 
@@ -7,14 +9,19 @@ export type StartOptions = Record<string, unknown> & {
 };
 export type Ran = { exitCode?: number; stdout?: string; stderr?: string };
 
+/** More than this, unread, and Docker locks itself up (container-object.ts). */
+const UNREAD_OUTPUT_LIMIT = 1_000_000;
+
 /** The runtime's container, and everything it was asked, in order. */
 export class FakeContainer {
   running = false;
   readonly images = { sandbox: FAKE_IMAGE };
   readonly asked: string[] = [];
   readonly starts: StartOptions[] = [];
+  /** As they were asked for, without what holds one back until it is read. */
   readonly commands: string[][] = [];
   readonly environments: Array<Record<string, string> | undefined> = [];
+  readonly inputs: Array<ReadableStream | undefined> = [];
   /** Why a start does not come up, by what it starts from. */
   refuse: (options: StartOptions) => string | null = () => null;
   answer: (argv: string[]) => Ran | Promise<Ran> = () => ({});
@@ -73,11 +80,23 @@ export class FakeContainer {
         ),
     };
   }
-  async exec(argv: string[], options?: { env?: Record<string, string> }) {
+  async exec(
+    asked: string[],
+    options?: { env?: Record<string, string>; stdin?: ReadableStream },
+  ) {
     if (!this.running) throw new Error("the container is not running");
+    const held = asked[2] === ONCE_READ;
+    const argv = held ? asked.slice(4) : asked;
     this.commands.push(argv);
     this.environments.push(options?.env);
+    this.inputs.push(options?.stdin);
     const { exitCode = 0, stdout = "", stderr = "" } = await this.answer(argv);
+    if (held) {
+      // Nothing else lets it go.
+      if (!options?.stdin) await new Promise(() => {});
+    } else if (stdout.length > UNREAD_OUTPUT_LIMIT) {
+      await new Promise(() => {});
+    }
     const bytes = (value: string) => new TextEncoder().encode(value).buffer;
     return {
       output: async () => ({
