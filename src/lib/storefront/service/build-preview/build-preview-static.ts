@@ -1,6 +1,9 @@
 import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
-import { openStoredArtifact } from "../../compiler/stored-artifact-object";
+import {
+  openStoredArtifact,
+  type StoredArtifactBody,
+} from "../../compiler/stored-artifact-object";
 import {
   planBuildPreview,
   type BuildPreviewBuildRecord,
@@ -107,6 +110,38 @@ async function staticFiles(args: {
   }
   builds.set(args.buildId, files);
   return files;
+}
+
+export type BuildPreviewStaticFile =
+  | Readonly<{ ok: true; body: StoredArtifactBody }>
+  | Readonly<{
+      ok: false;
+      reason: "NOT_IN_BUILD" | "ARTIFACT_UNREADABLE" | "ARTIFACT_INTEGRITY";
+    }>;
+
+/**
+ * One static file of a build, by the path it is served at, for the build's
+ * own container to lay out (`build-preview-pull.ts`).
+ */
+export async function openBuildPreviewStaticFile(args: {
+  buildId: string;
+  path: string;
+  readBuild(buildId: string): Promise<BuildPreviewBuildRecord | null>;
+  r2Bucket: R2BucketLike | undefined;
+}): Promise<BuildPreviewStaticFile> {
+  const { r2Bucket } = args;
+  if (!r2Bucket) return { ok: false, reason: "ARTIFACT_UNREADABLE" };
+  const file = (await staticFiles({ ...args, r2Bucket }))?.get(args.path);
+  if (!file) return { ok: false, reason: "NOT_IN_BUILD" };
+  const opened = await openStoredArtifact(r2Bucket, file.key, file);
+  if (opened.ok) return { ok: true, body: opened.body };
+  return {
+    ok: false,
+    reason:
+      opened.reason === "MISSING"
+        ? "ARTIFACT_UNREADABLE"
+        : "ARTIFACT_INTEGRITY",
+  };
 }
 
 /** The answer from storage, or null when the instance has to give one. */

@@ -20,6 +20,8 @@ import {
   type BuildPreviewArtifact,
   type BuildPreviewBuildRecord,
 } from "./build-preview-artifact";
+import type { BuildPreviewPullList } from "./build-preview-pull";
+import { openBuildPreviewStaticFile } from "./build-preview-static";
 import {
   decodeBuildPreviewStart,
   encodeBuildPreviewStart,
@@ -307,14 +309,53 @@ describe("reading the largest build for a Build Preview", () => {
   });
 });
 
-function containerSession(meter: StorageMeter) {
+/**
+ * The container, fetching its static files as `build-preview-pull.ts` does:
+ * each asked of the outbound policy's source, hashed as it arrives.
+ */
+function containerSession(
+  source: ReturnType<typeof largestBuild>,
+  arrive: (path: string, sha256: string) => string = (_path, sha256) => sha256,
+) {
+  const { meter } = source;
   const sink = sandboxFileSink(meter);
   let running = false;
+  let list: BuildPreviewPullList | null = null;
+  const pull = async () => {
+    for (const file of list!.files) {
+      const opened = await openBuildPreviewStaticFile({
+        buildId: source.build.id,
+        path: file.path,
+        readBuild: async () => source.build,
+        r2Bucket: source.bucket,
+      });
+      if (!opened.ok) throw new Error(`${opened.reason}: ${file.path}`);
+      const hash = createHash("sha256");
+      let size = 0;
+      for await (const chunk of opened.body as unknown as AsyncIterable<Uint8Array>) {
+        hash.update(chunk);
+        size += chunk.byteLength;
+        meter.sink(chunk.byteLength);
+      }
+      const sha256 = arrive(file.path, hash.digest("hex"));
+      if (sha256 !== file.sha256) {
+        throw new Error(`ARTIFACT_INTEGRITY: ${file.path}`);
+      }
+      sink.files.set(`${list!.root}${file.path}`, { size, sha256 });
+    }
+  };
   const session = {
     // A restore is staged beside the served tree and moved to it by one
     // command once every file is checked; the sink is told of the move.
     async exec(command: string) {
       const result = await sink.exec(command);
+      if (command.startsWith("node ")) {
+        try {
+          await pull();
+        } catch (error) {
+          return { ...result, success: false, stderr: (error as Error).message };
+        }
+      }
       const stage =
         /mv -T '([^']+)' \/workspace\/build-preview(?=[\s;]|$)/.exec(
           command,
@@ -331,7 +372,16 @@ function containerSession(meter: StorageMeter) {
       }
       return result;
     },
-    writeFile: sink.writeFile,
+    async writeFile(
+      path: string,
+      content: string,
+      options?: { encoding?: string },
+    ) {
+      if (path.endsWith("/files.json")) {
+        list = JSON.parse(Buffer.from(content, "base64").toString("utf8"));
+      }
+      return sink.writeFile(path, content, options);
+    },
     async startProcess(command: string) {
       sink.commands.push(command);
       return {
@@ -358,7 +408,7 @@ describe("hydrating a Build Preview container from the largest build", () => {
   it("holds about one piece of one file, and lands every file whole", async () => {
     const source = largestBuild();
     const artifact = await artifactOf(source);
-    const { sink, session } = containerSession(source.meter);
+    const { sink, session } = containerSession(source);
     const server = new CloudflareSandboxBuildPreviewServer({
       provider: { getSandbox: async () => session },
       readyTimeoutMs: 5_000,
@@ -388,41 +438,27 @@ describe("hydrating a Build Preview container from the largest build", () => {
     expect(sink.parts.size).toBe(0);
 
     // The measure. Nothing was read whole; the most Core ever held between
-    // storage and the container is one part of the 25 MiB file; and no
-    // single call to the SDK carried more than that part in base64.
+    // storage and the container is one piece of the 25 MiB file; and no
+    // single call to the SDK carried a file.
     expect(source.meter.readWhole).toEqual([]);
     expect(source.meter.maxInFlight).toBeLessThanOrEqual(3 * MIB + 64 * 1024);
     expect(sink.state.maxWriteChars).toBeLessThanOrEqual(4 * MIB + 16);
     expect(source.meter.maxInFlight).toBeLessThan(LARGEST / 4);
 
-    // The requests this one invocation made, reading the artifact and
-    // starting the container: 5000 files are 5000 fetches from storage, and
-    // everything else has to fit beside them under 10,000. Small files go
-    // into the container several to a call, and no file's record is asked
-    // for on its own.
-    const toStorage =
-      source.calls.head.length +
-      source.calls.get.length +
-      source.calls.list.length;
-    const toContainer = sink.state.writes + sink.state.execs;
+    // The invocation that starts the container makes a handful of calls to
+    // it, however many files the build has: the container asks for those
+    // itself, each request of its own. No file's record is asked for.
     expect(source.calls.head).toEqual([]);
-    expect(toStorage).toBeLessThanOrEqual(5010);
-    expect(toContainer).toBeLessThanOrEqual(250);
-    expect(toStorage + toContainer).toBeLessThanOrEqual(6000);
+    expect(source.calls.list.length).toBeLessThanOrEqual(10);
+    expect(sink.state.writes + sink.state.execs).toBeLessThanOrEqual(20);
   }, 60_000);
 
   it("refuses to run a file that did not arrive as the manifest's", async () => {
     const source = largestBuild();
     const artifact = await artifactOf(source);
-    const { sink, session } = containerSession(source.meter);
-    // The container joins the parts into something else.
-    const exec = session.exec;
-    session.exec = async (command: string) => {
-      const result = await exec(command);
-      return command.includes("scene.glb")
-        ? { ...result, success: false, exitCode: 1 }
-        : result;
-    };
+    const { sink, session } = containerSession(source, (path, sha256) =>
+      path === "/scene.glb" ? "0".repeat(64) : sha256,
+    );
     const server = new CloudflareSandboxBuildPreviewServer({
       provider: { getSandbox: async () => session },
       readyTimeoutMs: 5_000,
@@ -433,7 +469,7 @@ describe("hydrating a Build Preview container from the largest build", () => {
         artifact,
         contentOrigin: "https://bp-x.preview.example.test",
       }),
-    ).rejects.toThrow(/SANDBOX_FILE_NOT_WRITTEN/);
+    ).rejects.toThrow("ARTIFACT_INTEGRITY: /scene.glb");
     expect(sink.commands).not.toContain(BUILD_PREVIEW_CONTAINER_COMMAND);
   }, 60_000);
 });

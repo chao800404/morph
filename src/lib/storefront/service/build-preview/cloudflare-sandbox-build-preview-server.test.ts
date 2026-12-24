@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BuildPreviewArtifact } from "./build-preview-artifact";
+import {
+  BuildPreviewArtifactReadError,
+  type BuildPreviewArtifact,
+} from "./build-preview-artifact";
 import { fixturePreviewFile } from "./build-preview-artifact.fixture";
+import {
+  BUILD_PREVIEW_PULL_SCRIPT,
+  type BuildPreviewPullList,
+} from "./build-preview-pull";
 import { BuildPreviewInstanceUnavailableError } from "./build-preview-server.types";
 import {
   BUILD_PREVIEW_CONTAINER_COMMAND,
@@ -35,6 +42,15 @@ const artifact: BuildPreviewArtifact = {
 };
 
 const ROOT = "/workspace/build-preview";
+/** The container fetching its static files; group 1 is the list it is given. */
+const PULL = /^node '[^']+\/pull\.mjs' '([^']+)'$/;
+/** What a pull leaves in the container, for a list read back from there. */
+function pulled(listed: string) {
+  const list = JSON.parse(
+    Buffer.from(listed, "base64").toString("utf8"),
+  ) as BuildPreviewPullList;
+  return list.files.map((file) => [`${list.root}${file.path}`, file] as const);
+}
 /** The one command that moves a staged tree to `ROOT`; its stage is group 1. */
 const PROMOTION = /mv -T '([^']+)' '?\/workspace\/build-preview'?(?=[\s;]|$)/;
 
@@ -54,6 +70,18 @@ function fakeSession(
   const session = {
     exec: vi.fn(async (command: string) => {
       commands.push(command);
+      const list = PULL.exec(command)?.[1];
+      if (list) {
+        for (const [path] of pulled(written.get(list)!.content)) {
+          written.set(path, { content: "", encoding: "base64" });
+        }
+      }
+      const removed = /^rm -rf '([^']+)'$/.exec(command)?.[1];
+      if (removed) {
+        for (const path of [...written.keys()]) {
+          if (path.startsWith(`${removed}/`)) written.delete(path);
+        }
+      }
       // The promotion: what was staged becomes the tree that is served.
       const stage = PROMOTION.exec(command)?.[1];
       if (stage) {
@@ -356,12 +384,82 @@ describe("the container Build Preview transport", () => {
     expect(session.containerFetch).not.toHaveBeenCalled();
   });
 
-  it("reads several stored files at once", async () => {
+  it("has the container fetch its static files itself", async () => {
+    const { session, commands } = fakeSession();
+    const { server: target } = server(session as never);
+    const opened = vi.fn();
+    const asset = {
+      ...fixturePreviewFile("/img/\u6848\u4f8b.webp", "picture"),
+      open: async () => (opened(), new Uint8Array()),
+    };
+    await target.start({
+      instanceId: "Cap-1",
+      artifact: { ...artifact, assets: [asset] },
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+    // Not one of their bytes passes through Core's isolate.
+    expect(opened).not.toHaveBeenCalled();
+    const writes = session.writeFile.mock.calls;
+    const listed = writes.find(([path]) => path.endsWith("/files.json"))!;
+    const list = JSON.parse(
+      Buffer.from(listed[1], "base64").toString("utf8"),
+    ) as BuildPreviewPullList;
+    // Plain HTTP: the request is answered beside the container and touches no
+    // network, and only the policy ever sees it.
+    expect(list.origin).toBe("http://bp-x.preview.example.test");
+    expect(list.root).toMatch(/^\/workspace\/build-preview\.[0-9a-f-]+\/client$/);
+    expect(list.files).toEqual([
+      { path: asset.path, sizeBytes: asset.sizeBytes, sha256: asset.sha256 },
+    ]);
+    const script = writes.find(([path]) => path.endsWith("/pull.mjs"))!;
+    expect(Buffer.from(script[1], "base64").toString("utf8")).toBe(
+      BUILD_PREVIEW_PULL_SCRIPT,
+    );
+    // Before the tree is promoted, so what is served is whole.
+    const at = commands.findIndex((command) => PULL.test(command));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(
+      commands.findIndex((command) => PROMOTION.test(command)),
+    );
+  });
+
+  it("serves nothing when the container could not fetch its files", async () => {
+    for (const [stderr, reason] of [
+      ["ARTIFACT_UNREADABLE: /assets/app.css", "ARTIFACT_UNREADABLE"],
+      ["ARTIFACT_INTEGRITY: /assets/app.css", "ARTIFACT_INTEGRITY"],
+      ["connect ECONNREFUSED", null],
+    ] as const) {
+      const { session, commands } = fakeSession();
+      const exec = session.exec.getMockImplementation()!;
+      session.exec.mockImplementation(async (command: string) =>
+        PULL.test(command)
+          ? ({ success: false, stderr } as never)
+          : exec(command),
+      );
+      const { server: target } = server(session as never);
+      const failure = await start(target).then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain(stderr);
+      expect(failure instanceof BuildPreviewArtifactReadError).toBe(
+        reason !== null,
+      );
+      if (reason) {
+        expect((failure as BuildPreviewArtifactReadError).reason).toBe(reason);
+      }
+      expect(commands.some((command) => PROMOTION.test(command))).toBe(false);
+      expect(session.startProcess).not.toHaveBeenCalled();
+      expect(commands.at(-1)).toMatch(/^rm -rf /);
+    }
+  });
+
+  it("reads several stored modules at once", async () => {
     const { session } = fakeSession();
     let reading = 0;
     let most = 0;
     const slow = (index: number) => {
-      const file = fixturePreviewFile(`/img/${index}.webp`, `image ${index}`);
+      const file = fixturePreviewFile(`chunks/${index}.js`, `let a = ${index};`);
       return {
         ...file,
         open: async () => {
@@ -378,7 +476,7 @@ describe("the container Build Preview transport", () => {
       instanceId: "Cap-1",
       artifact: {
         ...artifact,
-        assets: Array.from({ length: 40 }, (_, index) => slow(index)),
+        modules: Array.from({ length: 40 }, (_, index) => slow(index)),
       },
       contentOrigin: "https://bp-x.preview.example.test",
     });
@@ -508,6 +606,18 @@ function sharedContainer() {
 
   const session = (by: Requester): BuildPreviewSandboxSession => ({
     exec: async (command) => {
+      const list = PULL.exec(command)?.[1];
+      if (list) {
+        const listed = files.get(list);
+        if (listed === undefined || !files.has(list.replace(/[^/]+$/, "pull.mjs"))) {
+          return { success: false, stderr: `Cannot find module '${list}'` };
+        }
+        for (const [path] of pulled(listed)) {
+          files.set(path, "");
+          wrote[by].add(top(path));
+        }
+        return { success: true };
+      }
       const stage = PROMOTION.exec(command)?.[1];
       if (stage) {
         // One command in the container: nothing comes between its check

@@ -1,4 +1,11 @@
-import type { BuildPreviewArtifactFile } from "./build-preview-artifact";
+import {
+  BuildPreviewArtifactReadError,
+  type BuildPreviewArtifactFile,
+} from "./build-preview-artifact";
+import {
+  BUILD_PREVIEW_PULL_SCRIPT,
+  type BuildPreviewPullList,
+} from "./build-preview-pull";
 import {
   BuildPreviewInstanceUnavailableError,
   type BuildPreviewInstanceStart,
@@ -29,12 +36,12 @@ import {
  * (`build-preview-egress.ts`). It sleeps after `sleepAfter` without a
  * request, and the next request starts it again through Core.
  *
- * The build's files go from storage to the container a bounded few at a time:
- * a large one as a stream cut into parts, small ones read ahead and sent
- * several to a call (`sandboxPackedWriter`). This isolate holds a bounded
- * number of bytes whatever the build's size, and a start of 5000 files makes
- * a few hundred calls to the container rather than 5000, beside the 5000 to
- * storage.
+ * The Worker's modules go from storage to the container a bounded few at a
+ * time: a large one as a stream cut into parts, small ones read ahead and sent
+ * several to a call (`sandboxPackedWriter`), so this isolate holds a bounded
+ * number of bytes whatever the build's size. The static files, which may be
+ * hundreds of megabytes, the container fetches itself meanwhile
+ * (`build-preview-pull.ts`).
  */
 
 export const BUILD_PREVIEW_CONTAINER_PORT = 8788;
@@ -332,7 +339,6 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         `BUILD_PREVIEW_CONTAINER_PREPARE: ${prepared.stderr ?? "mkdir failed"}`,
       );
     }
-    // In the order the artifact's files are listed in: modules, then assets.
     // Small files wait in a pack for the call that carries them, and each is
     // checked in the container against the manifest's SHA-256.
     const writer = sandboxPackedWriter(session, {
@@ -355,17 +361,52 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         bytesToBase64(new TextEncoder().encode(entry.text)),
         { encoding: "base64" },
       );
+    const pullAssets = async () => {
+      if (assets.length === 0) return;
+      const list: BuildPreviewPullList = {
+        origin: `http://${new URL(input.contentOrigin).hostname}`,
+        root: `${stage}/client`,
+        files: assets.map(({ path, file }) => ({
+          path: path.slice("client".length),
+          sizeBytes: file.sizeBytes,
+          sha256: file.sha256.toLowerCase(),
+        })),
+      };
+      const script = `${parts}/pull.mjs`;
+      const listed = `${parts}/files.json`;
+      const write = (path: string, text: string) =>
+        session.writeFile(path, bytesToBase64(new TextEncoder().encode(text)), {
+          encoding: "base64",
+        });
+      await write(script, BUILD_PREVIEW_PULL_SCRIPT);
+      await write(listed, JSON.stringify(list));
+      const pulled = await session.exec(
+        `node ${shellSingleQuote(script)} ${shellSingleQuote(listed)}`,
+      );
+      if (pulled.success) return;
+      const said = (pulled.stderr ?? "").trim().slice(-600);
+      const reason = /^(ARTIFACT_UNREADABLE|ARTIFACT_INTEGRITY): /m.exec(said);
+      throw reason
+        ? new BuildPreviewArtifactReadError(
+            reason[1] as BuildPreviewArtifactReadError["reason"],
+            said,
+          )
+        : new Error(`BUILD_PREVIEW_CONTAINER_FILES: ${said}`);
+    };
+    const pulling = pullAssets();
+    // Reported below, when its turn comes; until then it is not unhandled.
+    pulling.catch(() => undefined);
     try {
       await writeStored(modules);
       await writeStored(migrations);
       await writer.flush();
       await writeText(platformFiles[0]!);
-      await writeStored(assets);
-      await writer.flush();
+      await pulling;
       await writeText(platformFiles[1]!);
     } catch (error) {
-      // No pack still on its way may land in what is about to be removed.
+      // Nothing still on its way may land in what is about to be removed.
       await writer.drain();
+      await pulling.catch(() => undefined);
       await discard();
       throw error;
     }

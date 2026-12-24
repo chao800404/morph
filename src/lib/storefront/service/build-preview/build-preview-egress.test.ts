@@ -15,8 +15,20 @@ function deps() {
   const getPublishedDocument = vi.fn(async () => ({
     sections: [{ id: "hero", enabled: true, props: { heading: "Frozen" } }],
   }));
+  const openFile = vi.fn(async (buildId: string, path: string) =>
+    path === "/img/\u6848\u4f8b.webp"
+      ? { ok: true as const, body: new TextEncoder().encode(`${buildId} file`) }
+      : {
+          ok: false as const,
+          reason:
+            path === "/gone.css"
+              ? ("ARTIFACT_UNREADABLE" as const)
+              : ("NOT_IN_BUILD" as const),
+        },
+  );
   return {
     getPublishedDocument,
+    openFile,
     deps: {
       env: { THEME_PREVIEW_HOSTNAME: "preview.example.test" },
       capabilityDal: {
@@ -44,6 +56,7 @@ function deps() {
       } as unknown as StorefrontBuildPreviewCapabilityDAL,
       contentPorts: { getPublishedDocument } as never,
       containerIdFor: (capabilityId: string) => `container-of-${capabilityId}`,
+      openFile,
       now: new Date("2026-10-07T00:00:00.000Z"),
       log: (line: string) => lines.push(line),
     },
@@ -51,10 +64,11 @@ function deps() {
 }
 
 const ask = (url: string, containerId = "container-of-cap-1") => {
-  const { deps: d, getPublishedDocument } = deps();
+  const { deps: d, getPublishedDocument, openFile } = deps();
   return {
     response: answerBuildPreviewEgress(new Request(url), containerId, d),
     getPublishedDocument,
+    openFile,
   };
 };
 
@@ -132,5 +146,59 @@ describe("a Build Preview container's outbound requests", () => {
     expect(text).toContain("https://api.example.com");
     expect(text).not.toContain("secret");
     expect(text).not.toContain("/leak");
+  });
+
+  const FILE = `${OWN}/_morph/file?path=${encodeURIComponent("/img/\u6848\u4f8b.webp")}`;
+
+  it("are answered for a static file of its own build", async () => {
+    const { response, openFile } = ask(FILE);
+    const answered = await response;
+    expect(answered.status).toBe(200);
+    expect(await answered.text()).toBe("build-1 file");
+    // The build is the capability's, never one the request names.
+    expect(openFile).toHaveBeenCalledWith("build-1", "/img/\u6848\u4f8b.webp");
+  });
+
+  it("are refused for another preview's files", async () => {
+    const { response, openFile } = ask(FILE, "container-of-someone-else");
+    expect((await response).status).toBe(403);
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("are refused for a path that is no static file of the build", async () => {
+    for (const path of ["/server/index.js", "/../secret", ""]) {
+      const { response } = ask(
+        `${OWN}/_morph/file?path=${encodeURIComponent(path)}`,
+      );
+      expect((await response).status, path).toBe(403);
+    }
+  });
+
+  it("name a file storage no longer holds as the build recorded it", async () => {
+    const { response } = ask(`${OWN}/_morph/file?path=/gone.css`);
+    const answered = await response;
+    expect(answered.status).toBe(409);
+    expect(await answered.text()).toBe("ARTIFACT_UNREADABLE");
+  });
+
+  it("record a restore's thousand files once, and a refusal after them", async () => {
+    lines.length = 0;
+    const { deps: own } = deps();
+    const fresh = { ...own, containerIdFor: () => "restoring-container" };
+    for (let i = 0; i < 30; i += 1) {
+      await answerBuildPreviewEgress(
+        new Request(FILE),
+        "restoring-container",
+        fresh,
+      );
+    }
+    await answerBuildPreviewEgress(
+      new Request("https://api.example.com/"),
+      "restoring-container",
+      fresh,
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('"decision":"answered: own files"');
+    expect(lines[1]).toContain("refused");
   });
 });
