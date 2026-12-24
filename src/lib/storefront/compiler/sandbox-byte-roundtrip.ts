@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { buildContainersBound } from "../service/build-session";
 import {
   writeSandboxWorkspaceFile,
   type SandboxFileWriter,
@@ -30,7 +31,8 @@ export function sandboxByteRoundTripRefusal(
   if (vars[SANDBOX_BYTE_ROUNDTRIP_FLAG] !== "1") {
     return `Disabled. Set ${SANDBOX_BYTE_ROUNDTRIP_FLAG}=1 locally to enable it.`;
   }
-  if (!vars.Sandbox) return "No Sandbox binding in this environment.";
+  if (!buildContainersBound(vars))
+    return "No Sandbox binding in this environment.";
   return null;
 }
 

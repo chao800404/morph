@@ -1,5 +1,4 @@
 import { env, waitUntil } from "cloudflare:workers";
-import type { CloudflareSandboxSession } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-theme-build-runner";
 import { r2ThemeDependencyArchiveStore } from "@/lib/storefront/compiler/r2-theme-dependency-archive-store";
 import { sha256 } from "@/lib/storefront/compiler/theme-compiler-hasher";
 import { planThemeDependencyInstall } from "@/lib/storefront/compiler/theme-dependency-install";
@@ -9,6 +8,7 @@ import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-fi
 import { previewsWithOwnStartConfig } from "@/lib/storefront/theme-framework/tanstack-start-native-preview";
 import { THEME_PACKAGE_FILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
 import { selectThemeToolchain } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
+import { buildContainersBound, buildSession } from "./build-session";
 import {
   astroThemesEnabled,
   nativeStartBuildEnabled,
@@ -34,21 +34,22 @@ type AheadBindings = {
   /** Its own queue: one busy with a message starts no second consumer, so on
    * the builds' queue a publish could wait for a whole install. */
   THEME_PACKAGES_QUEUE?: ThemeBuildQueue;
-  Sandbox?: unknown;
   R2_BUCKET?: unknown;
 };
 
 /** Where Themes may build with packages of their own, and nowhere else. */
 function aheadBindings() {
   const flags = env as unknown as Record<string, unknown>;
-  const { THEME_PACKAGES_QUEUE, Sandbox, R2_BUCKET } = flags as AheadBindings;
+  const { THEME_PACKAGES_QUEUE, R2_BUCKET } = flags as AheadBindings;
   const astroThemes = astroThemesEnabled(flags);
   const nativeStartBuild = nativeStartBuildEnabled(flags);
-  if (!THEME_PACKAGES_QUEUE || !Sandbox || !R2_BUCKET) return null;
+  if (!THEME_PACKAGES_QUEUE || !buildContainersBound(flags) || !R2_BUCKET) {
+    return null;
+  }
   if (!astroThemes && !nativeStartBuild) return null;
   return {
     queue: THEME_PACKAGES_QUEUE,
-    sandboxBinding: Sandbox,
+    container: (id: string) => buildSession(flags, id),
     bucket: R2_BUCKET,
     astroThemes,
     nativeStartBuild,
@@ -137,13 +138,7 @@ export async function runThemePackagesAhead({
     install: plan.install,
     toolchain,
     store: r2ThemeDependencyArchiveStore(bindings.bucket),
-    acquire: async (sandboxId) => {
-      const { getSandbox } = await import("@cloudflare/sandbox");
-      return getSandbox(
-        bindings.sandboxBinding as Parameters<typeof getSandbox>[0],
-        sandboxId,
-      ) as unknown as CloudflareSandboxSession;
-    },
+    acquire: bindings.container,
     superseded,
     addLog: (level, message) => {
       if (level !== "info") console.warn(`Packages ahead: ${message}`);

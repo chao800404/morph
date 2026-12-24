@@ -21,6 +21,14 @@ vi.mock("@/server/preview-container", () => ({
 vi.mock("@/server/build-preview-sandbox", () => ({
   BuildPreviewSandbox: class {},
 }));
+vi.mock("@/server/build-container", () => ({
+  BuildContainer: class {},
+  BuildContainerEgress: class {},
+}));
+vi.mock("@/server/build-preview-container", () => ({
+  BuildPreviewContainer: class {},
+  BuildPreviewContainerEgress: class {},
+}));
 vi.mock("@cloudflare/sandbox", () => ({ ContainerProxy: class {} }));
 vi.mock("@/lib/asset/staff-storage", () => ({ sweepStaffStorage: sweep }));
 vi.mock("@/server/theme-build-queue", () => ({

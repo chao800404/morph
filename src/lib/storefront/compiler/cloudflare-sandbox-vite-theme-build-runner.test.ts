@@ -199,7 +199,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           sandboxProvider: {
             getSandbox: async () => sandboxPackAware(mock.session, { text: true }),
           },
-          sandboxBinding: { name: "SANDBOX_DO" },
         }).run(
           createInput(entry("export default () => <h1>Plain</h1>;"), {
             guardedFiles,
@@ -238,7 +237,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     const mock = createMockSandbox();
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: { getSandbox: async () => sandboxPackAware(mock.session, { text: true }) },
-      sandboxBinding: { name: "SANDBOX_DO" },
     });
     const blobs = new Map<string, Uint8Array>();
     const binaryFiles = Array.from({ length: 9 }, (_, i) => {
@@ -298,7 +296,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       );
       const runner = new CloudflareSandboxViteThemeBuildRunner({
         sandboxProvider: { getSandbox: async () => session },
-        sandboxBinding: { name: "SANDBOX_DO" },
         sourceBlobKey: (sha256) => `theme-source/${sha256}`,
       });
       const readBinaryFile = vi.fn(async () => bytes);
@@ -350,7 +347,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
-      sandboxBinding: { name: "SANDBOX_DO" },
     });
 
     const input = createInput([
@@ -374,10 +370,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     const result = await heldThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(true);
-    expect(provider.getSandbox).toHaveBeenCalledWith(
-      { name: "SANDBOX_DO" },
-      "sandbox-build-123",
-    );
+    expect(provider.getSandbox).toHaveBeenCalledWith("sandbox-build-123");
 
     // Verify container package.json has pinned exact toolchain dependencies
     const writtenPkg = JSON.parse(
@@ -1537,7 +1530,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     // The same build and Sandbox id, the failed attempt destroyed first.
     expect(provider.getSandbox).toHaveBeenNthCalledWith(
       2,
-      undefined,
       "sandbox-build-123",
     );
     expect(order).toEqual(["acquire 1", "destroy failed", "acquire 2"]);
@@ -1982,7 +1974,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       sandboxProvider: {
         getSandbox: async () => sandboxPackAware(mock.session, { text: true }),
       },
-      sandboxBinding: {},
     });
     await runner.run(
       createInput([
@@ -2035,7 +2026,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       sandboxProvider: {
         getSandbox: async () => sandboxPackAware(mock.session, { text: true }),
       },
-      sandboxBinding: {},
     });
     await runner.run(
       createInput([

@@ -1,7 +1,5 @@
-import type {
-  CloudflareSandboxProvider,
-  CloudflareSandboxSession,
-} from "../compiler/cloudflare-sandbox-vite-theme-build-runner";
+import type { CloudflareSandboxProvider } from "../compiler/cloudflare-sandbox-vite-theme-build-runner";
+import { buildContainersBound, buildSession } from "../service/build-session";
 import { CLOUDFLARE_API_BASE_URL } from "../service/sandbox-wrangler-theme-worker-deployer";
 import {
   APPLIED_QUERY,
@@ -105,7 +103,6 @@ export function createSiteMigrationRunnerFactory(
   releaseId: string;
 }) => Promise<SiteMigrationRunner | null> {
   return async ({ storefrontId, releaseId }) => {
-    const sandboxBinding = bindings.Sandbox;
     const apiToken =
       typeof bindings.CLOUDFLARE_API_TOKEN === "string"
         ? bindings.CLOUDFLARE_API_TOKEN
@@ -114,21 +111,14 @@ export function createSiteMigrationRunnerFactory(
       typeof bindings.CLOUDFLARE_ACCOUNT_ID === "string"
         ? bindings.CLOUDFLARE_ACCOUNT_ID
         : "";
-    if (!sandboxBinding || !apiToken || !accountId) return null;
+    if (!buildContainersBound(bindings) || !apiToken || !accountId) return null;
     const credentials = { apiToken, accountId };
 
     const startContainer = async () => {
       const sessionId = await siteMigrationSandboxSessionId(storefrontId, releaseId);
-      let session: CloudflareSandboxSession;
-      if (options.sandboxProvider) {
-        session = await options.sandboxProvider.getSandbox(sandboxBinding, sessionId);
-      } else {
-        const { getSandbox } = await import("@cloudflare/sandbox");
-        session = getSandbox(
-          sandboxBinding as never,
-          sessionId,
-        ) as unknown as CloudflareSandboxSession;
-      }
+      const session = await (options.sandboxProvider
+        ? options.sandboxProvider.getSandbox(sessionId)
+        : buildSession(bindings, sessionId));
       return new SandboxWranglerSiteMigrationRunner({
         shell: {
           mkdir: (path, mkdirOptions) => session.mkdir(path, mkdirOptions),

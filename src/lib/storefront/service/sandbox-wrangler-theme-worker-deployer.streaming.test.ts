@@ -84,7 +84,6 @@ function largestDeployment(large: Partial<MeteredFile> = {}) {
   };
   const deployer = new SandboxWranglerThemeWorkerDeployer({
     sandboxProvider: { getSandbox: async () => session as never },
-    sandboxBinding: {},
     r2Bucket: bucket,
     credentials: { apiToken: "cf_token_0123456789abcdef", accountId: "acct_0123456789abcdef" },
   });

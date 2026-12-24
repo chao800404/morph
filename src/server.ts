@@ -57,6 +57,11 @@ export {
   PreviewContainerEgress,
 } from "@/server/preview-container";
 export { BuildPreviewSandbox } from "@/server/build-preview-sandbox";
+export { BuildContainer, BuildContainerEgress } from "@/server/build-container";
+export {
+  BuildPreviewContainer,
+  BuildPreviewContainerEgress,
+} from "@/server/build-preview-container";
 // Carries a container's outbound requests to its class's outbound policy.
 // Without this export the SDK cannot intercept them at all.
 export { ContainerProxy } from "@cloudflare/sandbox";

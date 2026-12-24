@@ -909,14 +909,22 @@ const note = "Written by code";
       await expect(page.getByText("Syncing Theme source…")).toBeHidden({
         timeout: 60_000,
       });
-      const frame = await liveFrame(page);
-      await ensureSelection(page, frame);
-      await frame.locator(`[data-own="${name}"]`).click();
-      await sourceElement(page);
-      await expect(
-        element.getByRole("heading", { name: `<${tag}>` }),
-        `${name} is selected in Design`,
-      ).toBeVisible({ timeout: 60_000 });
+      await ensureSelection(page, await liveFrame(page));
+      // Clicked again, as a person would, when nothing came of it: a page that
+      // was written to while it loaded loads once more, without the cover, and
+      // misses a click in between (TODO.md).
+      await expect(async () => {
+        await (
+          await liveFrame(page)
+        )
+          .locator(`[data-own="${name}"]`)
+          .click({ timeout: 10_000 });
+        await sourceElement(page);
+        await expect(
+          element.getByRole("heading", { name: `<${tag}>` }),
+          `${name} is selected in Design`,
+        ).toBeVisible({ timeout: 5_000 });
+      }).toPass({ timeout: 60_000 });
     };
 
     await openEditorAt(page, theme!.editorPath());

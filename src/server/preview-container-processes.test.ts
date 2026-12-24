@@ -131,6 +131,20 @@ describe.runIf(linux)(
       ).toBe(PROCESS_PORT_TIMEOUT);
     });
 
+    it("waits for a port to take a connection, and sends it no request", async () => {
+      const port = await freePort();
+      const asked = `${root}/asked`;
+      const id = start(
+        `node -e 'setTimeout(() => require("http").createServer((q, r) => { require("fs").writeFileSync("${asked}", ""); r.end(); }).listen(${port}, "0.0.0.0"), 300)'`,
+      );
+      const wait = (timeoutSeconds: number, on = port) =>
+        run(waitForPortCommand(id, on, { mode: "tcp", timeoutSeconds }, root))
+          .code;
+      expect(wait(20)).toBe(0);
+      expect(existsSync(asked)).toBe(false);
+      expect(wait(1, await freePort())).toBe(PROCESS_PORT_TIMEOUT);
+    });
+
     it("gives what it ends the time to end by itself", () => {
       const done = `${root}/ended-by-itself`;
       const id = start(

@@ -1,5 +1,5 @@
 /**
- * The runtime's own container API, as much of it as `PreviewContainer` uses.
+ * The runtime's own container API, as much of it as `ContainerObject` uses.
  *
  * `@cloudflare/workers-types` here is older than `exec`, `images` and
  * snapshots. Declared by hand from 5.20261217.1 rather than upgraded: that
@@ -11,17 +11,23 @@ export type ContainerSnapshotHandle = Readonly<{
   name?: string;
 }>;
 
-type ContainerImageSource =
+export type ContainerSource =
   | Readonly<{ image: string }>
   | Readonly<{ containerSnapshot: Readonly<{ id: string }> }>;
 
-export type ContainerStart = ContainerImageSource &
+export type ContainerInstance = Readonly<{
+  vcpu: number;
+  memoryMib: number;
+  diskMb: number;
+}>;
+
+export type ContainerStart = ContainerSource &
   Readonly<{
     entrypoint?: string[];
     enableInternet: boolean;
-    env?: Record<string, string>;
+    env?: Readonly<Record<string, string>>;
     /** Never omitted: the platform's default is `lite` (256 MiB). */
-    instance: Readonly<{ vcpu: number; memoryMib: number; diskMb: number }>;
+    instance: ContainerInstance;
   }>;
 
 export type ContainerExecProcess = Readonly<{
@@ -40,6 +46,8 @@ export type PlatformContainer = {
   getTcpPort(port: number): Fetcher;
   setInactivityTimeout(durationMs: number): Promise<void>;
   interceptAllOutboundHttp(binding: Fetcher): Promise<void>;
+  /** HTTP to one host, by name or `name:port`; the rest goes its own way. */
+  interceptOutboundHttp(address: string, binding: Fetcher): Promise<void>;
   interceptOutboundHttps(address: string, binding: Fetcher): Promise<void>;
   snapshotContainer(options?: {
     name?: string;

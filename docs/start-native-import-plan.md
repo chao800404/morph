@@ -325,6 +325,8 @@ STRIPE_SECRET [ 新增 Secret ]
             - 獨立的 Durable Object 類別 `BuildPreviewSandbox`（`src/server/build-preview-sandbox.ts`），與 Live
               Preview 的 `PreviewSandbox`、建置用的 `Sandbox` 分開；同一映像，`enableInternet = false`、攔截 HTTPS。
               `wrangler.jsonc` 新增綁定、容器與 migration `v3`（未部署）；`local_preview_e2e` 環境照舊不含容器。
+            - 2026-12-25 起改由 `BuildPreviewContainer`（`src/server/build-preview-container.ts`，migration `v5`）執行，
+              政策相同；`BuildPreviewSandbox` 留作退路（`MORPH_BUILD_CONTAINER=sandbox`）。
             - 每個權杖一個容器，名稱 `bp-<capability id>`。產物依發布的配置寫入，以映像內既有的 `wrangler dev`
               執行；行程只拿到 `WRANGLER_SEND_METRICS`、`NODE_ENV`，沒有 Morph 的任何環境變數或憑證；閒置 10 分鐘
               休眠，下一個請求經 Core 重新啟動。

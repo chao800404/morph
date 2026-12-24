@@ -399,8 +399,7 @@ describe("a Theme's install and build run beside no credential", () => {
     const runner = withoutComments(
       read("src/lib/storefront/compiler/cloudflare-sandbox-vite-theme-build-runner.ts"),
     );
-    expect(runner).toMatch(/getSandbox\(this\.sandboxBinding, input\.buildId\)/);
-    expect(runner).toMatch(/getSandbox\(binding, input\.buildId\)/);
+    expect(runner).toMatch(/provider\.getSandbox\(input\.buildId\)/);
   });
 
   it("the deployment's wrangler is given no Workers runtime to run a Theme's code with", () => {

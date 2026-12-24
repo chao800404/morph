@@ -39,7 +39,7 @@ export function sandboxIdViolation(id: string): string | null {
 
 /** A fake `getSandbox` that refuses ids exactly as the real SDK would. */
 export function validatingGetSandbox<T>(session: T) {
-  return async (_binding: unknown, id: string): Promise<T> => {
+  return async (id: string): Promise<T> => {
     const violation = sandboxIdViolation(id);
     if (violation) throw new Error(violation);
     return session;

@@ -99,7 +99,14 @@ describe("the deploy snapshot holds every path the built config references", () 
 
     const seen = unstable_readConfig({ config: snapshot.configPath }, { hideWarnings: true });
     const containers = seen.containers as Array<{ class_name: string; image?: string; images?: Record<string, { dockerfile: string }> }>;
-    expect(containers.map((container) => container.class_name)).toEqual(["Sandbox", "PreviewSandbox", "PreviewContainer", "BuildPreviewSandbox"]);
+    expect(containers.map((container) => container.class_name)).toEqual([
+      "Sandbox",
+      "PreviewSandbox",
+      "PreviewContainer",
+      "BuildPreviewSandbox",
+      "BuildContainer",
+      "BuildPreviewContainer",
+    ]);
     for (const container of containers) {
       const dockerfile = container.image ?? container.images!.sandbox!.dockerfile;
       expect(path.resolve(path.dirname(snapshot.configPath), dockerfile).startsWith(`${snapshot.dir}${path.sep}`)).toBe(true);

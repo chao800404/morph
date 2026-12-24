@@ -95,6 +95,10 @@
         "max_batch_size": 1,
         "max_batch_timeout": 5,
         "max_retries": 3,
+        // How many builds run at once, each in a 4 vCPU container of its
+        // own: the next waits in the queue. `BuildContainer` has no
+        // `max_instances`, so nothing else bounds them.
+        "max_concurrency": 5,
       },
       {
         "queue": "morph-inventory-exports",
@@ -107,6 +111,8 @@
         "max_batch_size": 1,
         "max_batch_timeout": 5,
         "max_retries": 3,
+        // Installs ahead of a build, in the same containers.
+        "max_concurrency": 2,
       },
     ],
   },
@@ -137,6 +143,19 @@
         "name": "BuildPreviewSandbox",
         "class_name": "BuildPreviewSandbox",
       },
+      // Builds, package installs, deployments, migrations and Build Previews
+      // on the runtime's own container API (src/server/build-container.ts,
+      // build-preview-container.ts). `Sandbox` and `BuildPreviewSandbox` stay
+      // as the way back: MORPH_BUILD_CONTAINER=sandbox
+      // (src/lib/storefront/service/build-session.ts).
+      {
+        "name": "BuildContainer",
+        "class_name": "BuildContainer",
+      },
+      {
+        "name": "BuildPreviewContainer",
+        "class_name": "BuildPreviewContainer",
+      },
     ],
   },
   "migrations": [
@@ -156,22 +175,18 @@
       "tag": "v4",
       "new_sqlite_classes": ["PreviewContainer"],
     },
+    {
+      "tag": "v5",
+      "new_sqlite_classes": ["BuildContainer", "BuildPreviewContainer"],
+    },
   ],
   // Instance sizes from the local measurements in
   // docs/evidence/container-sizing-2026-10.md. Without `instance_type` every
   // container is `lite` (256 MiB), where all three workloads were OOM-killed.
   "containers": [
-    // Builds and deployments. Sized by CPU, the largest a custom type takes:
-    // on staging (2026-12-23, one 1,950-file Astro Theme, same code) 4 vCPU
-    // brought the compile from 51 s to 29 s, laying the files out from 7.4 s
-    // to 2.8 s and the packages from 28.7 s to 19.6 s. CPU is billed as it is
-    // used, memory and disk only until the build's container is destroyed.
-    // 12 GiB is the least Cloudflare allows for 4 vCPU (3 GiB each).
-    //
-    // Disk: a Theme that installs its own packages needs it. The largest
-    // measured (2026-12-16, a 1.1 GB installed set with a 321 MB archive)
-    // peaked at 3.65 GB with the image. An instance's limit is 20 GB, and
-    // 2 GB per GiB of memory.
+    // The way back for builds and deployments, sized as `BuildContainer` is
+    // (src/server/build-container.ts). An instance's disk is at most 20 GB,
+    // and 2 GB per GiB of memory.
     {
       "class_name": "Sandbox",
       "image": "./Dockerfile.sandbox",
@@ -203,12 +218,7 @@
         "sandbox": { "dockerfile": "./Dockerfile.sandbox" },
       },
     },
-    // Build Preview: sized by CPU, not memory (under 460 MiB). Its start is
-    // Wrangler's own work, twice over where the site has a D1 database. On
-    // staging (2026-12-24, a site of 971 files and 308 MB) `basic` (1/4 vCPU)
-    // took 88 s from the request to the answer. 1 vCPU is the least a custom
-    // type takes and 3 GiB the least memory for it; a container starts only
-    // for a request the build's static files do not answer.
+    // The way back for Build Previews, sized as `BuildPreviewContainer` is.
     {
       "class_name": "BuildPreviewSandbox",
       "image": "./Dockerfile.sandbox",
@@ -216,6 +226,22 @@
         "vcpu": 1,
         "memory_mib": 3072,
         "disk_mb": 4000,
+      },
+    },
+    // These say where they start how large each container is, as
+    // `PreviewContainer` does.
+    {
+      "class_name": "BuildContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./Dockerfile.sandbox" },
+      },
+    },
+    {
+      "class_name": "BuildPreviewContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./Dockerfile.sandbox" },
       },
     },
   ],

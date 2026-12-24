@@ -1961,9 +1961,8 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     } as unknown as CloudflareSandboxSession;
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       astroThemes: true,
-      sandboxBinding: {},
       sandboxProvider: {
-        async getSandbox(_binding, id) {
+        async getSandbox(id) {
           ids.push(id);
           return session;
         },
@@ -2244,9 +2243,8 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     const ids: string[] = [];
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       astroThemes: true,
-      sandboxBinding: {},
       sandboxProvider: {
-        async getSandbox(_binding, id) {
+        async getSandbox(id) {
           ids.push(id);
           throw new Error("no container may start");
         },
