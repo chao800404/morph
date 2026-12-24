@@ -906,7 +906,13 @@ describe("the container Build Preview of a site with a D1 database", () => {
     expect(unpack).toMatch(/> '\/workspace\/build-preview\.[0-9a-f-]+\/server\/site-migrations\/0001_auth\.sql' && \[ "\$\(sha256sum/);
     const migrate = commands.findIndex((command) => command.includes("'d1' 'migrations' 'apply'"));
     expect(migrate).toBeGreaterThan(-1);
-    expect(commands[migrate]).toBe(buildPreviewD1MigrationsCommand("AUTH_DB"));
+    // In the restore's own stage, before it becomes the tree that is served.
+    const promote = commands.findIndex((command) => PROMOTION.test(command));
+    const stage = PROMOTION.exec(commands[promote]!)![1]!;
+    expect(migrate).toBeLessThan(promote);
+    expect(commands[migrate]).toBe(
+      buildPreviewD1MigrationsCommand("AUTH_DB", stage),
+    );
     expect(commands[migrate]).toContain("env -i ");
     expect(commands[migrate]).toContain("'--local'");
     expect(commands[migrate]).not.toContain("--remote");
@@ -917,13 +923,33 @@ describe("the container Build Preview of a site with a D1 database", () => {
   it("fails the start, naming the binding, when a migration fails", async () => {
     const { session } = fakeSession();
     session.exec.mockImplementation(async (command: string) =>
-      command === buildPreviewD1MigrationsCommand("AUTH_DB")
+      command.includes("'d1' 'migrations' 'apply'")
         ? { success: false, stderr: "0001_auth.sql: near \"TABL\": syntax error" }
         : { success: true },
     );
     const { server: target } = server(session as never);
     await expect(startWithD1(target)).rejects.toThrow(/SITE_D1_MIGRATION_FAILED: AUTH_DB: 0001_auth\.sql/);
     expect(session.startProcess).not.toHaveBeenCalled();
+  });
+
+  it("migrates while the static files are still arriving", async () => {
+    const { session } = fakeSession();
+    const exec = session.exec.getMockImplementation()!;
+    const files = deferred();
+    const migrated = deferred();
+    session.exec.mockImplementation(async (command: string) => {
+      if (PULL.test(command)) await files.promise;
+      if (command.includes("'d1' 'migrations' 'apply'")) migrated.resolve();
+      return exec(command);
+    });
+    const { server: target } = server(session as never);
+    const started = startWithD1(target);
+    // Would never come if the migrations waited for the files.
+    await migrated.promise;
+    expect(session.startProcess).not.toHaveBeenCalled();
+    files.resolve();
+    await started;
+    expect(session.startProcess).toHaveBeenCalledTimes(1);
   });
 
   it("runs no migration command for a site without D1", async () => {

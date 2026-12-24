@@ -192,15 +192,21 @@ export const BUILD_PREVIEW_CONTAINER_COMMAND = `${SANDBOX_PLATFORM_WRANGLER_BIN}
  * state `wrangler dev` then opens with the same config
  * (`server/.wrangler/state`), with an environment of its own: `env -i`, so
  * nothing of the container's but `PATH` (theme-owned-bindings-plan.md 3 f).
+ * Run in a restore's own stage: the state lies beside the config and moves
+ * with it, so the tree that is served has its database whole.
  */
-export function buildPreviewD1MigrationsCommand(binding: string): string {
+export function buildPreviewD1MigrationsCommand(
+  binding: string,
+  stage: string,
+): string {
+  const server = `${stage}/server`;
   const env = Object.entries(BUILD_PREVIEW_D1_MIGRATIONS_ENV)
     .map(([name, value]) => `${name}=${shellSingleQuote(value)}`)
     .join(" ");
-  const args = buildPreviewD1MigrationsArgs(`${ROOT}/server/wrangler.json`, binding)
+  const args = buildPreviewD1MigrationsArgs(`${server}/wrangler.json`, binding)
     .map(shellSingleQuote)
     .join(" ");
-  return `cd ${ROOT}/server && env -i PATH="$PATH" HOME=/tmp ${env} ${SANDBOX_PLATFORM_WRANGLER_BIN} ${args}`;
+  return `cd ${shellSingleQuote(server)} && env -i PATH="$PATH" HOME=/tmp ${env} ${SANDBOX_PLATFORM_WRANGLER_BIN} ${args}`;
 }
 
 /**
@@ -403,6 +409,23 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         : new Error(`BUILD_PREVIEW_CONTAINER_FILES: ${said}`);
     };
     const pulling = timed("assets", pullAssets());
+    // The site's D1 migrations, to the empty local database of this stage,
+    // while the static files are still arriving. A failing file fails the
+    // start, named.
+    const d1 = input.artifact.siteD1Migrations;
+    let migrating: Promise<void> = Promise.resolve();
+    const migrate = async () => {
+      if (!d1) return;
+      const migrated = await timed(
+        "migrations",
+        session.exec(buildPreviewD1MigrationsCommand(d1.binding, stage)),
+      );
+      if (!migrated.success) {
+        throw new Error(
+          `SITE_D1_MIGRATION_FAILED: ${d1.binding}: ${(migrated.stderr ?? "").slice(-1_500)}`,
+        );
+      }
+    };
     // Reported below, when its turn comes; until then it is not unhandled.
     pulling.catch(() => undefined);
     try {
@@ -415,13 +438,18 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
           await writeText(platformFiles[0]!);
         })(),
       );
+      migrating = migrate();
+      migrating.catch(() => undefined);
       await pulling;
+      await migrating;
       await writeText(platformFiles[1]!);
     } catch (error) {
       // Nothing still on its way may land in what is about to be removed.
       await writer.drain();
-      await pulling.catch(() => undefined);
+      await Promise.allSettled([pulling, migrating]);
       await discard();
+      // Another request may have the preview serving meanwhile.
+      if (await this.running(session).catch(() => undefined)) return;
       throw error;
     }
     await session.exec(`rm -rf ${shellSingleQuote(parts)}`).catch(() => {});
@@ -437,23 +465,6 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     // Another request may have laid out `ROOT` first and started the
     // process since; a second process would only lose the port.
     if (await this.running(session)) return;
-
-    // The site's D1 migrations, to the empty local database, before the
-    // Worker that reads it starts. A failing file fails the start, named,
-    // unless another request's process is serving already.
-    const d1 = input.artifact.siteD1Migrations;
-    if (d1) {
-      const migrated = await timed(
-        "migrations",
-        session.exec(buildPreviewD1MigrationsCommand(d1.binding)),
-      );
-      if (!migrated.success) {
-        if (await this.running(session)) return;
-        throw new Error(
-          `SITE_D1_MIGRATION_FAILED: ${d1.binding}: ${(migrated.stderr ?? "").slice(-1_500)}`,
-        );
-      }
-    }
 
     const processAt = Date.now();
     let settle!: (outcome: "ready" | Error) => void;
