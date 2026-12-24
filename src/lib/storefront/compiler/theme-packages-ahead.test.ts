@@ -137,6 +137,44 @@ describe("a Theme's packages, installed before a build asks", () => {
     expect(store.claims.size).toBe(0);
   });
 
+  it("gives way to a build that asks while npm runs: that build is faster on its own", async () => {
+    vi.useFakeTimers();
+    const store = memoryDependencyArchiveStore();
+    const built = container((stopped) => stopped);
+    const { outcome } = ahead(store, built);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await store.claimInstall!(KEY, "a build")).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await outcome).toBe("elsewhere");
+    expect(built.events.slice(2)).toEqual(["destroy", "destroy"]);
+    expect(store.manifests.size).toBe(0);
+    expect(store.claims.get(KEY)).toBe("a build");
+  });
+
+  it("stores nothing beside a build that asked just before it would have", async () => {
+    const store = memoryDependencyArchiveStore();
+    const built = container(async () => {
+      await store.claimInstall!(KEY, "a build");
+      return { exitCode: 0 };
+    });
+    expect(await ahead(store, built).outcome).toBe("elsewhere");
+    expect(store.parts.size).toBe(0);
+    expect(store.manifests.size).toBe(0);
+    expect(store.claims.get(KEY)).toBe("a build");
+  });
+
+  it("is waited for once it stores: the rest is shorter than an install", async () => {
+    const store = memoryDependencyArchiveStore();
+    const asked: boolean[] = [];
+    const { writePart } = store;
+    store.writePart = async (...part) => {
+      asked.push(await store.claimInstall!(KEY, "a build"));
+      return writePart(...part);
+    };
+    expect(await ahead(store, container()).outcome).toBe("stored");
+    expect(asked).toEqual([false]);
+  });
+
   it("lets go of the container and the claim when the install fails", async () => {
     const store = memoryDependencyArchiveStore();
     const built = container(async () => ({ exitCode: 1 }));

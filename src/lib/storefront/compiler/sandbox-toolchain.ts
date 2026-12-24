@@ -224,8 +224,16 @@ export type ThemeDependencyArchiveStore = {
    * (`THEME_INSTALL_CLAIM_TTL_MS`), so an installer that died holds nobody
    * up for long. It only saves work: what makes one archive stand is
    * `writeManifest`.
+   *
+   * One that `yields` is taken over by any that does not: an install nobody
+   * waits for gives way to a build, which has the set sooner by installing it
+   * than by waiting for it to be installed, stored and read back.
    */
-  claimInstall?(installKey: string, owner: string): Promise<boolean>;
+  claimInstall?(
+    installKey: string,
+    owner: string,
+    yields?: boolean,
+  ): Promise<boolean>;
   /** Takes back what `owner` said; what another said since stands. */
   releaseInstall?(installKey: string, owner: string): Promise<void>;
 };
@@ -237,7 +245,13 @@ const INSTALL_WAIT_STEP_MS = 2_000;
 /** How long a build waits for another install of its lockfile at most. */
 const INSTALL_WAIT_LIMIT_MS = 240_000;
 
-export type ThemeInstallClaim = Readonly<{ release(): Promise<void> }>;
+export type ThemeInstallClaim = Readonly<{
+  release(): Promise<void>;
+  /** Whether it still stands: false once a build took a yielding one over. */
+  stands(): Promise<boolean>;
+  /** Yields no more from here on; false where it was taken over already. */
+  keep(): Promise<boolean>;
+}>;
 
 /**
  * Claims the install of a key and keeps saying so until released; null while
@@ -247,23 +261,43 @@ export type ThemeInstallClaim = Readonly<{ release(): Promise<void> }>;
 export async function claimThemeInstall(
   store: ThemeDependencyArchiveStore,
   installKey: string,
+  options: Readonly<{ yields?: boolean }> = {},
 ): Promise<ThemeInstallClaim | null> {
   const owner = crypto.randomUUID();
+  let yields = options.yields === true;
   const claimed = await store
-    .claimInstall?.(installKey, owner)
+    .claimInstall?.(installKey, owner, yields)
     .catch(() => undefined);
   if (claimed === false) return null;
-  if (!claimed) return { release: async () => undefined };
-  const renewal = setInterval(() => {
-    store.claimInstall?.(installKey, owner).catch(() => undefined);
-  }, INSTALL_CLAIM_RENEWAL_MS);
+  if (!claimed) {
+    return {
+      release: async () => undefined,
+      stands: async () => true,
+      keep: async () => true,
+    };
+  }
+  // Only an answer ends it: a store that cannot be asked now said nothing.
+  const stands = async () =>
+    (await store
+      .claimInstall?.(installKey, owner, yields)
+      .catch(() => undefined)) !== false;
+  const renewal = setInterval(() => void stands(), INSTALL_CLAIM_RENEWAL_MS);
   return {
     async release() {
       clearInterval(renewal);
       await store.releaseInstall?.(installKey, owner).catch(() => undefined);
     },
+    stands,
+    keep() {
+      yields = false;
+      return stands();
+    },
   };
 }
+
+/** What an install answers when a build took its claim over (`keep`). */
+export const THEME_DEPS_INSTALL_TAKEN_OVER = "THEME_DEPS_INSTALL_TAKEN_OVER";
+class ThemeInstallTakenOverError extends Error {}
 
 /** A manifest as the store holds it; `manifest` null when it cannot be read as one. */
 export type ThemeDependencyStoredManifest = Readonly<{
@@ -1019,9 +1053,20 @@ async function installWithinDeadline(
         run,
         replaceEtag,
         deadline,
+        undefined,
+        options.claim,
       );
     } catch (error) {
       if (error instanceof ThemeBuildDeadlineError) throw error;
+      if (error instanceof ThemeInstallTakenOverError) {
+        return {
+          refusal: {
+            ok: false,
+            code: THEME_DEPS_INSTALL_TAKEN_OVER,
+            message: `${THEME_DEPS_INSTALL_TAKEN_OVER}: a build is installing the Theme's packages (${short}) itself.`,
+          },
+        };
+      }
       return notStored(error);
     } finally {
       metrics.archiveStoreMs += Date.now() - archiveStartedAt;
@@ -1570,9 +1615,13 @@ async function archiveThemeDependencies(
   replaceEtag: string | null = null,
   deadline?: ThemeBuildDeadline,
   packCommand?: string,
+  claim?: ThemeInstallClaim,
 ) {
   const packed = await packThemeDependencies(run, packCommand);
   try {
+    // From the first part on it is worth waiting for, so it yields no more:
+    // a build that asks now has the set sooner from here than from npm.
+    if (claim && !(await claim.keep())) throw new ThemeInstallTakenOverError();
     return await storePackedDependencies(session, set, store, packed, {
       replaceEtag,
       deadline,

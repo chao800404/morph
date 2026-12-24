@@ -196,6 +196,7 @@ export function memoryDependencyArchiveStore(): ThemeDependencyArchiveStore & {
   const parts = new Map<string, Uint8Array>();
   const unreadable = new Set<string>();
   const claims = new Map<string, string>();
+  const yielding = new Set<string>();
   const stored = (installKey: string) => {
     if (unreadable.has(installKey)) return { etag: "unreadable", manifest: null };
     const manifest = manifests.get(installKey);
@@ -206,10 +207,13 @@ export function memoryDependencyArchiveStore(): ThemeDependencyArchiveStore & {
     parts,
     unreadable,
     claims,
-    async claimInstall(installKey, owner) {
+    async claimInstall(installKey, owner, yields = false) {
       const holder = claims.get(installKey);
-      if (holder !== undefined && holder !== owner) return false;
+      const givesWay = !yields && yielding.has(installKey);
+      if (holder !== undefined && holder !== owner && !givesWay) return false;
       claims.set(installKey, owner);
+      if (yields) yielding.add(installKey);
+      else yielding.delete(installKey);
       return true;
     },
     async releaseInstall(installKey, owner) {

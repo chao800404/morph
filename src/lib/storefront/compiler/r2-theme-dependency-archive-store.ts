@@ -92,35 +92,46 @@ export function r2ThemeDependencyArchiveStore(
     assertKey(installKey);
     const object = await r2.get(claimKey(installKey));
     if (!object) return null;
-    let claim: { owner?: unknown; at?: unknown } = {};
+    let claim: { owner?: unknown; at?: unknown; yields?: unknown } = {};
     try {
       claim = JSON.parse(await object.text()) ?? {};
     } catch {
       // Nobody's: taken over.
     }
-    return { etag: object.etag, owner: claim.owner, at: claim.at };
+    return {
+      etag: object.etag,
+      owner: claim.owner,
+      at: claim.at,
+      yields: claim.yields === true,
+    };
   };
   return {
-    async claimInstall(installKey, owner) {
-      const standing = await readClaim(installKey);
-      if (
-        standing &&
-        standing.owner !== owner &&
-        typeof standing.at === "number" &&
-        Date.now() - standing.at < THEME_INSTALL_CLAIM_TTL_MS
-      ) {
-        return false;
+    async claimInstall(installKey, owner, yields = false) {
+      // Asked again where another write came between: the owner's own renewal
+      // may be on the way, and losing to it is not losing the claim.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const standing = await readClaim(installKey);
+        if (
+          standing &&
+          standing.owner !== owner &&
+          !(standing.yields && !yields) &&
+          typeof standing.at === "number" &&
+          Date.now() - standing.at < THEME_INSTALL_CLAIM_TTL_MS
+        ) {
+          return false;
+        }
+        const written = await r2.put(
+          claimKey(installKey),
+          JSON.stringify({ owner, at: Date.now(), yields }),
+          {
+            onlyIf: standing
+              ? { etagMatches: standing.etag }
+              : { etagDoesNotMatch: "*" },
+          },
+        );
+        if (written !== null) return true;
       }
-      const written = await r2.put(
-        claimKey(installKey),
-        JSON.stringify({ owner, at: Date.now() }),
-        {
-          onlyIf: standing
-            ? { etagMatches: standing.etag }
-            : { etagDoesNotMatch: "*" },
-        },
-      );
-      return written !== null;
+      return false;
     },
     async releaseInstall(installKey, owner) {
       const standing = await readClaim(installKey);

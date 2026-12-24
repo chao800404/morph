@@ -104,6 +104,30 @@ describe("who installs a lockfile now", () => {
     expect(r2.objects.size).toBe(0);
   });
 
+  it("is a build, over an install that yields to it, and never the other way round", async () => {
+    const store = r2ThemeDependencyArchiveStore(bucket());
+    expect(await store.claimInstall!(KEY, "ahead", true)).toBe(true);
+    // Two that yield do not yield to each other.
+    expect(await store.claimInstall!(KEY, "ahead again", true)).toBe(false);
+    expect(await store.claimInstall!(KEY, "build")).toBe(true);
+    expect(await store.claimInstall!(KEY, "ahead", true)).toBe(false);
+    expect(await store.claimInstall!(KEY, "ahead")).toBe(false);
+    expect(await store.claimInstall!(KEY, "another build")).toBe(false);
+  });
+
+  it("yields no more once it says so", async () => {
+    const store = r2ThemeDependencyArchiveStore(bucket());
+    expect(await store.claimInstall!(KEY, "ahead", true)).toBe(true);
+    // Said while its own renewal is on the way: one write loses, not the claim.
+    expect(
+      await Promise.all([
+        store.claimInstall!(KEY, "ahead"),
+        store.claimInstall!(KEY, "ahead"),
+      ]),
+    ).toEqual([true, true]);
+    expect(await store.claimInstall!(KEY, "build")).toBe(false);
+  });
+
   it("is the one R2 wrote, of two that asked at once", async () => {
     const store = r2ThemeDependencyArchiveStore(bucket());
     const answers = await Promise.all([

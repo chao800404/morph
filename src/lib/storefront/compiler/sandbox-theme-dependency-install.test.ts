@@ -524,6 +524,22 @@ describe("one install of a lockfile at a time", () => {
     expect(ran(container.calls, /npm ci/)).toHaveLength(0);
   });
 
+  it("takes over at once from an install that yields to a build", async () => {
+    const store = memoryDependencyArchiveStore();
+    await store.claimInstall!(INSTALL.installKey, OTHER, true);
+    const container = standIn();
+    const onTimings = vi.fn();
+    const result = await installThemeDependencies(container.session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+      onTimings,
+    });
+    expect(result).toMatchObject({ ok: true, source: "installed" });
+    expect(onTimings.mock.calls[0]![0]).toMatchObject({ waitedMs: 0 });
+    expect(store.claims.size).toBe(0);
+  });
+
   it("installs itself when the one at it gave up", async () => {
     const { store, container, work } = await installing();
     store.claims.clear();

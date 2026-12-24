@@ -434,7 +434,10 @@ does more than upload a Worker, and each part can fail on its own:
   rather than a misconfiguration.
   Builds share it with release previews and with packages installed ahead of a
   publish: where Themes may build with packages of their own, a saved change
-  of them starts one build container about 20 seconds after the last edit.
+  of them starts one build container about 20 seconds after the last edit. A
+  publish that finds it still installing installs the packages itself, and
+  that container stops within about 10 seconds; one already storing them is
+  waited for.
 
 ## The .astro parser Workers
 

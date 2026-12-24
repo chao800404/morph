@@ -10,6 +10,7 @@ import {
   claimThemeInstall,
   installThemeDependencies,
   prepareSandboxToolchain,
+  THEME_DEPS_INSTALL_TAKEN_OVER,
   type ThemeDependencyArchiveStore,
 } from "./sandbox-toolchain";
 import type { ThemeBuildDeadline } from "./theme-build-deadline";
@@ -56,17 +57,16 @@ export async function installThemePackagesAhead(input: {
   const { install, store, addLog } = input;
   const { installKey } = install;
   if (await store.readManifest(installKey)) return "already-stored";
-  const claim = await claimThemeInstall(store, installKey);
+  const claim = await claimThemeInstall(store, installKey, { yields: true });
   if (!claim) return "elsewhere";
 
   let session: CloudflareSandboxSession | null = null;
-  let superseded = false;
+  let stopped: "superseded" | "elsewhere" | null = null;
   const watch = setInterval(() => {
-    void input
-      .superseded()
-      .then(async (changed) => {
-        if (!changed || superseded) return;
-        superseded = true;
+    void Promise.all([input.superseded(), claim.stands()])
+      .then(async ([changed, stands]) => {
+        if (stopped || (!changed && stands)) return;
+        stopped = changed ? "superseded" : "elsewhere";
         // Ends the command that is running; the deadline below starts no more.
         await session?.destroy();
       })
@@ -74,7 +74,7 @@ export async function installThemePackagesAhead(input: {
   }, SUPERSEDED_CHECK_MS);
   const endsAt = Date.now() + PACKAGES_AHEAD_LIMIT_MS;
   const deadline: ThemeBuildDeadline = {
-    exceeded: () => superseded || Date.now() >= endsAt,
+    exceeded: () => stopped !== null || Date.now() >= endsAt,
     bound(timeoutMs) {
       if (this.exceeded()) throw new ThemeBuildDeadlineError();
       return Math.min(timeoutMs, endsAt - Date.now());
@@ -88,7 +88,7 @@ export async function installThemePackagesAhead(input: {
       acquire: () => input.acquire(`packages-${installKey.slice(0, 40)}`),
       probe: (started) => probeBuildSandbox(started, startDeadline),
       destroy: (started) => started.destroy(),
-      stillRunning: async () => !superseded,
+      stillRunning: async () => stopped === null,
       deadline: startDeadline,
       log: addLog,
     });
@@ -119,9 +119,10 @@ export async function installThemePackagesAhead(input: {
       },
     );
     if (installed.ok) return "stored";
-    return superseded ? "superseded" : "failed";
+    if (installed.code === THEME_DEPS_INSTALL_TAKEN_OVER) return "elsewhere";
+    return stopped ?? "failed";
   } catch (error) {
-    if (superseded) return "superseded";
+    if (stopped) return stopped;
     addLog("error", error instanceof Error ? error.message : String(error));
     return "failed";
   } finally {
