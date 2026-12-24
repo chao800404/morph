@@ -38,7 +38,7 @@ vi.mock("@tanstack/react-start", () => {
   return { createServerFn: () => builder() };
 });
 vi.mock("@tanstack/react-start/server", () => ({ getRequest: vi.fn() }));
-vi.mock("cloudflare:workers", () => ({ env: {} }));
+vi.mock("cloudflare:workers", () => ({ env: {}, waitUntil: () => undefined }));
 vi.mock("../middleware/auth.middleware", () => ({
   commerceAdminMiddleware: {},
 }));
