@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error TS7016
 import { parseJsonc } from "../../../../scripts/theme-runtime-wiring-scan.mjs";
 
 const { bindings, pending, dal, framework, ahead } = vi.hoisted(() => ({
