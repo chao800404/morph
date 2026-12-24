@@ -353,6 +353,144 @@ describe("a stored archive that fails its check", () => {
   });
 });
 
+/**
+ * With a second way to read the container, the archive is packed before the
+ * answer and stored after it (`archive`), so a build can start meanwhile.
+ */
+describe("an archive stored after the install has answered", () => {
+  const deferred = async (
+    store: ThemeDependencyArchiveStore,
+    container = standIn(),
+    deadline?: ReturnType<typeof themeBuildDeadline>,
+  ) => {
+    const result = await installThemeDependencies(container.session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+      openSecondReader: async () => container.session,
+      deadline,
+    });
+    if (!result.ok || !result.archive) throw new Error("the archive was not deferred");
+    return { ...container, archive: result.archive };
+  };
+
+  it("answers with the set packed and linked, and the store told of nothing yet", async () => {
+    const store = memoryDependencyArchiveStore();
+    const { writePart } = store;
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    store.writePart = async (...args) => {
+      await opened;
+      return writePart(...args);
+    };
+    const { calls, archive } = await deferred(store);
+    expect(ran(calls, /split -b/)).toHaveLength(1);
+    expect(ran(calls, /ln -s .*\/workspace\/node_modules/)).toHaveLength(1);
+    expect(store.manifests.size).toBe(0);
+    open();
+    expect(await archive.settled).toEqual({ ok: true });
+    expect(store.manifests.get(INSTALL.installKey)!.sha256).toBe(sha(WHOLE));
+    // The Theme's code runs by now, in the session the commands share.
+    expect(ran(calls, MARKED)).toEqual([]);
+  });
+
+  it("answers a store that fails, and a part changed since it was packed, as the archive's failure", async () => {
+    const failing = memoryDependencyArchiveStore();
+    failing.writePart = async () => {
+      throw new Error("R2 answered 503");
+    };
+    expect(await (await deferred(failing)).archive.settled).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_ARCHIVE_FAILED",
+    });
+
+    const store = memoryDependencyArchiveStore();
+    const container = standIn();
+    container.session.readFile = async () => new Uint8Array(PART_A.byteLength);
+    expect(await (await deferred(store, container)).archive.settled).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_ARCHIVE_FAILED",
+    });
+    expect(store.manifests.size).toBe(0);
+  });
+
+  it("says when another build's archive stands, whose set this container does not hold", async () => {
+    const store = memoryDependencyArchiveStore();
+    const { writeManifest } = store;
+    store.writeManifest = async (installKey, manifest, replace) => {
+      store.manifests.set(installKey, {
+        ...manifest,
+        attempt: "99999999-9999-4999-8999-999999999999",
+      });
+      return writeManifest(installKey, manifest, replace);
+    };
+    expect(await (await deferred(store)).archive.settled).toEqual({
+      ok: false,
+      superseded: true,
+    });
+  });
+
+  it("stops when it is told to, storing no manifest", async () => {
+    const store = memoryDependencyArchiveStore();
+    const { writePart } = store;
+    const held: Array<() => void> = [];
+    store.writePart = async (...args) => {
+      await new Promise<void>((resolve) => held.push(resolve));
+      return writePart(...args);
+    };
+    const { archive } = await deferred(store);
+    archive.abandon();
+    await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+    held.forEach((resolve) => resolve());
+    expect((await archive.settled).ok).toBe(false);
+    expect(store.manifests.size).toBe(0);
+  });
+
+  it("ends as the deadline when the build's time runs out first", async () => {
+    let now = 1_000;
+    const deadline = themeBuildDeadline(2_000, () => now);
+    const store = memoryDependencyArchiveStore();
+    const { writePart } = store;
+    store.writePart = async (...args) => {
+      await writePart(...args);
+      now = 3_000;
+    };
+    expect(await (await deferred(store, standIn(), deadline)).archive.settled).toMatchObject({
+      ok: false,
+      code: "THEME_BUILD_DEADLINE_EXCEEDED",
+    });
+    expect(store.manifests.size).toBe(0);
+  });
+
+  it("is stored first after all where no second reader opens, or a bad archive is replaced", async () => {
+    const store = memoryDependencyArchiveStore();
+    const { session } = standIn();
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+        openSecondReader: async () => {
+          throw new Error("no second session");
+        },
+      }),
+    ).toEqual({ ok: true, source: "installed" });
+    expect(store.manifests.size).toBe(1);
+
+    const bad = memoryDependencyArchiveStore();
+    bad.unreadable.add(INSTALL.installKey);
+    const other = standIn();
+    expect(
+      await installThemeDependencies(other.session, INSTALL, {
+        install: true,
+        store: bad,
+        addLog: logs().addLog,
+        openSecondReader: async () => other.session,
+      }),
+    ).toEqual({ ok: true, source: "installed" });
+  });
+});
+
 /** The store failing is the store's failure, reported, never an exception. */
 describe("a dependency archive store that cannot be read", () => {
   it.each([true, false])(
@@ -1621,37 +1759,70 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
       files?: { path: string; content: string }[];
       dependencyArchiveStore?: ThemeDependencyArchiveStore;
       deadlineMs?: number;
+      /** A container whose files can be read while a command runs. */
+      secondSession?: boolean;
+      /** Runs while the build command does; the build then fails or not. */
+      building?: () => Promise<void>;
+      /** In place of the build command and all that follows it. */
+      built?: () => Promise<{ success: boolean; errorMessage?: string }>;
+      /** Told of each step in the order it happened. */
+      event?: (name: string) => void;
     } = {},
   ) {
     const calls: Call[] = [];
     const ids: string[] = [];
+    const sessions = new Set<string>();
     let destroyed = 0;
     const session = {
+      ...(options.secondSession
+        ? {
+            async createSession({ id }: { id: string }) {
+              sessions.add(id);
+            },
+          }
+        : {}),
       async exec(
         command: string,
-        options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+        execOptions?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
       ) {
         calls.push({
           command,
-          cwd: options?.cwd,
-          env: options?.env,
-          timeoutMs: options?.timeoutMs,
+          cwd: execOptions?.cwd,
+          env: execOptions?.env,
+          timeoutMs: execOptions?.timeoutMs,
         });
         const toolchain = answerToolchainCommand(command);
         if (toolchain) return toolchain;
+        if (options.secondSession && command.includes("split -b")) {
+          return {
+            success: true,
+            exitCode: 0,
+            stdout: `${sha(WHOLE)}\n${WHOLE.byteLength}\n${sha(PART_A)} ${PART_A.byteLength}\n${sha(PART_B)} ${PART_B.byteLength}\n`,
+            stderr: "",
+          };
+        }
         // The build itself: stop there, the commands before it are the test.
         if (/\/node_modules\/\.bin\/(astro|vite) /.test(command)) {
+          options.event?.("build started");
+          await options.building?.();
+          options.event?.("build ended");
           return { success: false, exitCode: 1, stdout: "", stderr: "stopped by the test" };
         }
         return { success: true, exitCode: 0, stdout: "", stderr: "" };
       },
       async writeFile() {},
       async mkdir() {},
-      async readFile() {
+      async readFile(path: string, readOptions?: { sessionId?: string }) {
+        const part = { "part-00000": PART_A, "part-00001": PART_B }[path.slice(-10)];
+        // The build's own session answers nothing while its command runs.
+        if (part && readOptions?.sessionId && sessions.has(readOptions.sessionId)) {
+          return part;
+        }
         throw new Error("nothing is read before the build");
       },
       async destroy() {
         destroyed += 1;
+        options.event?.("destroyed");
       },
     } as unknown as CloudflareSandboxSession;
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -1670,6 +1841,12 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
         ? { deadlineMs: options.deadlineMs }
         : {}),
     });
+    if (options.built) {
+      vi.spyOn(
+        runner as unknown as { runNativeBuild: () => Promise<unknown> },
+        "runNativeBuild",
+      ).mockImplementation(options.built);
+    }
     const result = await runner.run(input(options.files, options.framework));
     return { result, calls, ids, destroyed };
   }
@@ -1719,6 +1896,116 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     expect(order.some((command) => /\bnpm ci\b/.test(command))).toBe(true);
     expect(order.some((command) => command.includes("/node_modules/.bin/astro "))).toBe(false);
     expect(order.some((command) => command.startsWith("npm run "))).toBe(false);
+  });
+
+  /**
+   * The archive leaves the container while the build runs: it was packed,
+   * and each part's digest taken, before any of the Theme's own code ran.
+   */
+  describe("storing the archive while it builds", () => {
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      return { open, opened };
+    };
+
+    it("starts the build before the archive is stored, and still stores it", async () => {
+      const store = memoryDependencyArchiveStore();
+      const { writePart } = store;
+      const building = gate();
+      const events: string[] = [];
+      store.writePart = async (...args) => {
+        await building.opened;
+        await writePart(...args);
+        events.push("part stored");
+      };
+      const { result, calls } = await run({
+        dependencyArchiveStore: store,
+        secondSession: true,
+        building: async () => building.open(),
+        event: (name) => events.push(name),
+      });
+      expect(events[0]).toBe("build started");
+      expect(events.at(-1)).toBe("destroyed");
+      // This build failed on its own; its packages are kept all the same.
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.errorMessage).toContain("stopped by the test");
+      expect(store.manifests.get(INSTALL.installKey)!.sha256).toBe(sha(WHOLE));
+      const order = calls.map((call) => call.command);
+      expect(order.findIndex((command) => command.includes("split -b"))).toBeLessThan(
+        order.findIndex((command) => command.startsWith("npm run ")),
+      );
+    });
+
+    it("fails a build that succeeded, when the archive could not be stored", async () => {
+      const store = memoryDependencyArchiveStore();
+      store.writePart = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        throw new Error("R2 answered 503");
+      };
+      const { result, destroyed } = await run({
+        dependencyArchiveStore: store,
+        secondSession: true,
+        built: async () => ({ success: true }),
+      });
+      expect(result).toMatchObject({
+        success: false,
+        diagnosticsJson: {
+          stage: "theme-dependencies",
+          errors: [{ code: "THEME_DEPS_ARCHIVE_FAILED" }],
+        },
+      });
+      expect(destroyed).toBe(1);
+    });
+
+    it("builds again on the archive another build stored first", async () => {
+      const store = memoryDependencyArchiveStore();
+      const { writeManifest } = store;
+      store.writeManifest = async (installKey, manifest, replace) => {
+        // The other build's, of the same packages, lands just before.
+        const attempt = "99999999-9999-4999-8999-999999999999";
+        manifest.parts.forEach((_, index) =>
+          store.parts.set(
+            `${installKey}/${attempt}/${index}`,
+            store.parts.get(`${installKey}/${manifest.attempt}/${index}`)!,
+          ),
+        );
+        store.manifests.set(installKey, { ...manifest, attempt });
+        return writeManifest(installKey, manifest, replace);
+      };
+      let builds = 0;
+      const { result, calls, destroyed } = await run({
+        dependencyArchiveStore: store,
+        secondSession: true,
+        built: async () => {
+          builds += 1;
+          return { success: true };
+        },
+      });
+      expect(result.success).toBe(true);
+      expect(builds).toBe(2);
+      expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+      expect(ran(calls, /tar -x/)).toHaveLength(1);
+      // The first container; the second is the result's to release.
+      expect(destroyed).toBe(1);
+    });
+
+    it("waits for what is still being read before it destroys the container", async () => {
+      const store = memoryDependencyArchiveStore();
+      const events: string[] = [];
+      store.writePart = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        events.push("part ended");
+        throw new Error("R2 answered 503");
+      };
+      await run({
+        dependencyArchiveStore: store,
+        secondSession: true,
+        event: (name) => events.push(name),
+      });
+      expect(events.filter((name) => name === "part ended")).toHaveLength(2);
+      expect(events.at(-1)).toBe("destroyed");
+    });
   });
 
   it("says in the build log which package brings a Vite of its own", async () => {
