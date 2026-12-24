@@ -1544,12 +1544,13 @@ function collectTaints(ctx: ModuleContext, taints: TaintSet): void {
           ? `${staticKey(namespace)}.${staticKey(method)}`
           : null;
       if (
-        named === "layouts.get" ||
-        (named === "pages.get" &&
-          args.length > 0 &&
-          args[0]?.type !== "SpreadElement" &&
-          (args[0]?.type !== "StringLiteral" ||
-            normalizePagePath(args[0].value)))
+        call &&
+        (named === "layouts.get" ||
+          (named === "pages.get" &&
+            args.length > 0 &&
+            args[0]?.type !== "SpreadElement" &&
+            (args[0]?.type !== "StringLiteral" ||
+              normalizePagePath(args[0].value))))
       ) {
         // Which page is read does not matter here: the taints of every page
         // are kept together, so a layout's read of the request's own page

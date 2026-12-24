@@ -912,7 +912,7 @@ const note = "Written by code";
     await page.getByRole("button", { name: "Align center" }).first().click();
     expected = expected.replace(
       '<h1 data-own="title">',
-      '<h1 data-own="title" style="text-align: center">',
+      '<h1 style="text-align: center" data-own="title">',
     );
     await stored(expected, "the heading has the style, and nothing else moved");
     await expect
