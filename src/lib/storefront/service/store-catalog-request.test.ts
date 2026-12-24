@@ -131,4 +131,55 @@ describe("shared storefront catalog reads", () => {
     expect(legacy.headers.get("content-security-policy")).toContain("sandbox");
     expect(legacy.headers.get("x-content-type-options")).toBe("nosniff");
   });
+
+  it("sends a product picture at a listed width, once it is known to be public", async () => {
+    const assetId = "6550fe95-9fb0-4008-b837-962da1b449d7";
+    const transform = vi.fn();
+    const transformer = {
+      transform: (size: unknown) => {
+        transform(size);
+        return transformer;
+      },
+      output: async () => ({ response: () => new Response("small") }),
+    };
+    const ask = async (query: string, runtime: object | undefined) =>
+      (await handleStoreCatalogGet(
+        new Request(
+          `https://shop.example/api/store/assets/${assetId}?${query}`,
+          { headers: { accept: "image/webp" } },
+        ),
+        context,
+        runtime,
+      ))!;
+    const images = { images: { input: () => transformer } };
+
+    mocks.findPublishedAsset.mockResolvedValue(null);
+    expect((await ask("w=640", images)).status).toBe(404);
+    expect((await ask("w=641", images)).status).toBe(400);
+    expect(mocks.get).not.toHaveBeenCalled();
+
+    mocks.findPublishedAsset.mockResolvedValue({
+      id: assetId,
+      url: `/assets/${assetId}.jpg`,
+    });
+    mocks.get.mockImplementation(async () => ({
+      size: 8,
+      body: new Response("original").body,
+      httpEtag: '"e"',
+      httpMetadata: { contentType: "image/jpeg" },
+      writeHttpMetadata: (headers: Headers) =>
+        headers.set("content-type", "image/jpeg"),
+    }));
+    const small = await ask("w=640", images);
+    expect(await small.text()).toBe("small");
+    expect(transform).toHaveBeenCalledWith({ width: 640, fit: "scale-down" });
+    expect(small.headers.get("content-type")).toBe("image/webp");
+    expect(small.headers.get("etag")).toContain(":w640:webp");
+    expect(small.headers.get("cache-control")).toBe("public, max-age=3600");
+
+    // The CMS's own route resizes nothing, and still answers the address.
+    const whole = await ask("w=640", undefined);
+    expect(await whole.text()).toBe("original");
+    expect(whole.headers.get("etag")).toBe('"e"');
+  });
 });

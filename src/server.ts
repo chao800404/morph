@@ -72,12 +72,19 @@ export { ContainerProxy } from "@cloudflare/sandbox";
  * shape that the Start handler comment above depends on.
  */
 async function handleStorefrontRequest(request: Request): Promise<Response> {
-  const [{ StorefrontProductionService }, routing, { env }, { astroThemesEnabled }] = await Promise.all(
+  const [
+    { StorefrontProductionService },
+    routing,
+    { env, waitUntil },
+    { astroThemesEnabled },
+    { imageVariantRuntime },
+  ] = await Promise.all(
     [
       import("@/lib/storefront/service/storefront-production.service"),
       import("@/lib/storefront/service/storefront-request-routing"),
       import("cloudflare:workers"),
       import("@/lib/storefront/service/astro-themes-enabled"),
+      import("@/lib/storefront/service/storefront-image-variant"),
     ],
   );
 
@@ -114,6 +121,7 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
       env as unknown as Record<string, unknown>,
     ),
     r2Bucket: (env as any)?.R2_BUCKET,
+    imageVariants: imageVariantRuntime(env, waitUntil),
     catalogHandler: async (request, resolved) => {
       const [{ storeContextDal }, { handleStoreCatalogGet }] =
         await Promise.all([
@@ -130,7 +138,11 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
           headers: { "cache-control": "no-store" },
         });
       }
-      return handleStoreCatalogGet(request, context);
+      return handleStoreCatalogGet(
+        request,
+        context,
+        imageVariantRuntime(env, waitUntil),
+      );
     },
     storefrontAuthHandler: async (request, resolved) => {
       const { createStorefrontAuth } = await import("@/auth");

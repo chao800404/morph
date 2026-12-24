@@ -10,6 +10,9 @@ export interface SelectedAsset {
   url: string;
   type?: "image" | "video";
   thumbnailUrl?: string | null;
+  /** The picture's own size in pixels, where the library knows it. */
+  width?: number | null;
+  height?: number | null;
 }
 
 const assetTileCornerControlClassName =

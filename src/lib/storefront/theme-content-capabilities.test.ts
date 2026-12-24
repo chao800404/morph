@@ -169,6 +169,27 @@ describe("Theme content capabilities", () => {
         capability,
       ),
     ).toThrow("INVALID_THEME_CONTENT_FIELD_VALUE:image:bad-media-url");
+
+    const picture = {
+      source: "asset",
+      mediaType: "image",
+      assetId: "3f1c9a2e-4b5d-4c6e-8f70-1a2b3c4d5e6f",
+      url: "/assets/a.png",
+    };
+    const sized = { ...picture, width: 1600, height: 900 };
+    expect(filterThemeContentProps({ image: sized }, capability)).toEqual({
+      image: sized,
+    });
+    for (const size of [
+      { width: 1600 },
+      { width: 0, height: 900 },
+      { width: 1600.5, height: 900 },
+      { width: "1600", height: "900" },
+    ]) {
+      expect(() =>
+        filterThemeContentProps({ image: { ...picture, ...size } }, capability),
+      ).toThrow("INVALID_THEME_CONTENT_FIELD_VALUE:image:bad-media-size");
+    }
     expect(() =>
       filterThemeContentProps(
         { video: "https://cdn.example.com/hero.mp4" },

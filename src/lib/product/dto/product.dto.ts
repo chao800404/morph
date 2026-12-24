@@ -74,6 +74,9 @@ export interface ProductAssetDTO {
   id: string;
   name: string;
   url: string;
+  /** The picture's own size in pixels, where the library knows it. */
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface CreateProductDTO {

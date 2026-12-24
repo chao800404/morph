@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { assetIdFromDeliveryUrl } from "@/lib/asset/media-asset-identity";
 import {
   normalizeThemeMediaValue,
+  themeMediaSize,
   type ThemeMediaKind,
   type ThemeMediaValue,
 } from "@/lib/storefront/theme-media";
@@ -111,6 +112,7 @@ export function EditorMediaField({
                     assetId: asset.id,
                     url: asset.url,
                     ...(asset.name ? { name: asset.name } : {}),
+                    ...(mediaType === "image" ? themeMediaSize(asset) : {}),
                   })
                 }
                 trigger={
