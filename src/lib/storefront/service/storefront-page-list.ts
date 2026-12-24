@@ -4,6 +4,15 @@ import {
   type ActiveThemeRouteSources,
 } from "../dal/storefront-theme-file.dal";
 import { isThemePageRoute } from "../compiler/theme-route-registry";
+import {
+  COLLECTIONS_DECLARATION_PATH,
+  parseCollectionsDeclaration,
+} from "../collections/collection-declaration";
+import {
+  collectionAtRoute,
+  jsonEntriesOfAstroPage,
+  readJsonPageEntries,
+} from "../collections/dynamic-page-entries";
 import type {
   StorefrontPageListRowDTO,
   StorefrontThemePageRowDTO,
@@ -24,6 +33,7 @@ export interface StorefrontPageListOptions {
   limit: number;
 }
 
+const THEME_ROW_ID = "theme:";
 type ThemePage = StorefrontThemePageRowDTO & { createdAt: string };
 
 /** A page's name from its address: `/works/[slug]` is "Works / [slug]". */
@@ -61,7 +71,7 @@ export function themePagesOf(sources: ActiveThemeRouteSources): ThemePage[] {
       return [
         {
           kind: "theme" as const,
-          id: `theme:${route.sourcePath}`,
+          id: `${THEME_ROW_ID}${route.sourcePath}`,
           title: titleFromPath(route.path),
           path: route.path,
           dynamic: route.dynamic,
@@ -75,6 +85,46 @@ export function themePagesOf(sources: ActiveThemeRouteSources): ThemePage[] {
         },
       ];
     });
+}
+
+/** Gives each dynamic page of `rows` the pages it stands for. */
+async function withChildren(
+  rows: StorefrontPageListRowDTO[],
+  sources: ActiveThemeRouteSources,
+): Promise<StorefrontPageListRowDTO[]> {
+  const files = new Map(sources.files.map((file) => [file.path, file]));
+  const declared = parseCollectionsDeclaration(
+    files.get(COLLECTIONS_DECLARATION_PATH)?.content,
+  );
+  return Promise.all(
+    rows.map(async (row): Promise<StorefrontPageListRowDTO> => {
+      if (row.kind !== "theme" || !row.dynamic) return row;
+      const collection = collectionAtRoute(declared, row.path);
+      if (collection) {
+        return {
+          ...row,
+          children: {
+            source: "collection",
+            collection: collection.key,
+            label: collection.label,
+          },
+        };
+      }
+      const page = files.get(row.id.slice(THEME_ROW_ID.length));
+      const entries = page && jsonEntriesOfAstroPage(page);
+      if (!entries) return row;
+      const json = await storefrontThemeFileDal.getActiveThemeSourceFile(
+        sources.storefrontId,
+        entries.file,
+      );
+      const pages = json?.content
+        ? readJsonPageEntries(json.content, entries, row.path)
+        : [];
+      return pages.length === 0
+        ? row
+        : { ...row, children: { source: "file", file: entries.file, pages } };
+    }),
+  );
 }
 
 export async function listStorefrontPageRows(
@@ -138,8 +188,9 @@ export async function listStorefrontPageRows(
       c += 1;
     }
   }
+  const rows = merged.slice(start - skip, end - skip);
   return {
-    pages: merged.slice(start - skip, end - skip),
+    pages: sources ? await withChildren(rows, sources) : rows,
     total: themePages.length + cms.total,
   };
 }

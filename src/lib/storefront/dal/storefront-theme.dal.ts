@@ -728,7 +728,7 @@ async function ensureAstroHomeTemplate(data: {
  * a claim, or null where two claims of one field disagree on their
  * condition (refused below as unproven). Start and Astro alike.
  */
-function b1ClaimsForSection(
+export function b1ClaimsForSection(
   instance: B1Instance,
   sectionId: string,
 ): ReadonlyMap<string, Extract<B1Claim, { kind: "claim" }> | null> {

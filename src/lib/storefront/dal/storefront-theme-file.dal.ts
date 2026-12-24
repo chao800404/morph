@@ -1,3 +1,4 @@
+import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import {
   CONFLICT_HIDDEN_SECTIONS_CHANGED,
   THEME_HIDDEN_SECTION_UNGUARDED,
@@ -2559,7 +2560,8 @@ export const storefrontThemeFileDal = {
    * The route files of the storefront's active Theme, and the paths among
    * them the live release was built from: what the dashboard's Pages list is
    * read from. Only the folders and the config file the route tables read
-   * (`THEME_FRAMEWORK_ROUTES`), not the workspace. A release's revision
+   * (`THEME_FRAMEWORK_ROUTES`), and the collections declaration, not the
+   * workspace. A release's revision
    * recorded before source manifests keeps its paths in `snapshot`. Null when
    * the storefront has no active Theme of its own that is not deleted.
    */
@@ -2588,9 +2590,9 @@ export const storefrontThemeFileDal = {
             AND f.deleted_at IS NULL AND f.encoding = 'utf8'
            WHERE s.id = ?1 AND s.deleted_at IS NULL
              AND (f.path LIKE 'src/routes/%' OR f.path LIKE 'src/pages/%'
-                  OR f.path = 'tsr.config.json')
+                  OR f.path = 'tsr.config.json' OR f.path = ?2)
            ORDER BY f.path ASC`,
-        ).bind(storefrontId),
+        ).bind(storefrontId, COLLECTIONS_DECLARATION_PATH),
         env.DATABASE.prepare(
           `SELECT json_extract(file.value, '$.path') AS path
            FROM storefronts s

@@ -1,6 +1,7 @@
 import type { DashboardSearch } from "@/lib/validations/dashboard-search";
 import {
   getStorefrontPage,
+  getStorefrontThemePageContent,
   listStorefrontPageRevisions,
   listStorefrontPages,
 } from "@/server/storefront/storefront-pages.serverFn";
@@ -49,6 +50,12 @@ export const storefrontPageQueries = {
     queryOptions({
       queryKey: [...storefrontPageQueries.all(), "detail", id],
       queryFn: () => getStorefrontPage({ data: { id } }),
+    }),
+  /** The content form of one page of the active Theme, by its address. */
+  themeContent: (path: string) =>
+    queryOptions({
+      queryKey: [...storefrontPageQueries.all(), "theme-content", path],
+      queryFn: () => getStorefrontThemePageContent({ data: { path } }),
     }),
   revisions: (id: string, page = 1, limit = 20) =>
     queryOptions({

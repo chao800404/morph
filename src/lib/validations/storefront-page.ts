@@ -47,6 +47,11 @@ export const listStorefrontPagesInputSchema = z.object({
 
 export const getStorefrontPageInputSchema = z.object({ id: z.uuid() });
 
+/** A page of the active Theme, named by its address. */
+export const getStorefrontThemePageContentInputSchema = z.object({
+  path: z.string().trim().min(1).max(512).startsWith("/"),
+});
+
 export const createStorefrontPageInputSchema = z.object({
   title: z.string().trim().min(1, "Title is required").max(200),
   handle: typedHandleSchema.optional(),

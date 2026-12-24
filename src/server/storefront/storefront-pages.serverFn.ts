@@ -1,6 +1,7 @@
 import { fail, failure, ok, paginationOf, parseInput } from "@/lib/db/server-result";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
 import { listStorefrontPageRows } from "@/lib/storefront/service/storefront-page-list";
+import { readStorefrontPageContent } from "@/lib/storefront/service/storefront-page-content";
 import {
   parseSectionSourceRefusal,
   SECTION_HIDE_UNSUPPORTED,
@@ -24,6 +25,7 @@ function pageDraftConflictAnswer(error: unknown) {
 import {
   createStorefrontPageInputSchema,
   getStorefrontPageInputSchema,
+  getStorefrontThemePageContentInputSchema,
   listStorefrontPageRevisionsInputSchema,
   listStorefrontPagesInputSchema,
   updateStorefrontPageInputSchema,
@@ -59,6 +61,29 @@ export const listStorefrontPages = createServerFn({ method: "POST" })
         error,
         "LIST_FAILED",
         "Failed to fetch pages",
+      );
+    }
+  });
+
+/** The content form of one page of the active Theme (`readStorefrontPageContent`). */
+export const getStorefrontThemePageContent = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(getStorefrontThemePageContentInputSchema, data),
+  )
+  .middleware([commerceReadMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const content = await readStorefrontPageContent(input.data.path);
+      return content
+        ? ok("Page content fetched", content)
+        : fail("Page not found", { error: "NOT_FOUND" });
+    } catch (error) {
+      return failure(
+        "Get storefront theme page content error",
+        error,
+        "GET_FAILED",
+        "Failed to fetch this page's content",
       );
     }
   });

@@ -180,6 +180,44 @@ describe("listStorefrontPageRows", () => {
     ]);
   });
 
+  it("gives a dynamic page the pages it stands for", async () => {
+    const mapped = (file: string) =>
+      `---\nimport items from "../../data/${file}.json";\nexport function getStaticPaths() { return items.map((item) => ({ params: { slug: item.slug } })); }\n---\n<h1>x</h1>\n`;
+    await addFile("src/pages/blog/[slug].astro", 2, "<h1>x</h1>");
+    await addFile("src/pages/news/[slug].astro", 2, mapped("missing"));
+    await addFile("src/pages/notes/[slug].astro", 2, mapped("notes"));
+    await addFile("src/pages/works/[slug].astro", 2, mapped("notes"));
+    await addFile(
+      "src/data/notes.json",
+      2,
+      JSON.stringify([{ slug: "oak", title: "Oak house" }]),
+    );
+    await addFile(
+      "src/morph/collections.ts",
+      2,
+      `export const collections = { works: { label: "Works", path: "/works/[slug]", fields: { title: { type: "text" } } } };`,
+    );
+    const { pages } = await list();
+    expect(
+      pages.map((row) => row.kind === "theme" && [row.path, row.children]),
+    ).toEqual([
+      ["/blog/[slug]", undefined],
+      ["/news/[slug]", undefined],
+      [
+        "/notes/[slug]",
+        {
+          source: "file",
+          file: "src/data/notes.json",
+          pages: [{ path: "/notes/oak", title: "Oak house" }],
+        },
+      ],
+      [
+        "/works/[slug]",
+        { source: "collection", collection: "works", label: "Works" },
+      ],
+    ]);
+  });
+
   it("pages, sorts and searches Theme pages and CMS Pages as one list", async () => {
     await addFile("src/pages/index.astro", 2);
     await addFile("src/pages/blog.astro", 9);
