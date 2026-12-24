@@ -20,6 +20,7 @@ import {
 } from "./astro-element-source";
 import {
   isOwnAppliedRule,
+  sameMedia,
   styleBlocks,
   unwrappedSelector,
   type AstroStyleTarget,
@@ -118,14 +119,13 @@ function locate(
   const named = new Set(
     rule.selectors.map((entry) => normalizedCss(withoutAstroScope(entry))),
   );
-  const media = normalizedCss(rule.media ?? "");
   const found = sheetsOf(
     { path: file.path, content },
     file.path === target.path ? target.elements : null,
   ).flatMap((sheet) =>
     (readCssRules(content.slice(sheet.start, sheet.end)) ?? []).flatMap(
       (entry, index) =>
-        normalizedCss(entry.media ?? "") === media &&
+        sameMedia(entry.media, rule.media) &&
         entry.selector
           .split(/,(?![^(]*\))/)
           .some((one) =>
@@ -146,7 +146,7 @@ const says = (written: { property: string }, said: { property: string }) =>
   cssPropertyCovers(written.property, said.property) ||
   cssPropertyCovers(said.property, written.property);
 
-/** Whether a class of the element's says it, and no file does: a utility. */
+/** Whether a class of the element's says it; a utility, if no file does. */
 const isUtility = (selector: string, classes: readonly string[]) => {
   const name = /^\.((?:\\.|[\w-])+)(?::[\w-]+)?$/.exec(selector)?.[1];
   return name !== undefined && classes.includes(name.replace(/\\(.)/g, "$1"));
@@ -165,6 +165,11 @@ export function appliedStyleSources(
     element?.attributes.class.state === "literal"
       ? element.attributes.class.value.split(/\s+/).filter(Boolean)
       : [];
+  const places = new Map(
+    report.rules
+      .filter((rule) => rule.active)
+      .map((rule) => [rule, locate(rule, target)]),
+  );
   return report.rules
     .flatMap((rule, index) => {
       if (!rule.active) return [];
@@ -186,7 +191,7 @@ export function appliedStyleSources(
       );
     })
     .flatMap(({ rule, entry }) => {
-      const located = locate(rule, target);
+      const located = places.get(rule) ?? null;
       if (writtenOnly && !located) return [];
       const own = isOwnAppliedRule(target, rule);
       const from = located ? located.sheet.start + located.rule.start : null;
@@ -214,10 +219,15 @@ export function appliedStyleSources(
               other.rule !== rule &&
               outranksContender(mine, other) &&
               (isOwnAppliedRule(target, other.rule) ||
-                isUtility(other.selector, classes));
+                (!places.get(other.rule) &&
+                  isUtility(other.selector, classes)));
             return {
               ...declaration,
-              overriddenBy: by ? withoutAstroScope(by.selector) : null,
+              overriddenBy: by
+                ? [withoutAstroScope(by.selector), by.rule.media]
+                    .filter(Boolean)
+                    .join(" ")
+                : null,
               removable:
                 located !== null && (own || (!by && contenders.some(covers))),
             };
@@ -225,6 +235,20 @@ export function appliedStyleSources(
         },
       ];
     });
+}
+
+/**
+ * What the deciding rule says of `property`: its value as written, or "" where
+ * a shorthand says it. Undefined where no rule does.
+ */
+export function decidingStyleValue(
+  styles: readonly AppliedStyleSource[],
+  property: string,
+): string | undefined {
+  // The strongest is first here, and last in a page's own order.
+  const rules = styles.map((style) => style.rule).reverse();
+  const deciding = styleContenders({ width: 0, rules }, property)[0];
+  return deciding && (deciding.property === property ? deciding.value : "");
 }
 
 export type AppliedStyleRemoval = Readonly<{

@@ -205,8 +205,18 @@ type Placed =
 
 const UNREADABLE: Placed = { ok: false, reason: "unreadable" };
 
-const sameMedia = (one: string | null, other: string | null) =>
-  normalizedCss(one ?? "") === normalizedCss(other ?? "");
+/** A browser may say `(max-width: 760px)` as `(width <= 760px)`. */
+export function sameMedia(one: string | null, other: string | null): boolean {
+  if (normalizedCss(one ?? "") === normalizedCss(other ?? "")) return true;
+  const range = mediaWidthRange(one);
+  const against = mediaWidthRange(other);
+  return (
+    range !== null &&
+    against !== null &&
+    range.min === against.min &&
+    range.max === against.max
+  );
+}
 
 /** Sets one property in the sheet's rules for the element. */
 function placeDeclaration(

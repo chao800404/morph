@@ -4,6 +4,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import type { StorefrontThemeFileDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
+import { decidingStyleValue } from "@/lib/storefront/ast/applied-style-source";
 import { cn } from "@/lib/utils";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
@@ -711,6 +712,12 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
               />
             }
             writesCssRules={astroElement.styleTarget === "rule"}
+            declaredStyle={
+              astroElement.styleTarget === "rule"
+                ? (property) =>
+                    decidingStyleValue(astroElement.appliedStyles, property)
+                : undefined
+            }
             onPropsChange={ignorePropsChange}
             onJumpToCode={onJumpToCode}
           />

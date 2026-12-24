@@ -11,6 +11,7 @@ import {
 import type { AppliedStyleRule } from "../editor/style-cascade";
 import {
   appliedStyleSources,
+  decidingStyleValue,
   removeAppliedDeclaration,
 } from "./applied-style-source";
 import { readAstroElements } from "./astro-element-source";
@@ -147,6 +148,76 @@ describe("where an element's styles are written", () => {
       overriddenBy: null,
       removable: true,
     });
+  });
+
+  it("finds a phone rule the browser words another way", async () => {
+    const source = `<h1 class="title">Hi</h1>
+<style>
+  .title { margin-top: 80px; }
+  @media (max-width: 760px) {
+    .title { margin-top: 16px; }
+  }
+</style>
+`;
+    const styles = appliedStyleSources(
+      await target(source, [
+        rule(".title", { "margin-top": "80px" }),
+        rule(".title", { "margin-top": "16px" }, { media: "(width <= 760px)" }),
+      ]),
+    );
+    expect(styles[0]).toMatchObject({
+      line: 5,
+      declarations: [{ value: "16px", overriddenBy: null, removable: true }],
+    });
+    expect(styles[1]).toMatchObject({
+      line: 3,
+      declarations: [{ overriddenBy: ".title (width <= 760px)" }],
+    });
+  });
+
+  it("does not take a class the site's own CSS says for a utility", async () => {
+    // Removing the stronger one would change every page the layout is on.
+    const layout = {
+      path: "src/layouts/Page.astro",
+      content: `<slot />
+<style is:global>
+  .title { margin: 0; }
+  .hero .title { margin-top: 5vh; }
+</style>
+`,
+    };
+    const source = `/workspace/${layout.path}?astro&type=style&index=0&lang.css`;
+    const styles = appliedStyleSources(
+      await target(
+        `<div class="hero"><h1 class="title">Hi</h1></div>\n`,
+        [
+          rule(".title", { margin: "0px" }, { source }),
+          rule(".hero .title", { "margin-top": "5vh" }, { source }),
+        ],
+        [layout],
+      ),
+    );
+    expect(
+      styles.map((style) => [style.selector, style.declarations[0]!.removable]),
+    ).toEqual([
+      [".hero .title", false],
+      [".title", false],
+    ]);
+  });
+});
+
+describe("what decides a style now", () => {
+  it("is the strongest rule's value, and nothing where a shorthand says it", async () => {
+    const styles = appliedStyleSources(
+      await target(SOURCE, [
+        rule("h1", { margin: "0px", "max-width": "none" }),
+        rule(".hero h1", { "max-width": "30em", "margin-top": "5vh" }),
+      ]),
+    );
+    expect(decidingStyleValue(styles, "max-width")).toBe("30em");
+    expect(decidingStyleValue(styles, "margin-top")).toBe("5vh");
+    expect(decidingStyleValue(styles, "margin-left")).toBe("");
+    expect(decidingStyleValue(styles, "width")).toBeUndefined();
   });
 });
 

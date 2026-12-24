@@ -108,6 +108,7 @@ export function resolveInspectorLength({
   targetVariants,
   computedValue,
   optimisticValue,
+  declaredValue,
   fallbackValue = 0,
   fallbackUnit = "px",
   allowAuto = false,
@@ -120,6 +121,8 @@ export function resolveInspectorLength({
   targetVariants: readonly string[];
   computedValue?: string;
   optimisticValue?: string | number;
+  /** What a CSS rule of the page says; drawn as computed if not one length. */
+  declaredValue?: string;
   fallbackValue?: number;
   fallbackUnit?: NumericInspectorLengthUnit;
   allowAuto?: boolean;
@@ -138,6 +141,16 @@ export function resolveInspectorLength({
     if (parsed) return parsed;
   } else if (typeof optimisticValue === "number") {
     return { unit: fallbackUnit, value: round(optimisticValue) };
+  }
+
+  if (declaredValue !== undefined) {
+    const said = declaredValue.trim();
+    if (allowAuto && said === "auto") return { unit: "auto", value: null };
+    if (allowNone && said === "none") return { unit: "none", value: null };
+    const parsed = parseNumericLength(said);
+    if (parsed) return parsed;
+    const drawn = parseNumericLength(computedValue ?? "");
+    if (drawn) return drawn;
   }
 
   const tokens = tokenizeTailwindClasses(className);

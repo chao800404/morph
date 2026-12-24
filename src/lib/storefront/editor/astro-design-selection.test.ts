@@ -243,6 +243,23 @@ describe("resolveAstroDesignSelection", () => {
     });
   });
 
+  it("an element the page itself puts inside a component is in no section", () => {
+    // `<Page><h1>…</h1></Page>`: the boundary is the layout's, the heading is
+    // the route file's own.
+    expect(
+      resolve({
+        request: {
+          ...pending,
+          sourceLocation: "src/pages/index.astro:20:7",
+          sourceDigest: SRC,
+        },
+      }),
+    ).toMatchObject({
+      status: "refused",
+      hint: { reason: "outside-section", action: "open-code" },
+    });
+  });
+
   it("refuses an identity of another boundary rule or route source", () => {
     expect(
       resolve({
