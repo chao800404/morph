@@ -666,6 +666,66 @@ describe("a publication's collection items", () => {
     expect([...referenced].sort()).toEqual(["asset-new", "asset-old"]);
   });
 
+  it("names the drafts that use an asset, published or not", async () => {
+    const site = await seedSite();
+    await createItem(site, "a", {
+      data: { title: "A", cover: asset("asset-entry") },
+    });
+    const trashed = await createItem(site, "gone", {
+      data: { title: "Gone", cover: asset("asset-trash") },
+    });
+    await run(
+      `UPDATE storefront_collection_items SET status = 'archived' WHERE id = ?1`,
+      trashed,
+    );
+    await run(
+      `UPDATE storefront_theme_templates SET document = ?2 WHERE id = ?1`,
+      site.templateId,
+      JSON.stringify({
+        version: 1,
+        sections: [
+          {
+            id: "hero",
+            type: "hero",
+            enabled: false,
+            props: { rows: [{ image: asset("asset-page") }] },
+          },
+        ],
+      }),
+    );
+    const [page, revision] = [randomUUID(), randomUUID()];
+    await run(
+      `INSERT INTO storefront_pages (id, storefront_id, title, handle, status, draft_revision_id, created_by, created_at, updated_at)
+       VALUES (?1, ?2, 'About', 'about', 'draft', ?3, 'user', ?4, ?4)`,
+      page,
+      site.storefrontId,
+      revision,
+      NOW,
+    );
+    await run(
+      `INSERT INTO storefront_page_revisions (id, page_id, version, document, created_by, created_at)
+       VALUES (?1, ?2, 1, ?3, 'user', ?4)`,
+      revision,
+      page,
+      JSON.stringify({ image: asset("asset-about") }),
+      NOW,
+    );
+
+    const { name } = (await first<{ name: string }>(
+      `SELECT COALESCE(route_path, name) AS name FROM storefront_theme_templates WHERE id = ?1`,
+      site.templateId,
+    ))!;
+    const using = (...ids: string[]) => publicationDal.findDraftAssetUsage(ids);
+    expect(await using("asset-page")).toEqual([name]);
+    expect(await using("asset-entry")).toEqual(["cases/a"]);
+    expect(await using("asset-about")).toEqual(["/pages/about"]);
+    expect(await using("asset-trash", "asset-never")).toEqual([]);
+    expect(await using()).toEqual([]);
+    expect(
+      (await using("asset-page", "asset-entry", "asset-about")).sort(),
+    ).toEqual([name, "/pages/about", "cases/a"].sort());
+  });
+
   it(`refuses a site publish with more than ${COLLECTION_PUBLISHED_ITEM_LIMIT} published items in a collection, publishing nothing`, async () => {
     const site = await seedSite();
     for (let index = 0; index < COLLECTION_PUBLISHED_ITEM_LIMIT; index += 1) {

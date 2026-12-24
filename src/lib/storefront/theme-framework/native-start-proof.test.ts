@@ -1070,6 +1070,13 @@ describe("a proof sealed under an earlier toolchain", () => {
     );
   });
 
+  it("the toolchain's Vite of a patch ago is still today's: a Theme's own packages may hold it", () => {
+    const patched = { ...PROOF, toolchain: { vite: "8.3.3" } };
+    expect(THEME_START_TOOLCHAIN.vite).not.toBe("8.3.3");
+    expect(readNativeBuildProof(patched)).toEqual(patched);
+    expect(readNativeBuildProof(patched, "sealed")).toEqual(patched);
+  });
+
   it("is not evidence for a new build or a new publication", () => {
     expect(readNativeBuildProof(SEALED_VITE7_PROOF)).toBeNull();
     expect(readNativeBuildProof(SEALED_VITE7_PROOF, "current")).toBeNull();

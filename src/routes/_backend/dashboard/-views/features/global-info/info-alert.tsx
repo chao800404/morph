@@ -73,7 +73,7 @@ const InfoAlertForm = () => {
               value: "true",
             },
           ],
-          confirmLabel: "Remove references and delete",
+          confirmLabel: "Delete anyway",
         });
         return;
       }

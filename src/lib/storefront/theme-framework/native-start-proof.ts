@@ -6,7 +6,10 @@ import {
   THEME_MORPH_SDK_MODULES,
   themeMorphSdkFiles,
 } from "../compiler/theme-morph-sdk";
-import { THEME_START_TOOLCHAIN } from "../compiler/theme-start-toolchain";
+import {
+  SUPPORTED_THEME_START_VITE_VERSIONS,
+  THEME_START_TOOLCHAIN,
+} from "../compiler/theme-start-toolchain";
 import {
   asThemeBuildOutputs,
   type ThemeBuildOutputs,
@@ -87,7 +90,8 @@ export const NATIVE_PROOF_VERSION = "np-2";
  * versions certified under it: the tuples a stored proof may name.
  *
  * A new build, and a publish of one, must carry the current tuple
- * (`NATIVE_PROOF_VERSION` with `THEME_START_TOOLCHAIN.vite`). An artifact
+ * (`NATIVE_PROOF_VERSION` with one of `SUPPORTED_THEME_START_VITE_VERSIONS`:
+ * a Theme's own packages may hold the toolchain's Vite of a patch ago). An artifact
  * that was sealed earlier keeps the tuple it was sealed with: its bytes do
  * not change when the toolchain moves, so putting its release back (a
  * rollback, a reconciliation) reads its proof by the schema and Vite of its
@@ -102,7 +106,7 @@ export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
   "np-1": ["7.3.5"],
   // The react-start 1.170.0 toolchain (Vite 8, Rolldown): the plugin reads
   // a module's tree by parsing its code, since Rolldown keeps none.
-  "np-2": ["8.3.3"],
+  "np-2": ["8.3.3", "8.3.8"],
 };
 
 /**
@@ -1320,7 +1324,7 @@ export async function verifyNativeStartSdkProof(args: {
     if (record.nonce !== args.nonce) {
       return refuse(`${path} was not written by this build. Rebuild the Theme.`);
     }
-    if (record.vite !== THEME_START_TOOLCHAIN.vite) {
+    if (!SUPPORTED_THEME_START_VITE_VERSIONS.includes(record.vite ?? "")) {
       return refuse(
         `the ${name} environment ran Vite ${record.vite ?? "(unknown)"}, not the certified ${THEME_START_TOOLCHAIN.vite}. Use vite ${THEME_START_TOOLCHAIN.vite}.`,
       );
@@ -1870,7 +1874,7 @@ export function readNativeBuildProof(
   const certifiedVite =
     evidence === "current"
       ? version === NATIVE_PROOF_VERSION
-        ? [THEME_START_TOOLCHAIN.vite]
+        ? SUPPORTED_THEME_START_VITE_VERSIONS
         : null
       : Object.hasOwn(SEALED_NATIVE_PROOF_TUPLES, version)
         ? SEALED_NATIVE_PROOF_TUPLES[version]!

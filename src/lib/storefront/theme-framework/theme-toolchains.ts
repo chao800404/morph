@@ -143,6 +143,17 @@ export const RETIRED_THEME_TOOLCHAINS: readonly Readonly<{
     description:
       "Astro 7.3.5 with @astrojs/cloudflare 14.3.4 on Vite 8.3.3, retired 2026-12-15",
   },
+  {
+    id: "fb2f7379616a20b08f4dd4746f5787abe12e77e5a1c8fbd6d90824cb47299ab2",
+    framework: "tanstack-start",
+    description: "react-start 1.170.0 on Vite 8.3.3, retired 2026-12-25",
+  },
+  {
+    id: "2dcba74a2784e2f4e178698b1032067e95b6c73142d5c4863201952ac88ac2e7",
+    framework: "astro",
+    description:
+      "Astro 7.4.4 with @astrojs/cloudflare 14.4.5 on Vite 8.3.5, retired 2026-12-25",
+  },
 ];
 
 export const RETIRED_THEME_TOOLCHAIN_IDS: readonly string[] =

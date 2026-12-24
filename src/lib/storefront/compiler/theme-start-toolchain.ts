@@ -23,7 +23,7 @@ export const THEME_START_TOOLCHAIN = {
   reactRouter: "1.170.46",
   reactStart: "1.170.0",
   routerPlugin: "1.170.0",
-  vite: "8.3.3",
+  vite: "8.3.8",
   viteReact: "5.2.0",
   tailwind: "4.3.5",
   tailwindVite: "4.3.5",
@@ -63,8 +63,8 @@ export const THEME_START_BUILD_DEPENDENCIES: Readonly<Record<string, string>> =
  * 2026-12-02 move to react-start 1.168.61 (Starter 33) replaced the router,
  * Start and router plugin pins together. The 2026-12-10 move to react-start
  * 1.170.0 on Vite 8 (Starter 34) replaced those three again, and `vite`
- * 7.3.5, `tailwindcss` and `@tailwindcss/vite` 4.1.17 with them. Add the old
- * value here whenever a pin above changes.
+ * 7.3.5, `tailwindcss` and `@tailwindcss/vite` 4.1.17 with them. `vite` was
+ * 8.3.3 until 2026-12-25. Add the old value here whenever a pin above changes.
  */
 export const PREVIOUS_THEME_START_DEPENDENCY_VERSIONS: Readonly<
   Record<string, readonly string[]>
@@ -74,11 +74,42 @@ export const PREVIOUS_THEME_START_DEPENDENCY_VERSIONS: Readonly<
   "@tanstack/react-router": ["1.170.18", "1.170.42"],
   "@tanstack/react-start": ["1.168.32", "1.168.61"],
   "@tanstack/router-plugin": ["1.168.23", "1.168.43"],
-  vite: ["7.2.7", "7.3.5"],
+  vite: ["7.2.7", "7.3.5", "8.3.3"],
   tailwindcss: ["4.1.17"],
   "@tailwindcss/vite": ["4.1.17"],
   "@cloudflare/vite-plugin": ["1.50.0"],
 };
+
+/**
+ * Versions a `package.json` may still say, though the toolchain installs a
+ * later patch of the same line: a security fix is the platform's to bring,
+ * and asks nothing of a Theme. Only for a patch whose release notes hold
+ * nothing a Theme's source or build output could tell; every other move goes
+ * through the Starter upgrade.
+ *
+ * `vite` 8.3.8 for 8.3.3: GHSA-p4f5-76q4-ffq7, code run by a request to a
+ * development server other machines reach, which a Live Preview's is.
+ */
+const PATCHED_THEME_START_DEPENDENCY_VERSIONS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  vite: ["8.3.3"],
+};
+
+/** The Vite versions a Start build may run: the toolchain's, and those above. */
+export const SUPPORTED_THEME_START_VITE_VERSIONS: readonly string[] = [
+  THEME_START_TOOLCHAIN.vite,
+  ...PATCHED_THEME_START_DEPENDENCY_VERSIONS.vite!,
+];
+
+const isSupportedVersion = (
+  name: string,
+  declared: unknown,
+  expected: string,
+): boolean =>
+  declared === expected ||
+  (typeof declared === "string" &&
+    (PATCHED_THEME_START_DEPENDENCY_VERSIONS[name] ?? []).includes(declared));
 
 // Core updates this file through the derived-file fence on each source
 // sync. The .morph/ and .wrangler/ directories never accept sync writes.
@@ -209,7 +240,7 @@ export function hasEarlierStarterPins(
     Object.entries(expected).some(([name, version]) => {
       const current = declared[name];
       return (
-        current !== version &&
+        !isSupportedVersion(name, current, version) &&
         typeof current === "string" &&
         (PREVIOUS_THEME_START_DEPENDENCY_VERSIONS[name] ?? []).includes(current)
       );
@@ -249,7 +280,7 @@ export function validateThemeStartPackageContract(
   for (const [name, expectedVersion] of Object.entries(
     THEME_START_RUNTIME_DEPENDENCIES,
   )) {
-    if (dependencies[name] !== expectedVersion) {
+    if (!isSupportedVersion(name, dependencies[name], expectedVersion)) {
       diagnostics.push(
         `package.json dependencies.${name} must equal the supported version ${expectedVersion}.`,
       );
@@ -258,7 +289,7 @@ export function validateThemeStartPackageContract(
   for (const [name, expectedVersion] of Object.entries(
     THEME_START_BUILD_DEPENDENCIES,
   )) {
-    if (devDependencies[name] !== expectedVersion) {
+    if (!isSupportedVersion(name, devDependencies[name], expectedVersion)) {
       diagnostics.push(
         `package.json devDependencies.${name} must equal the supported version ${expectedVersion}.`,
       );

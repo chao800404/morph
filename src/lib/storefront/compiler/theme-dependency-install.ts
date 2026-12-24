@@ -155,6 +155,40 @@ const SINGLE_COPY: Readonly<Record<string, readonly string[]>> = {
 const LINKS_WHEN_REFUSED: ReadonlySet<string> = new Set(["tanstack-start"]);
 
 /**
+ * The patch a toolchain certified before its present one, when the difference
+ * is a security fix in the same line. A Theme whose lockfile holds it still
+ * installs, on that copy, with a warning that asks for the fixed one: an
+ * update of Morph does not stop a site its author did not change. For the one
+ * copy the Theme builds on only.
+ */
+const EARLIER_SECURITY_PATCHES: Readonly<
+  Partial<Record<ThemeToolchain["framework"], Readonly<Record<string, string>>>>
+> = {
+  // GHSA-p4f5-76q4-ffq7: Vite 8.3.7 and later hold the fix.
+  "tanstack-start": { "vite@8.3.8": "8.3.3" },
+  astro: { "vite@8.3.8": "8.3.5" },
+};
+
+const isEarlierSecurityPatch = (
+  toolchain: Pick<ThemeToolchain, "framework">,
+  name: string,
+  certified: string,
+  locked: string,
+) =>
+  locked !== "" &&
+  EARLIER_SECURITY_PATCHES[toolchain.framework]?.[`${name}@${certified}`] ===
+    locked;
+
+const earlierSecurityPatchWarning = (
+  lock: string,
+  name: string,
+  locked: string,
+  certified: string,
+  update: string,
+) =>
+  `${lock} installs ${name} ${locked}, and ${name} ${certified} fixes a security problem in it. The Theme still builds; ${update}`;
+
+/**
  * Pinned packages another package may bring a copy of at its own version
  * (lead decision, 2026-12-17): Vite, which a plugin commonly nests. The
  * top-level copy, the one the Theme builds on, stays the toolchain's
@@ -874,6 +908,23 @@ function planOwnPackages(
         `package-lock.json installs ${name} ${locked || "from another source"}, and Morph supports ${name} ${minor}.x (its toolchain holds ${certified}). Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
       );
     }
+    if (
+      topLevel &&
+      isEarlierSecurityPatch(toolchain, name, certified, locked) &&
+      entry.resolved ===
+        expected.replace(`-${certified}.tgz`, `-${locked}.tgz`)
+    ) {
+      warnings.push(
+        earlierSecurityPatchWarning(
+          "package-lock.json",
+          name,
+          locked,
+          certified,
+          `run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
+        ),
+      );
+      continue;
+    }
     if (locked !== certified || entry.resolved !== expected) {
       // The holder by every name it goes by: an alias of a pinned package
       // holds its nested copy as that package does.
@@ -1133,6 +1184,22 @@ function planManagedPackages(
         : version === certified);
     const versions = versionsOf(name);
     if (versions.length === 0) continue;
+    const only = versions.length === 1 ? versions[0]! : undefined;
+    if (
+      only?.source === null &&
+      isEarlierSecurityPatch(toolchain, name, certified, only.version)
+    ) {
+      warnings.push(
+        earlierSecurityPatchWarning(
+          lock,
+          name,
+          only.version,
+          certified,
+          pin(name, certified),
+        ),
+      );
+      continue;
+    }
     const others = versions.filter((locked) => !fits(locked));
     const nested = NESTED_COPY_ALLOWED.has(name);
     const loads = nested

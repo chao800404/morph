@@ -7,6 +7,7 @@ import {
 } from "./default-row-ids";
 import { parseComponentSource } from "./ast/theme-ast-transformer";
 import {
+  hasEarlierStarterPins,
   PREVIOUS_THEME_START_DEPENDENCY_VERSIONS,
   THEME_START_BUILD_DEPENDENCIES,
   THEME_START_RUNTIME_DEPENDENCIES,
@@ -401,7 +402,7 @@ describe("starter Principles theme source", () => {
       "@cloudflare/vite-plugin": "1.62.4",
       "@tailwindcss/vite": "4.3.5",
       tailwindcss: "4.3.5",
-      vite: "8.3.3",
+      vite: "8.3.8",
     });
   });
 
@@ -1232,7 +1233,7 @@ describe("platform toolchain version correction", () => {
 
     expect(upgraded.dependencies.react).toBe("19.2.1");
     expect(upgraded.dependencies["react-dom"]).toBe("19.2.1");
-    expect(upgraded.devDependencies.vite).toBe("8.3.3");
+    expect(upgraded.devDependencies.vite).toBe("8.3.8");
     expect(upgraded.devDependencies.tailwindcss).toBe("4.3.5");
     expect(upgraded.dependencies["@tanstack/react-router"]).toBe("1.170.46");
     expect(upgraded.dependencies["@tanstack/react-start"]).toBe("1.170.0");
@@ -1293,7 +1294,7 @@ describe("platform toolchain version correction", () => {
     expect(upgraded.devDependencies).toMatchObject({
       "@tanstack/router-plugin": "1.170.0",
       "@tailwindcss/vite": "4.3.5",
-      vite: "8.3.3",
+      vite: "8.3.8",
     });
     // The author's own version stays, and the build names it.
     expect(upgraded.devDependencies.tailwindcss).toBe("4.2.0");
@@ -1376,8 +1377,26 @@ describe("platform toolchain version correction", () => {
         { path: "package.json", content: packageUpgrade!.content },
       ]),
     ).toEqual([
-      "package.json devDependencies.vite must equal the supported version 8.3.3.",
+      "package.json devDependencies.vite must equal the supported version 8.3.8.",
     ]);
+  });
+
+  it("accepts the Vite a Starter pinned before the platform patched it, and asks for no upgrade", () => {
+    const written = (vite: string) => [
+      {
+        path: "package.json",
+        content: JSON.stringify({
+          dependencies: THEME_START_RUNTIME_DEPENDENCIES,
+          devDependencies: { ...THEME_START_BUILD_DEPENDENCIES, vite },
+        }),
+      },
+    ];
+    expect(THEME_START_BUILD_DEPENDENCIES.vite).not.toBe("8.3.3");
+    expect(validateThemeStartPackageContract(written("8.3.3"))).toEqual([]);
+    expect(hasEarlierStarterPins(written("8.3.3"))).toBe(false);
+    // Another patch, and an earlier line, are still named.
+    expect(validateThemeStartPackageContract(written("8.3.4"))).toHaveLength(1);
+    expect(hasEarlierStarterPins(written("7.3.5"))).toBe(true);
   });
 
   it("corrects every pin of an untouched Starter 33 package.json, so the build accepts it", () => {

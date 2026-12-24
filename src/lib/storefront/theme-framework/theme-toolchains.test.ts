@@ -226,7 +226,7 @@ describe("the Start toolchain since 2026-12-10", () => {
       "@tanstack/react-router": "1.170.46",
       "@tanstack/router-core": "1.171.39",
       "@tanstack/router-plugin": "1.170.0",
-      vite: "8.3.3",
+      vite: "8.3.8",
       tailwindcss: "4.3.5",
       "@tailwindcss/vite": "4.3.5",
       "@vitejs/plugin-react": "5.2.0",
@@ -250,7 +250,7 @@ describe("the Start toolchain since 2026-12-10", () => {
     ];
     expect(versionsOf("@tanstack/router-core")).toEqual(["1.171.39"]);
     expect(versionsOf("@tanstack/router-generator")).toEqual(["1.169.0"]);
-    expect(versionsOf("vite")).toEqual(["8.3.3"]);
+    expect(versionsOf("vite")).toEqual(["8.3.8"]);
   });
 
   it("leaves the Morph app on its own Vite 7 and Start 1.168.61", () => {
@@ -273,17 +273,26 @@ describe("a toolchain Morph no longer installs", () => {
   // Replaced on 2026-12-15 by Astro 7.4.4.
   const ASTRO_7_3_5 =
     "4fcc4dcf91da2bb407a33f21b0d39b43c8f3c0a4b1f6dac3b9a871e59857a509";
+  // Vite's security fix (8.3.8) replaced these two on 2026-12-25.
+  const START_VITE_8_3_3 =
+    "fb2f7379616a20b08f4dd4746f5787abe12e77e5a1c8fbd6d90824cb47299ab2";
+  const ASTRO_7_4_VITE_8_3_5 =
+    "2dcba74a2784e2f4e178698b1032067e95b6c73142d5c4863201952ac88ac2e7";
 
   it("keeps every toolchain a release may have been sealed on, and none that is registered", () => {
     expect(RETIRED_THEME_TOOLCHAIN_IDS).toEqual([
       VITE7_1_168_32,
       VITE7_1_168_61,
       ASTRO_7_3_5,
+      START_VITE_8_3_3,
+      ASTRO_7_4_VITE_8_3_5,
     ]);
     for (const retired of RETIRED_THEME_TOOLCHAINS) {
       expect(retired.id).toMatch(/^[0-9a-f]{64}$/);
       expect(retired.framework).toBe(
-        retired.id === ASTRO_7_3_5 ? "astro" : "tanstack-start",
+        [ASTRO_7_3_5, ASTRO_7_4_VITE_8_3_5].includes(retired.id)
+          ? "astro"
+          : "tanstack-start",
       );
       expect(themeToolchainById(retired.id)).toBeNull();
       expect(retired.id).not.toBe(START.id);

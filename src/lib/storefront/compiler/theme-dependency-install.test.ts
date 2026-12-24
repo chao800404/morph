@@ -1213,3 +1213,89 @@ describe("a TanStack Start Theme's own packages", () => {
     ).toThrow(/^INVALID_START_PACKAGE: .*own packages instead: THEME_DEPS_LOCKFILE_MISSING/s);
   });
 });
+
+describe("a lockfile written before a security patch of Vite", () => {
+  // What a site saved before Morph moved to the fixed Vite; it did not change.
+  const saved = (files: { path: string; content: string }[], vite: string) =>
+    files.map((file) =>
+      /^package(-lock)?\.json$/.test(file.path)
+        ? { ...file, content: file.content.replaceAll("8.3.8", vite) }
+        : file,
+    );
+  const changed = (
+    files: { path: string; content: string }[],
+    change: (packages: Record<string, Record<string, unknown>>) => void,
+  ) =>
+    files.map((file) => {
+      if (file.path !== "package-lock.json") return file;
+      const lock = JSON.parse(file.content);
+      change(lock.packages);
+      return { ...file, content: JSON.stringify(lock) };
+    });
+  const astro = saved(themeDependencyFixtureFiles(), "8.3.5");
+
+  it.each([
+    ["astro", ASTRO, themeDependencyFixtureFiles(), "8.3.5"],
+    ["Start", START, startDependencyFixtureFiles(), "8.3.3"],
+  ] as const)(
+    "%s: installs as it is saved, and asks for the fixed patch",
+    (_name, toolchain, files, earlier) => {
+      expect(toolchain.directDependencies.vite).toBe("8.3.8");
+      const planned = plan(saved([...files], earlier), toolchain);
+      if (!planned.ok || !planned.install)
+        throw new Error(planned.ok ? "no install planned" : planned.message);
+      expect(planned.install.warnings).toEqual([
+        expect.stringMatching(
+          new RegExp(`installs vite ${earlier}, and vite 8\\.3\\.8 fixes a security problem`),
+        ),
+      ]);
+    },
+  );
+
+  it("is that one patch only: another, or the other framework's, is refused", () => {
+    for (const vite of ["8.3.3", "8.3.4", "8.3.6", "8.2.9"])
+      expect(
+        plan(saved(themeDependencyFixtureFiles(), vite)),
+        vite,
+      ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+    // A Start Theme refused keeps the toolchain it was built on, and says why.
+    expect(
+      plan(saved(startDependencyFixtureFiles(), "8.3.5"), START),
+    ).toMatchObject({
+      install: null,
+      notUsed: { message: expect.stringContaining("installs vite 8.3.5") },
+    });
+  });
+
+  it("comes from the registry, under its own name", () => {
+    for (const resolved of [
+      "https://registry.npmjs.org/vite/-/vite-8.3.4.tgz",
+      "https://registry.npmjs.org/other/-/vite-8.3.5.tgz",
+      undefined,
+    ])
+      expect(
+        plan(
+          changed(astro, (packages) => {
+            packages["node_modules/vite"]!.resolved = resolved;
+          }),
+        ).ok,
+        String(resolved),
+      ).toBe(false);
+  });
+
+  it("is the copy the Theme builds on, never one inside the framework", () => {
+    const refused = plan(
+      changed(themeDependencyFixtureFiles(), (packages) => {
+        packages["node_modules/astro/node_modules/vite"] = {
+          ...packages["node_modules/vite"],
+          version: "8.3.5",
+          resolved: "https://registry.npmjs.org/vite/-/vite-8.3.5.tgz",
+        };
+      }),
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+    });
+  });
+});

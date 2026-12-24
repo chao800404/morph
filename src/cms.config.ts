@@ -103,8 +103,8 @@ export const cmsConfig = defineConfig({
       tailwindcss: "4.3.5",
       "@tailwindcss/vite": "4.3.5",
       "@vitejs/plugin-react": "5.2.0",
-      vite: "8.3.3",
-      "vite/modulepreload-polyfill": "8.3.3",
+      vite: "8.3.8",
+      "vite/modulepreload-polyfill": "8.3.8",
       "@tanstack/react-router": "1.170.46",
       // The router's own devtools panel, which the official Start samples
       // mount in their root route. Reviewed 2026-12-10; see the commit that

@@ -144,6 +144,33 @@ describe("what a lockfile may not install, whoever's it is", () => {
     );
   });
 
+  it("pnpm: the Vite before a security patch installs, as the only one", () => {
+    const start = (vite: string) => {
+      const files = startPnpmFixtureFiles().map((file) =>
+        ["pnpm-lock.yaml", "package.json"].includes(file.path)
+          ? { ...file, content: file.content.replaceAll("8.3.8", vite) }
+          : file,
+      );
+      return planThemeDependencyInstall(
+        files,
+        selectThemeToolchain("tanstack-start", files),
+      );
+    };
+    expect(start("8.3.3")).toMatchObject({
+      ok: true,
+      install: {
+        manager: { name: "pnpm" },
+        warnings: [
+          expect.stringMatching(/installs vite 8\.3\.3, and vite 8\.3\.8 fixes/),
+        ],
+      },
+    });
+    expect(start("8.3.4")).toMatchObject({
+      install: null,
+      notUsed: { message: expect.stringContaining("vite 8.3.4") },
+    });
+  });
+
   it("a second copy of the framework or of React; a plugin's own Vite is a warning", () => {
     const second = (entry: string) => (text: string) =>
       text

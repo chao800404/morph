@@ -4,12 +4,12 @@
 // prettier-ignore
 export const GENERATED_SANDBOX_TOOLCHAINS = [
   {
-    "id": "fb2f7379616a20b08f4dd4746f5787abe12e77e5a1c8fbd6d90824cb47299ab2",
+    "id": "3b6ffda7fa8bc66c788811a44a3fa195cee91156121803c0eb79d68473b7c5a6",
     "framework": "tanstack-start",
     "root": "/opt/morph-toolchain/tanstack-start-1.170",
     "manifestFormat": 1,
-    "packageJsonSha256": "72432826976243b078d0d60042732ecca6c8df5e6dcfa22f9b26b1256f901562",
-    "packageLockSha256": "05746d157febfaf21ba73aced555c760ab4cdcfc8939b7bddd570b8bf576c27e",
+    "packageJsonSha256": "e50b3b72730bca85df628a1cb2d5716452f7320b2713ea9e8e82c3970af6f6ba",
+    "packageLockSha256": "47dd2945f71f51125fdc91d9a11d4939d26043e421c6655ca53d45fb9918f186",
     "installedPositions": 184,
     "directDependencies": {
       "@cloudflare/vite-plugin": "1.62.4",
@@ -30,7 +30,7 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
       "react-dom": "19.2.1",
       "tailwind-merge": "3.4.0",
       "tailwindcss": "4.3.5",
-      "vite": "8.3.3",
+      "vite": "8.3.8",
       "wrangler": "4.146.0"
     },
     "node": "v22.23.4",
@@ -43,12 +43,12 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
     }
   },
   {
-    "id": "2dcba74a2784e2f4e178698b1032067e95b6c73142d5c4863201952ac88ac2e7",
+    "id": "51b6d9d145576d51124e3e4ceb6e9f5c61d606b111b131584b5a2e781c7a88a4",
     "framework": "astro",
     "root": "/opt/morph-toolchain/astro-7.4",
     "manifestFormat": 1,
-    "packageJsonSha256": "c9f5309423d46dd5eb3cf61ddddbe643e24a1b60ee4fd1104567ebe4e9356cc3",
-    "packageLockSha256": "f2fe23b9d92426f5a9c75635a08cf8b03835452caadc68cf59f43eb8ce538528",
+    "packageJsonSha256": "b7f26aad37f281a2d8d4c0988973ae1b6b24536de7d37cd98cbf52722c35804a",
+    "packageLockSha256": "baada42cc69ac3dbaefa8f88b32ea10c8b4da43f23b2904890f2caa4ab908081",
     "installedPositions": 252,
     "directDependencies": {
       "@astrojs/cloudflare": "14.4.5",
@@ -58,7 +58,7 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
       "astro": "7.4.4",
       "react": "19.3.1",
       "react-dom": "19.3.1",
-      "vite": "8.3.5",
+      "vite": "8.3.8",
       "wrangler": "4.154.0"
     },
     "node": "v22.23.4",
