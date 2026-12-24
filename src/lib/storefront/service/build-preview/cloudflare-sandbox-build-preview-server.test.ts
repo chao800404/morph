@@ -6,6 +6,7 @@ import {
   BUILD_PREVIEW_CONTAINER_COMMAND,
   buildPreviewD1MigrationsCommand,
   BUILD_PREVIEW_CONTAINER_PORT,
+  BUILD_PREVIEW_READ_AHEAD_FILES,
   CloudflareSandboxBuildPreviewServer,
   buildPreviewSandboxName,
   type BuildPreviewSandboxSession,
@@ -49,6 +50,7 @@ function fakeSession(
   let running = options.running ?? false;
   const written = new Map<string, { content: string; encoding?: string }>();
   const commands: string[] = [];
+  const waitForPort = vi.fn(async () => undefined);
   const session = {
     exec: vi.fn(async (command: string) => {
       commands.push(command);
@@ -98,6 +100,7 @@ function fakeSession(
               id: "p1",
               command: BUILD_PREVIEW_CONTAINER_COMMAND,
               status: "running",
+              waitForPort,
             },
           ]
         : [],
@@ -113,7 +116,7 @@ function fakeSession(
     setSleepAfter: vi.fn(async () => undefined),
     destroy: vi.fn(async () => undefined),
   };
-  return { session, written, commands };
+  return { session, written, commands, waitForPort };
 }
 
 function server(session: BuildPreviewSandboxSession) {
@@ -309,6 +312,78 @@ describe("the container Build Preview transport", () => {
       request,
       BUILD_PREVIEW_CONTAINER_PORT,
     );
+  });
+
+  // Another request's start: the process is there before its port opens, and
+  // the SDK answers a request sent then with its own 500.
+  it("waits for the port of a process another request is starting", async () => {
+    const { session, waitForPort } = fakeSession({ running: true });
+    let open = false;
+    waitForPort.mockImplementation(async () => {
+      open = true;
+      return undefined;
+    });
+    session.containerFetch.mockImplementation(async () =>
+      open
+        ? new Response("from-container")
+        : new Response("The container is not listening", { status: 500 }),
+    );
+    const { server: target } = server(session as never);
+    const response = await target.fetch(
+      "cap-1",
+      new Request("https://bp-x.preview.example.test/api"),
+    );
+    expect(await response?.text()).toBe("from-container");
+    expect(waitForPort).toHaveBeenCalledWith(BUILD_PREVIEW_CONTAINER_PORT, {
+      mode: "tcp",
+      timeout: 1_000,
+    });
+  });
+
+  it("starts again when the process it waited for is gone", async () => {
+    const { session, waitForPort } = fakeSession({ running: true });
+    waitForPort.mockImplementation(async () => {
+      session.listProcesses.mockResolvedValue([]);
+      throw new Error("process exited");
+    });
+    const { server: target } = server(session as never);
+    expect(
+      await target.fetch(
+        "cap-1",
+        new Request("https://bp-x.preview.example.test/api"),
+      ),
+    ).toBeNull();
+    expect(session.containerFetch).not.toHaveBeenCalled();
+  });
+
+  it("reads several stored files at once", async () => {
+    const { session } = fakeSession();
+    let reading = 0;
+    let most = 0;
+    const slow = (index: number) => {
+      const file = fixturePreviewFile(`/img/${index}.webp`, `image ${index}`);
+      return {
+        ...file,
+        open: async () => {
+          reading += 1;
+          most = Math.max(most, reading);
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          reading -= 1;
+          return file.open();
+        },
+      };
+    };
+    const { server: target } = server(session as never);
+    await target.start({
+      instanceId: "Cap-1",
+      artifact: {
+        ...artifact,
+        assets: Array.from({ length: 40 }, (_, index) => slow(index)),
+      },
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+    expect(most).toBeGreaterThan(4);
+    expect(most).toBeLessThanOrEqual(BUILD_PREVIEW_READ_AHEAD_FILES);
   });
 
   it("asks a container that failed to start once more", async () => {

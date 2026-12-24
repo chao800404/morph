@@ -1,0 +1,144 @@
+import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
+import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
+import { openStoredArtifact } from "../../compiler/stored-artifact-object";
+import {
+  planBuildPreview,
+  type BuildPreviewBuildRecord,
+} from "./build-preview-artifact";
+
+/**
+ * A Build Preview's static files, answered from storage.
+ *
+ * Cloudflare answers a request that matches a deployed site's static files
+ * before the site's Worker runs. A Build Preview did that inside its
+ * container, so nothing was shown until every file of the build had been
+ * copied there: with 308 MB of pictures, minutes of blank page. The files are
+ * in storage already, so Core answers them itself, and a page that needs no
+ * code needs no container at all.
+ *
+ * Only what is certain is answered here: a read of a path that names one of
+ * the files a deployment would upload, by the rules a Theme is deployed with
+ * (`html_handling` "auto-trailing-slash", no `not_found_handling`; no Theme
+ * sets its own, see `wranglerDeployConfig`). Anything else — a path that is no
+ * file, a spelling the platform would rewrite, a build that would not deploy,
+ * a stored file that is not the manifest's — is left to the instance, which
+ * answers or refuses it as before.
+ */
+
+const encodePath = (path: string) =>
+  path.split("/").map(encodeURIComponent).join("/");
+
+/** The file that answers a path, the address it moves to, or null. */
+export function staticAssetFor(
+  has: (servedPath: string) => boolean,
+  pathname: string,
+): { file: string } | { redirect: string } | null {
+  let path: string;
+  try {
+    path = pathname.split("/").map(decodeURIComponent).join("/");
+  } catch {
+    return null;
+  }
+  // Spelled as the platform spells it, or it would send the browser on.
+  if (encodePath(path) !== pathname || path.includes("//")) return null;
+  if (path.endsWith("/")) {
+    return has(`${path}index.html`) ? { file: `${path}index.html` } : null;
+  }
+  if (path.endsWith(".html") || path.endsWith("/index")) return null;
+  if (has(path)) return { file: path };
+  if (has(`${path}.html`)) return { file: `${path}.html` };
+  if (has(`${path}/index.html`)) return { redirect: `${pathname}/` };
+  return null;
+}
+
+type StaticFile = Readonly<{
+  key: string;
+  sizeBytes: number;
+  sha256: string;
+  contentType: string;
+}>;
+
+/**
+ * The static files of the builds asked for last, by storage. A succeeded
+ * build never changes, and whether this request may see it was settled before
+ * (`verifyBuildPreviewCapability`, on every request): this only saves reading
+ * a list of thousands of files again for each picture on a page.
+ */
+const KEPT_BUILDS = 4;
+const kept = new WeakMap<
+  R2BucketLike,
+  Map<string, ReadonlyMap<string, StaticFile>>
+>();
+
+async function staticFiles(args: {
+  buildId: string;
+  readBuild(buildId: string): Promise<BuildPreviewBuildRecord | null>;
+  r2Bucket: R2BucketLike;
+}): Promise<ReadonlyMap<string, StaticFile> | null> {
+  let builds = kept.get(args.r2Bucket);
+  if (!builds) kept.set(args.r2Bucket, (builds = new Map()));
+  const known = builds.get(args.buildId);
+  if (known) return known;
+
+  const build = await args.readBuild(args.buildId);
+  if (!build || build.id !== args.buildId) return null;
+  const planned = await planBuildPreview({ build, r2Bucket: args.r2Bucket });
+  if (!planned.ok) return null;
+  const recorded = new Map(
+    planned.manifest.files.map((file) => [file.path, file]),
+  );
+  const files = new Map<string, StaticFile>();
+  for (const asset of planned.plan.assets) {
+    const file = recorded.get(asset.artifactPath);
+    if (!file || typeof file.sha256 !== "string") continue;
+    files.set(asset.servedPath, {
+      key: artifactStorageKey(
+        planned.artifactPrefix,
+        asset.artifactPath,
+        file.storedBuildId,
+      ),
+      sizeBytes: file.sizeBytes,
+      sha256: file.sha256.toLowerCase(),
+      contentType: asset.contentType,
+    });
+  }
+  if (builds.size >= KEPT_BUILDS) {
+    builds.delete(builds.keys().next().value!);
+  }
+  builds.set(args.buildId, files);
+  return files;
+}
+
+/** The answer from storage, or null when the instance has to give one. */
+export async function answerBuildPreviewStatic(args: {
+  request: Request;
+  url: URL;
+  buildId: string;
+  readBuild(buildId: string): Promise<BuildPreviewBuildRecord | null>;
+  r2Bucket: R2BucketLike | undefined;
+}): Promise<Response | null> {
+  const { request, url, r2Bucket } = args;
+  if (!r2Bucket || (request.method !== "GET" && request.method !== "HEAD")) {
+    return null;
+  }
+  const files = await staticFiles({ ...args, r2Bucket });
+  if (!files) return null;
+  const found = staticAssetFor((path) => files.has(path), url.pathname);
+  if (!found) return null;
+  if ("redirect" in found) {
+    return new Response(null, {
+      status: 307,
+      headers: { location: `${found.redirect}${url.search}` },
+    });
+  }
+  const file = files.get(found.file)!;
+  const opened = await openStoredArtifact(r2Bucket, file.key, file);
+  if (!opened.ok) return null;
+  return new Response(opened.body as BodyInit, {
+    headers: {
+      "content-type": file.contentType,
+      etag: `"${file.sha256}"`,
+      "cache-control": "public, max-age=0, must-revalidate",
+    },
+  });
+}

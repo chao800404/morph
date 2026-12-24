@@ -1,3 +1,4 @@
+import { waitUntil } from "cloudflare:workers";
 import { storefrontDomainDal } from "@/lib/storefront/dal/storefront-domain.dal";
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
@@ -55,6 +56,7 @@ export function serverReleaseActivationPorts(
         storefrontReleaseDal.acquireDeploymentLease(leaseArgs),
       release: (leaseArgs) =>
         storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
+      keepAlive: (work) => waitUntil(work),
     },
   };
 }
