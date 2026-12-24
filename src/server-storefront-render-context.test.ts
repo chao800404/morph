@@ -70,48 +70,39 @@ vi.mock("@tanstack/react-start/server", () => ({
 }));
 vi.mock("@/lib/storefront/dal/storefront-domain.dal", () => ({
   storefrontDomainDal: {
-    findByHostname: async (hostname: string) =>
+    findServingHost: async (hostname: string) =>
       hostname === "shop.example.com" || hostname === "alias.example.com"
-        ? { id: `dom_${hostname}`, storefrontId: "sf_1", hostname, status: "active" }
+        ? {
+            domain: { id: `dom_${hostname}`, storefrontId: "sf_1", hostname, status: "active" },
+            storefront: { id: "sf_1", status: "published" },
+            release: {
+              themeId: "th_1",
+              sourceRevisionId: "rev_1",
+              themeBuildId: "bld_1",
+              ...[
+                { id: "rel_1", contentPublicationId: "pub_1" },
+                { id: "rel_2", contentPublicationId: "pub_2" },
+              ][fixture.active]!,
+            },
+            build: {
+              id: "bld_1",
+              storefrontId: "sf_1",
+              themeId: "th_1",
+              status: "succeeded",
+              artifactPrefix: "themes/th_1/builds/bld_1",
+              manifestJson: {
+                artifactEntry: "preview/index.html",
+                files: [],
+                runtime: {
+                  kind: "cloudflare-worker",
+                  workerEntry: "runtime/server/index.js",
+                  clientAssetsDirectory: "runtime/client",
+                },
+              },
+            },
+            routeMappings: [],
+          }
         : null,
-  },
-}));
-vi.mock("@/lib/storefront/dal/storefront.dal", () => ({
-  storefrontDal: {
-    findActive: async () => ({ id: "sf_1", status: "published" }),
-  },
-}));
-vi.mock("@/lib/storefront/dal/storefront-release.dal", () => ({
-  storefrontReleaseDal: {
-    getActive: async () => ({
-      themeId: "th_1",
-      sourceRevisionId: "rev_1",
-      themeBuildId: "bld_1",
-      ...[
-        { id: "rel_1", contentPublicationId: "pub_1" },
-        { id: "rel_2", contentPublicationId: "pub_2" },
-      ][fixture.active]!,
-    }),
-  },
-}));
-vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
-  storefrontThemeBuildDal: {
-    getBuildById: async () => ({
-      id: "bld_1",
-      storefrontId: "sf_1",
-      themeId: "th_1",
-      status: "succeeded",
-      artifactPrefix: "themes/th_1/builds/bld_1",
-      manifestJson: {
-        artifactEntry: "preview/index.html",
-        files: [],
-        runtime: {
-          kind: "cloudflare-worker",
-          workerEntry: "runtime/server/index.js",
-          clientAssetsDirectory: "runtime/client",
-        },
-      },
-    }),
   },
 }));
 vi.mock("@/lib/storefront/dal/storefront-content-publication.dal", () => ({

@@ -44,7 +44,10 @@ import {
   type ThemeServiceBinding,
 } from "./theme-runtimes";
 import { themeWorkerScriptName } from "./theme-runtime.types";
-import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 
 const HOST = "shop.example.com";
 
@@ -72,7 +75,7 @@ const manifest = {
   },
 };
 
-function resolverDeps(): StorefrontHostResolverDeps {
+function resolverDeps(): ServingHostParts {
   return {
     domainDal: {
       findByHostname: async () => ({
@@ -128,7 +131,7 @@ describe("StorefrontProductionService", () => {
     const runtime = new UnavailableThemeRuntime();
     const service = new StorefrontProductionService({
       runtime,
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       catalogHandler,
     });
     const response = await service.handleRequest(
@@ -174,7 +177,7 @@ describe("StorefrontProductionService", () => {
     );
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       orderTransferConfirmationHandler: confirmationHandler,
       storefrontCustomerApiHandler: accountApiHandler,
     });
@@ -230,7 +233,7 @@ describe("StorefrontProductionService", () => {
     );
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       storefrontAuthHandler: authHandler,
     });
 
@@ -282,7 +285,7 @@ describe("StorefrontProductionService", () => {
     );
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       storefrontCustomerApiHandler: accountApiHandler,
     });
 
@@ -348,7 +351,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: runtime as any,
       r2Bucket: bucket,
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const res = await service.handleRequest(req("/assets/app-Bc12_3xY.js"));
@@ -385,7 +388,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle: vi.fn() } as any,
       r2Bucket: bucket,
-      resolverDeps: {
+      resolverDeps: servingHostDeps({
         ...base,
         buildDal: {
           getBuildById: async () => ({
@@ -397,7 +400,7 @@ describe("StorefrontProductionService", () => {
             manifestJson: customManifest,
           }),
         },
-      },
+      }),
     });
 
     const res = await service.handleRequest(req("/app.js"));
@@ -422,7 +425,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle } as any,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const res = await service.handleRequest(req("/about"));
@@ -442,7 +445,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle } as any,
       r2Bucket: bucket,
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const res = await service.handleRequest(req("/assets/not-in-manifest.js"));
@@ -457,7 +460,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle } as any,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const res = await service.handleRequest(
@@ -473,7 +476,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
       r2Bucket: r2(),
-      resolverDeps: { ...deps, releaseDal: { getActive: async () => null } },
+      resolverDeps: servingHostDeps({ ...deps, releaseDal: { getActive: async () => null } }),
     });
 
     const res = await service.handleRequest(req("/"));
@@ -485,7 +488,7 @@ describe("StorefrontProductionService", () => {
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const res = await service.handleRequest(req("/"));
@@ -603,7 +606,7 @@ describe("StorefrontProductionService", () => {
           const service = new StorefrontProductionService({
             runtime,
             r2Bucket: r2(),
-            resolverDeps: resolverDeps(),
+            resolverDeps: servingHostDeps(resolverDeps()),
             // Configured, so the runtime's own outcome is what answers; a
             // missing secret is refused first (RENDER_CONTEXT_UNCONFIGURED).
             renderContextSecret: "render-context-secret",
@@ -681,7 +684,7 @@ describe("StorefrontProductionService", () => {
           const service = new StorefrontProductionService({
             runtime,
             r2Bucket: r2(),
-            resolverDeps: resolverDeps(),
+            resolverDeps: servingHostDeps(resolverDeps()),
           });
           const res = await service.handleRequest(req("/"));
           const body = await res.text();
@@ -730,7 +733,7 @@ describe("StorefrontProductionService", () => {
           }),
         }),
         r2Bucket: r2(),
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
         renderContextSecret: "render-context-secret",
       });
       const res = await service.handleRequest(req("/"));
@@ -1455,7 +1458,7 @@ describe("published content endpoint", () => {
     return new StorefrontProductionService({
       runtime: { kind: "local-direct", handle: vi.fn() } as never,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       contentPorts: contentPorts as never,
       ...overrides,
     });
@@ -1582,7 +1585,7 @@ describe("published content endpoint", () => {
     const service = new StorefrontProductionService({
       runtime: runtime as any,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const icon = await service.handleRequest(req("/icon"));
@@ -1606,7 +1609,7 @@ describe("published content endpoint", () => {
           },
         })),
       } as any,
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       mediaPorts: {
         listPublishedAssetKeys: async () =>
           new Map([["11111111-1111-4111-8111-111111111111", new Set([key])]]),
@@ -1667,7 +1670,7 @@ describe("a page render during a release change (G3)", () => {
       runtime: new ServiceBindingThemeRuntime(bound({ fetch: theme })),
       r2Bucket: r2(),
       renderContextSecret: options.secret,
-      resolverDeps: {
+      resolverDeps: servingHostDeps({
         ...base,
         releaseDal: {
           getActive: async () => ({
@@ -1675,7 +1678,7 @@ describe("a page render during a release change (G3)", () => {
             ...releases[state.active]!,
           }),
         },
-      },
+      }),
       contentPorts: {
         getPublishedDocument: vi.fn(
           async (input: { publicationId: string }) => {
@@ -1729,7 +1732,7 @@ describe("a page render during a release change (G3)", () => {
       ),
       r2Bucket: r2(),
       renderContextSecret: secret,
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
     await capture.handleRequest(req("/"));
     return captured;
@@ -1916,7 +1919,7 @@ describe("a storefront with no render-context secret", () => {
       const service = new StorefrontProductionService({
         runtime,
         r2Bucket: r2(),
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
       });
 
       for (const method of ["GET", "POST"]) {
@@ -1941,7 +1944,7 @@ describe("a storefront with no render-context secret", () => {
           MORPH_SOME_VALUE: "do-not-log-this-value",
         }),
         r2Bucket: r2(),
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
       });
       await service.handleRequest(req("/"));
       expect(error).toHaveBeenCalledOnce();
@@ -1964,7 +1967,7 @@ describe("a storefront with no render-context secret", () => {
       const service = new StorefrontProductionService({
         runtime,
         r2Bucket: r2(),
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
         renderContextSecret: "a-secret",
       });
       const res = await service.handleRequest(req("/"));
@@ -1987,7 +1990,7 @@ describe("a storefront with no render-context secret", () => {
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle } as ThemeRuntime,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
 
     const res = await service.handleRequest(req("/"));
@@ -2004,7 +2007,7 @@ describe("a storefront with no render-context secret", () => {
       new StorefrontProductionService({
         runtime: new UnavailableThemeRuntime(),
         r2Bucket: r2(),
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
       }).handleRequest(req("/")),
     );
     expect(res.status).toBe(503);
@@ -2016,7 +2019,7 @@ describe("a storefront with no render-context secret", () => {
     const service = new StorefrontProductionService({
       runtime: runtimes[0]!,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       catalogHandler: async () => new Response("catalog"),
       contentPorts: {
         getPublishedDocument: async () => ({ sections: [] }),
@@ -2048,7 +2051,7 @@ describe("a storefront with no render-context secret", () => {
       const service = new StorefrontProductionService({
         runtime,
         r2Bucket: r2(),
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
         storefrontAuthHandler,
         storefrontCustomerApiHandler,
         orderTransferConfirmationHandler,
@@ -2081,7 +2084,7 @@ describe("a storefront with no render-context secret", () => {
             httpMetadata: { contentType: "image/png" },
           })),
         } as any,
-        resolverDeps: resolverDeps(),
+        resolverDeps: servingHostDeps(resolverDeps()),
         mediaPorts: {
           listPublishedAssetKeys: async () =>
             new Map([["11111111-1111-4111-8111-111111111111", new Set([key])]]),
@@ -2108,7 +2111,7 @@ describe("the content endpoint and edge caches", () => {
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       contentPorts: {
         getPublishedDocument: async () => ({ sections: [] }),
       } as never,
@@ -2139,7 +2142,7 @@ describe("Theme Worker responses on the public storefront", () => {
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle } as any,
       r2Bucket: r2(),
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
     });
     return { service, handle, seen };
   }

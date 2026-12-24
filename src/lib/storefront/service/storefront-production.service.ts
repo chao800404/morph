@@ -1,5 +1,4 @@
 import { protectedPath } from "../staff-paths";
-import { storefrontDomainDal } from "../dal/storefront-domain.dal";
 import {
   isReservedMappedRoutePath,
   resolveSubdomainMapping,
@@ -524,16 +523,16 @@ export class StorefrontProductionService {
    * (`resolveSubdomainMapping`), for a host already resolved to an active
    * domain of a published store.
    *
-   * A page subdomain's own row names its route, so it costs no read. Any
-   * other host of the store reads the mappings in service once, and only for
-   * a GET or HEAD of a path that is neither Core's nor one of the release's
-   * own files: those are answered where they are, on every host.
+   * A page subdomain's own row names its route. Any other host of the store
+   * uses the mappings in service, read with the host itself, and only for a
+   * GET or HEAD of a path that is neither Core's nor one of the release's own
+   * files: those are answered where they are, on every host.
    */
-  private async subdomainResolution(
+  private subdomainResolution(
     request: Request,
     url: URL,
     resolved: ResolvedStorefrontHost,
-  ): Promise<SubdomainResolution> {
+  ): SubdomainResolution {
     const none: SubdomainResolution = { kind: "none" };
     const reads = request.method === "GET" || request.method === "HEAD";
     if (!resolved.routePath && !reads) return none;
@@ -558,9 +557,7 @@ export class StorefrontProductionService {
         );
       }
     } else {
-      const domains = this.options.resolverDeps?.domainDal ?? storefrontDomainDal;
-      mappings =
-        (await domains.listServedRouteMappings?.(resolved.storefrontId)) ?? [];
+      mappings = resolved.servedRouteMappings ?? [];
     }
     return resolveSubdomainMapping(resolved.hostname, url.pathname, mappings, {
       method: request.method,
@@ -611,7 +608,7 @@ export class StorefrontProductionService {
     // and a subdomain reaches no protected page the main host would refuse.
     // `visible` stays the address the visitor asked for.
     const visible = url;
-    const mapping = await this.subdomainResolution(request, url, resolved);
+    const mapping = this.subdomainResolution(request, url, resolved);
     if (mapping.kind === "redirect") return subdomainRedirect(url, mapping);
     if (mapping.kind === "rewrite" && mapping.path !== url.pathname) {
       url = new URL(url.href);

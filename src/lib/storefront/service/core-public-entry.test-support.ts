@@ -1,3 +1,4 @@
+import { servingHostDeps } from "@/lib/test-utils/serving-host";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
@@ -69,7 +70,7 @@ export async function startCorePublicEntry(
   const service = new StorefrontProductionService({
     runtime: new ServiceBindingThemeRuntime(() => ({ ok: true, binding })),
     renderContextSecret: "core-public-entry-render-context-secret",
-    resolverDeps: {
+    resolverDeps: servingHostDeps({
       domainDal: {
         findByHostname: async (hostname: string) => ({
           id: "dom_1",
@@ -112,7 +113,7 @@ export async function startCorePublicEntry(
           },
         }),
       },
-    } as never,
+    }) as never,
     contentPorts: {
       getPublishedDocument: async ({ publicationId, templateType }) => {
         contentReads.push(`${publicationId}:${templateType}`);

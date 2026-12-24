@@ -2,9 +2,6 @@ import type { StorefrontDomainRouteState } from "@/db/storefront.schema";
 import { staffPathsForRelease } from "../staff-paths";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import { storefrontDomainDal } from "../dal/storefront-domain.dal";
-import { storefrontReleaseDal } from "../dal/storefront-release.dal";
-import { storefrontThemeBuildDal } from "../dal/storefront-theme-build.dal";
-import { storefrontDal } from "../dal/storefront.dal";
 import { normalizeStorefrontHostname } from "./storefront-hostname";
 
 /**
@@ -55,6 +52,11 @@ export type ResolvedStorefrontHost = Readonly<{
    * Legacy builds without one omit it and fall back to Rule 5.
    */
   routeManifestJson?: string | null;
+  /**
+   * The storefront's page subdomains in service, read with the rest of this.
+   * Absent when it has none.
+   */
+  servedRouteMappings?: readonly ServedRouteMapping[];
 }>;
 
 export type StorefrontHostResolution =
@@ -70,52 +72,43 @@ export type StorefrontHostResolution =
 // because this is where every existing caller imports it from.
 export { normalizeStorefrontHostname };
 
+/** A page subdomain in service and the Theme route at its root. */
+export type ServedRouteMapping = Readonly<{
+  hostname: string;
+  routePath: string;
+}>;
+
 /**
- * The resolver declares its own dependency ports instead of reusing DAL
- * implementation types, so this fail-closed chain states exactly what it needs
- * and keeps the absent case visible regardless of how a DAL is later shaped.
- * Single-row DAL reads must use `firstOrNull` to stay honestly nullable.
+ * Everything a hostname may lead to, as it is stored: nothing here is judged
+ * yet. Each part hangs on the one before it, so a missing part leaves the ones
+ * after it null.
  */
-export type HostResolverDomainPort = Readonly<{
-  findByHostname(hostname: string): Promise<{
+export type ServingHostRecord = Readonly<{
+  domain: {
     id: string;
     storefrontId: string;
     hostname: string;
     status: string;
     routePath?: string | null;
     routeState?: StorefrontDomainRouteState | null;
-  } | null>;
-  /**
-   * The storefront's page subdomains in service (active rows with a route).
-   * The resolver itself never calls it: the published request path does, for
-   * a host that is not one of them. A port without it has no mappings.
-   */
-  listServedRouteMappings?(
-    storefrontId: string,
-  ): Promise<readonly { hostname: string; routePath: string }[]>;
-}>;
-
-export type HostResolverStorefrontPort = Readonly<{
-  findActive(id?: string): Promise<{
+  };
+  /** The domain's storefront, unless deleted. */
+  storefront: {
     id: string;
     status: string;
     domain?: string | null;
-  } | null>;
-}>;
-
-export type HostResolverReleasePort = Readonly<{
-  getActive(storefrontId: string): Promise<{
+  } | null;
+  /** The release `storefronts.active_release_id` names, while available. */
+  release: {
     id: string;
     themeId: string;
     sourceRevisionId: string;
     metadata?: unknown;
     themeBuildId: string;
     contentPublicationId: string | null;
-  } | null>;
-}>;
-
-export type HostResolverBuildPort = Readonly<{
-  getBuildById(buildId: string): Promise<{
+  } | null;
+  /** That release's build, unless deleted. */
+  build: {
     id: string;
     storefrontId: string;
     themeId: string;
@@ -127,14 +120,19 @@ export type HostResolverBuildPort = Readonly<{
     contentDependency?: string | null;
     contentPublicationId?: string | null;
     routeManifestJson?: string | null;
-  } | null>;
+  } | null;
+  routeMappings: readonly ServedRouteMapping[];
 }>;
 
+/**
+ * The resolver's one storage port. It is asked once for each public request,
+ * a picture or a stylesheet as much as a page, so it has to answer in one
+ * round trip: the database can be far from the visitor.
+ */
 export type StorefrontHostResolverDeps = Readonly<{
-  domainDal?: HostResolverDomainPort;
-  storefrontDalRef?: HostResolverStorefrontPort;
-  releaseDal?: HostResolverReleasePort;
-  buildDal?: HostResolverBuildPort;
+  domainDal?: Readonly<{
+    findServingHost(hostname: string): Promise<ServingHostRecord | null>;
+  }>;
 }>;
 
 function failure(
@@ -160,9 +158,6 @@ export async function resolveStorefrontHost(
   deps: StorefrontHostResolverDeps = {},
 ): Promise<StorefrontHostResolution> {
   const domainDal = deps.domainDal ?? storefrontDomainDal;
-  const storefronts = deps.storefrontDalRef ?? storefrontDal;
-  const releaseDal = deps.releaseDal ?? storefrontReleaseDal;
-  const buildDal = deps.buildDal ?? storefrontThemeBuildDal;
 
   const hostname = normalizeStorefrontHostname(rawHostname);
   if (!hostname) {
@@ -173,8 +168,8 @@ export async function resolveStorefrontHost(
     );
   }
 
-  const domain = await domainDal.findByHostname(hostname);
-  if (!domain) {
+  const found = await domainDal.findServingHost(hostname);
+  if (!found) {
     return failure(
       "DOMAIN_NOT_FOUND",
       404,
@@ -182,6 +177,7 @@ export async function resolveStorefrontHost(
     );
   }
 
+  const { domain, storefront, release, build, routeMappings } = found;
   if (domain.status !== "active") {
     return failure(
       "DOMAIN_NOT_ACTIVE",
@@ -190,7 +186,6 @@ export async function resolveStorefrontHost(
     );
   }
 
-  const storefront = await storefronts.findActive(domain.storefrontId);
   if (!storefront) {
     return failure(
       "STOREFRONT_NOT_FOUND",
@@ -207,7 +202,6 @@ export async function resolveStorefrontHost(
     );
   }
 
-  const release = await releaseDal.getActive(storefront.id);
   if (!release) {
     return failure(
       "NO_ACTIVE_RELEASE",
@@ -216,7 +210,6 @@ export async function resolveStorefrontHost(
     );
   }
 
-  const build = await buildDal.getBuildById(release.themeBuildId);
   if (
     !build ||
     build.status !== "succeeded" ||
@@ -285,6 +278,7 @@ export async function resolveStorefrontHost(
       ...(build.routeManifestJson !== undefined
         ? { routeManifestJson: build.routeManifestJson }
         : {}),
+      ...(routeMappings.length ? { servedRouteMappings: routeMappings } : {}),
       hostname,
       domainId: domain.id,
       storefrontId: storefront.id,

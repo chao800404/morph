@@ -1,7 +1,9 @@
 import { getDb } from "@/db";
 import {
   storefrontDomains,
+  storefrontReleases,
   storefronts,
+  storefrontThemeBuilds,
   type StorefrontDomainRouteState,
 } from "@/db/storefront.schema";
 import { likeContains } from "@/lib/db/like-query";
@@ -21,6 +23,7 @@ import {
 import type { StorefrontDomainDTO } from "../dto/storefront-domain.dto";
 import { toStorefrontDomainDTO } from "../mapper/storefront-domain.mapper";
 import type { BatchItem } from "drizzle-orm/batch";
+import { alias } from "drizzle-orm/sqlite-core";
 import { firstOrNull } from "@/lib/db/single-row";
 
 const activeStorefront = async () => {
@@ -135,14 +138,100 @@ export const storefrontDomainDal = {
     );
   },
   /**
-   * The page subdomains the storefront serves now: active hostnames with a
-   * route whose `route_state` is not `"missing"`. Unlike `listRouteMappings`,
-   * a pending one or one whose route was rolled back is left out, since a
-   * visitor sent to it would reach nothing yet (or a 404). Read once per page
-   * request on the store's other hosts, through the route-path index.
+   * What a public hostname leads to: its domain, storefront, active release,
+   * that release's build, and the storefront's page subdomains in service.
+   *
+   * Asked for every public request, files included, so it is one round trip:
+   * one joined row and, beside it, the mappings. Not a `batch`: Drizzle reads
+   * a D1 batch's rows by column name, and joined tables share names.
+   *
+   * Nothing is judged here. `resolveStorefrontHost` refuses what may not be
+   * served, from what is returned.
    */
-  async listServedRouteMappings(storefrontId: string) {
+  async findServingHost(hostname: string) {
     const db = await getDb();
+    const [rows, routeMappings] = await Promise.all([
+      db
+        .select({
+          domain: {
+            id: storefrontDomains.id,
+            storefrontId: storefrontDomains.storefrontId,
+            hostname: storefrontDomains.hostname,
+            status: storefrontDomains.status,
+            routePath: storefrontDomains.routePath,
+            routeState: storefrontDomains.routeState,
+          },
+          storefront: {
+            id: storefronts.id,
+            status: storefronts.status,
+            domain: storefronts.domain,
+          },
+          release: {
+            id: storefrontReleases.id,
+            themeId: storefrontReleases.themeId,
+            sourceRevisionId: storefrontReleases.sourceRevisionId,
+            metadata: storefrontReleases.metadata,
+            themeBuildId: storefrontReleases.themeBuildId,
+            contentPublicationId: storefrontReleases.contentPublicationId,
+          },
+          build: {
+            id: storefrontThemeBuilds.id,
+            storefrontId: storefrontThemeBuilds.storefrontId,
+            themeId: storefrontThemeBuilds.themeId,
+            status: storefrontThemeBuilds.status,
+            artifactPrefix: storefrontThemeBuilds.artifactPrefix,
+            manifestJson: storefrontThemeBuilds.manifestJson,
+            compilerId: storefrontThemeBuilds.compilerId,
+            sourceRevisionId: storefrontThemeBuilds.sourceRevisionId,
+            contentDependency: storefrontThemeBuilds.contentDependency,
+            contentPublicationId: storefrontThemeBuilds.contentPublicationId,
+            routeManifestJson: storefrontThemeBuilds.routeManifestJson,
+          },
+        })
+        .from(storefrontDomains)
+        .leftJoin(
+          storefronts,
+          and(
+            eq(storefronts.id, storefrontDomains.storefrontId),
+            isNull(storefronts.deletedAt),
+          ),
+        )
+        .leftJoin(
+          storefrontReleases,
+          and(
+            eq(storefrontReleases.id, storefronts.activeReleaseId),
+            eq(storefrontReleases.storefrontId, storefronts.id),
+            eq(storefrontReleases.status, "available"),
+            isNull(storefrontReleases.deletedAt),
+          ),
+        )
+        .leftJoin(
+          storefrontThemeBuilds,
+          and(
+            eq(storefrontThemeBuilds.id, storefrontReleases.themeBuildId),
+            isNull(storefrontThemeBuilds.deletedAt),
+          ),
+        )
+        .where(
+          and(
+            eq(storefrontDomains.hostname, hostname),
+            isNull(storefrontDomains.deletedAt),
+          ),
+        )
+        .limit(1),
+      storefrontDomainDal.listServedRouteMappings(hostname),
+    ]);
+    const row = firstOrNull(rows);
+    return row && { ...row, routeMappings };
+  },
+  /**
+   * The page subdomains in service (active, with a route the live release
+   * serves) of the storefront `hostname` belongs to, through the route-path
+   * index.
+   */
+  async listServedRouteMappings(hostname: string) {
+    const db = await getDb();
+    const asked = alias(storefrontDomains, "asked");
     const rows = await db
       .select({
         hostname: storefrontDomains.hostname,
@@ -151,7 +240,13 @@ export const storefrontDomainDal = {
       .from(storefrontDomains)
       .where(
         and(
-          eq(storefrontDomains.storefrontId, storefrontId),
+          inArray(
+            storefrontDomains.storefrontId,
+            db
+              .select({ storefrontId: asked.storefrontId })
+              .from(asked)
+              .where(and(eq(asked.hostname, hostname), isNull(asked.deletedAt))),
+          ),
           isNull(storefrontDomains.deletedAt),
           isNotNull(storefrontDomains.routePath),
           eq(storefrontDomains.status, "active"),

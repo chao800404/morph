@@ -53,7 +53,10 @@ import {
 } from "./storefront-content-read";
 import { collectVisitorMediaKeys } from "./published-media-authorization";
 import { serveBuildPreviewContent } from "./build-preview/build-preview-content";
-import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 import { StorefrontProductionService } from "./storefront-production.service";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
@@ -142,7 +145,7 @@ function expected(id: PublicationId) {
   };
 }
 
-function resolverDeps(active: () => PublicationId): StorefrontHostResolverDeps {
+function resolverDeps(active: () => PublicationId): ServingHostParts {
   return {
     domainDal: {
       findByHostname: async () => ({
@@ -174,14 +177,14 @@ function resolverDeps(active: () => PublicationId): StorefrontHostResolverDeps {
         manifestJson: { artifactEntry: "preview/index.html", files: [] },
       }),
     },
-  } as unknown as StorefrontHostResolverDeps;
+  } as unknown as ServingHostParts;
 }
 
 function publicSite() {
   let active: PublicationId = "pub_a";
   const service = new StorefrontProductionService({
     runtime: { kind: "local-direct", handle: vi.fn() } as never,
-    resolverDeps: resolverDeps(() => active),
+    resolverDeps: servingHostDeps(resolverDeps(() => active)),
     contentPorts,
   });
   const raw = async (query: string) => {

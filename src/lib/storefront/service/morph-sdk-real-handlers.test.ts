@@ -39,7 +39,10 @@ vi.mock("cloudflare:workers", () => ({ env: { R2_BUCKET: { get: vi.fn() } } }));
 vi.mock("../dal/store-catalog.dal", () => ({ storeCatalogDal: mocks }));
 
 import { handleStoreCatalogGet } from "./store-catalog-request";
-import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 import { StorefrontProductionService } from "./storefront-production.service";
 
 const HOST = "shop.example.com";
@@ -95,7 +98,7 @@ const detail: StoreProductDetailDTO = {
   ],
 };
 
-function resolverDeps(release: "active" | "none"): StorefrontHostResolverDeps {
+function resolverDeps(release: "active" | "none"): ServingHostParts {
   return {
     domainDal: {
       findByHostname: async () => ({
@@ -130,7 +133,7 @@ function resolverDeps(release: "active" | "none"): StorefrontHostResolverDeps {
         manifestJson: { artifactEntry: "preview/index.html", files: [] },
       }),
     },
-  } as unknown as StorefrontHostResolverDeps;
+  } as unknown as ServingHostParts;
 }
 
 const contentPorts = {
@@ -168,7 +171,7 @@ const contentPorts = {
 function morphFor(release: "active" | "none") {
   const service = new StorefrontProductionService({
     runtime: { kind: "local-direct", handle: vi.fn() } as never,
-    resolverDeps: resolverDeps(release),
+    resolverDeps: servingHostDeps(resolverDeps(release)),
     contentPorts: contentPorts as never,
     catalogHandler: (request) => handleStoreCatalogGet(request, context),
   });
