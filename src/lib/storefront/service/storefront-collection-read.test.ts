@@ -13,7 +13,10 @@ import {
 } from "../../../../packages/morph-sdk/src/index";
 import type { StorefrontCollectionsContent } from "../collections/collection-read";
 import type { ContentRuntimePorts } from "./storefront-content-runtime";
-import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 import { StorefrontProductionService } from "./storefront-production.service";
 import {
   STOREFRONT_RENDER_CONTEXT_HEADER,
@@ -51,7 +54,7 @@ const contentPorts: ContentRuntimePorts = {
   }),
 };
 
-function resolverDeps(active: () => string): StorefrontHostResolverDeps {
+function resolverDeps(active: () => string): ServingHostParts {
   return {
     domainDal: {
       findByHostname: async () => ({
@@ -83,7 +86,7 @@ function resolverDeps(active: () => string): StorefrontHostResolverDeps {
         manifestJson: { artifactEntry: "preview/index.html", files: [] },
       }),
     },
-  } as unknown as StorefrontHostResolverDeps;
+  } as unknown as ServingHostParts;
 }
 
 function site(options: { collections?: boolean } = {}) {
@@ -91,7 +94,7 @@ function site(options: { collections?: boolean } = {}) {
   const asked: unknown[] = [];
   const service = new StorefrontProductionService({
     runtime: { kind: "local-direct", handle: vi.fn() } as never,
-    resolverDeps: resolverDeps(() => active),
+    resolverDeps: servingHostDeps(resolverDeps(() => active)),
     contentPorts,
     renderContextSecret: SECRET,
     ...(options.collections === false
@@ -263,7 +266,7 @@ describe("collection reads on the merchant host", () => {
     const asked: unknown[][] = [];
     const service = new StorefrontProductionService({
       runtime: { kind: "local-direct", handle: vi.fn() } as never,
-      resolverDeps: resolverDeps(() => "rel_a"),
+      resolverDeps: servingHostDeps(resolverDeps(() => "rel_a")),
       contentPorts,
       r2Bucket: {
         get: vi.fn(async () => ({

@@ -32,7 +32,10 @@ import {
   THEME_RUNTIME_MISMATCH_LOG_LABEL,
   THEME_RUNTIME_UNAVAILABLE_PUBLIC_MESSAGE,
 } from "./storefront-production.service";
-import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 import { createThemeRuntime } from "./storefront-request-routing";
 import { ServiceBindingThemeRuntime } from "./theme-runtimes";
 
@@ -513,7 +516,7 @@ describe("themeWorkerBuildMismatch (Core's reading of the answer)", () => {
 describe("Core over the stable service binding", () => {
   const HOST = "shop.example.com";
 
-  function resolverDeps(themeBuildId: string): StorefrontHostResolverDeps {
+  function resolverDeps(themeBuildId: string): ServingHostParts {
     return {
       domainDal: {
         findByHostname: async () => ({
@@ -586,7 +589,7 @@ describe("Core over the stable service binding", () => {
       seen,
       service: new StorefrontProductionService({
         runtime,
-        resolverDeps: resolverDeps(args.releaseBuildId),
+        resolverDeps: servingHostDeps(resolverDeps(args.releaseBuildId)),
         // A deployed runtime needs one (RENDER_CONTEXT_UNCONFIGURED otherwise).
         renderContextSecret: "render-context-secret",
       }),

@@ -584,10 +584,10 @@ describe("the page subdomains the published storefront serves", () => {
     });
 
     expect(
-      await storefrontDomainDal.listServedRouteMappings("storefront-a"),
+      await storefrontDomainDal.listServedRouteMappings("www.example.com"),
     ).toEqual([{ hostname: "member.example.com", routePath: "/member" }]);
     expect(
-      await storefrontDomainDal.listServedRouteMappings("storefront-b"),
+      await storefrontDomainDal.listServedRouteMappings("gone.example.com"),
     ).toEqual([]);
     // What the request path reads for the subdomain itself: the same row.
     expect(

@@ -15,7 +15,10 @@ import { unstable_startWorker } from "wrangler";
 
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import { StorefrontProductionService } from "../service/storefront-production.service";
-import type { StorefrontHostResolverDeps } from "../service/storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 import { LocalDirectThemeRuntime } from "../service/theme-runtimes";
 import { LocalVitePreviewServer } from "./local-vite-preview-server";
 import { LocalViteThemeBuildRunner } from "./local-vite-theme-build-runner";
@@ -90,7 +93,7 @@ let coreOrigin = "";
 const publicReads = { pending: 0, peak: 0, total: 0 };
 
 /** The host chain resolves every hostname to one storefront and release. */
-function resolverDeps(): StorefrontHostResolverDeps {
+function resolverDeps(): ServingHostParts {
   return {
     domainDal: {
       findByHostname: async (hostname: string) => ({
@@ -130,7 +133,7 @@ function resolverDeps(): StorefrontHostResolverDeps {
         },
       }),
     },
-  } as unknown as StorefrontHostResolverDeps;
+  } as unknown as ServingHostParts;
 }
 
 async function toWebRequest(incoming: IncomingMessage): Promise<Request> {
@@ -230,7 +233,7 @@ beforeAll(async () => {
     runtime: new LocalDirectThemeRuntime(workerUrl),
     renderContextSecret: randomUUID(),
     r2Bucket: { get: async () => null } as never,
-    resolverDeps: resolverDeps(),
+    resolverDeps: servingHostDeps(resolverDeps()),
     contentPorts: {
       getPublishedDocument: async ({ publicationId }) => {
         publicReads.pending += 1;

@@ -1,18 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   normalizeStorefrontHostname,
-  resolveStorefrontHost,
-  type StorefrontHostResolverDeps,
+  resolveStorefrontHost as resolveHost,
 } from "./storefront-host-resolver";
+import {
+  servingHostDeps,
+  type ServingHostParts,
+} from "@/lib/test-utils/serving-host";
 
 const HOST = "shop.example.com";
+
+const resolveStorefrontHost = (host: string | null, parts: ServingHostParts) =>
+  resolveHost(host, servingHostDeps(parts));
 
 function deps(overrides: {
   domain?: any;
   storefront?: any;
   release?: any;
   build?: any;
-} = {}): StorefrontHostResolverDeps {
+} = {}): ServingHostParts {
   const domain =
     overrides.domain === undefined
       ? {
@@ -116,6 +122,23 @@ describe("resolveStorefrontHost fail-closed boundaries", () => {
     if (result.success) return;
     expect(result.reason).toBe("INVALID_HOSTNAME");
     expect(queried).toBe(false);
+  });
+
+  it("asks storage once, whatever the hostname leads to", async () => {
+    // Every file of a page is a public request, so each further question here
+    // is one more round trip for each of them.
+    for (const parts of [
+      deps(),
+      deps({ domain: null }),
+      deps({ storefront: null }),
+      deps({ release: null }),
+      deps({ build: null }),
+    ]) {
+      const { findServingHost } = servingHostDeps(parts).domainDal!;
+      const asked = vi.fn(findServingHost);
+      await resolveHost(HOST, { domainDal: { findServingHost: asked } });
+      expect(asked.mock.calls).toEqual([[HOST]]);
+    }
   });
 
   it("refuses an unmapped hostname", async () => {
