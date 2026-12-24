@@ -903,6 +903,12 @@ const note = "Written by code";
         })
         .toBe(expected);
     const select = async (name: string, tag: string) => {
+      // The canvas is covered while an edit's page is on its way, so nobody can
+      // click it then; a click sent into the frame would reach the page that
+      // is about to go.
+      await expect(page.getByText("Syncing Theme source…")).toBeHidden({
+        timeout: 60_000,
+      });
       const frame = await liveFrame(page);
       await ensureSelection(page, frame);
       await frame.locator(`[data-own="${name}"]`).click();
@@ -991,6 +997,8 @@ const note = "Written by code";
     );
     await stored(expected, "the rule is out of the file");
     await drawn("left");
+    await expect(rule(".home-heading")).toHaveCount(0, { timeout: 60_000 });
+    await expect(says("h1")).toHaveAttribute("data-overridden", "false");
 
     // 3. Text an expression writes has no input.
     await select("note", "p");
