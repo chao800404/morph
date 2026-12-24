@@ -1665,7 +1665,7 @@ describe("published media at a width", () => {
     const service = new StorefrontProductionService({
       runtime: new UnavailableThemeRuntime(),
       r2Bucket: { get } as any,
-      resolverDeps: resolverDeps(),
+      resolverDeps: servingHostDeps(resolverDeps()),
       mediaPorts: {
         listPublishedAssetKeys: async () =>
           new Map([[ID, new Set(options.keys ?? [KEY])]]),
