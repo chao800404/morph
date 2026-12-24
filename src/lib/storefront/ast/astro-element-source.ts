@@ -66,6 +66,10 @@ export type AstroElement = Readonly<{
   /** `line:column` of its `<`, both from 1, columns in UTF-16 units. */
   key: string;
   tag: string;
+  /** Of a component's source, where attributes have React's names. */
+  jsx?: true;
+  /** The plain element a component of a known kind draws. */
+  renders?: string;
   start: number;
   /** The end of the tag's name, where a new attribute is written. */
   nameEnd: number;
@@ -215,12 +219,37 @@ function jsxName(node: unknown): string {
 
 const isPlainTag = (tag: string) => /^[a-z][^.]*$/.test(tag);
 
+/** A list's own function: what it holds is drawn for each item. */
+const LOOP_METHODS = new Set(["map", "flatMap", "from"]);
+
+function isLoop(node: Node): boolean {
+  if (
+    node.type !== "CallExpression" &&
+    node.type !== "OptionalCallExpression"
+  ) {
+    return false;
+  }
+  const property = (node.callee as Node).property;
+  return isNode(property) && LOOP_METHODS.has(property.name as string);
+}
+
+/** An attribute's name in the source of the element. */
+const writtenName = (
+  element: Pick<AstroElement, "jsx" | "tag">,
+  name: AstroElementAttributeName,
+): string => {
+  if (!element.jsx) return name;
+  if (name === "class") return "className";
+  return name === "href" && element.tag === "Link" ? "to" : name;
+};
+
 const ABSENT: AstroElementAttribute = { state: "absent" };
 const DYNAMIC: AstroElementAttribute = { state: "dynamic" };
 
 function readAttributes(
   source: string,
   opening: Node,
+  element: Pick<AstroElement, "jsx" | "tag">,
 ): { attributes: AstroElement["attributes"]; contentReplaced: boolean } {
   const read: Record<AstroElementAttributeName, AstroElementAttribute> = {
     class: ABSENT,
@@ -240,14 +269,20 @@ function readAttributes(
     if (name === "set:html" || name === "set:text" || name === "is:raw") {
       contentReplaced = true;
     }
+    if (
+      element.jsx &&
+      (name === "dangerouslySetInnerHTML" || name === "children")
+    ) {
+      contentReplaced = true;
+    }
     if (name === "class:list") {
       read.class = DYNAMIC;
       continue;
     }
-    if (!(ASTRO_ELEMENT_ATTRIBUTES as readonly string[]).includes(name)) {
-      continue;
-    }
-    const known = name as AstroElementAttributeName;
+    const known = ASTRO_ELEMENT_ATTRIBUTES.find(
+      (candidate) => writtenName(element, candidate) === name,
+    );
+    if (!known) continue;
     const value = attribute.value;
     if (
       read[known].state !== "absent" ||
@@ -313,7 +348,18 @@ function readTexts(
 
 /** Every plain element of the template, in source order. */
 export function readAstroElements(projection: AstroProjection): AstroElement[] {
-  const { source } = projection;
+  return readElements(projection.source, projection.template);
+}
+
+/**
+ * Every element `root` holds, in source order. `jsx` is a component's source:
+ * its components are elements too, for the preview says where they stand.
+ */
+export function readElements(
+  source: string,
+  root: unknown,
+  jsx = false,
+): AstroElement[] {
   const starts = astroLineStarts(source);
   const elements: AstroElement[] = [];
 
@@ -348,8 +394,15 @@ export function readAstroElements(projection: AstroProjection): AstroElement[] {
     const opening = node.openingElement as Node;
     const tag = jsxName(opening.name);
     const children = node.children as Node[];
-    if (isPlainTag(tag) && typeof node.start === "number") {
-      const { attributes, contentReplaced } = readAttributes(source, opening);
+    const plain = isPlainTag(tag);
+    const drawn = jsx ? !/^$|(?:^|\.)Fragment$/.test(tag) : plain;
+    if (drawn && typeof node.start === "number") {
+      const kind = jsx ? ({ tag, jsx } as const) : { tag };
+      const { attributes, contentReplaced } = readAttributes(
+        source,
+        opening,
+        kind,
+      );
       const position = astroPositionAt(starts, node.start);
       const openingEnd = opening.end!;
       const closing = node.closingElement as Node | null;
@@ -362,11 +415,13 @@ export function readAstroElements(projection: AstroProjection): AstroElement[] {
                 source,
                 child.start!,
                 child.end!,
-                PREFORMATTED_TAGS.has(tag),
+                // JSX takes a line's end for a space everywhere.
+                !jsx && PREFORMATTED_TAGS.has(tag),
               )
             : [],
         );
         if (
+          plain &&
           closing &&
           !VOID_TAGS.has(tag) &&
           source.slice(openingEnd, closing.start!).trim() === ""
@@ -376,7 +431,8 @@ export function readAstroElements(projection: AstroProjection): AstroElement[] {
       }
       elements.push({
         key: `${position.line}:${position.column + 1}`,
-        tag,
+        ...kind,
+        ...(jsx && tag === "Link" ? { renders: "a" } : {}),
         start: node.start,
         nameEnd: node.start + 1 + tag.length,
         openingEnd,
@@ -410,8 +466,11 @@ export function readAstroElements(projection: AstroProjection): AstroElement[] {
     const inner: Place = {
       repeated:
         place.repeated ||
-        node.type === "ArrowFunctionExpression" ||
-        node.type === "FunctionExpression",
+        // In a component's source most functions are components.
+        (jsx
+          ? isLoop(node)
+          : node.type === "ArrowFunctionExpression" ||
+            node.type === "FunctionExpression"),
       conditional:
         place.conditional ||
         node.type === "ConditionalExpression" ||
@@ -427,7 +486,7 @@ export function readAstroElements(projection: AstroProjection): AstroElement[] {
     }
   };
 
-  visit(projection.template as Node, {
+  visit(root as Node, {
     repeated: false,
     conditional: false,
     siblings: null,
@@ -554,17 +613,18 @@ function editAttribute(
       return { ok: true, source, elements, key: element.key };
     }
     const written = `"${escapeAttribute(value)}"`;
+    const says = writtenName(element, name);
     const nameStart =
       current.state === "literal" ? current.nameStart : element.nameEnd + 1;
     const start =
-      current.state === "literal" ? current.start : nameStart + name.length + 1;
+      current.state === "literal" ? current.start : nameStart + says.length + 1;
     change =
       current.state === "literal"
         ? { start: current.start, end: current.end, text: written }
         : {
             start: element.nameEnd,
             end: element.nameEnd,
-            text: ` ${name}=${written}`,
+            text: ` ${says}=${written}`,
           };
     attribute = {
       state: "literal",
@@ -595,7 +655,7 @@ function editText(
 ): AstroElementEditResult {
   const text = element.texts[index];
   if (!text) return { ok: false, reason: "not-editable" };
-  const preformatted = PREFORMATTED_TAGS.has(element.tag);
+  const preformatted = !element.jsx && PREFORMATTED_TAGS.has(element.tag);
   const kept = preformatted
     ? value
     : value.replace(SPACE, " ").replace(/^ | $/g, "");

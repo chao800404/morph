@@ -269,4 +269,38 @@ test.describe("styles of a component on a site without Tailwind", () => {
     await openRoute(page);
     await drawn(page, "right", own);
   });
+
+  test("leave the element's text to the Content tab, which edits, deletes and restores it in the page's file", async ({
+    page,
+  }) => {
+    test.setTimeout(6 * 60_000);
+    const own = previewFrame(page).locator("[data-own]");
+    await openRoute(page);
+    const before = await readThemeFile(page, scope!, ROUTE);
+    const edited = before!.replace("Text of the page", "Edited in Design");
+    expect(edited).not.toBe(before);
+
+    await select(page, own);
+    await page.getByRole("button", { name: /^Content$/ }).click();
+    const text = page.getByRole("textbox", { name: "Text", exact: true });
+    await expect(text).toHaveValue("Text of the page");
+    await text.fill("Edited in Design");
+    await text.press("Enter");
+    await stored(page, ROUTE, edited, "the page's file has the new text");
+    await expect(own).toHaveText("Edited in Design", { timeout: 90_000 });
+
+    await page.getByRole("button", { name: "Delete element" }).click();
+    await stored(
+      page,
+      ROUTE,
+      edited.replace(/\n *<p data-own=.*<\/p>/, ""),
+      "the element is out of the file",
+    );
+    await expect(own).toHaveCount(0, { timeout: 90_000 });
+    await expect(heading(page)).toHaveText(TEXT);
+
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await stored(page, ROUTE, edited, "the element is back in the file");
+    await expect(own).toHaveText("Edited in Design", { timeout: 90_000 });
+  });
 });

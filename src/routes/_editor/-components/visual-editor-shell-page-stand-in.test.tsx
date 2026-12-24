@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { toast } from "sonner";
 import {
@@ -495,6 +496,73 @@ describe("a page stand-in from the confirmed current document", () => {
     await wait(1800);
     expect(heroDefaultLine("desc")).toContain('desc = "Edited code default"');
     expect(updateSectionProps).not.toHaveBeenCalled();
+  });
+});
+
+describe("an element of the page's own source", () => {
+  const OWN = route(`  return (
+    <main>
+      <p>Own text</p>
+      <a href="/about">More</a>
+      <Hero title="Stored title" desc="Stored desc" />
+    </main>
+  );`);
+  const field = (label: string) =>
+    within(panel()).queryByRole("textbox", {
+      name: label,
+    }) as HTMLInputElement | null;
+  const commit = async (label: string, value: string) => {
+    const input = field(label)!;
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+    await wait(1800);
+  };
+  const open = async (selector: string) => {
+    const { report } = await canvasReport(OWN, selector);
+    const liveFrame = await editorWithFrame(OWN, "current");
+    expect(report).toMatchObject({ sectionId: "/", field: null });
+    const since = vi.mocked(postEditorToPreviewMessage).mock.calls.length;
+    fromFrame(liveFrame, report);
+    await wait(30);
+    await openContent();
+    return { liveFrame, since };
+  };
+  const written = () => savedFiles.at(-1);
+  const noDocumentWrite = (since: number) => {
+    expect(savedFiles.every((file) => file.path === ROUTE)).toBe(true);
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(promoteText).not.toHaveBeenCalled();
+    expect(contentPosts(since)).toEqual([]);
+  };
+
+  it("shows its text, and an edit writes the page's source alone", async () => {
+    const { since } = await open("main > p");
+    expect(field("Text")?.value).toBe("Own text");
+    await commit("Text", "New <text>");
+    expect(written()?.content).toBe(
+      OWN.replace("Own text", "New &lt;text&gt;"),
+    );
+    noDocumentWrite(since);
+    expect(field("Text")?.value).toBe("New <text>");
+  });
+
+  it("shows a link's address beside its text", async () => {
+    const { since } = await open("main > a");
+    expect(field("Text")?.value).toBe("More");
+    await commit("Link", "/contact");
+    expect(written()?.content).toBe(OWN.replace("/about", "/contact"));
+    noDocumentWrite(since);
+  });
+
+  it("is deleted from the source, and no longer selected", async () => {
+    const { since } = await open("main > p");
+    fireEvent.click(
+      within(panel()).getByRole("button", { name: "Delete element" }),
+    );
+    await wait(1800);
+    expect(written()?.content).toBe(OWN.replace("      <p>Own text</p>\n", ""));
+    noDocumentWrite(since);
+    expect(selectionShown()).toBe(false);
   });
 });
 

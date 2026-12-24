@@ -183,7 +183,7 @@ describe("resolvePageStandIn (in the preview)", () => {
     ]) {
       const element = document.createElement("p");
       if (loc) element.dataset.morphLoc = loc;
-      document.body.append(element);
+      document.body.appendChild(element);
       expect(resolvePageStandIn(element, page)).toBeNull();
     }
   });

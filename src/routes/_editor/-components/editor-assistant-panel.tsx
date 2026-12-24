@@ -14,6 +14,7 @@ import type { ComponentCssRules } from "./use-component-css-rules";
 import {
   EditorAstroElementFields,
   type EditorAstroElement,
+  type EditorElementFieldsValue,
 } from "./editor-astro-element-fields";
 import {
   EditorAstroContentFields,
@@ -194,6 +195,11 @@ type EditorAssistantPanelProps = {
    * is in a section Core confirmed.
    */
   astroElement?: EditorAstroElement | null;
+  /**
+   * The selection, when it is an element of a Start page's own source: its
+   * text, link and picture stand in the Content tab.
+   */
+  pageElement?: EditorElementFieldsValue | null;
   /** The CSS rules that style the selection, on a site without Tailwind. */
   componentCssRules?: ComponentCssRules | null;
   /**
@@ -340,6 +346,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   astroDesignNotice = null,
   astroContent = null,
   astroElement = null,
+  pageElement = null,
   componentCssRules = null,
   collectionEntry = null,
 }: EditorAssistantPanelProps) {
@@ -694,6 +701,12 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             pagePath={routeSourcePath}
           />
         ) : null}
+        {tab === "content" && pageElement ? (
+          <EditorAstroElementFields
+            value={pageElement}
+            pagePath={routeSourcePath}
+          />
+        ) : null}
         {tab === "styles" && astroElement && astroElementSection ? (
           <EditorStyleInspector
             resourceKey={`${context.storefront.id}:${context.theme.id}:astro-element:${astroElement.resetKey}`}
@@ -764,7 +777,10 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
           </div>
         ) : null}
         {inspectorSection &&
-        !(tab === "content" && (contentRefused || awaitingFirstPresentation)) ? (
+        !(
+          tab === "content" &&
+          (contentRefused || awaitingFirstPresentation || pageElement)
+        ) ? (
           <InspectorCodeDefaultContext.Provider
             value={
               tab === "content" && contentStore === "source"
@@ -846,7 +862,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         ) : astroDesignNotice ||
           astroContent ||
           astroElement ||
-          (tab === "content" && collectionEntry) ? null : (
+          (tab === "content" && (collectionEntry || pageElement)) ? null : (
           <EditorPageContentOverview
             sections={pageOverview}
             onSelectSection={onSelectPageSection}

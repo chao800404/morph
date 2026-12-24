@@ -782,6 +782,7 @@ import {
   type AstroSourceCommit,
 } from "./use-astro-element-editing";
 import { useComponentCssRules } from "./use-component-css-rules";
+import { useComponentElementEditing } from "./use-component-element-editing";
 import type { SheetStyleResult } from "@/lib/storefront/ast/sheet-element-style";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
@@ -16393,6 +16394,26 @@ export function VisualEditorShell({
   });
   const { sheetFor: styleSheetFor, edit: editComponentCssRules } =
     componentCssRules;
+  const pageElement = useComponentElementEditing({
+    files: effectiveThemeFiles,
+    selection: editableSelection,
+    readSource: (path) =>
+      useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        path
+      ]?.localContent ??
+      effectiveThemeFilesRef.current.find((file) => file.path === path)
+        ?.content,
+    commit: commitThemeSourceEdit,
+    onOpenInCode: (path, line, column) =>
+      handleJumpToCodeRef.current(path, line, column),
+    onDeselected: () => {
+      previewSelection.forget();
+      setActiveSelection(null);
+      setActiveComputedStyleRevision(0);
+    },
+  });
 
   const handleUpdateThemeFileStyle = useCallback(
     (
@@ -28044,6 +28065,7 @@ export function VisualEditorShell({
           astroElement={
             isImmutableBuildPreview ? null : astroElementEditing.inspector
           }
+          pageElement={isImmutableBuildPreview ? null : pageElement}
           componentCssRules={componentCssRules.selected}
           collectionEntry={
             collectionEntryRoutePath !== null &&
