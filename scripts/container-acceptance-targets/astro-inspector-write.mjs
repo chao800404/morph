@@ -20,7 +20,9 @@
  * - the shapes Design must not write: each refused field shown as
  *   controlled by code with no write, its sibling edited (rows 5-9);
  * - the `.fields.ts` declaration relabelled, deleted by another tab under a
- *   held edit, gone, and made again (row 30).
+ *   held edit, gone, and made again (row 30);
+ * - a page with no content of its own, whose text, style and link are edited
+ *   in its source from the canvas, and an element deleted and brought back.
  *
  * Every case must run once and pass with zero skip and zero retry: the
  * spec's gates skip the whole file where Astro or the parser is off, and
@@ -36,6 +38,7 @@ const SHAPES =
 const REFUSED =
   "Astro D3 shapes Design must not write: literals, an override after the spread, author code, a page value";
 const SIDECAR = "Astro D3 fields declared in <Name>.fields.ts";
+const OWN_SOURCE = "Astro page's own source, edited on the canvas";
 
 export const TARGET = Object.freeze({
   file: "astro-inspector-write.spec.ts",
@@ -48,5 +51,6 @@ export const TARGET = Object.freeze({
     `${SIDECAR} › does not save an edit after another tab deleted the declaration, keeps it, and says so`,
     `${SIDECAR} › drops the fields once the declaration is gone`,
     `${SIDECAR} › brings the fields back when the declaration is made again, and an edit is stored`,
+    `${OWN_SOURCE} › a click edits the page's own text, style and link, deletes an element and brings it back, and the page agrees after a reload`,
   ]),
 });

@@ -14,6 +14,7 @@ import {
   openEditorAt,
   recordEditor,
   selectCase,
+  sourceElement,
   withProps,
   writeField,
   type D3Document,
@@ -55,8 +56,8 @@ import {
  * 2. Design edits the heading of the static, SSR and Client Island pages;
  *    each shows in the Live Preview.
  * 3. The Server Island page: the heading beside the island edits and shows,
- *    the island arrives again after the reload; a click on the island says
- *    it is edited in Code and writes nothing.
+ *    the island arrives again after the reload; a click on the island opens
+ *    its own source in Design and writes nothing.
  * 4. Publish A (from the static page) and B (from the Server Island page):
  *    the public site serves each kind: the static page built once, the SSR
  *    page answering each request, the dynamic path, both islands working in
@@ -89,9 +90,6 @@ test.beforeAll(() => {
 
 const HOST = "astro-modes.localhost";
 
-/** Said for a click on the Server Island (astro-design-selection.ts). */
-const SERVER_ISLAND_HINT =
-  "This is a Server Island (server:defer): Astro renders it on its own request after the page, so it can't be edited in Design. Edit it in Code mode.";
 /** Said by the dynamic route's row in the page list (editor-sections-panel.tsx). */
 const ROUTE_PATTERN_NOT_OPENABLE =
   "/blog/[slug] needs a concrete address to preview. Open its source instead.";
@@ -549,7 +547,7 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
       .toBe(true);
   });
 
-  test("Server Island: the heading beside it edits and shows, the island arrives again, and a click on the island says it is edited in Code and writes nothing", async ({
+  test("Server Island: the heading beside it edits and shows, the island arrives again, and a click on the island opens its own source and writes nothing", async ({
     page,
   }) => {
     const record = recordEditor(page);
@@ -577,32 +575,18 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await frameShowing(page, '[data-d3-case="hero"] h1', EDITED["/server-island"]);
     await expectServerIslandInFrame(page);
 
-    // The island itself: the reason, for that click only, and no write.
+    // The island itself: no content fields, only the element's own source,
+    // edited in place like any other (`data-astro-element`), and no write.
     const sent = record.writes.length;
     const before = theme!.draft("/server-island");
     const frame = await liveFrame(page);
     await ensureSelection(page, frame);
     await frame.locator('[data-d3-case="clock"] [data-server-island]').click();
-    await expect(page.getByText(SERVER_ISLAND_HINT).first()).toBeVisible({
-      timeout: 60_000,
-    });
+    await sourceElement(page);
+    await expect(astroContent(page, "clock")).toHaveCount(0);
     await page.waitForTimeout(3_000);
     expect(record.writes.length, "the island click writes nothing").toBe(sent);
     expect(theme!.draft("/server-island")).toEqual(before);
-    // The refused click is located in Code (L1.5a): the island's source
-    // opens there (Mac run d2-modes-aa82649). Back to Design.
-    const code = page.getByRole("textbox", { name: "Editor content" });
-    await expect(code, "the island click opens its source in Code").toBeVisible(
-      { timeout: 60_000 },
-    );
-    await page.getByRole("button", { name: "Design", exact: true }).click();
-    await expect(code).toBeHidden({ timeout: 60_000 });
-    await expectServerIslandInFrame(page);
-    // The hint lies over the heading. While it slides away it still takes a
-    // click there, and Playwright reports a click no frame heard as done.
-    await expect(page.getByText(SERVER_ISLAND_HINT)).toHaveCount(0, {
-      timeout: 30_000,
-    });
     // The heading beside it is still selected for Design.
     const again = await selectCase(page, record, "hero", "hero");
     await expect(astroField(again, "Title")).toHaveValue(

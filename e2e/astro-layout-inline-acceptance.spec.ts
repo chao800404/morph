@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { EDITOR_PATH } from "./helpers";
+import { EDITOR_PATH, openContentTab } from "./helpers";
 import {
   astroCaseTheme,
   astroContent,
@@ -260,7 +260,8 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
     const frame = await liveFrame(page);
     await ensureSelection(page, frame);
     await frame.locator(selector).click();
-    // Not a Design selection: the click is located in Code (L1.5a), and a
+    // Not a section's selection: the click opens the element's own source in
+    // Design, or where that is not held is located in Code (L1.5a), and a
     // click inside a section boundary Core does not confirm also says why
     // (run on ca9cd25: both for the slot's section; Code alone for the
     // layout's markup, outside every boundary of the page's own template,
@@ -268,10 +269,15 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
     // shown is recorded with the run.
     const hint = page.getByText(REFUSED_HINT).first();
     const code = page.getByRole("textbox", { name: "Editor content" });
-    await expect(
-      hint.or(code).first(),
-      `a click on ${sectionId} is refused as a Design selection`,
-    ).toBeVisible({ timeout: 60_000 });
+    const element = page.locator("[data-astro-element]");
+    await expect(async () => {
+      await openContentTab(page);
+      await expect(hint.or(code).or(element).first()).toBeVisible({
+        timeout: 2_000,
+      });
+    }, `a click on ${sectionId} is refused as a section's selection`).toPass({
+      timeout: 60_000,
+    });
     await page.waitForTimeout(1_000);
     const locatedInCode = await code.isVisible();
     const said = await hint.isVisible();

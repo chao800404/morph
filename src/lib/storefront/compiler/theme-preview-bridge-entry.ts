@@ -1676,7 +1676,24 @@ function restoreSelectedTarget(target) {
     }
   }
   if (!section) {
-    selectedItem = null;
+    // An element of the Theme's own source is known by its place alone. One
+    // drawn for each item of a list keeps the copy selected before, if it is
+    // still here.
+    const located =
+      target.sectionId.startsWith(PREVIEW_SOURCE_SECTION_PREFIX) &&
+      target.sourceLocation
+        ? selectedItem?.element?.isConnected &&
+          selectedItem.element.dataset.morphLoc === target.sourceLocation
+          ? selectedItem.element
+          : document.querySelector(
+              '[data-morph-loc="' + CSS.escape(target.sourceLocation) + '"]',
+            )
+        : null;
+    selectedItem = located ? resolveSelectable(located) : null;
+    selectedItem?.element?.setAttribute(
+      "data-storefront-editor-selected",
+      "true",
+    );
     syncDragHandle();
     drawOverlays();
     return;

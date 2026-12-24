@@ -626,6 +626,71 @@ describe("the binding view of an Astro page (readRouteBindings)", () => {
   });
 });
 
+describe("the elements of an Astro file (readAstroElements)", () => {
+  const readElements = (
+    overrides: Partial<
+      Parameters<typeof storefrontThemeDal.readAstroElements>[0]
+    > = {},
+  ) =>
+    storefrontThemeDal.readAstroElements({
+      storefrontId: STOREFRONT,
+      themeId: THEME,
+      source: '---\nconst n = 1;\n---\n<h1 class="big">Hello</h1>\n',
+      ...overrides,
+    });
+
+  it("reads the source it is given, not the one stored, and writes nothing", async () => {
+    const before = databaseState();
+    const result = await readElements();
+    expect(result).toMatchObject({
+      status: "read",
+      elements: [
+        {
+          tag: "h1",
+          attributes: { class: { value: "big" } },
+          texts: [{ value: "Hello" }],
+        },
+      ],
+    });
+    expect(databaseState()).toEqual(before);
+  });
+
+  it("answers not-found for a Theme of another storefront, before the parser is asked", async () => {
+    const fetch = countParserCalls();
+    await expect(readElements({ themeId: "theme-b" })).resolves.toEqual({
+      status: "not-found",
+    });
+    expect(fetch.calls).toBe(0);
+  });
+
+  it("refuses a Theme that is not Astro, before the parser is asked", async () => {
+    const fetch = countParserCalls();
+    sqlite.exec(
+      "UPDATE storefront_themes SET framework = 'tanstack-start' WHERE id = 'theme-a'",
+    );
+    await expect(readElements()).resolves.toMatchObject({
+      status: "refused",
+      temporary: false,
+    });
+    expect(fetch.calls).toBe(0);
+  });
+
+  it("says a syntax error is the author's, and a missing parser is not", async () => {
+    await expect(
+      readElements({ source: "---\nconst = ;\n---\n<h1>Hello</h1>\n" }),
+    ).resolves.toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("syntax error"),
+      temporary: false,
+    });
+    delete mock.env[parser.bindingName];
+    await expect(readElements()).resolves.toMatchObject({
+      status: "refused",
+      temporary: true,
+    });
+  });
+});
+
 describe("the editor context of an Astro Theme", () => {
   beforeEach(() => {
     sqlite.exec(`

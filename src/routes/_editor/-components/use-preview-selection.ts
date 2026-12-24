@@ -204,8 +204,18 @@ export function usePreviewSelection({
    * rule — the two have to move together.
    */
   const acceptReport = useCallback(
-    (message: PreviewSelectionReport): PreviewSelectionAcceptance => {
+    (
+      message: PreviewSelectionReport,
+      options?: Readonly<{
+        /**
+         * The page is drawn by the Theme's own dev server from its files, so
+         * it never names a style revision of the editor's.
+         */
+        anyStyleRevision?: boolean;
+      }>,
+    ): PreviewSelectionAcceptance => {
       if (
+        !options?.anyStyleRevision &&
         !isLatestStyleRevision(message.styleRevision, latestStyleRevision())
       ) {
         return { accepted: false };

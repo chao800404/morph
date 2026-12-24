@@ -37,6 +37,7 @@ import {
   findSourceLocation,
   getComponentFilePath,
   parseComponentSource,
+  type ParsedComponentMeta,
   type ComponentElementMeta,
 } from "@/lib/storefront/ast/theme-ast-transformer";
 import {
@@ -337,6 +338,11 @@ type EditorStyleInspectorProps = {
   sharedLayoutPaths?: ReadonlySet<string>;
   /** Section library source, including what its entries re-export. */
   sectionTemplatePaths?: ReadonlySet<string>;
+  /**
+   * The component's elements when its source is one this panel cannot parse
+   * (`.astro`, read by the server). Read instead of parsing the file.
+   */
+  sourceMeta?: ParsedComponentMeta | null;
   section: EditorSection;
   /**
    * Where an edit to this section's content is written.
@@ -979,6 +985,7 @@ export function resolveStyleInspectorClassName(
 
 export const EditorStyleInspector = memo(function EditorStyleInspector({
   resourceKey = "",
+  sourceMeta,
   section,
   contentStore = "document",
   sourceDefaultRefusal,
@@ -1650,10 +1657,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   );
   const parsedMeta = useMemo(
     () =>
-      componentFile?.content
-        ? parseComponentSource(componentFile.content, componentFile.path)
-        : null,
-    [componentFile?.content, componentFile?.path],
+      sourceMeta !== undefined
+        ? sourceMeta
+        : componentFile?.content
+          ? parseComponentSource(componentFile.content, componentFile.path)
+          : null,
+    [componentFile?.content, componentFile?.path, sourceMeta],
   );
   // Shared with the AST patch and the live preview so the Inspector never
   // enables a control the patch cannot apply, and never disables one it could.

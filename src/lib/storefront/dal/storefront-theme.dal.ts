@@ -52,7 +52,13 @@ import {
   astroParserForToolchainId,
   parseAstroTemplate,
 } from "@/lib/storefront/source-language/astro-parser-client";
+import {
+  readAstroElements,
+  type AstroElement,
+} from "@/lib/storefront/ast/astro-element-source";
 import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
+import { THEME_TOOLCHAIN_HINT_PATHS } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
+import { THEME_LOCKFILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
 import { astroDynamicPageAt } from "@/lib/storefront/compiler/astro-dynamic-page";
 import { analyzeAstroCollectionEntry } from "@/lib/storefront/ast/collection-entry-provenance";
 import type { CollectionRouteReading } from "@/lib/storefront/collections/collection-route-reading";
@@ -2538,6 +2544,73 @@ export const storefrontThemeDal = {
       },
       templates,
     };
+  },
+
+  /**
+   * The plain elements of `.astro` source the editor holds, read by the
+   * parser this Theme's own toolchain is compiled with. Reads the Theme's
+   * root files only (they choose the toolchain) and writes nothing.
+   */
+  async readAstroElements(data: {
+    storefrontId: string;
+    themeId: string;
+    source: string;
+  }): Promise<
+    | Readonly<{ status: "not-found" }>
+    | Readonly<{ status: "refused"; reason: string; temporary: boolean }>
+    | Readonly<{ status: "read"; elements: AstroElement[] }>
+  > {
+    const owned = await readOwnedTheme(data.storefrontId, data.themeId);
+    if (!owned) return { status: "not-found" };
+    if (owned.themeFramework !== "astro") {
+      return {
+        status: "refused",
+        reason: "Elements are read for Astro Themes only.",
+        temporary: false,
+      };
+    }
+    const db = await getDb();
+    const toolchainFiles = await db
+      .select({
+        path: storefrontThemeFiles.path,
+        content: storefrontThemeFiles.content,
+      })
+      .from(storefrontThemeFiles)
+      .where(
+        and(
+          eq(storefrontThemeFiles.storefrontId, data.storefrontId),
+          eq(storefrontThemeFiles.themeId, data.themeId),
+          isNull(storefrontThemeFiles.deletedAt),
+          eq(storefrontThemeFiles.encoding, "utf8"),
+          inArray(storefrontThemeFiles.path, [
+            ...THEME_LOCKFILE_PATHS,
+            ...THEME_TOOLCHAIN_HINT_PATHS,
+          ]),
+        ),
+      );
+    const parsed = await parseAstroTemplate(
+      astroParserForFiles(env, toolchainFiles),
+      data.source,
+    );
+    if (parsed.status !== "confirmed") {
+      return {
+        status: "refused",
+        reason:
+          parsed.class === "author-syntax"
+            ? "This file has a syntax error. Fix it in Code."
+            : "This file could not be read for Design. Edit it in Code.",
+        temporary: parsed.class === "temporarily-unconfirmable",
+      };
+    }
+    const projection = projectAstroTemplate(data.source, parsed.result);
+    if (!projection.ok) {
+      return {
+        status: "refused",
+        reason: "Design cannot read this file. Edit it in Code.",
+        temporary: false,
+      };
+    }
+    return { status: "read", elements: readAstroElements(projection) };
   },
 
   /**
