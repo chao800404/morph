@@ -1021,6 +1021,28 @@ export const PREVIEW_SERVED_INSTANCE_TIMING = "morph-instance";
  */
 export const PREVIEW_SERVED_CONTENT_TIMING = "morph-content";
 
+/**
+ * The `Server-Timing` metric the HTTP HMR relay names, on a page's response,
+ * how far it was when the page was asked for: `<sequence>.<affecting>`, its
+ * last payload and its count of written files a page may show
+ * (`previewHttpHmrPluginSource`).
+ */
+export const PREVIEW_SERVED_WRITES_TIMING = "morph-writes";
+
+/** The document's own stamp; null when its response named none. */
+export function previewServedWritesFromEntries(
+  entries: readonly Readonly<{
+    kind: "navigation" | "script" | "other";
+    writes: string | null;
+  }>[],
+): Readonly<{ sequence: number; affecting: number }> | null {
+  const stamp = entries.find((entry) => entry.kind === "navigation")?.writes;
+  const match = /^(\d{1,15})\.(\d{1,15})$/.exec(stamp ?? "");
+  return match
+    ? { sequence: Number(match[1]), affecting: Number(match[2]) }
+    : null;
+}
+
 const SERVED_CONTENT_INSTANCE = /^[A-Za-z0-9-]{8,64}$/;
 
 /** A served content from its stamp text or its JSON form; null if neither. */

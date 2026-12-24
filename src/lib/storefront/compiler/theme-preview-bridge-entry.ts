@@ -41,6 +41,8 @@ export function themePreviewBridgeEntrySource(): string {
   previewServedInstanceFromEntries,
   PREVIEW_SERVED_CONTENT_TIMING,
   previewServedContentFromEntries,
+  PREVIEW_SERVED_WRITES_TIMING,
+  previewServedWritesFromEntries,
 } from "./preview/preview-protocol";
 import { takeBootstrapNonce } from "./preview/preview-channel-bootstrap";
 import {
@@ -1835,6 +1837,38 @@ const previewHmrCursorReady = fetch(
   })
   .catch(() => {});
 
+/**
+ * Takes the updates of files written after the server was asked for this
+ * document and before its script ran. Each was sent to the document that was
+ * leaving, and the editor's first sync finds the files as written and has
+ * nothing to send, so the page would go on showing the source before them.
+ * Only for pages that navigate as documents: a client page loads its modules
+ * after its HTML, as they are by then.
+ */
+async function applyWritesSinceServed(served) {
+  await previewHmrCursorReady;
+  if (!served || previewHmrWrites.affecting <= served.affecting) return;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const response = await fetch(
+      "/__morph-theme-preview__/_morph/hmr?cursor=1&after=" + served.sequence,
+      { cache: "no-store" },
+    );
+    const value = response.ok ? await response.json() : null;
+    const entries = Array.isArray(value?.entries) ? value.entries : [];
+    const applyPayload = globalThis.__morphApplyViteHmrPayload;
+    if (entries.length > 0 && typeof applyPayload === "function") {
+      console.info("[preview-hmr] outcome=written-while-loading entries=" + entries.length);
+      for (const entry of entries) {
+        previewHmrCursor = Math.max(previewHmrCursor, entry.sequence);
+        await applyPayload(entry.payload);
+      }
+      previewHmrWrites = previewHmrWritesOf(value);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
 function fixedPageHmrPayload(payload, routeFile, prunedPaths) {
   if (payload.type === "full-reload") return payload.path === "*";
   const routeTree = "/src/routeTree.gen.ts";
@@ -2318,6 +2352,27 @@ function servedInstanceReport() {
   } catch {
     return null;
   }
+}
+
+// How far the update relay was when the server was asked for this document.
+function servedWritesReport() {
+  try {
+    return previewServedWritesFromEntries(
+      performance.getEntriesByType("navigation").map((entry) => ({
+        kind: "navigation",
+        writes:
+          (entry.serverTiming || []).find(
+            (timing) => timing.name === PREVIEW_SERVED_WRITES_TIMING,
+          )?.description || null,
+      })),
+    );
+  } catch {
+    return null;
+  }
+}
+
+if (documentNavigation) {
+  previewHmrApplyQueue = applyWritesSinceServed(servedWritesReport()).catch(() => {});
 }
 
 // Which content snapshot this document was rendered from (option B): the
