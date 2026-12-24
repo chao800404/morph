@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import * as jsxRuntime from "react/jsx-runtime";
 
+import * as morphSdkImage from "../../../packages/morph-sdk/src/image";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "@/lib/storefront/compiler/sandbox-vite-theme-build-runner.types";
 
 export type ThemeSourceFile = { path: string; content: string };
@@ -150,6 +151,8 @@ export function createThemeModuleLoader(
       if (id === "react/jsx-runtime" || id === "react/jsx-dev-runtime") {
         return jsxRuntime;
       }
+      // The platform's own, in every workspace; components take its helper.
+      if (id === "@morph/sdk") return morphSdkImage;
       if (id.startsWith("."))
         return loadModule(resolveRelative(sourcePath, id));
       const ready = preloaded.get(id);

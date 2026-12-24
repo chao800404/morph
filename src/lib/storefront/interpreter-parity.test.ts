@@ -128,6 +128,14 @@ const SELF_CONTAINED_COMPONENTS: ReadonlyArray<
 > = [
   ["src/components/Hero.tsx", {}],
   ["src/components/Hero.tsx", { heading: "Authored", eyebrow: "New" }],
+  // A published picture, whose sizes come from the SDK's helper.
+  [
+    "src/components/Hero.tsx",
+    {
+      image: { src: "/_storefront-media/m1?v=2&size=3000x2000", alt: "Shelf" },
+      description: "Sizes",
+    },
+  ],
   ["src/components/EditorialIntro.tsx", {}],
   ["src/components/CategoryShowcase.tsx", {}],
   ["src/components/ImageWithText.tsx", {}],
@@ -143,7 +151,9 @@ describe("interpreter and React render the same DOM", () => {
   for (const [sourcePath, props] of SELF_CONTAINED_COMPONENTS) {
     const label = sourcePath.split("/").pop();
     const propsLabel = Object.keys(props).length
-      ? " with props"
+      ? props.image
+        ? " with a published picture"
+        : " with props"
       : " with defaults";
 
     it(`${label}${propsLabel}`, async () => {
@@ -156,6 +166,8 @@ describe("interpreter and React render the same DOM", () => {
       // would make every component "match" and the suite would prove nothing.
       expect(fromReact.length).toBeGreaterThan(120);
       expect(fromReact).toContain("class=");
+
+      if (props.image) expect(fromReact).toContain("w=960");
 
       expect(fromInterpreter).toBe(fromReact);
     });

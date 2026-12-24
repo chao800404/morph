@@ -195,6 +195,13 @@ import { morphImage } from "@morph/sdk";
 - An address Morph does not serve (another site's, a file of the Theme, the
   editor's preview) is left as it is, without a `srcset`. A plain `<img>` is
   never rewritten.
+- In Design the picture is selected as its field either way. The Position
+  control also needs `src` written as its own attribute, as the Starter does:
+  `src={image.src} srcSet={morphImage(image.src).srcSet} sizes="50vw"`.
+- The helper reads no content, so a component that takes it can still be hidden
+  and published. Taking anything else of the SDK in a component cannot.
+- In an Astro Theme, a picture that is a file of the Theme belongs to Astro's
+  own `<Image>`.
 
 What is sent: WebP where the browser takes it, else the picture's own format;
 never larger than the original. SVG, GIF, AVIF, animated pictures and files over

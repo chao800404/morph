@@ -208,7 +208,8 @@ function ProductRoute() {
   {
     path: "src/components/ProductList.tsx",
     mimeType: "text/tsx",
-    content: `import type { CatalogList } from "../morph/catalog";
+    content: `import { morphImage } from "@morph/sdk";
+import type { CatalogList } from "../morph/catalog";
 
 export default function ProductList({ products, pagination }: CatalogList) {
   return (
@@ -220,7 +221,7 @@ export default function ProductList({ products, pagination }: CatalogList) {
         {products.map((product) => (
           <a key={product.id} href={"/products/" + encodeURIComponent(product.handle)} className="group block min-w-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-stone-900">
             <div className="flex aspect-square items-center justify-center overflow-hidden bg-stone-200">
-              {product.thumbnailUrl ? <img src={product.thumbnailUrl} alt={product.title} loading="lazy" className="h-full w-full object-cover" /> : <span className="text-sm text-stone-600">No image available</span>}
+              {product.thumbnailUrl ? <img src={product.thumbnailUrl} srcSet={morphImage(product.thumbnailUrl).srcSet} sizes="(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw" alt={product.title} loading="lazy" className="h-full w-full object-cover" /> : <span className="text-sm text-stone-600">No image available</span>}
             </div>
             <h2 className="mt-5 break-words font-serif text-2xl group-hover:underline">{product.title}</h2>
             {product.subtitle ? <p className="mt-2 text-sm text-stone-600">{product.subtitle}</p> : null}
@@ -240,7 +241,8 @@ export default function ProductList({ products, pagination }: CatalogList) {
   {
     path: "src/components/ProductDetail.tsx",
     mimeType: "text/tsx",
-    content: `import type { CatalogDetail } from "../morph/catalog";
+    content: `import { morphImage } from "@morph/sdk";
+import type { CatalogDetail } from "../morph/catalog";
 
 export default function ProductDetail({ product }: { product: CatalogDetail }) {
   return (
@@ -248,8 +250,8 @@ export default function ProductDetail({ product }: { product: CatalogDetail }) {
       <a href="/products" className="text-sm text-stone-600 underline">All products</a>
       <div className="mt-10 grid gap-12 lg:grid-cols-2">
         <div className="space-y-6">
-          {product.thumbnailUrl ? <img src={product.thumbnailUrl} alt={product.title} className="aspect-square w-full bg-stone-200 object-cover" /> : <div className="flex aspect-square items-center justify-center bg-stone-200 text-sm text-stone-600">No cover image available</div>}
-          {product.assets.map((asset) => <img key={asset.id} src={asset.url} alt={asset.name} loading="lazy" className="aspect-square w-full bg-stone-200 object-cover" />)}
+          {product.thumbnailUrl ? <img src={product.thumbnailUrl} srcSet={morphImage(product.thumbnailUrl).srcSet} sizes="(min-width: 1024px) 50vw, 100vw" alt={product.title} fetchPriority="high" className="aspect-square w-full bg-stone-200 object-cover" /> : <div className="flex aspect-square items-center justify-center bg-stone-200 text-sm text-stone-600">No cover image available</div>}
+          {product.assets.map((asset) => <img key={asset.id} src={asset.url} srcSet={morphImage(asset.url).srcSet} sizes="(min-width: 1024px) 50vw, 100vw" alt={asset.name} loading="lazy" className="aspect-square w-full bg-stone-200 object-cover" />)}
         </div>
         <div className="min-w-0 py-4">
           <h1 className="break-words font-serif text-5xl tracking-tight md:text-6xl">{product.title}</h1>
@@ -391,6 +393,76 @@ export const LEGACY_STARTER_THEME_PRODUCT_DETAIL_SOURCE: string | null =
     );
   })();
 
+/** `ProductList.tsx` up to Starter 34, before its pictures named their sizes. */
+export const LEGACY_STARTER_THEME_PRODUCT_LIST_ONE_SIZE_IMAGE_SOURCE = `import type { CatalogList } from "../morph/catalog";
+
+export default function ProductList({ products, pagination }: CatalogList) {
+  return (
+    <section className="bg-stone-50 px-6 py-16 text-stone-950 md:px-12 lg:px-20">
+      <h1 className="font-serif text-5xl tracking-tight md:text-7xl">Our collection</h1>
+      <p className="mt-5 text-sm text-stone-600">{pagination.total} products</p>
+      {products.length === 0 ? <p className="py-16 text-stone-600">No products on this page.</p> : null}
+      <div className="mt-10 grid gap-x-6 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
+        {products.map((product) => (
+          <a key={product.id} href={"/products/" + encodeURIComponent(product.handle)} className="group block min-w-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-stone-900">
+            <div className="flex aspect-square items-center justify-center overflow-hidden bg-stone-200">
+              {product.thumbnailUrl ? <img src={product.thumbnailUrl} alt={product.title} loading="lazy" className="h-full w-full object-cover" /> : <span className="text-sm text-stone-600">No image available</span>}
+            </div>
+            <h2 className="mt-5 break-words font-serif text-2xl group-hover:underline">{product.title}</h2>
+            {product.subtitle ? <p className="mt-2 text-sm text-stone-600">{product.subtitle}</p> : null}
+          </a>
+        ))}
+      </div>
+      <nav aria-label="Product pages" className="mt-14 flex items-center justify-between gap-6 border-t border-stone-300 pt-6 text-sm">
+        {pagination.page > 1 ? <a href={"/products?page=" + (pagination.page - 1)} className="underline">Previous</a> : <span />}
+        <span>Page {pagination.page}</span>
+        {pagination.page < pagination.totalPages ? <a href={"/products?page=" + (pagination.page + 1)} className="underline">Next</a> : <span />}
+      </nav>
+    </section>
+  );
+}
+`;
+
+/** `ProductDetail.tsx` up to Starter 34, before its pictures named their sizes. */
+export const LEGACY_STARTER_THEME_PRODUCT_DETAIL_ONE_SIZE_IMAGE_SOURCE = `import type { CatalogDetail } from "../morph/catalog";
+
+export default function ProductDetail({ product }: { product: CatalogDetail }) {
+  return (
+    <section className="bg-stone-50 px-6 py-16 text-stone-950 md:px-12 lg:px-20">
+      <a href="/products" className="text-sm text-stone-600 underline">All products</a>
+      <div className="mt-10 grid gap-12 lg:grid-cols-2">
+        <div className="space-y-6">
+          {product.thumbnailUrl ? <img src={product.thumbnailUrl} alt={product.title} className="aspect-square w-full bg-stone-200 object-cover" /> : <div className="flex aspect-square items-center justify-center bg-stone-200 text-sm text-stone-600">No cover image available</div>}
+          {product.assets.map((asset) => <img key={asset.id} src={asset.url} alt={asset.name} loading="lazy" className="aspect-square w-full bg-stone-200 object-cover" />)}
+        </div>
+        <div className="min-w-0 py-4">
+          <h1 className="break-words font-serif text-5xl tracking-tight md:text-6xl">{product.title}</h1>
+          {product.subtitle ? <p className="mt-5 text-lg text-stone-600">{product.subtitle}</p> : null}
+          {product.description ? <p className="mt-8 whitespace-pre-line break-words leading-7 text-stone-600">{product.description}</p> : <p className="mt-8 text-stone-600">Details coming soon.</p>}
+          <div className="mt-8 space-y-5">
+            {product.options.map((option) => <div key={option.id}>
+              <h2 className="text-sm font-medium">{option.title}</h2>
+              <ul className="mt-2 flex flex-wrap gap-3 text-sm text-stone-600">
+                {option.values.map((value) => <li key={value.id} className="border border-stone-300 px-3 py-2">{value.value}</li>)}
+              </ul>
+            </div>)}
+          </div>
+          <ul className="mt-8 divide-y divide-stone-300 border-y border-stone-300">
+            {product.variants.map((variant) => <li key={variant.id} className="flex flex-wrap items-start justify-between gap-4 py-5">
+              <div>
+                <h2 className="text-sm font-medium">{variant.title}</h2>
+                <p className="mt-2 text-sm text-stone-600">{variant.availableQuantity > 0 ? "In stock" : variant.allowBackorder ? "Available to backorder" : "Out of stock"}</p>
+              </div>
+              <p className="text-sm">{variant.formattedPrice ? variant.formattedPrice : "Price unavailable"}</p>
+            </li>)}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}
+`;
+
 /**
  * Catalog files whose generated content changed since a Theme installed them.
  *
@@ -411,6 +483,14 @@ export const STARTER_THEME_CATALOG_UPGRADES: ReadonlyArray<{
   {
     path: PRODUCT_DETAIL_PATH,
     legacyContent: LEGACY_STARTER_THEME_PRODUCT_DETAIL_MARKED_SOURCE,
+  },
+  {
+    path: PRODUCT_LIST_PATH,
+    legacyContent: LEGACY_STARTER_THEME_PRODUCT_LIST_ONE_SIZE_IMAGE_SOURCE,
+  },
+  {
+    path: PRODUCT_DETAIL_PATH,
+    legacyContent: LEGACY_STARTER_THEME_PRODUCT_DETAIL_ONE_SIZE_IMAGE_SOURCE,
   },
   ...(LEGACY_STARTER_THEME_PRODUCT_DETAIL_SOURCE === null
     ? []

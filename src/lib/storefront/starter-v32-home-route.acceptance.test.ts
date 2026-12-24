@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withoutSdkImageImports } from "./ast/sdk-image-import";
 import { confirmThemeContentModuleFunctionExport } from "./ast/theme-content-module";
 import { classifyHideCapability } from "./ast/theme-hide-capability";
 import {
@@ -120,7 +121,7 @@ function countOf(source: string, pattern: RegExp): number {
 
 describe("Starter 32 (narrow A: the read source only)", () => {
   it("is the current Starter, and ships the content module that reads through the hosted SDK", () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(35);
     expect(fileOf(v32Workspace(), CONTENT)).toBe(
       STARTER_THEME_CONTENT_MODULE_SOURCE,
     );
@@ -175,11 +176,14 @@ describe("Starter 32 (narrow A: the read source only)", () => {
     expect(module).not.toMatch(/\bfetch\(/);
     expect(module).not.toContain("getRequest");
     expect(module).not.toContain("x-morph-content-origin");
-    // No other Theme file reads the content endpoint or the SDK.
+    // No other Theme file reads the content endpoint or the SDK. A section
+    // may take the picture helper, which reads nothing.
     for (const file of files) {
       if (file.path === CONTENT) continue;
       expect(file.content, file.path).not.toContain("_morph/content");
-      expect(file.content, file.path).not.toContain("@morph/sdk");
+      expect(withoutSdkImageImports(file.content), file.path).not.toContain(
+        "@morph/sdk",
+      );
     }
     // The root is the one caller of the module's load, once per navigation
     // (its beforeLoad, with the location's own pathname), and the module

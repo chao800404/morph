@@ -51,6 +51,7 @@ import {
 } from "./starter-theme-v3-files";
 import {
   LEGACY_STARTER_THEME_HOME_ROUTE_DATA_MORPH_ATTRS_BYTE_SET,
+  LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES,
   legacyStarterThemeShippedSources,
 } from "./starter-theme-legacy-byte-sets";
 import {
@@ -307,7 +308,8 @@ body {
   {
     path: "src/components/Hero.tsx",
     mimeType: "text/typescript",
-    content: `import type { ThemeContentFields } from "../morph/content-fields";
+    content: `import { morphImage } from "@morph/sdk";
+import type { ThemeContentFields } from "../morph/content-fields";
 import ThemeLink from "../morph/link";
 
 export type HeroLink = {
@@ -383,6 +385,9 @@ export default function Hero({
       >
         <img
           src={image?.src ?? imageSrc ?? "/static/storefront/theme-preview-default.png"}
+          srcSet={morphImage(image?.src ?? imageSrc).srcSet}
+          sizes="(min-width: 1024px) max(59vw, 60rem), max(100vw, 30rem)"
+          fetchPriority="high"
           alt={image?.alt ?? imageAlt ?? "A neutral collection of ceramic objects"}
           className="size-full object-cover"
         />
@@ -1010,6 +1015,12 @@ const V3_SECTION_TYPES = [
   "footer",
 ] as const;
 
+/** A `src/components/<Name>.tsx` source as its copy at `path` holds it. */
+function starterSectionCopyAt(path: string, source: string): string {
+  const up = "../".repeat(path.split("/").length - 2);
+  return source.replaceAll(`from "../morph/`, `from "${up}morph/`);
+}
+
 /**
  * The previous Starter generation wrote content markers into the source that
  * authors open in Code mode. Keep a byte-exact representation of that
@@ -1019,9 +1030,11 @@ const V3_SECTION_TYPES = [
  * this path.
  */
 function legacyStarterSourceWithHandWrittenFields(path: string): string | null {
-  const current = STARTER_THEME_FILES.find(
-    (file) => file.path === path,
-  )?.content;
+  // The three files with a picture were derived from their Starter 34 source;
+  // the current one names picture sizes that generation never had.
+  const current =
+    LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES.get(path) ??
+    STARTER_THEME_FILES.find((file) => file.path === path)?.content;
   if (!current) return null;
 
   const replace = (source: string, from: string, to: string): string | null => {
@@ -1817,6 +1830,33 @@ function planStarterThemeWorkspaceWrites(
       expectedFileId: existing.id,
       expectedVersion: existing.version,
     });
+  }
+
+  // The same for the copies in the section library and in a page's own folder,
+  // where every section has lived since Starter 28 and where Add section puts
+  // another one. A copy is the component with its imports counted from its own
+  // folder, so each is compared as the copy that folder would hold.
+  const plannedPaths = new Set(upgrades.map((upgrade) => upgrade.path));
+  for (const file of existingFiles) {
+    if (
+      plannedPaths.has(file.path) ||
+      !/^src\/components\/(?:page-)?sections\/.+\.tsx$/.test(file.path)
+    ) {
+      continue;
+    }
+    for (const [flatPath, legacy] of LEGACY_STARTER_THEME_ONE_SIZE_IMAGE_SOURCES) {
+      if (file.content !== starterSectionCopyAt(file.path, legacy)) continue;
+      const current = STARTER_THEME_FILES.find(
+        (candidate) => candidate.path === flatPath,
+      )!.content;
+      upgrades.push({
+        path: file.path,
+        content: starterSectionCopyAt(file.path, current),
+        mimeType: "text/typescript",
+        expectedFileId: file.id,
+        expectedVersion: file.version,
+      });
+    }
   }
 
   const existingManifest = existingByPath.get("morph.theme.json");

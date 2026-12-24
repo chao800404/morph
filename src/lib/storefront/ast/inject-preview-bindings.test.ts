@@ -170,6 +170,27 @@ function Home() {
     expect(routeOutput).not.toContain('"title": "unknown"');
   });
 
+  it("reads the picture morphImage() spreads as the element's src", () => {
+    const hero = (attributes: string) => `import { morphImage } from "@morph/sdk";
+export const contentFields = {
+  image: { type: "image", label: "Image" },
+} as const;
+export default function Hero({ image }: { image?: { src?: string; alt?: string } }) {
+  return <section><img ${attributes} alt={image?.alt} /></section>;
+}
+`;
+    const fieldOf = (attributes: string) =>
+      /<img[^>]*data-storefront-field="([^"]+)"/.exec(
+        run(hero(attributes)),
+      )?.[1];
+    expect(fieldOf("src={image?.src}")).toBe("image");
+    expect(
+      fieldOf("src={image?.src} srcSet={morphImage(image?.src).srcSet}"),
+    ).toBe("image");
+    expect(fieldOf('{...morphImage(image, { sizes: "50vw" })}')).toBe("image");
+    expect(fieldOf("{...other(image)}")).toBeUndefined();
+  });
+
   it("evaluates a spread once and labels fields only when the spread owns them", () => {
     const testCase = BAS_CASES.find((entry) => entry.id === "c4a")!;
     const files = [

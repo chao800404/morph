@@ -13,6 +13,7 @@ import {
   type LegacyStarterThemeByteSet,
 } from "./starter-theme-legacy-byte-sets";
 import {
+  STARTER_THEME_FILES,
   createStarterThemeWorkspaceUpgradePlan,
   starterThemeWorkspaceFiles,
 } from "./starter-theme-files";
@@ -46,6 +47,7 @@ const sha256 = (content: string) =>
 const EXPECTED_ROWS = [
   "src/components/CategoryShowcase.tsx 05fda18e5120",
   "src/components/CategoryShowcase.tsx 2364935d64e3",
+  "src/components/CategoryShowcase.tsx 4cac32aa838f",
   "src/components/CategoryShowcase.tsx 811d243ad6de",
   "src/components/CategoryShowcase.tsx e3c704cc68a3",
   "src/components/EditorialIntro.tsx 831ecbbf0840",
@@ -57,7 +59,9 @@ const EXPECTED_ROWS = [
   "src/components/Header.tsx f557c223cac2",
   "src/components/Hero.tsx 166e141b23fb",
   "src/components/Hero.tsx 58aaa82cc2d0",
+  "src/components/Hero.tsx 7f77999c9da6",
   "src/components/ImageWithText.tsx 4fd74fd85910",
+  "src/components/ImageWithText.tsx 728e8a9221a9",
   "src/components/ImageWithText.tsx f96e43d83ac2",
   "src/components/Newsletter.tsx 36f9b826de9a",
   "src/components/Principles.tsx 956037903095",
@@ -67,7 +71,14 @@ const EXPECTED_ROWS = [
 /** The newest history fixture at or before the last version that shipped `set`. */
 function fixtureFor(set: LegacyStarterThemeByteSet): number {
   const last = Math.max(...set.shippedInVersions);
-  return Math.max(...FIXTURE_VERSIONS.filter((version) => version <= last));
+  return Math.max(
+    ...FIXTURE_VERSIONS.filter(
+      (version) =>
+        version <= last &&
+        // A new workspace has no flat component since 28.
+        fixtures.get(version)!.files.some((file) => file.path === set.path),
+    ),
+  );
 }
 
 /** That fixture's workspace, with `content` at `set.path`. */
@@ -170,6 +181,9 @@ describe("upgrading a file on a recognised legacy byte-set", () => {
       expect(write!.expectedFileId).toBe(file.id);
       expect(write!.expectedVersion).toBe(file.version);
       expect(write!.content).not.toBe(set.content);
+      const flat = STARTER_THEME_FILES.find((f) => f.path === set.path);
+      if (flat && set.path.startsWith("src/components/"))
+        expect(write!.content).toBe(flat.content);
       if (currentStarter.has(set.path)) {
         expect(write!.content).toBe(currentStarter.get(set.path));
       }
