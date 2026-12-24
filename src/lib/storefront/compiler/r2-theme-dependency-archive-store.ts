@@ -1,5 +1,6 @@
 import {
   THEME_DEPENDENCY_ARCHIVE_ATTEMPT,
+  THEME_INSTALL_CLAIM_TTL_MS,
   type ThemeDependencyArchiveManifest,
   type ThemeDependencyArchiveStore,
   type ThemeDependencyStoredManifest,
@@ -31,6 +32,10 @@ import {
  * that version still stands, so a manifest another build already replaced is
  * never written over. Both conditions are run on a real bucket in
  * r2-theme-dependency-archive-store.integration.test.ts.
+ *
+ * `theme-deps/v1/<installKey>/installing` is who installs the key now and
+ * when it last said so. It is not part of an archive: it keeps two containers
+ * from installing one lockfile side by side, and goes when the install ends.
  */
 type DependencyArchiveBucket = {
   get(key: string): Promise<{
@@ -44,6 +49,7 @@ type DependencyArchiveBucket = {
     value: ArrayBuffer | Uint8Array | string,
     options?: { onlyIf?: { etagDoesNotMatch?: string; etagMatches?: string } },
   ): Promise<{ etag: string } | null>;
+  delete(key: string): Promise<unknown>;
 };
 
 const PREFIX = "theme-deps/v1";
@@ -80,7 +86,46 @@ export function r2ThemeDependencyArchiveStore(
     }
     return { etag: object.etag, manifest };
   };
+  const claimKey = (installKey: string) =>
+    `${PREFIX}/${installKey}/installing`;
+  const readClaim = async (installKey: string) => {
+    assertKey(installKey);
+    const object = await r2.get(claimKey(installKey));
+    if (!object) return null;
+    let claim: { owner?: unknown; at?: unknown } = {};
+    try {
+      claim = JSON.parse(await object.text()) ?? {};
+    } catch {
+      // Nobody's: taken over.
+    }
+    return { etag: object.etag, owner: claim.owner, at: claim.at };
+  };
   return {
+    async claimInstall(installKey, owner) {
+      const standing = await readClaim(installKey);
+      if (
+        standing &&
+        standing.owner !== owner &&
+        typeof standing.at === "number" &&
+        Date.now() - standing.at < THEME_INSTALL_CLAIM_TTL_MS
+      ) {
+        return false;
+      }
+      const written = await r2.put(
+        claimKey(installKey),
+        JSON.stringify({ owner, at: Date.now() }),
+        {
+          onlyIf: standing
+            ? { etagMatches: standing.etag }
+            : { etagDoesNotMatch: "*" },
+        },
+      );
+      return written !== null;
+    },
+    async releaseInstall(installKey, owner) {
+      const standing = await readClaim(installKey);
+      if (standing?.owner === owner) await r2.delete(claimKey(installKey));
+    },
     readManifest,
     partKey(installKey, index, attempt) {
       assertKey(installKey, attempt);

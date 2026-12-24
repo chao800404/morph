@@ -7,6 +7,7 @@ import {
   parseStorefrontQueueMessage,
   type ThemeBuildQueue,
 } from "@/lib/storefront/service/theme-build-queue";
+import { runThemePackagesAhead } from "@/lib/storefront/service/theme-packages-ahead";
 import { runReleasePreviewCapture } from "./release-preview-capture";
 import { isTerminalThemeBuildStatus } from "@/lib/storefront/theme-build-status";
 
@@ -134,6 +135,17 @@ export async function processThemeBuildQueue(
         await runReleasePreviewCapture(payload);
       } catch (error) {
         console.error("Release preview capture threw:", error);
+      }
+      message.ack?.();
+      continue;
+    }
+
+    if (payload.type === "theme-packages") {
+      // Never retried: a build that needs the packages installs them itself.
+      try {
+        await runThemePackagesAhead(payload);
+      } catch (error) {
+        console.error("Installing a Theme's packages ahead threw:", error);
       }
       message.ack?.();
       continue;

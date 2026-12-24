@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
 
@@ -492,6 +492,108 @@ describe("an archive stored after the install has answered", () => {
 });
 
 /** The store failing is the store's failure, reported, never an exception. */
+describe("one install of a lockfile at a time", () => {
+  const OTHER = "another-installer";
+  /** An install that finds `OTHER` at it, on a clock the test moves. */
+  const installing = async () => {
+    vi.useFakeTimers();
+    const store = memoryDependencyArchiveStore();
+    store.claims.set(INSTALL.installKey, OTHER);
+    const container = standIn();
+    const work = installThemeDependencies(container.session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ran(container.calls, /npm ci/)).toHaveLength(0);
+    return { store, container, work };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("waits for the one at it and takes the set it stored, installing nothing", async () => {
+    const stored = storedArchive();
+    const { store, container, work } = await installing();
+    for (const [key, bytes] of stored.parts) store.parts.set(key, bytes);
+    for (const [key, manifest] of stored.manifests) store.manifests.set(key, manifest);
+    store.claims.clear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await work).toMatchObject({ ok: true, source: "archive" });
+    expect(ran(container.calls, /npm ci/)).toHaveLength(0);
+  });
+
+  it("installs itself when the one at it gave up", async () => {
+    const { store, container, work } = await installing();
+    store.claims.clear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await work).toMatchObject({ ok: true, source: "installed" });
+    expect(ran(container.calls, /npm ci/)).toHaveLength(1);
+    expect(store.claims.size).toBe(0);
+  });
+
+  it("waits only so long, then installs beside it", async () => {
+    const { store, container, work } = await installing();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await work).toMatchObject({ ok: true, source: "installed" });
+    expect(ran(container.calls, /npm ci/)).toHaveLength(1);
+    // Not its own to end.
+    expect(store.claims.get(INSTALL.installKey)).toBe(OTHER);
+  });
+
+  it("says it is at it from before npm runs until the archive is stored, also when it fails", async () => {
+    const store = memoryDependencyArchiveStore();
+    const during: boolean[] = [];
+    const container = standIn((command) => {
+      if (/npm ci/.test(command)) during.push(store.claims.has(INSTALL.installKey));
+      return null;
+    });
+    const result = await installThemeDependencies(container.session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+      openSecondReader: async () => container.session,
+    });
+    if (!result.ok || !result.archive) throw new Error("the archive was not deferred");
+    expect(during).toEqual([true]);
+    expect(await result.archive.settled).toEqual({ ok: true });
+    expect(store.claims.size).toBe(0);
+
+    const failing = memoryDependencyArchiveStore();
+    const refused = await installThemeDependencies(
+      standIn((command) => (/npm ci/.test(command) ? { exitCode: 1 } : null)).session,
+      INSTALL,
+      { install: true, store: failing, addLog: logs().addLog },
+    );
+    expect(refused.ok).toBe(false);
+    expect(failing.claims.size).toBe(0);
+  });
+
+  it("installs as before where the claim cannot be asked", async () => {
+    const store = memoryDependencyArchiveStore();
+    store.claimInstall = async () => {
+      throw new Error("R2 is down");
+    };
+    const result = await installThemeDependencies(standIn().session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({ ok: true, source: "installed" });
+  });
+
+  it("is never asked by a Live Preview, which installs nothing", async () => {
+    const store = memoryDependencyArchiveStore();
+    store.claimInstall = vi.fn();
+    const result = await installThemeDependencies(standIn().session, INSTALL, {
+      install: false,
+      store,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_NOT_INSTALLED" });
+    expect(store.claimInstall).not.toHaveBeenCalled();
+  });
+});
+
 describe("a dependency archive store that cannot be read", () => {
   it.each([true, false])(
     "is an archive failure when the manifest cannot be asked for (install: %s)",
@@ -1075,11 +1177,13 @@ describe("installing a Theme's packages in a build container", () => {
     // bytes (tar records times; a postinstall writes what it likes), and
     // parts at fixed keys under one manifest could end up as one build's
     // manifest over the other's parts, refused by every later restore.
+    // The claim keeps them apart while it can be asked; it cannot here.
     it("two builds storing the same set at once leave one whole archive, and both run on it", async () => {
       const OTHER_A = new Uint8Array(Buffer.from("other-build-part-a"));
       const OTHER_B = new Uint8Array(Buffer.from("other-build-part-b"));
       const OTHER_WHOLE = new Uint8Array(Buffer.concat([OTHER_A, OTHER_B]));
       const store = memoryDependencyArchiveStore();
+      store.claimInstall = undefined;
       // The first build is held after its first part until the second build
       // has stored everything; then it writes its second part and manifest.
       let release!: () => void;

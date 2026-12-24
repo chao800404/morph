@@ -218,7 +218,52 @@ export type ThemeDependencyArchiveStore = {
     manifest: ThemeDependencyArchiveManifest,
     replace?: Readonly<{ etag: string }>,
   ): Promise<ThemeDependencyStoredManifest>;
+  /**
+   * Says that `owner` is installing this key now; said again, that it still
+   * is. False while another says so. What is said lapses by itself
+   * (`THEME_INSTALL_CLAIM_TTL_MS`), so an installer that died holds nobody
+   * up for long. It only saves work: what makes one archive stand is
+   * `writeManifest`.
+   */
+  claimInstall?(installKey: string, owner: string): Promise<boolean>;
+  /** Takes back what `owner` said; what another said since stands. */
+  releaseInstall?(installKey: string, owner: string): Promise<void>;
 };
+
+/** How long an install is taken to be running after it last said so. */
+export const THEME_INSTALL_CLAIM_TTL_MS = 60_000;
+const INSTALL_CLAIM_RENEWAL_MS = 20_000;
+const INSTALL_WAIT_STEP_MS = 2_000;
+/** How long a build waits for another install of its lockfile at most. */
+const INSTALL_WAIT_LIMIT_MS = 240_000;
+
+export type ThemeInstallClaim = Readonly<{ release(): Promise<void> }>;
+
+/**
+ * Claims the install of a key and keeps saying so until released; null while
+ * another is at it. A store that cannot be asked claims nothing and stops
+ * nobody.
+ */
+export async function claimThemeInstall(
+  store: ThemeDependencyArchiveStore,
+  installKey: string,
+): Promise<ThemeInstallClaim | null> {
+  const owner = crypto.randomUUID();
+  const claimed = await store
+    .claimInstall?.(installKey, owner)
+    .catch(() => undefined);
+  if (claimed === false) return null;
+  if (!claimed) return { release: async () => undefined };
+  const renewal = setInterval(() => {
+    store.claimInstall?.(installKey, owner).catch(() => undefined);
+  }, INSTALL_CLAIM_RENEWAL_MS);
+  return {
+    async release() {
+      clearInterval(renewal);
+      await store.releaseInstall?.(installKey, owner).catch(() => undefined);
+    },
+  };
+}
 
 /** A manifest as the store holds it; `manifest` null when it cannot be read as one. */
 export type ThemeDependencyStoredManifest = Readonly<{
@@ -305,6 +350,8 @@ export type ThemeDependencyInstallTimings = Readonly<{
   totalMs: number;
   preparedMs: number;
   manifestLookupMs: number;
+  /** Spent waiting for another install of the same lockfile. */
+  waitedMs: number;
   restoreCalls: number;
   restoreParts: number;
   restoreMs: number;
@@ -359,6 +406,12 @@ export type ThemeDependencyInstallOptions = Readonly<{
    * archive is stored first.
    */
   openSecondReader?: () => Promise<SandboxFileReader>;
+  /**
+   * The caller's own claim on this install (`claimThemeInstall`), which it
+   * releases itself. Without one the install claims the key where nothing is
+   * stored for it, or waits for whoever has.
+   */
+  claim?: ThemeInstallClaim;
   /** Receives the measured source and phases once, including on refusal. */
   onTimings?: (timings: ThemeDependencyInstallTimings) => void;
   /**
@@ -549,6 +602,7 @@ export async function installThemeDependencies(
     totalMs: 0,
     preparedMs: 0,
     manifestLookupMs: 0,
+    waitedMs: 0,
     restoreCalls: 0,
     restoreParts: 0,
     restoreMs: 0,
@@ -561,10 +615,11 @@ export async function installThemeDependencies(
     linkMs: 0,
   };
   const startedAt = Date.now();
+  const turn: InstallTurn = { claim: null };
   try {
     let result: ThemeDependencyInstallResult;
     try {
-      result = await installWithinDeadline(session, set, options, metrics);
+      result = await installWithinDeadline(session, set, options, metrics, turn);
     } catch (error) {
       if (!(error instanceof ThemeBuildDeadlineError)) throw error;
       const message = themeBuildDeadlineMessage(THEME_BUILD_DEADLINE_MS);
@@ -574,18 +629,31 @@ export async function installThemeDependencies(
     metrics.ok = result.ok;
     metrics.source = result.ok ? result.source : null;
     if (!result.ok) metrics.code = result.code;
+    if (result.ok && result.archive && turn.claim) {
+      // Held until the archive is stored: that is what others wait for.
+      const { claim } = turn;
+      const { archive } = result;
+      turn.claim = null;
+      const settled = archive.settled.finally(() => claim.release());
+      return { ...result, archive: { ...archive, settled } };
+    }
     return result;
   } finally {
+    await turn.claim?.release();
     metrics.totalMs = Date.now() - startedAt;
     options.onTimings?.(metrics);
   }
 }
+
+/** What an install claimed itself, for `installThemeDependencies` to release. */
+type InstallTurn = { claim: ThemeInstallClaim | null };
 
 async function installWithinDeadline(
   session: SandboxDependencySession,
   set: DependencySet,
   options: ThemeDependencyInstallOptions,
   metrics: MutableDependencyInstallTimings,
+  turn: InstallTurn,
 ): Promise<ThemeDependencyInstallResult> {
   const { root, installKey } = set;
   const keyedRoot = `${THEME_DEPENDENCY_ROOT}/${installKey}`;
@@ -1136,6 +1204,41 @@ async function installWithinDeadline(
     return null;
   };
 
+  /**
+   * Nothing is stored for the lockfile, and this container installs: claims
+   * the install, or waits while another is at it and answers what it stored.
+   * Null is this container's to install; that one gave up, or took too long.
+   */
+  const claimOrWait = async (
+    store: ThemeDependencyArchiveStore,
+  ): Promise<ThemeDependencyStoredManifest | null> => {
+    const waitStartedAt = Date.now();
+    let waited = false;
+    for (;;) {
+      turn.claim = await claimThemeInstall(store, installKey);
+      // Asked again: stored, and the claim released, since it was last asked.
+      const stored = await store.readManifest(installKey).catch(() => null);
+      metrics.waitedMs = waited ? Date.now() - waitStartedAt : 0;
+      if (stored) {
+        await turn.claim?.release();
+        turn.claim = null;
+        return stored;
+      }
+      if (turn.claim || Date.now() - waitStartedAt >= INSTALL_WAIT_LIMIT_MS) {
+        return null;
+      }
+      if (!waited) {
+        options.addLog(
+          "info",
+          `The Theme's packages (${short}) are being installed already; waiting for that set.`,
+        );
+      }
+      waited = true;
+      deadline?.bound(INSTALL_WAIT_STEP_MS);
+      await new Promise((done) => setTimeout(done, INSTALL_WAIT_STEP_MS));
+    }
+  };
+
   // The stored archive is asked for where it decides anything: a container
   // that holds nothing, and a build, which uses a set the container already
   // holds only as the set the stored archive unpacks to. A manifest being
@@ -1154,6 +1257,9 @@ async function installWithinDeadline(
       );
     }
     metrics.manifestLookupMs += Date.now() - lookupStartedAt;
+    if (!stored && options.install && !options.claim) {
+      stored = await claimOrWait(store);
+    }
     if (source === "container" && !stored) {
       // Held from an earlier build whose archive never reached the store.
       const archived = await storeArchive(store);

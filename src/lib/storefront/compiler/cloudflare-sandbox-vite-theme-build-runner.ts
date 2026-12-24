@@ -123,7 +123,8 @@ import {
 import type { ThemeBuildBinaryFile } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import {
   SANDBOX_START_BUDGET_MS,
-  SandboxStartProbeError,
+  destroyBuildSandbox,
+  probeBuildSandbox,
   startBuildSandbox,
   type SandboxStartProbeResult,
 } from "./sandbox-build-start";
@@ -777,32 +778,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     let handedOver = false;
     // The archive of packages just installed, while it is being stored.
     let archive: ThemeDependencyArchiveInProgress | null = null;
-    // Strictly destroy sandbox container session. Bounded, and recorded
-    // when it cannot be confirmed: a timed-out command is not proof that its
-    // process stopped, and an unconfirmed teardown is not reported as done.
-    const destroySession = async (
-      session: CloudflareSandboxSession,
-    ): Promise<void> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          session.destroy(),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("did not finish within 30000 ms")),
-              30_000,
-            );
-          }),
-        ]);
-      } catch (destroyError) {
-        addLog(
-          "warn",
-          `Sandbox teardown could not be confirmed: ${destroyError instanceof Error ? destroyError.message : String(destroyError)}`,
-        );
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    };
+    const destroySession = (session: CloudflareSandboxSession) =>
+      destroyBuildSandbox(session, addLog);
     const keepUntilReleased = (
       result: ThemeBuildRunnerResult,
     ): ThemeBuildRunnerResult => {
@@ -836,22 +813,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         const startDeadline = startTime + SANDBOX_START_BUDGET_MS;
         sandbox = await startBuildSandbox({
           acquire,
-          probe: async (session) => {
-            const timeout = Math.max(
-              1,
-              Math.min(60_000, startDeadline - Date.now()),
-            );
-            if (!session.probeStart) {
-              return session.exec("true", {
-                cwd: "/",
-                timeout,
-                timeoutMs: timeout,
-              });
-            }
-            const probed = await session.probeStart(timeout);
-            if (!probed.ok) throw new SandboxStartProbeError(probed);
-            return probed;
-          },
+          probe: (session) => probeBuildSandbox(session, startDeadline),
           destroy: (session) => session.destroy(),
           stillRunning: input.stillRunning,
           deadline: startDeadline,
