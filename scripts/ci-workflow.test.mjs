@@ -1174,6 +1174,101 @@ test("only the native-Docker container jobs give new interfaces no IPv6 link-loc
   }
 });
 
+const MIRROR_STEP = "- name: Ask the Docker Hub mirror first";
+
+test("every job that builds the Sandbox image asks the Docker Hub mirror first, before any container exists", () => {
+  const builders = [
+    ...CONTAINER_JOBS,
+    {
+      key: "sandbox-prerender-smoke",
+      runStepName: "- name: Run the Sandbox prerender smoke",
+    },
+  ];
+  const keys = new Set(builders.map((job) => job.key));
+  for (const key of jobKeys(workflow)) {
+    const block = withoutComments(jobBlock(workflow, key));
+    if (!keys.has(key)) {
+      assert.ok(!block.includes("ci-docker-hub-mirror"), key);
+      continue;
+    }
+    const { runStepName } = builders.find((job) => job.key === key);
+    const at = block.indexOf(MIRROR_STEP);
+    assert.ok(at >= 0, `${key}: missing step`);
+    const step = block.slice(at, block.indexOf("\n      - name:", at));
+    assert.match(step, /^ {8}run: bash scripts\/ci-docker-hub-mirror\.sh$/m, key);
+    assert.doesNotMatch(step, /continue-on-error|\|\| true|^ {8}if:/m, key);
+    // It restarts Docker, which would take a running container with it.
+    assert.ok(at < block.indexOf(runStepName), key);
+    const linkLocal = block.indexOf(LINK_LOCAL_STEP);
+    if (linkLocal >= 0) assert.ok(at < linkLocal, key);
+  }
+});
+
+test("the Docker Hub mirror step keeps the runner's Docker settings and fails when the mirror did not take", () => {
+  const script = readFileSync(
+    fileURLToPath(new URL("./ci-docker-hub-mirror.sh", import.meta.url)),
+    "utf8",
+  );
+  const run = ({ config, mirrors }) => {
+    const dir = mkdtempSync(join(tmpdir(), "docker-hub-mirror-"));
+    const file = join(dir, "daemon.json");
+    if (config !== undefined) writeFileSync(file, config);
+    mkdirSync(join(dir, "bin"));
+    const stub = (name, body) => {
+      writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(dir, "bin", name), 0o755);
+    };
+    stub("sudo", 'exec "$@"');
+    stub("sleep", "exit 0");
+    stub("systemctl", `echo "$*" >> "${dir}/systemctl"`);
+    // Only a restarted Docker knows the new settings.
+    stub("docker", `[ -f "${dir}/systemctl" ] && echo '${mirrors}'`);
+    const result = spawnSync(
+      "bash",
+      ["-c", script.replace("/etc/docker/daemon.json", file)],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` },
+      },
+    );
+    assert.ifError(result.error);
+    return {
+      ...result,
+      config: existsSync(file) ? readFileSync(file, "utf8") : null,
+      systemctl: existsSync(join(dir, "systemctl"))
+        ? readFileSync(join(dir, "systemctl"), "utf8")
+        : "",
+    };
+  };
+  const took = '["https://mirror.gcr.io/"]';
+
+  const fresh = run({ mirrors: took });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.deepEqual(JSON.parse(fresh.config), {
+    "registry-mirrors": ["https://mirror.gcr.io"],
+  });
+  assert.equal(fresh.systemctl, "restart docker\n");
+
+  const kept = run({
+    config: '{"exec-opts":["a=b"],"registry-mirrors":["https://other.test"]}',
+    mirrors: took,
+  });
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.deepEqual(JSON.parse(kept.config), {
+    "exec-opts": ["a=b"],
+    "registry-mirrors": ["https://mirror.gcr.io", "https://other.test"],
+  });
+
+  const unread = run({ config: "{not json", mirrors: took });
+  assert.notEqual(unread.status, 0);
+  assert.equal(unread.config, "{not json");
+  assert.equal(unread.systemctl, "");
+
+  const ignored = run({ mirrors: "[]" });
+  assert.notEqual(ignored.status, 0);
+  assert.match(ignored.stdout, /::error::Docker did not come back/);
+});
+
 /**
  * Runs a step's script in a scratch directory, under `bash -e` (GitHub's
  * default) and `bash -e -o pipefail` (`shell: bash`), with stand-ins: `sudo`
@@ -1489,6 +1584,7 @@ test("the Sandbox prerender smoke is its own job: the repository's launcher, a 1
     "Setup pnpm",
     "Setup Node.js",
     "Install dependencies",
+    "Ask the Docker Hub mirror first",
     "Run the Sandbox prerender smoke",
   ]);
   const start = block.indexOf("- name: Run the Sandbox prerender smoke");
