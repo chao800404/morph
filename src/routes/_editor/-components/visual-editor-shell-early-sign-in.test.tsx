@@ -24,6 +24,7 @@ const FILE_PATH = "src/components/Hero.tsx";
 const getThemeEditor = vi.hoisted(() => vi.fn());
 const startPreview = vi.hoisted(() => vi.fn());
 const issueAccess = vi.hoisted(() => vi.fn());
+const listThemeFiles = vi.hoisted(() => vi.fn());
 
 vi.mock(
   "@/server/storefront/storefront-themes.serverFn",
@@ -37,6 +38,9 @@ vi.mock(
   "@/server/storefront/storefront-theme-files.serverFn",
   async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
+    // Asked again on mount. Left real it goes to a server that is not there,
+    // and fails half a second later with a notice of its own.
+    listStorefrontThemeFiles: listThemeFiles,
     saveStorefrontThemeFile: vi.fn(),
     getStorefrontThemeFile: vi.fn(),
   }),
@@ -135,34 +139,34 @@ const context = {
   ],
 } as unknown as StorefrontThemeEditorDTO;
 
+const themeTree = {
+  files: [heroFile],
+  tree: [
+    {
+      name: "src",
+      path: "src",
+      isDirectory: true,
+      children: [
+        {
+          name: "components",
+          path: "src/components",
+          isDirectory: true,
+          children: [{ name: "Hero.tsx", path: FILE_PATH, isDirectory: false }],
+        },
+      ],
+    },
+  ],
+  sourceGeneration: 1,
+  latestPublishedRevision: null,
+};
+
 function renderShell(editor: StorefrontThemeEditorDTO = context) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   client.setQueryData(
     storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
-    {
-      files: [heroFile],
-      tree: [
-        {
-          name: "src",
-          path: "src",
-          isDirectory: true,
-          children: [
-            {
-              name: "components",
-              path: "src/components",
-              isDirectory: true,
-              children: [
-                { name: "Hero.tsx", path: FILE_PATH, isDirectory: false },
-              ],
-            },
-          ],
-        },
-      ],
-      sourceGeneration: 1,
-      latestPublishedRevision: null,
-    } as never,
+    themeTree as never,
   );
   render(
     <QueryClientProvider client={client}>
@@ -188,6 +192,11 @@ beforeEach(() => {
     success: true,
     message: "ok",
     data: { code: "c".repeat(64), expiresAt: "2026-12-23T15:00:00.000Z" },
+  });
+  listThemeFiles.mockReset().mockResolvedValue({
+    success: true,
+    message: "ok",
+    data: themeTree,
   });
   useThemeWorkspaceStore.setState({ workspaces: {} });
   useEditorWriteGateStore.setState({ gates: {} });
