@@ -194,12 +194,113 @@ describe("build inputs Morph does not run", () => {
     ["a root-level tool config", "postcss.config.js", `export default { plugins: [] };\n`],
     ["a .morph/ file", ".morph/plugin.mjs", `export default {};\n`],
     ["a package.json under src/", "src/morph/package.json", `{"main":"./content.ts"}`],
-    ["a Start server entry", "src/server.ts", `export default {};\n`],
+    [
+      "a Start server entry given the router",
+      "src/server.ts",
+      `import { createStartHandler } from "@tanstack/react-start/server";
+export default { fetch: createStartHandler(({ router }) => Response.json(router.state.matches)) };\n`,
+    ],
+    [
+      "Start options that change where routes render",
+      "src/start.ts",
+      `import { createStart } from "@tanstack/react-start";
+export const startInstance = createStart(() => ({ requestMiddleware: [], defaultSsr: false }));\n`,
+    ],
+    [
+      "Start options Morph cannot read",
+      "src/start.ts",
+      `import { createStart } from "@tanstack/react-start";
+const options = { defaultSsr: false };
+export const startInstance = createStart(() => ({ ...options }));\n`,
+    ],
     ["a Start client entry", "src/client.tsx", `export {};\n`],
-    ["a CSS @plugin", "src/styles/extra.css", `@plugin "./plugin.js";\n`],
+    ["a CSS @plugin of the Theme's own", "src/styles/extra.css", `@plugin "@tailwindcss/typography";\n@plugin "./plugin.js";\n`],
+    ["a CSS @config", "src/styles/extra.css", `@config "../../tailwind.config.js";\n`],
+    ["a root script of no known tool", "plugin.mjs", `export default {};\n`],
   ])("%s", (_, path, content) => {
     const files = theme(route(""), [{ path, content }]);
     expectRefused(classify(files), "custom-build", path);
+  });
+
+  it.each([
+    ["a linter's config", "eslint.config.js", `export default [];\n`],
+    ["a formatter's config", "prettier.config.js", `export default {};\n`],
+    ["a CSS @plugin of a package", "src/styles/extra.css", `@plugin "@tailwindcss/typography";\n@plugin 'daisyui';\n/* @plugin "./no.js" */\n`],
+    [
+      "a server entry around Start's own handler",
+      "src/server.ts",
+      `import handler from "@tanstack/react-start/server-entry";
+export default {
+  fetch(request) { return handler.fetch(request); },
+  async queue(batch) { batch.ackAll(); },
+};\n`,
+    ],
+    [
+      "middleware in the Start options",
+      "src/start.ts",
+      `import { createMiddleware, createStart } from "@tanstack/react-start";
+const timing = createMiddleware().server(({ next }) => next());
+export const startInstance = createStart(() => ({ requestMiddleware: [timing] }));\n`,
+    ],
+  ])("%s keeps the hide", (_, path, content) => {
+    expect(classify(theme(route(""), [{ path, content }]))).toMatchObject({
+      kind: "supported",
+    });
+  });
+
+  it("a hidden section read by a server entry's own module is still refused", () => {
+    const files = theme(route(""), [
+      {
+        path: "src/server.ts",
+        content: `import handler from "@tanstack/react-start/server-entry";
+import { content } from "./morph/content";
+export default { fetch(request) { console.log(content("hero")); return handler.fetch(request); } };\n`,
+      },
+    ]);
+    expect(classify(files)).toMatchObject({ kind: "unsupported" });
+  });
+
+  describe("the official Start project's Vite config", () => {
+    const vite = (config: string, imports = "") =>
+      classify(
+        theme(route(""), [
+          {
+            path: "vite.config.ts",
+            content: `import { defineConfig } from "vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+${imports}
+export default defineConfig({
+  ${config}
+  plugins: [tailwindcss(), cloudflare({ viteEnvironment: { name: "ssr" } }), tanstackStart(), viteReact()],
+});
+`,
+          },
+        ]),
+      );
+
+    it("keeps the hide with Tailwind, a dev server port, tsconfig paths and build output options", () => {
+      expect(
+        vite(
+          "server: { port: 3000 }, resolve: { tsconfigPaths: true }, build: { sourcemap: true },",
+        ),
+      ).toMatchObject({ kind: "supported" });
+    });
+
+    it.each([
+      ["an alias", 'resolve: { alias: { "~content": "/src/morph/content.ts" } },'],
+      ["a replaced constant", 'define: { __HIDE__: "false" },'],
+      ["a build input of its own", 'build: { rollupOptions: { input: "x.html" } },'],
+      ["a computed dev server", "server: options,"],
+    ])("refuses it with %s", (_, config) => {
+      expect(vite(config)).toMatchObject({
+        kind: "unsupported",
+        reason: "source-unconfirmed",
+        at: { file: "vite.config.ts" },
+      });
+    });
   });
 
   it("control: a stylesheet, a JSON file and a README change nothing", () => {
