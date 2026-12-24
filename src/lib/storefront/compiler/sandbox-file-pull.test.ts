@@ -315,6 +315,23 @@ describe("the container's own file reads", () => {
     const { sha256: _other, ...badPart } = part;
     expect((await run({ archive: badPart })).stderr).toContain("MORPH_PULL_DIGEST");
   });
+
+  it("leaves no tar behind that still writes once a part was refused", async () => {
+    const plan = archive();
+    const bin = path.join(root, "bin");
+    const late = path.join(root, "late");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "tar"),
+      `#!/bin/sh\ncat > /dev/null\nsleep 0.3\ntouch '${late}'\n`,
+      { mode: 0o755 },
+    );
+    const part = { ...plan, parts: [plan.parts[0]!, { ...plan.parts[1]!, sha256: "0".repeat(64) }] };
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+    expect((await run({ archive: part }, TOKEN, env)).stderr).toContain("MORPH_PULL_DIGEST");
+    await new Promise((done) => setTimeout(done, 600));
+    expect(existsSync(late)).toBe(false);
+  });
 });
 
 describe("pullSandboxFiles", () => {
