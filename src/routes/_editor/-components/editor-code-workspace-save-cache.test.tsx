@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StorefrontThemeFileDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import type {
+  StorefrontThemeFileDTO,
+  StorefrontThemeRevisionDTO,
+} from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { useThemeWorkspaceStore } from "@/lib/storefront/store/theme-workspace-store";
 import { buildFileTree } from "@/lib/storefront/theme-file-tree";
 import {
@@ -113,7 +116,6 @@ vi.mock("@monaco-editor/react", () => ({
   },
 }));
 
-const scope = { storefrontId: "store-1", themeId: "theme-1" };
 const HERO_PATH = "src/components/Hero.tsx";
 const heroFile: StorefrontThemeFileDTO = {
   id: "file-hero",
@@ -128,12 +130,16 @@ const heroFile: StorefrontThemeFileDTO = {
   updatedAt: "2026-01-01T00:00:00Z",
 };
 
-const published = {
+const published: StorefrontThemeRevisionDTO = {
   id: "rev-1",
   storefrontId: "store-1",
   themeId: "theme-1",
   revisionNumber: 1,
+  message: null,
+  source: "publish",
   snapshot: [{ path: HERO_PATH, mimeType: "text/typescript", isEntry: false, content: heroFile.content }],
+  createdBy: null,
+  createdAt: "2026-01-01T00:00:00Z",
 };
 
 function renderWorkspace(
@@ -342,7 +348,22 @@ describe("EditorCodeWorkspace single-file save cache behavior", () => {
     const treeKey = storefrontThemeFileQueries.tree("store-1", "theme-1").queryKey;
     queryClient.setQueryData(treeKey, {
       files: [heroFile],
-      binaryFiles: [{ path: publicPath, encoding: "binary", blobDigest: "d1", sizeBytes: 13 }],
+      binaryFiles: [
+        {
+          id: "file-pub",
+          storefrontId: "store-1",
+          themeId: "theme-1",
+          path: publicPath,
+          encoding: "binary",
+          blobDigest: "d1",
+          sizeBytes: 13,
+          mimeType: "text/plain",
+          isEntry: false,
+          version: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
       tree: buildFileTree([heroFile]),
       sourceGeneration: 1,
       latestPublishedRevision: published,
@@ -401,11 +422,15 @@ describe("EditorCodeWorkspace single-file save cache behavior", () => {
     const onSaveFile = vi.fn(async (path: string, content: string) => {
       const saved = { ...newFile, path, content, version: 2, sourceGeneration: 2 };
       // Mirror visual-editor-shell.tsx appending the new file before returning.
-      queryClient.setQueryData(treeKey, (old: Record<string, unknown>) => ({
-        ...old,
-        files: [...(old.files as StorefrontThemeFileDTO[]), saved],
-        sourceGeneration: 2,
-      }));
+      queryClient.setQueryData(treeKey, (old) =>
+        old
+          ? {
+              ...old,
+              files: [...old.files, saved],
+              sourceGeneration: 2,
+            }
+          : old,
+      );
       return saved;
     });
 

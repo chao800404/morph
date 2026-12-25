@@ -99,6 +99,7 @@ describe("patchSavedThemeFileInTreeData", () => {
 
     const result = patchSavedThemeFileInTreeData(oldData, saved);
     expect(result.patched).toBe(true);
+    if (!result.patched) throw new Error("expected patched=true");
     expect(result.data.sourceGeneration).toBe(5);
     expect(result.data.files[0]).toMatchObject({
       path: baseFile.path,
@@ -208,6 +209,7 @@ describe("patchSavedThemeFileInTreeData", () => {
       sourceGeneration: 10,
     });
     expect(idem.patched).toBe(true);
+    if (!idem.patched) throw new Error("expected patched=true");
     expect(idem.data.sourceGeneration).toBe(10);
     expect(idem.data.latestPublishedRevision).toBe(published);
   });

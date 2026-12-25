@@ -64,10 +64,7 @@ import {
 import { writeThemeBinaryFile, writeThemePublicTextFile } from "../-queries/theme-binary-files";
 import { isEditablePublicTextPath } from "@/lib/storefront/editor/public-text-file";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
-import {
-  patchSavedThemeFileInTreeData,
-  type ThemeFilesTreeCacheShape,
-} from "@/lib/storefront/theme-file-tree";
+import { patchSavedThemeFileInTreeData } from "@/lib/storefront/theme-file-tree";
 import {
   isEditorWritePaused,
   refusalOfThemeBinaryWrite,
@@ -1478,7 +1475,7 @@ const EditorCodeWorkspaceContent = forwardRef<
         !isThemePublicPath(path) &&
         Boolean(
           queryClient
-            .getQueryData<ThemeFilesTreeCacheShape>(treeKey)
+            .getQueryData(treeKey)
             ?.files?.some((file) => file.path === path),
         );
       // Answered in `onSettled`, which receives this same object.
@@ -1567,8 +1564,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       ).queryKey;
       let patchedTree = false;
       if (existedInTreeCache && !isThemePublicPath(saved.path)) {
-        const currentTree =
-          queryClient.getQueryData<ThemeFilesTreeCacheShape>(treeKey);
+        const currentTree = queryClient.getQueryData(treeKey);
         const patched = patchSavedThemeFileInTreeData(currentTree, saved);
         if (patched.patched) {
           queryClient.setQueryData(treeKey, patched.data);
