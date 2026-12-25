@@ -1,4 +1,5 @@
 import type { AssetActionResult } from "@/lib/asset/action-result";
+import type { SalesChannelType } from "@/lib/sales-channel/types";
 import {
   createRegion,
   deleteRegions,
@@ -129,6 +130,8 @@ export const createSalesChannelAction = async (_: unknown, data: FormData) =>
     await createSalesChannel({
       data: {
         name: text(data, "name") ?? "",
+        // Fixed once created. The server checks it is one of the types.
+        type: text(data, "type") as SalesChannelType | undefined,
         description: text(data, "description") ?? null,
         // The form exposes the positive author-facing state; persistence keeps
         // Medusa's negative `is_disabled` field for compatibility.
