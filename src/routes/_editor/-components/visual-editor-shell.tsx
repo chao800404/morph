@@ -38,6 +38,7 @@ import {
 } from "@/lib/storefront/editor/astro-design-selection";
 import type { AstroRouteBindingsView } from "@/lib/storefront/source-language/astro-route-bindings";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
+import { updateFileTreeNode } from "@/lib/storefront/theme-file-tree";
 import { writeThemePublicTextFile } from "../-queries/theme-binary-files";
 import {
   commitPendingContent,
@@ -13162,6 +13163,9 @@ export function VisualEditorShell({
                           : file,
                       )
                     : [...old.files, res.data],
+                  tree: exists
+                    ? updateFileTreeNode(old.tree, res.data)
+                    : old.tree,
                 };
               },
             );

@@ -388,6 +388,89 @@ describe("configureThemeTypeScript", () => {
     });
   });
 
+  it("skips reconfiguring when package names, scope, lockfile, tsconfig, and declarations are unchanged", () => {
+    const setDiagnosticsOptions = vi.fn();
+    const setCompilerOptions = vi.fn();
+    const addExtraLib = vi.fn(() => ({ dispose: vi.fn() }));
+    const monaco = {
+      languages: {
+        typescript: {
+          typescriptDefaults: {
+            setEagerModelSync: vi.fn(),
+            setDiagnosticsOptions,
+            setModeConfiguration: vi.fn(),
+            setInlayHintsOptions: vi.fn(),
+            setCompilerOptions,
+            addExtraLib,
+          },
+          JsxEmit: { Preserve: 1 },
+          ModuleKind: { ESNext: 99 },
+          ModuleResolutionKind: { NodeJs: 2 },
+          ScriptTarget: { ES2022: 9 },
+        },
+      },
+    } as unknown as Monaco;
+    const scope = { storefrontId: "s1", themeId: "t1" };
+
+    configureThemeTypeScript(monaco, ["react", "zod"], scope, [
+      { path: "tsconfig.json", content: '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}' },
+      { path: "src/App.tsx", content: "export const v = 1;" },
+    ]);
+    expect(setCompilerOptions).toHaveBeenCalledTimes(1);
+    const initialExtraLibCalls = addExtraLib.mock.calls.length;
+
+    // Unrelated source edit and different package order must be a no-op.
+    configureThemeTypeScript(monaco, ["zod", "react"], scope, [
+      { path: "tsconfig.json", content: '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}' },
+      { path: "src/App.tsx", content: "export const v = 2;" },
+    ]);
+    expect(setCompilerOptions).toHaveBeenCalledTimes(1);
+    expect(addExtraLib).toHaveBeenCalledTimes(initialExtraLibCalls);
+
+    // Changing tsconfig paths re-applies.
+    configureThemeTypeScript(monaco, ["react", "zod"], scope, [
+      { path: "tsconfig.json", content: '{"compilerOptions":{"paths":{"~/*":["src/*"]}}}' },
+      { path: "src/App.tsx", content: "export const v = 2;" },
+    ]);
+    expect(setCompilerOptions).toHaveBeenCalledTimes(2);
+
+    // Adding a lockfile re-applies.
+    configureThemeTypeScript(monaco, ["react", "zod"], scope, [
+      { path: "tsconfig.json", content: '{"compilerOptions":{"paths":{"~/*":["src/*"]}}}' },
+      { path: "package-lock.json", content: "{}" },
+    ]);
+    expect(setCompilerOptions).toHaveBeenCalledTimes(3);
+  });
+
+  it("replaces extraLibs atomically via setExtraLibs when available", () => {
+    const setExtraLibs = vi.fn();
+    const addExtraLib = vi.fn();
+    const monaco = {
+      languages: {
+        typescript: {
+          typescriptDefaults: {
+            setEagerModelSync: vi.fn(),
+            setDiagnosticsOptions: vi.fn(),
+            setModeConfiguration: vi.fn(),
+            setInlayHintsOptions: vi.fn(),
+            setCompilerOptions: vi.fn(),
+            setExtraLibs,
+            addExtraLib,
+          },
+          JsxEmit: { Preserve: 1 },
+          ModuleKind: { ESNext: 99 },
+          ModuleResolutionKind: { NodeJs: 2 },
+          ScriptTarget: { ES2022: 9 },
+        },
+      },
+    } as unknown as Monaco;
+
+    configureThemeTypeScript(monaco, ["react"], { storefrontId: "s1", themeId: "t1" }, []);
+    expect(setExtraLibs).toHaveBeenCalledTimes(1);
+    expect(setExtraLibs.mock.calls[0]![0].length).toBeGreaterThan(0);
+    expect(addExtraLib).not.toHaveBeenCalled();
+  });
+
   it("enables TSX parsing without disabling real syntax or semantic diagnostics", () => {
     const setEagerModelSync = vi.fn();
     const setDiagnosticsOptions = vi.fn();

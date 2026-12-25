@@ -944,6 +944,13 @@ const themeTypeScriptExtraLibs = new WeakMap<
   ThemeTypeScriptExtraLibDisposable[]
 >();
 
+/**
+ * Last configuration fingerprint applied to a Monaco TypeScript defaults
+ * object. Skipping identical reconfigurations prevents disposing and re-adding
+ * hundreds of ambient `.d.ts` libraries on every keystroke or unrelated save.
+ */
+const themeTypeScriptConfigFingerprints = new WeakMap<object, string>();
+
 /** The read-only route tree model exposed by Code Mode. */
 export const GENERATED_ROUTE_TREE_PATH = "src/routeTree.gen.ts";
 
@@ -1924,18 +1931,39 @@ export function configureThemeTypeScript(
   workspaceFiles: readonly ThemeModelFile[] = [],
 ): void {
   const defaults = monaco.languages.typescript.typescriptDefaults;
-  const previousExtraLibs = themeTypeScriptExtraLibs.get(defaults);
-  previousExtraLibs?.forEach((disposable) => disposable.dispose());
-  const currentExtraLibs: ThemeTypeScriptExtraLibDisposable[] = [];
-  const addExtraLib = (content: string, filePath: string) => {
-    const disposable = defaults.addExtraLib(content, filePath);
-    if (disposable && typeof disposable.dispose === "function") {
-      currentExtraLibs.push(disposable);
-    }
-  };
-  themeTypeScriptExtraLibs.set(defaults, currentExtraLibs);
   const generatedDeclarations =
     getGeneratedThemePackageDeclarations(packageNames);
+  const installsOwnPackages = hasThemeLockfile(
+    workspaceFiles.map((file) => file.path),
+  );
+  const pathAliasConfig = readThemePathAliases(
+    workspaceFiles.map((file) => ({
+      path: file.path,
+      content: file.content,
+    })),
+  );
+  const fingerprint = JSON.stringify({
+    packages: [...new Set(packageNames)].sort(),
+    scope: workspaceScope
+      ? [workspaceScope.storefrontId, workspaceScope.themeId]
+      : null,
+    installsOwnPackages,
+    pathAlias: {
+      sourcePath: pathAliasConfig.sourcePath,
+      baseUrl: pathAliasConfig.baseUrl,
+      paths: Object.entries(pathAliasConfig.paths).sort(([a], [b]) =>
+        a.localeCompare(b),
+      ),
+    },
+    declarations: generatedDeclarations.map((declaration) => [
+      declaration.path,
+      declaration.content.length,
+    ]),
+  });
+  if (themeTypeScriptConfigFingerprints.get(defaults) === fingerprint) {
+    return;
+  }
+
   const generatedRoots = new Set(
     generatedDeclarations.flatMap((declaration) => {
       const rootMatch = declaration.path.match(
@@ -1954,9 +1982,6 @@ export function configureThemeTypeScript(
   // (theme-dependency-install.ts). Morph has types only for the packages it
   // provides, so every import of another one, and every value that comes from
   // it, would be reported as an error the project does not have.
-  const installsOwnPackages = hasThemeLockfile(
-    workspaceFiles.map((file) => file.path),
-  );
   defaults.setDiagnosticsOptions({
     noSemanticValidation: installsOwnPackages,
     noSyntaxValidation: false,
@@ -1983,12 +2008,6 @@ export function configureThemeTypeScript(
     includeInlayPropertyDeclarationTypeHints: false,
     includeInlayFunctionLikeReturnTypeHints: false,
   });
-  const pathAliasConfig = readThemePathAliases(
-    workspaceFiles.map((file) => ({
-      path: file.path,
-      content: file.content,
-    })),
-  );
   const workspaceBaseUrl =
     workspaceScope &&
     pathAliasConfig.sourcePath &&
@@ -2022,11 +2041,12 @@ export function configureThemeTypeScript(
         }
       : {}),
   });
+  const extraLibs: Array<{ content: string; filePath: string }> = [];
   if (!hasGeneratedRoot("react")) {
-    addExtraLib(
-      MORPH_THEME_JSX_TYPES,
-      "file:///node_modules/@morph/theme-jsx/index.d.ts",
-    );
+    extraLibs.push({
+      content: MORPH_THEME_JSX_TYPES,
+      filePath: "file:///node_modules/@morph/theme-jsx/index.d.ts",
+    });
   }
   const fallbackDependencyTypes = [
     hasGeneratedRoot("clsx") ? "" : MORPH_THEME_CLSX_TYPES,
@@ -2038,16 +2058,32 @@ export function configureThemeTypeScript(
   ]
     .filter(Boolean)
     .join("\n\n");
-  addExtraLib(
-    fallbackDependencyTypes,
-    "file:///node_modules/@types/morph-theme-dependencies/index.d.ts",
-  );
+  extraLibs.push({
+    content: fallbackDependencyTypes,
+    filePath: "file:///node_modules/@types/morph-theme-dependencies/index.d.ts",
+  });
   for (const declaration of generatedDeclarations) {
     const declarationUri = workspaceScope
       ? getThemeModelUri(workspaceScope, declaration.path.replace(/^\/+/, ""))
       : `file://${declaration.path}`;
-    addExtraLib(declaration.content, declarationUri);
+    extraLibs.push({ content: declaration.content, filePath: declarationUri });
   }
+  if (typeof defaults.setExtraLibs === "function") {
+    themeTypeScriptExtraLibs.delete(defaults);
+    defaults.setExtraLibs(extraLibs);
+  } else {
+    const previousExtraLibs = themeTypeScriptExtraLibs.get(defaults);
+    previousExtraLibs?.forEach((disposable) => disposable.dispose());
+    const currentExtraLibs: ThemeTypeScriptExtraLibDisposable[] = [];
+    for (const lib of extraLibs) {
+      const disposable = defaults.addExtraLib(lib.content, lib.filePath);
+      if (disposable && typeof disposable.dispose === "function") {
+        currentExtraLibs.push(disposable);
+      }
+    }
+    themeTypeScriptExtraLibs.set(defaults, currentExtraLibs);
+  }
+  themeTypeScriptConfigFingerprints.set(defaults, fingerprint);
 }
 
 /**

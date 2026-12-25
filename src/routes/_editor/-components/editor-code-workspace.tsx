@@ -65,6 +65,10 @@ import { writeThemeBinaryFile, writeThemePublicTextFile } from "../-queries/them
 import { isEditablePublicTextPath } from "@/lib/storefront/editor/public-text-file";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
 import {
+  patchSavedThemeFileInTreeData,
+  type ThemeFilesTreeCacheShape,
+} from "@/lib/storefront/theme-file-tree";
+import {
   isEditorWritePaused,
   refusalOfThemeBinaryWrite,
 } from "@/lib/storefront/editor/editor-write-gate";
@@ -1452,14 +1456,28 @@ const EditorCodeWorkspaceContent = forwardRef<
       confirmed?: boolean;
     }) => {
       const { path, content, confirmed } = variables;
+      // Captured before `onSaveFile` runs because the shell updates
+      // `storefrontThemeFileQueries.tree(...)` before returning to `onSuccess`.
+      const treeKey = storefrontThemeFileQueries.tree(
+        storefrontId,
+        themeId,
+      ).queryKey;
+      const existedInTreeCache =
+        !isThemePublicPath(path) &&
+        Boolean(
+          queryClient
+            .getQueryData<ThemeFilesTreeCacheShape>(treeKey)
+            ?.files?.some((file) => file.path === path),
+        );
       // Answered in `onSettled`, which receives this same object.
       sentWritesRef.current.sent(variables);
       markWorkspaceSaving(path, workspaceScope);
       if (onSaveFile) {
-        return onSaveFile(path, content, {
+        const saved = await onSaveFile(path, content, {
           confirmed,
           codeEdit: authorEditedPathsRef.current.has(path),
         });
+        return saved ? { saved, existedInTreeCache } : null;
       }
 
       const state = useThemeWorkspaceStore
@@ -1500,10 +1518,12 @@ const EditorCodeWorkspaceContent = forwardRef<
         }
         throw new Error(res.message);
       }
-      return res.data;
+      return { saved: res.data, existedInTreeCache };
     },
-    onSuccess: (saved, variables) => {
+    onSuccess: (outcome, variables) => {
+      const saved = outcome?.saved;
       if (!saved) return;
+      const existedInTreeCache = outcome.existedInTreeCache;
       // This answer confirms the write it belongs to, never an undo, redo
       // or typing that came after the write was sent. Decided before the
       // baseline moves, so the sync effect sees the outcome.
@@ -1529,9 +1549,55 @@ const EditorCodeWorkspaceContent = forwardRef<
       syncCombinedDirtyPaths(
         useThemeWorkspaceStore.getState().getDirtyFiles(workspaceScope),
       );
-      queryClient.invalidateQueries({
-        queryKey: storefrontThemeFileQueries.all(),
-      });
+      const treeKey = storefrontThemeFileQueries.tree(
+        storefrontId,
+        themeId,
+      ).queryKey;
+      let patchedTree = false;
+      if (existedInTreeCache && !isThemePublicPath(saved.path)) {
+        const currentTree =
+          queryClient.getQueryData<ThemeFilesTreeCacheShape>(treeKey);
+        const patched = patchSavedThemeFileInTreeData(currentTree, saved);
+        if (patched.patched) {
+          queryClient.setQueryData(treeKey, patched.data);
+          patchedTree = true;
+        }
+      }
+      if (patchedTree) {
+        // Keep the tree cache hot for existing non-public text file saves;
+        // invalidate only dependent non-tree queries (inactive unless open).
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.file(
+            storefrontId,
+            themeId,
+            saved.path,
+          ).queryKey,
+        });
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.contentAudit(
+            storefrontId,
+            themeId,
+          ).queryKey,
+        });
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.manifestMigrationPreview(
+            storefrontId,
+            themeId,
+          ).queryKey,
+        });
+        queryClient.invalidateQueries({
+          queryKey: [
+            "storefront-theme-files",
+            storefrontId,
+            themeId,
+            "rollback-preview",
+          ],
+        });
+      } else {
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.all(),
+        });
+      }
       if (!variables.silent) toast.success(`Saved ${saved.path}`);
       // The editor shell's save boundary has already written the complete
       // workspace into the running preview and asked Vite to apply its native
