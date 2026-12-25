@@ -3402,6 +3402,8 @@ const EditorCodeWorkspaceContent = forwardRef<
       // Another file was opened, or this one edited, since.
       if (editor?.getModel?.() !== model || model.getValue() !== before) return;
       if (content !== before) replaceEditorText(editor, content);
+      // The button took the focus, and Ctrl+Z works only in the code.
+      editor?.focus();
       if (note) toast.info(note);
     } catch {
       toast.error("This file has a syntax error, so it was not formatted.");

@@ -239,7 +239,6 @@ test.describe("Code mode's bundled Monaco", () => {
     await expect
       .poll(() => readMonacoModel(page, `/${PATH}`), { timeout: 30_000 })
       .toBe(`${SOURCE}const pair = { a: 1, b: 2 };\n`);
-    await page.locator(".monaco-editor .view-lines").first().click();
     await page.keyboard.press("Control+z");
     expect(await readMonacoModel(page, `/${PATH}`)).toBe(typed);
   });

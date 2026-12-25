@@ -40,6 +40,7 @@ import {
 import { formatEditorCode, formatEditorCodeNow } from "./editor-code-formatter";
 
 const monacoTestState = vi.hoisted(() => ({
+  focus: vi.fn(),
   formatter: null as null | ((content: string) => string | Promise<string>),
   formatError: false,
   editorOptions: null as Record<string, unknown> | null,
@@ -187,7 +188,7 @@ vi.mock("@monaco-editor/react", () => ({
           setPosition: (position: { lineNumber: number; column: number }) => {
             monacoTestState.lastPosition = position;
           },
-          focus: vi.fn(),
+          focus: monacoTestState.focus,
         },
         monaco,
       );
@@ -769,10 +770,13 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
       name: "Code editor",
     }) as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "draft" } });
+    monacoTestState.focus.mockClear();
 
     fireEvent.click(screen.getByRole("button", { name: "Format file" }));
 
     await waitFor(() => expect(editor.value).toBe("formatted(draft)"));
+    // Back in the code, so the next Ctrl+Z takes the formatting back.
+    await waitFor(() => expect(monacoTestState.focus).toHaveBeenCalled());
     expect(screen.getByText("Unsaved")).toBeTruthy();
     expect(onSaveFile).not.toHaveBeenCalled();
     // The site's files say how: they are what the formatter is given.
