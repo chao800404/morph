@@ -308,6 +308,12 @@ const SIDECAR_SWAP_REQUEST = "sidecar-swap.request";
 const STORAGE_STATE = "e2e/.auth/user.json";
 const READY_TIMEOUT_MS = 120_000;
 /**
+ * On the container transport the dev server builds the sandbox image before it
+ * answers: 25-44 s on most CI machines, and once more than 88 s, which used up
+ * the ordinary limit before the server had started.
+ */
+const CONTAINER_READY_TIMEOUT_MS = 300_000;
+/**
  * How long a stopped child gets to actually stop, per signal.
  *
  * `kill` returns as soon as the signal is delivered, so every teardown that
@@ -635,8 +641,8 @@ function start(name, command, args, env, onLine, cwd) {
   return child;
 }
 
-async function waitForOk(url, label) {
-  const deadline = Date.now() + READY_TIMEOUT_MS;
+async function waitForOk(url, label, timeoutMs = READY_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
       const response = await fetch(url, { redirect: "manual" });
@@ -647,7 +653,7 @@ async function waitForOk(url, label) {
       /* Not listening yet. */
     }
     if (Date.now() > deadline) {
-      throw new Error(`${label} did not answer within ${READY_TIMEOUT_MS}ms.`);
+      throw new Error(`${label} did not answer within ${timeoutMs}ms.`);
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -2181,7 +2187,11 @@ async function main() {
       }
     },
   );
-  await waitForOk(DEV_ORIGIN, "the dev server");
+  await waitForOk(
+    DEV_ORIGIN,
+    "the dev server",
+    USES_SIDECAR ? READY_TIMEOUT_MS : CONTAINER_READY_TIMEOUT_MS,
+  );
   log("dev server ready");
   if (WITH_ASTRO_PARSER) await confirmAstroParserBinding(report);
 
