@@ -772,7 +772,14 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
     fireEvent.change(editor, { target: { value: "draft" } });
     monacoTestState.focus.mockClear();
 
-    fireEvent.click(screen.getByRole("button", { name: "Format file" }));
+    // Format file moved from a standalone icon button into the More actions menu.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Format file" }),
+    );
 
     await waitFor(() => expect(editor.value).toBe("formatted(draft)"));
     // Back in the code, so the next Ctrl+Z takes the formatting back.
@@ -793,7 +800,14 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
     }) as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "draft" } });
     const toastError = vi.spyOn(toast, "error");
-    fireEvent.click(screen.getByRole("button", { name: "Format file" }));
+    // Format file moved from a standalone icon button into the More actions menu.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Format file" }),
+    );
     await waitFor(() => expect(toastError).toHaveBeenCalled());
     expect(editor.value).toBe("draft");
     toastError.mockRestore();
