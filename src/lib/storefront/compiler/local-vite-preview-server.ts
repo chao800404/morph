@@ -1129,20 +1129,37 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const hostWorkspaceRoot = root.split(path.sep).join("/");
 
     const workspacePlanStartedAt = Date.now();
-    const prepared = framework.planWorkspace({
-      files: input.files,
-      entry: input.entry,
-      buildId: input.previewId,
-      dependencies: input.dependencies,
-      approvedDependencies: this.approvedDependencies,
-      mode: "preview-server",
-      previewContent: input.previewContent,
-      astroHidePlan: input.astroHidePlan,
-      previewRuntime: input.previewRuntime,
-      hostWorkspaceRoot,
-      toolchainRoot: this.toolchainRootFor(toolchain).split(path.sep).join("/"),
-      nativeStartBuild: input.nativeStartBuild === true,
-    });
+    let prepared: ReturnType<typeof framework.planWorkspace>;
+    try {
+      prepared = framework.planWorkspace({
+        files: input.files,
+        entry: input.entry,
+        buildId: input.previewId,
+        dependencies: input.dependencies,
+        approvedDependencies: this.approvedDependencies,
+        mode: "preview-server",
+        previewContent: input.previewContent,
+        astroHidePlan: input.astroHidePlan,
+        previewRuntime: input.previewRuntime,
+        hostWorkspaceRoot,
+        toolchainRoot: this.toolchainRootFor(toolchain).split(path.sep).join("/"),
+        nativeStartBuild: input.nativeStartBuild === true,
+      });
+    } catch (error) {
+      // The plan throws for a Theme it cannot read (a route file saved
+      // half-written). Answered, as the container's server does: thrown, the
+      // sidecar would wrap the reason the author is to read.
+      await this.retireRefusedStart(input, addLog);
+      return {
+        ok: false,
+        stage: "preview-workspace",
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : "Could not plan the Theme workspace.",
+        logs,
+      };
+    }
     const workspacePlanMs = Date.now() - workspacePlanStartedAt;
     if (!prepared.ok) {
       await this.retireRefusedStart(input, addLog);
