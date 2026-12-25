@@ -72,4 +72,19 @@ describe("the page picker with no source routes read", () => {
       routePath: undefined,
     });
   });
+
+  it("allows the route trigger to shrink inside narrow toolbars without shrinking the refresh button", () => {
+    render(
+      <EditorPathNavigator
+        context={context}
+        search={search}
+        onSearchChange={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const refresh = screen.getByRole("button", { name: "Refresh preview" });
+    expect(refresh.className).toContain("shrink-0");
+    expect(refresh.parentElement?.className).toContain("min-w-0");
+    expect(refresh.parentElement?.className).toContain("max-w-full");
+  });
 });

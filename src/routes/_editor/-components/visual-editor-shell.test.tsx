@@ -1,5 +1,8 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
+import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import type {
   PreviewEditableNode,
   PreviewSelectionRestoreTarget,
@@ -7,6 +10,7 @@ import type {
 import {
   createEditorSelectionDescriptor,
   EditorCodeModeSurface,
+  EditorControls,
   EditorModeSurface,
 } from "./visual-editor-shell";
 
@@ -62,6 +66,73 @@ describe("EditorModeSurface", () => {
     expect(surfaces[1].hasAttribute("inert")).toBe(false);
     expect(surfaces[0].getAttribute("aria-hidden")).toBe("true");
     expect(surfaces[1].getAttribute("aria-hidden")).toBe("false");
+  });
+});
+
+describe("EditorControls", () => {
+  it("wraps and avoids clipping controls when the canvas is narrow", () => {
+    const client = new QueryClient();
+    const context = {
+      storefront: {
+        id: "store-1",
+        name: "Store",
+        domain: null,
+        status: "published",
+        activeReleaseId: null,
+      },
+      theme: {
+        id: "theme-1",
+        name: "Default",
+        status: "draft",
+        releaseGeneration: 1,
+        framework: null,
+        previewRuntime: null,
+        activeRelease: null,
+      },
+      templates: [{ id: "index-1", type: "index", name: "Home" }],
+    } as unknown as StorefrontThemeEditorDTO;
+    const search = {
+      template: "index",
+      templateId: "index-1",
+      viewport: "desktop",
+    } as StorefrontThemeEditorSearch;
+
+    render(
+      <QueryClientProvider client={client}>
+        <EditorControls
+          context={context}
+          search={search}
+          onSearchChange={vi.fn()}
+          onRouteIntent={vi.fn()}
+          onPrefetchRoute={vi.fn()}
+          themeRoutes={[]}
+          isSelectionMode={false}
+          onSelectionModeChange={vi.fn()}
+          spacingOverlayMode="off"
+          onSpacingOverlayModeChange={vi.fn()}
+          onPreviewRuntimeChanged={vi.fn()}
+          onOpenPreviewTab={vi.fn()}
+          isCommentMode={false}
+          onCommentModeChange={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const toolbar = screen.getByRole("toolbar", {
+      name: "Storefront canvas controls",
+    });
+    expect(toolbar.className).toContain("flex-wrap");
+    expect(toolbar.className).toContain("justify-center");
+    expect(toolbar.className).toContain("h-auto");
+    expect(toolbar.className).toContain("min-h-10");
+    expect(toolbar.className).toContain("overflow-visible");
+    expect(
+      screen.getByRole("button", { name: /Live Preview runtime/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open preview in new tab" }),
+    ).toBeTruthy();
   });
 });
 
