@@ -393,4 +393,87 @@ describe("ScrubbableNumberInput", () => {
     );
     expect((input as HTMLInputElement).value).toBe("125");
   });
+
+  it("adopts a typed unit when it is in supportedUnits", () => {
+    const onValueChange = vi.fn();
+    const onValueWithUnitChange = vi.fn();
+    render(
+      <ScrubbableNumberInput
+        value={16}
+        min={0}
+        max={10_000}
+        ariaLabel="Element width"
+        supportedUnits={["px", "rem", "em"]}
+        onValuePreview={vi.fn()}
+        onValueChange={onValueChange}
+        onValueWithUnitChange={onValueWithUnitChange}
+      />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: "Element width",
+    }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "2rem" } });
+    fireEvent.blur(input);
+
+    expect(onValueWithUnitChange).toHaveBeenCalledTimes(1);
+    expect(onValueWithUnitChange).toHaveBeenCalledWith(2, "rem");
+    expect(onValueChange).not.toHaveBeenCalled();
+  });
+
+  it("accepts a typed unit matching suffix and strips it to the number", () => {
+    const onValueChange = vi.fn();
+    render(
+      <ScrubbableNumberInput
+        value={16}
+        min={0}
+        max={512}
+        suffix="px"
+        ariaLabel="Layout gap"
+        onValuePreview={vi.fn()}
+        onValueChange={onValueChange}
+      />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: "Layout gap",
+    }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "24px" } });
+    fireEvent.blur(input);
+
+    expect(onValueChange).toHaveBeenCalledTimes(1);
+    expect(onValueChange).toHaveBeenCalledWith(24);
+  });
+
+  it("preserves the original value and calls onUnsupportedUnit when typing an unsupported unit", () => {
+    const onValueChange = vi.fn();
+    const onValuePreview = vi.fn();
+    const onUnsupportedUnit = vi.fn();
+    render(
+      <ScrubbableNumberInput
+        value={16}
+        min={0}
+        max={512}
+        suffix="px"
+        ariaLabel="Layout gap"
+        onValuePreview={onValuePreview}
+        onValueChange={onValueChange}
+        onUnsupportedUnit={onUnsupportedUnit}
+      />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: "Layout gap",
+    }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "2rem" } });
+    fireEvent.blur(input);
+
+    expect(input.value).toBe("16");
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(onUnsupportedUnit).toHaveBeenCalledTimes(1);
+    expect(onUnsupportedUnit).toHaveBeenCalledWith("2rem", "rem");
+  });
 });

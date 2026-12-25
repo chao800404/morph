@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { ScrubbableNumberInput } from "@/components/ui/scrubbable-number-input";
 import {
   parseTailwindBoxShadow,
@@ -82,6 +83,11 @@ function NumberControl({
         disabled={disabled}
         onValuePreview={onPreview}
         onValueChange={onChange}
+        onUnsupportedUnit={(_raw, unit) =>
+          toast.info(
+            `Unit "${unit}" is not supported for ${label}. Use ${suffix}.`,
+          )
+        }
         className="h-7 min-w-0 flex-1 justify-end gap-1"
         inputClassName="h-7 min-w-0 flex-1 px-0 text-right font-mono text-xs"
       />

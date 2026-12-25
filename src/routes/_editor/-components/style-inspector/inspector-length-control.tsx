@@ -2,6 +2,7 @@ import { ScrubbableNumberInput } from "@/components/ui/scrubbable-number-input";
 import { Select, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import {
   tokenizeTailwindClasses,
   type TailwindPropertyFamily,
@@ -222,11 +223,13 @@ export function InspectorLengthControl({
   allowedUnits = NUMERIC_UNITS,
   min = 0,
   max = 10_000,
+  unitBounds,
   step = 1,
   steps,
   disabled,
   onPreview,
   onCommit,
+  onUnsupportedUnit,
   trailingAction,
   className = "",
 }: {
@@ -239,11 +242,13 @@ export function InspectorLengthControl({
   allowedUnits?: readonly NumericInspectorLengthUnit[];
   min?: number;
   max?: number;
+  unitBounds?: Partial<Record<NumericInspectorLengthUnit, { min: number; max: number }>>;
   step?: number;
   steps?: Partial<Record<NumericInspectorLengthUnit, number>>;
   disabled: boolean;
   onPreview: (cssValue: string, numericValue: number | null) => void;
   onCommit: (cssValue: string, numericValue: number | null) => void;
+  onUnsupportedUnit?: (rawText: string, typedUnit: string) => void;
   trailingAction?: ReactNode;
   className?: string;
 }) {
@@ -269,6 +274,9 @@ export function InspectorLengthControl({
             value={value.value}
             min={min}
             max={max}
+            unitBounds={unitBounds}
+            supportedUnits={allowedUnits}
+            supportedKeywords={keywordUnits}
             step={steps?.[value.unit] ?? step}
             ariaLabel={ariaLabel}
             disabled={disabled}
@@ -278,6 +286,27 @@ export function InspectorLengthControl({
             onValueChange={(next) =>
               onCommit(inspectorLengthCss(next, value.unit), next)
             }
+            onValueWithUnitChange={(next, unit) => {
+              const cssValue = inspectorLengthCss(
+                next,
+                unit as NumericInspectorLengthUnit,
+              );
+              onPreview(cssValue, next);
+              onCommit(cssValue, next);
+            }}
+            onKeywordChange={(keyword) => {
+              onPreview(keyword, null);
+              onCommit(keyword, null);
+            }}
+            onUnsupportedUnit={(raw, unit) => {
+              if (onUnsupportedUnit) {
+                onUnsupportedUnit(raw, unit);
+                return;
+              }
+              toast.info(
+                `Unit "${unit}" is not supported for ${label}. Use ${units.join(", ")}.`,
+              );
+            }}
             className="h-7 min-w-0 flex-1 justify-end"
             inputClassName="h-7 min-w-0 flex-1 px-0 text-right font-mono text-xs mr-2"
           />

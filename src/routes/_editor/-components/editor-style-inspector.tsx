@@ -5945,6 +5945,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                         }
                         min={effectiveFontSizeLength.unit === "px" ? 1 : 0.05}
                         max={effectiveFontSizeLength.unit === "px" ? 240 : 15}
+                        unitBounds={{
+                          px: { min: 1, max: 240 },
+                          rem: { min: 0.05, max: 15 },
+                          em: { min: 0.05, max: 15 },
+                        }}
                         step={effectiveFontSizeLength.unit === "px" ? 1 : 0.05}
                         disabled={disabled || sourceStyleLocked}
                         onPreview={(cssValue) =>
@@ -5993,6 +5998,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                               { lineHeight: val },
                             );
                           }}
+                          onUnsupportedUnit={(_raw, unit) =>
+                            toast.info(
+                              `Unit "${unit}" is not supported for Line H. Enter a unitless multiplier.`,
+                            )
+                          }
                           className="h-7 min-w-0 flex-1 justify-end"
                           inputClassName="h-7 min-w-0 px-0 text-right font-mono text-xs"
                         />
