@@ -237,6 +237,7 @@ import {
 import {
   addThemeRouteSection,
   bindThemeRouteSection,
+  createThemeRouteSectionAnalysis,
   deriveThemeRouteSections,
   listThemeRouteSectionOptions,
   removeThemeRouteSection,
@@ -8418,6 +8419,7 @@ export function VisualEditorShell({
       string,
       ReturnType<typeof deriveThemeRouteSections>
     >();
+    const analysis = createThemeRouteSectionAnalysis(effectiveThemeFiles);
     for (const route of themeRouteRegistry.routes) {
       if (route.kind !== "route" || isThemeEndpointRoute(route)) continue;
       cache.set(
@@ -8426,7 +8428,11 @@ export function VisualEditorShell({
         // TSX. Another framework's page is never parsed so: it has none here.
         sectionsUnavailableForFramework
           ? NO_ROUTE_STRUCTURE
-          : deriveThemeRouteSections(effectiveThemeFiles, route.sourcePath),
+          : deriveThemeRouteSections(
+              effectiveThemeFiles,
+              route.sourcePath,
+              analysis,
+            ),
       );
     }
     return cache;

@@ -52,6 +52,7 @@ import {
 import {
   readComponentSourcePaths,
   resolveThemeContentCapabilitiesFromFiles,
+  type ThemeContentCapabilityResolution,
 } from "../theme-content-capability-resolver";
 import {
   buildHandScopeOracle,
@@ -2471,6 +2472,8 @@ export function analyzeB1Route(
     path: string,
     content: string,
   ) => ThemeSourceAstResult,
+  /** The content fields of these same files, when the caller holds them. */
+  sharedCapabilities?: () => ThemeContentCapabilityResolution,
 ): B1RouteAnalysis {
   return analyzeRouteModule(
     files,
@@ -2479,6 +2482,7 @@ export function analyzeB1Route(
     parsedModules,
     sharedSourceParser && sharedAnalysisSourceParser(sharedSourceParser),
     START_B1_PROFILE,
+    sharedCapabilities,
   );
 }
 
@@ -2607,6 +2611,7 @@ function analyzeRouteModule(
   parsedModules: B1ParsedModules | undefined,
   sharedParser: AnalysisSourceParser | undefined,
   profile: B1FrameworkProfile,
+  sharedCapabilities?: () => ThemeContentCapabilityResolution,
 ): B1RouteAnalysis {
   const normalizedRoute = normalizeThemeSourcePath(routeFile);
   const normalizedFiles = files.map((file) => ({
@@ -2629,10 +2634,11 @@ function analyzeRouteModule(
     const result = parsedSourceFor(path, content);
     return result.ok ? result.ast : null;
   };
-  const contentCapabilities = resolveThemeContentCapabilitiesFromFiles(
-    normalizedFiles,
-    { parsedAstFor },
-  );
+  const contentCapabilities =
+    sharedCapabilities?.() ??
+    resolveThemeContentCapabilitiesFromFiles(normalizedFiles, {
+      parsedAstFor,
+    });
   const manifestSourceByRef = readComponentSourcePaths(
     contentByPath.get("morph.theme.json") ?? null,
   );

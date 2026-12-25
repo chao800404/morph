@@ -4,6 +4,7 @@ import {
   type ThemeRouteRecord,
 } from "./compiler/theme-route-registry";
 import {
+  createThemeRouteSectionAnalysis,
   deriveThemeDocumentLayoutPath,
   deriveThemeLayoutSections,
   deriveThemeRouteSections,
@@ -247,13 +248,14 @@ function deriveRouteSections(
   diagnostics: string[],
 ): ThemeSourceContractSection[] {
   const sections: ThemeSourceContractSection[] = [];
+  const analysis = createThemeRouteSectionAnalysis(files);
   for (const route of routes) {
     if (route.kind !== "route" || route.isVirtual) continue;
-    const result = deriveThemeRouteSections(files, route.sourcePath);
+    const result = deriveThemeRouteSections(files, route.sourcePath, analysis);
     diagnostics.push(...result.diagnostics);
     sections.push(...result.sections.map(sectionFromRouteSection));
   }
-  const layout = deriveThemeLayoutSections(files);
+  const layout = deriveThemeLayoutSections(files, analysis);
   diagnostics.push(...layout.diagnostics);
   sections.push(...layout.sections.map(sectionFromRouteSection));
   const seen = new Set<string>();
