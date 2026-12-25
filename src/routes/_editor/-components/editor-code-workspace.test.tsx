@@ -37,7 +37,7 @@ import {
   createEditorLeaveGuard,
   type EditorLeaveGuard,
 } from "@/lib/storefront/editor/editor-leave-guard";
-import { formatEditorCode } from "./editor-code-formatter";
+import { formatEditorCode, formatEditorCodeNow } from "./editor-code-formatter";
 
 const monacoTestState = vi.hoisted(() => ({
   formatter: null as null | ((content: string) => string | Promise<string>),
@@ -88,6 +88,13 @@ vi.mock("./editor-code-formatter", () => ({
     }
     if (monacoTestState.formatError) throw new Error("format failed");
     return content;
+  }),
+  formatEditorCodeNow: vi.fn(async (content: string) => {
+    if (monacoTestState.formatError) throw new Error("format failed");
+    return {
+      content: (await monacoTestState.formatter?.(content)) ?? content,
+      note: null,
+    };
   }),
 }));
 
@@ -752,6 +759,40 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
         screen.getByRole("button", { name: /Save/ }).hasAttribute("disabled"),
       ).toBe(true),
     );
+  });
+
+  it("formats the open file on request and leaves saving to the author", async () => {
+    monacoTestState.formatter = (content) => `formatted(${content})`;
+    const onSaveFile = vi.fn();
+    renderWorkspace({ onSaveFile });
+    const editor = screen.getByRole("textbox", {
+      name: "Code editor",
+    }) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "draft" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Format file" }));
+
+    await waitFor(() => expect(editor.value).toBe("formatted(draft)"));
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(onSaveFile).not.toHaveBeenCalled();
+    // The site's files say how: they are what the formatter is given.
+    expect(vi.mocked(formatEditorCodeNow).mock.lastCall?.[2]).toEqual([
+      expect.objectContaining({ path: file.path }),
+    ]);
+  });
+
+  it("keeps the text when the file cannot be formatted", async () => {
+    monacoTestState.formatError = true;
+    renderWorkspace();
+    const editor = screen.getByRole("textbox", {
+      name: "Code editor",
+    }) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "draft" } });
+    const toastError = vi.spyOn(toast, "error");
+    fireEvent.click(screen.getByRole("button", { name: "Format file" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(editor.value).toBe("draft");
+    toastError.mockRestore();
   });
 
   it("saves the original draft when Monaco formatting fails", async () => {

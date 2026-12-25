@@ -113,6 +113,7 @@ import {
 } from "@dnd-kit/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlignLeft,
   ArrowUpCircle,
   AlertCircle,
   Braces,
@@ -178,7 +179,8 @@ import {
 } from "./editor-code-package-types";
 import { collectThemeContentFieldsDiagnostics } from "@/lib/storefront/ast/theme-content-fields-diagnostics";
 import { contentFieldsComponentPath } from "@/lib/storefront/ast/theme-content-fields-declaration";
-import { formatEditorCode } from "./editor-code-formatter";
+import { isFormattablePath } from "./editor-code-format-config";
+import { formatEditorCode, formatEditorCodeNow } from "./editor-code-formatter";
 import { prepareDuplicateThemeFile } from "@/lib/storefront/editor/duplicate-theme-file";
 import {
   prepareNewThemeFile,
@@ -367,6 +369,27 @@ const GENERATED_ROUTE_TREE_NODE: StorefrontThemeFileTreeNode = {
   isDirectory: false,
   mimeType: "text/typescript",
 };
+
+/**
+ * Puts formatted text into the open file as one edit, so Undo takes it back
+ * and the cursor stays on its line.
+ */
+function replaceEditorText(
+  editor: Parameters<OnMount>[0] | null,
+  text: string,
+) {
+  const model = editor?.getModel?.();
+  if (!editor || !model) return;
+  if (typeof editor.executeEdits !== "function") {
+    model.setValue?.(text);
+    return;
+  }
+  const position = editor.getPosition();
+  editor.pushUndoStop();
+  editor.executeEdits("format", [{ range: model.getFullModelRange(), text }]);
+  editor.pushUndoStop();
+  if (position) editor.setPosition(position);
+}
 
 function sortFileTreeNodes(
   nodes: readonly StorefrontThemeFileTreeNode[],
@@ -3295,7 +3318,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       try {
         const formattedContent = isThemePublicPath(activeFilePath)
           ? originalContent
-          : await formatEditorCode(originalContent, activeFilePath);
+          : await formatEditorCode(originalContent, activeFilePath, files);
         const latestModelContent = model?.getValue?.();
         const modelChangedWhileFormatting =
           typeof latestModelContent === "string" &&
@@ -3309,12 +3332,8 @@ const EditorCodeWorkspaceContent = forwardRef<
           content = latestModelContent;
         } else {
           content = formattedContent;
-          if (
-            model &&
-            typeof model.setValue === "function" &&
-            formattedContent !== originalContent
-          ) {
-            model.setValue(formattedContent);
+          if (formattedContent !== originalContent) {
+            replaceEditorText(editor, formattedContent);
           }
         }
       } catch {
@@ -3355,11 +3374,39 @@ const EditorCodeWorkspaceContent = forwardRef<
   }, [
     activeFileIsGenerated,
     activeFilePath,
+    files,
     getCurrentEditorContent,
     saveMutation,
     updateWorkspaceLocal,
     workspaceScope,
   ]);
+
+  const canFormatActiveFile =
+    Boolean(activeFilePath) &&
+    !activeFileIsGenerated &&
+    !isThemePublicPath(activeFilePath) &&
+    isFormattablePath(activeFilePath);
+
+  /** Formats the open file's text; saving it stays the author's step. */
+  const handleFormatFile = useCallback(async () => {
+    const editor = editorRef.current;
+    const model = editor?.getModel?.();
+    if (!model) return;
+    const before = model.getValue();
+    try {
+      const { content, note } = await formatEditorCodeNow(
+        before,
+        activeFilePath,
+        files,
+      );
+      // Another file was opened, or this one edited, since.
+      if (editor?.getModel?.() !== model || model.getValue() !== before) return;
+      if (content !== before) replaceEditorText(editor, content);
+      if (note) toast.info(note);
+    } catch {
+      toast.error("This file has a syntax error, so it was not formatted.");
+    }
+  }, [activeFilePath, files]);
 
   const handleAutoSaveFile = useCallback(
     async (path: string): Promise<void> => {
@@ -3882,6 +3929,13 @@ const EditorCodeWorkspaceContent = forwardRef<
         run: () => void handleSaveCurrentFile(),
       },
       {
+        id: "format",
+        label: "File: Format",
+        icon: AlignLeft,
+        disabled: !canFormatActiveFile,
+        run: () => void handleFormatFile(),
+      },
+      {
         id: "save-all",
         label: "File: Save All",
         shortcut: "Ctrl+Alt+S",
@@ -3998,6 +4052,8 @@ const EditorCodeWorkspaceContent = forwardRef<
       createPending,
       dirtyPathSet,
       dirtyPaths.length,
+      canFormatActiveFile,
+      handleFormatFile,
       handleSaveAll,
       handleSaveCurrentFile,
       onBuildPreview,
@@ -4915,6 +4971,21 @@ const EditorCodeWorkspaceContent = forwardRef<
                   return editor && uri && editor.getModel()?.uri.toString() === uri.toString() ? editor : null;
                 }}
               />
+            )}
+            {canFormatActiveFile && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                title="Format file"
+                aria-label="Format file"
+                disabled={
+                  saveMutation.isPending || monacoLoad.status !== "ready"
+                }
+                onClick={() => void handleFormatFile()}
+              >
+                <AlignLeft className="size-3.5" />
+              </Button>
             )}
             <Button
               variant="form"
