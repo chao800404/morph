@@ -1346,7 +1346,30 @@ test("the Docker Hub mirror step keeps the runner's Docker settings, retries, an
  * `reporting`; `sysctl -n` answers `sysctlValue`. `monitor` is the recorded
  * monitor process: running, already exited, or never started.
  */
-function runStep(
+function spawnBashAsync(args, options) {
+  return new Promise((resolve) => {
+    const child = spawn("bash", args, options);
+    let stdout = "";
+    let stderr = "";
+    let error;
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (err) => {
+      error = err;
+    });
+    child.on("close", (status, signal) => {
+      resolve({ status, signal, stdout, stderr, error });
+    });
+  });
+}
+
+async function runStep(
   script,
   {
     log = "",
@@ -1357,75 +1380,84 @@ function runStep(
     uploadBlocked = false,
   } = {},
 ) {
-  const results = [];
-  for (const flags of [["-e"], ["-e", "-o", "pipefail"]]) {
-    const dir = mkdtempSync(join(tmpdir(), "link-local-step-"));
-    const network = join(dir, "container-network");
-    mkdirSync(network, { recursive: true });
-    writeFileSync(join(network, "ip-monitor.log"), log);
-    mkdirSync(join(dir, "bin"));
-    const stub = (name, body) => {
-      writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
-      chmodSync(join(dir, "bin", name), 0o755);
-    };
-    stub("sudo", 'exec "$@"');
-    stub(
-      "ip",
-      [
-        'case "$*" in',
-        "  *monitor*) exec sleep 60 ;;",
-        `  "link del morphprobe"*) if [ -f "${dir}/miss-first" ]; then rm "${dir}/miss-first"; exit 0; fi; [ -f "${dir}/reporting" ] && echo "[2026-11-04T00:00:00.000000] Deleted 9: $3@NONE: <BROADCAST,MULTICAST> mtu 1500" >> "$RUNNER_TEMP/container-network/ip-monitor.log" ;;`,
-        "esac",
-        "exit 0",
-      ].join("\n"),
-    );
-    stub("sysctl", `[ "$1" = -n ] && echo ${sysctlValue}\nexit 0`);
-    if (missFirstProbe) writeFileSync(join(dir, "miss-first"), "");
-    if (reporting) writeFileSync(join(dir, "reporting"), "");
-    // A file where the upload directory should go: the copy cannot be made.
-    if (uploadBlocked) writeFileSync(join(dir, "test-results"), "");
-    let running = null;
-    if (monitor === "running") {
-      running = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
-      writeFileSync(join(dir, "ip-monitor.pid"), String(running.pid));
-    } else if (monitor === "exited") {
-      writeFileSync(join(dir, "ip-monitor.pid"), String(spawnSync("true").pid));
-    }
-    const result = spawnSync("bash", [...flags, "-c", script], {
-      cwd: dir,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${join(dir, "bin")}:${process.env.PATH}`,
-        RUNNER_TEMP: dir,
-      },
-    });
-    for (const pid of [
-      running?.pid,
-      Number(
-        readFileSync(join(dir, "ip-monitor.pid"), {
-          flag: "a+",
-          encoding: "utf8",
-        }),
-      ),
-    ]) {
+  return Promise.all(
+    [["-e"], ["-e", "-o", "pipefail"]].map(async (flags) => {
+      const dir = mkdtempSync(join(tmpdir(), "link-local-step-"));
+      const network = join(dir, "container-network");
+      mkdirSync(network, { recursive: true });
+      writeFileSync(join(network, "ip-monitor.log"), log);
+      mkdirSync(join(dir, "bin"));
+      const stub = (name, body) => {
+        writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
+        chmodSync(join(dir, "bin", name), 0o755);
+      };
+      stub("sudo", 'exec "$@"');
+      stub(
+        "ip",
+        [
+          'case "$*" in',
+          "  *monitor*) exec sleep 60 ;;",
+          `  "link del morphprobe"*) if [ -f "${dir}/miss-first" ]; then rm "${dir}/miss-first"; exit 0; fi; [ -f "${dir}/reporting" ] && echo "[2026-11-04T00:00:00.000000] Deleted 9: $3@NONE: <BROADCAST,MULTICAST> mtu 1500" >> "$RUNNER_TEMP/container-network/ip-monitor.log" ;;`,
+          "esac",
+          "exit 0",
+        ].join("\n"),
+      );
+      stub("sysctl", `[ "$1" = -n ] && echo ${sysctlValue}\nexit 0`);
+      if (missFirstProbe) writeFileSync(join(dir, "miss-first"), "");
+      if (reporting) writeFileSync(join(dir, "reporting"), "");
+      // A file where the upload directory should go: the copy cannot be made.
+      if (uploadBlocked) writeFileSync(join(dir, "test-results"), "");
+      let running = null;
+      if (monitor === "running") {
+        running = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+        writeFileSync(join(dir, "ip-monitor.pid"), String(running.pid));
+      } else if (monitor === "exited") {
+        writeFileSync(
+          join(dir, "ip-monitor.pid"),
+          String(spawnSync("true").pid),
+        );
+      }
+      let result;
       try {
-        if (pid) process.kill(pid);
-      } catch {}
-    }
-    assert.ifError(result.error);
-    const uploaded = join(dir, "test-results/container-network/ip-monitor.log");
-    results.push({
-      shell: `bash ${flags.join(" ")}`,
-      ...result,
-      recorded: readFileSync(join(network, "ip-monitor.log"), "utf8"),
-      uploaded:
-        !uploadBlocked && existsSync(uploaded)
-          ? readFileSync(uploaded, "utf8")
-          : null,
-    });
-  }
-  return results;
+        result = await spawnBashAsync([...flags, "-c", script], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+            RUNNER_TEMP: dir,
+          },
+        });
+      } finally {
+        for (const pid of [
+          running?.pid,
+          Number(
+            readFileSync(join(dir, "ip-monitor.pid"), {
+              flag: "a+",
+              encoding: "utf8",
+            }),
+          ),
+        ]) {
+          try {
+            if (pid) process.kill(pid);
+          } catch {}
+        }
+      }
+      assert.ifError(result.error);
+      const uploaded = join(
+        dir,
+        "test-results/container-network/ip-monitor.log",
+      );
+      return {
+        shell: `bash ${flags.join(" ")}`,
+        ...result,
+        recorded: readFileSync(join(network, "ip-monitor.log"), "utf8"),
+        uploaded:
+          !uploadBlocked && existsSync(uploaded)
+            ? readFileSync(uploaded, "utf8")
+            : null,
+      };
+    }),
+  );
 }
 
 function assertOutcome(results, name, passes, reason) {
@@ -1448,34 +1480,36 @@ const HOST_LINK_LOCAL =
   "[2026-11-04T11:32:09.358850] 2: eth0    inet6 fe80::5008:3cff:fe8b:cb81/64 scope link \       valid_lft forever preferred_lft forever\n";
 const INCOMPLETE = /::error::Container interface evidence is incomplete/;
 
-test("no container is made before the interface monitor is shown to be receiving", () => {
+test("no container is made before the interface monitor is shown to be receiving", async () => {
   const block = withoutComments(jobBlock(workflow, "editor-e2e-container"));
   const { script } = stepScript(block, LINK_LOCAL_STEP);
-  assertOutcome(
+  const [reported, missedFirst, silent, unset] = await Promise.all([
     runStep(script, { monitor: "none" }),
-    "a monitor reporting the probe",
-    true,
-  );
-  assertOutcome(
     runStep(script, { monitor: "none", missFirstProbe: true }),
+    runStep(script, { monitor: "none", reporting: false }),
+    runStep(script, { monitor: "none", sysctlValue: "0" }),
+  ]);
+  assertOutcome(reported, "a monitor reporting the probe", true);
+  assertOutcome(
+    missedFirst,
     "a monitor subscribing just after the first probe",
     true,
   );
   assertOutcome(
-    runStep(script, { monitor: "none", reporting: false }),
+    silent,
     "a monitor that never reports the probe",
     false,
     /::error::The interface monitor did not report a probe link/,
   );
   assertOutcome(
-    runStep(script, { monitor: "none", sysctlValue: "0" }),
+    unset,
     "a setting that did not take",
     false,
     /::error::net\.ipv6\.conf\.default\.addr_gen_mode did not take/,
   );
 });
 
-test("the link-local check fails a veth that got an address, a run that saw no veth, and an incomplete record", () => {
+test("the link-local check fails a veth that got an address, a run that saw no veth, and an incomplete record", async () => {
   const block = withoutComments(jobBlock(workflow, "editor-e2e-container"));
   const { script } = stepScript(block, LINK_LOCAL_CHECK);
   const cases = [
@@ -1520,8 +1554,12 @@ test("the link-local check fails a veth that got an address, a run that saw no v
       INCOMPLETE,
     ],
   ];
-  for (const [name, setup, passes, reason] of cases) {
-    const results = runStep(script, setup);
+  const allResults = await Promise.all(
+    cases.map(([, setup]) => runStep(script, setup)),
+  );
+  for (let i = 0; i < cases.length; i += 1) {
+    const [name, , passes, reason] = cases[i];
+    const results = allResults[i];
     assertOutcome(results, name, passes, reason);
     for (const result of results) {
       // The monitor stopped before the copy: byte for byte what it wrote.
@@ -1534,19 +1572,20 @@ test("the link-local check fails a veth that got an address, a run that saw no v
   }
 });
 
-test("a record that cannot be kept fails a passing check, and leaves a failing check's error as it was", () => {
+test("a record that cannot be kept fails a passing check, and leaves a failing check's error as it was", async () => {
   const block = withoutComments(jobBlock(workflow, "editor-e2e-container"));
   const { script } = stepScript(block, LINK_LOCAL_CHECK);
   const NOT_KEPT = /::error::The container interface record could not be kept/;
-  for (const result of runStep(script, { log: VETH_UP, uploadBlocked: true })) {
+  const [passingResults, failingResults] = await Promise.all([
+    runStep(script, { log: VETH_UP, uploadBlocked: true }),
+    runStep(script, { log: VETH_UP + VETH_LINK_LOCAL, uploadBlocked: true }),
+  ]);
+  for (const result of passingResults) {
     const said = `${result.shell}: ${result.stdout}${result.stderr}`;
     assert.equal(result.status, 1, said);
     assert.match(result.stdout, NOT_KEPT, said);
   }
-  for (const result of runStep(script, {
-    log: VETH_UP + VETH_LINK_LOCAL,
-    uploadBlocked: true,
-  })) {
+  for (const result of failingResults) {
     const said = `${result.shell}: ${result.stdout}${result.stderr}`;
     assert.equal(result.status, 1, said);
     assert.match(

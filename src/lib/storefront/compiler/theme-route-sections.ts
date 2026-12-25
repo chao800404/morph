@@ -20,6 +20,7 @@ import {
 import {
   readComponentSourcePaths,
   resolveThemeContentCapabilitiesFromFiles,
+  type ThemeContentCapabilityResolution,
 } from "@/lib/storefront/theme-content-capability-resolver";
 import {
   NO_PAGE_VARIABLES,
@@ -368,10 +369,47 @@ function isDirectSectionPosition(parent: any): boolean {
 const LOADER_STRUCTURE_LOCKED =
   "This page reads its content through its route loader. Add, move or remove its sections in Code; their content can still be edited here.";
 
+/**
+ * What reading any route of one file set needs, worked out once for the set.
+ *
+ * Which components may be sections takes a scan of the whole Theme. Reading
+ * every route of a site with its own scan made one save cost two of them per
+ * route.
+ */
+export type ThemeRouteSectionAnalysis = Readonly<{
+  sourceAstReader: ReturnType<typeof createThemeSourceAstReader>;
+  contentCapabilities: () => ThemeContentCapabilityResolution;
+  bindableSections: () => ReadonlyMap<string, ThemeRouteSectionOption>;
+}>;
+
+/** Pass the result only with the same `files`; it answers for no other set. */
+export function createThemeRouteSectionAnalysis(
+  files: readonly ThemeSourceFile[],
+  sourceAstReader = createThemeSourceAstReader(files),
+): ThemeRouteSectionAnalysis {
+  let capabilities: ThemeContentCapabilityResolution | null = null;
+  let bindable: ReadonlyMap<string, ThemeRouteSectionOption> | null = null;
+  const contentCapabilities = () =>
+    (capabilities ??= resolveThemeContentCapabilitiesFromFiles(files, {
+      parsedAstFor: sourceAstReader.ast,
+    }));
+  return {
+    sourceAstReader,
+    contentCapabilities,
+    bindableSections: () =>
+      (bindable ??= new Map(
+        listBindableSectionOptions(files, contentCapabilities()).map(
+          (option) =>
+            [normalizePath(option.componentSourcePath), option] as const,
+        ),
+      )),
+  };
+}
+
 function parsePositionedSections(
   files: readonly ThemeSourceFile[],
   routeSourcePath: string,
-  sourceAstReader = createThemeSourceAstReader(files),
+  analysis = createThemeRouteSectionAnalysis(files),
 ): {
   sections: PositionedSection[];
   unboundSections: ThemeUnboundRouteSection[];
@@ -380,6 +418,7 @@ function parsePositionedSections(
   hasContentImport: boolean;
   structureLocked: string | null;
 } {
+  const { sourceAstReader } = analysis;
   const normalizedRoutePath = normalizePath(routeSourcePath);
   const routeFile = files.find(
     (file) => normalizePath(file.path) === normalizedRoutePath,
@@ -455,15 +494,20 @@ function parsePositionedSections(
     files: files.map((file) => ({ ...file, path: normalizePath(file.path) })),
     parsedAstFor: sourceAstReader.ast,
   });
+  const readableFiles = files.filter(
+    (file): file is ThemeSourceFile & { content: string } =>
+      typeof file.content === "string",
+  );
   const b1Analysis = analyzeB1Route(
-    files.filter(
-      (file): file is ThemeSourceFile & { content: string } =>
-        typeof file.content === "string",
-    ),
+    readableFiles,
     normalizedRoutePath,
     undefined,
     undefined,
     sourceAstReader.read,
+    // The shared answer is about every file; this reads the readable ones.
+    readableFiles.length === files.length
+      ? analysis.contentCapabilities
+      : undefined,
   );
   const b1Instances = new Map(
     b1Analysis.instances.map((instance) => [instance.start, instance]),
@@ -523,11 +567,7 @@ function parsePositionedSections(
     });
   });
 
-  const addableBySource = new Map(
-    listBindableSectionOptions(files, sourceAstReader.ast).map(
-      (option) => [normalizePath(option.componentSourcePath), option] as const,
-    ),
-  );
+  const addableBySource = analysis.bindableSections();
   const unboundSections: ThemeUnboundRouteSection[] = [];
   walkWithParent(ast.program, null, (node, parent) => {
     if (node?.type !== "JSXElement") return;
@@ -731,8 +771,9 @@ export function sectionEffectOfElementEdit(
 export function deriveThemeRouteSections(
   files: readonly ThemeSourceFile[],
   routeSourcePath: string,
+  analysis = createThemeRouteSectionAnalysis(files),
 ): ThemeRouteSectionResult {
-  const parsed = parsePositionedSections(files, routeSourcePath);
+  const parsed = parsePositionedSections(files, routeSourcePath, analysis);
   return {
     sections: parsed.sections.map(
       ({ node: _node, parent: _parent, ...section }) => section,
@@ -916,9 +957,9 @@ function readLayoutPageBoundary(
  */
 export function deriveThemeLayoutSections(
   files: readonly ThemeSourceFile[],
+  analysis = createThemeRouteSectionAnalysis(files),
 ): ThemeRouteSectionResult {
-  const sourceAstReader = createThemeSourceAstReader(files);
-  const layoutPath = readDocumentLayoutPath(files, sourceAstReader);
+  const layoutPath = readDocumentLayoutPath(files, analysis.sourceAstReader);
   if (!layoutPath) {
     return {
       sections: [],
@@ -927,7 +968,7 @@ export function deriveThemeLayoutSections(
       hasContentImport: false,
     };
   }
-  const parsed = parsePositionedSections(files, layoutPath, sourceAstReader);
+  const parsed = parsePositionedSections(files, layoutPath, analysis);
   const pageBoundary = readLayoutPageBoundary(parsed.ast, parsed.sections);
   return {
     sections: parsed.sections.map(({ node, parent: _parent, ...section }) => ({
@@ -1048,13 +1089,9 @@ export function readSlotPropsSetInCode(
  * component can never be given what it needs.
  */
 function readRowComponentPaths(
-  files: readonly ThemeSourceFile[],
-  parsedAstFor?: (path: string, content: string) => ParsedThemeAst | null,
+  capabilities: ThemeContentCapabilityResolution["capabilities"],
 ): ReadonlySet<string> {
   const rowPaths = new Set<string>();
-  const { capabilities } = resolveThemeContentCapabilitiesFromFiles(files, {
-    parsedAstFor,
-  });
   for (const [componentRef, capability] of Object.entries(capabilities)) {
     if (!componentRef.startsWith("src/")) continue;
     for (const definition of Object.values(capability.fields)) {
@@ -1091,9 +1128,10 @@ function resolveRelativeComponentPath(
 
 export function listThemeRouteSectionOptions(
   files: readonly ThemeSourceFile[],
-  parsedAstFor?: (path: string, content: string) => ParsedThemeAst | null,
+  rowComponents = readRowComponentPaths(
+    resolveThemeContentCapabilitiesFromFiles(files).capabilities,
+  ),
 ): readonly ThemeRouteSectionOption[] {
-  const rowComponents = readRowComponentPaths(files, parsedAstFor);
   // Add section is deliberately driven by the source folder convention. The
   // manifest still participates in capability resolution above so existing
   // route slots and legacy content fields keep working, but a component must
@@ -1126,9 +1164,9 @@ export function listThemeRouteSectionOptions(
  */
 function listBindableSectionOptions(
   files: readonly ThemeSourceFile[],
-  parsedAstFor?: (path: string, content: string) => ParsedThemeAst | null,
+  { capabilities }: ThemeContentCapabilityResolution,
 ): readonly ThemeRouteSectionOption[] {
-  const rowComponents = readRowComponentPaths(files, parsedAstFor);
+  const rowComponents = readRowComponentPaths(capabilities);
   const pageCopies = files
     .map((file) => readThemePageSectionEntry(file.path))
     .filter((entry) => entry !== null)
@@ -1146,7 +1184,7 @@ function listBindableSectionOptions(
       componentSourcePath: entry.componentSourcePath,
     }));
   return [
-    ...listThemeRouteSectionOptions(files, parsedAstFor),
+    ...listThemeRouteSectionOptions(files, rowComponents),
     ...pageCopies,
   ];
 }

@@ -430,6 +430,73 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     }
   });
 
+  it("assigns image/x-icon to .ico artifacts even when their bytes are PNG, leaving other types unchanged", async () => {
+    const icoBytes = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00]);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const binBytes = new Uint8Array([1, 2, 3, 4]);
+    const byPath = new Map<string, Uint8Array>([
+      ["/workspace/dist/favicon.ico", pngBytes],
+      ["/workspace/dist/alt.ico", icoBytes],
+      ["/workspace/dist/logo.png", pngBytes],
+      ["/workspace/dist/data.bin", binBytes],
+    ]);
+    const mock = createMockSandbox({
+      exec: vi.fn(async (command: string) => {
+        if (command.includes("find /workspace/dist")) {
+          return {
+            exitCode: 0,
+            success: true,
+            stdout: `${sandboxListingAnswerForTest([...byPath.entries()])}\n`,
+            stderr: "",
+          };
+        }
+        return {
+          exitCode: 0,
+          success: true,
+          stdout: "vite build complete",
+          stderr: "",
+        };
+      }),
+      readFile: vi.fn(async (filePath: string) => {
+        const bytes = byPath.get(filePath);
+        if (bytes) {
+          return {
+            content: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes);
+                controller.close();
+              },
+            }),
+          };
+        }
+        return { content: mockDistContent(filePath) };
+      }) as any,
+    });
+    const provider: CloudflareSandboxProvider = {
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
+    };
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      sandboxProvider: provider,
+    });
+    const result = await heldThemeBuildResult(
+      runner.run(
+        createInput([
+          {
+            path: "src/pages/index.tsx",
+            content: "export default () => <h1>Home</h1>;",
+            isEntry: true,
+          },
+        ]),
+      ),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.artifacts.find((a) => a.path === "favicon.ico")?.mimeType).toBe("image/x-icon");
+    expect(result.artifacts.find((a) => a.path === "alt.ico")?.mimeType).toBe("image/x-icon");
+    expect(result.artifacts.find((a) => a.path === "logo.png")?.mimeType).toBe("image/png");
+    expect(result.artifacts.find((a) => a.path === "data.bin")?.mimeType).toBe("application/octet-stream");
+  });
+
   it("builds a TanStack Start Worker and the isolated preview adapter in the same immutable artifact set", async () => {
     const mock = createMockSandbox({
       exec: vi.fn(async (command: string) => {

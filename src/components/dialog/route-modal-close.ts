@@ -47,11 +47,39 @@ export const useRouteModalClose = () => {
   }, [navigate, parent, returnTo]);
 };
 
+const OPEN_OVERLAY_SELECTOR = [
+  "[data-radix-popper-content-wrapper]",
+  '[role="listbox"]:not([data-state="closed"])',
+  '[role="menu"]:not([data-state="closed"])',
+  '[role="dialog"][data-state="open"]',
+  '[role="alertdialog"][data-state="open"]',
+  '[data-slot="select-content"][data-state="open"]',
+  '[data-slot="dropdown-menu-content"][data-state="open"]',
+  '[data-slot="popover-content"][data-state="open"]',
+  '[data-slot="context-menu-content"][data-state="open"]',
+  '[data-slot="menubar-content"][data-state="open"]',
+  '[data-slot="dialog-content"][data-state="open"]',
+  '[data-slot="alert-dialog-content"][data-state="open"]',
+].join(", ");
+
+const hasOpenOverlay = () =>
+  typeof document !== "undefined" &&
+  document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
+
 /** Esc closes the surface, matching the hint next to the close button. */
 export const useCloseOnEscape = (close: () => void) => {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
+      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing) return;
+      if (
+        (event.target instanceof Element &&
+          event.target.closest(OPEN_OVERLAY_SELECTOR) !== null) ||
+        hasOpenOverlay()
+      ) {
+        return;
+      }
+      close();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

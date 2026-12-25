@@ -218,4 +218,93 @@ describe("InspectorLengthControl", () => {
     openSelect("Element maximum width unit");
     expect(await screen.findByRole("option", { name: "None" })).toBeTruthy();
   });
+
+  it("adopts a typed value with a supported unit", () => {
+    const onPreview = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <InspectorLengthControl
+        label="W"
+        ariaLabel="Element width"
+        value={{ unit: "px", value: 24 }}
+        allowedUnits={["px", "rem", "em"]}
+        disabled={false}
+        onPreview={onPreview}
+        onCommit={onCommit}
+      />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: "Element width",
+    }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "2rem" } });
+    fireEvent.blur(input);
+
+    expect(onPreview).toHaveBeenLastCalledWith("2rem", 2);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("2rem", 2);
+  });
+
+  it("clamps a typed unit change using that unit's bounds", () => {
+    const onPreview = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <InspectorLengthControl
+        label="Size"
+        ariaLabel="Heading font size"
+        value={{ unit: "px", value: 16 }}
+        allowedUnits={["px", "rem", "em"]}
+        min={1}
+        max={240}
+        unitBounds={{
+          px: { min: 1, max: 240 },
+          rem: { min: 0.05, max: 15 },
+          em: { min: 0.05, max: 15 },
+        }}
+        disabled={false}
+        onPreview={onPreview}
+        onCommit={onCommit}
+      />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: "Heading font size",
+    }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "0.5rem" } });
+    fireEvent.blur(input);
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("0.5rem", 0.5);
+  });
+
+  it("keeps the original value and notifies when typing an unsupported unit", () => {
+    const onPreview = vi.fn();
+    const onCommit = vi.fn();
+    const onUnsupportedUnit = vi.fn();
+    render(
+      <InspectorLengthControl
+        label="Border"
+        ariaLabel="Border width"
+        value={{ unit: "px", value: 2 }}
+        allowedUnits={["px", "rem", "em"]}
+        disabled={false}
+        onPreview={onPreview}
+        onCommit={onCommit}
+        onUnsupportedUnit={onUnsupportedUnit}
+      />,
+    );
+
+    const input = screen.getByRole("spinbutton", {
+      name: "Border width",
+    }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "50%" } });
+    fireEvent.blur(input);
+
+    expect(input.value).toBe("2");
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onUnsupportedUnit).toHaveBeenCalledWith("50%", "%");
+  });
 });

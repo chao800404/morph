@@ -12,6 +12,7 @@ import {
 } from "../compiler/theme-route-registry";
 import {
   deriveThemeDocumentLayoutPath,
+  createThemeRouteSectionAnalysis,
   deriveThemeLayoutSections,
   deriveThemeRouteSections,
 } from "../compiler/theme-route-sections";
@@ -470,10 +471,14 @@ function parseRouteSectionRecords(
     }
   };
 
-  add(deriveThemeLayoutSections(contentFiles).sections);
+  const analysis = createThemeRouteSectionAnalysis(contentFiles);
+  add(deriveThemeLayoutSections(contentFiles, analysis).sections);
   for (const route of registry.routes as ThemeRouteRecord[]) {
     if (route.kind !== "route" || route.isVirtual) continue;
-    add(deriveThemeRouteSections(contentFiles, route.sourcePath).sections);
+    add(
+      deriveThemeRouteSections(contentFiles, route.sourcePath, analysis)
+        .sections,
+    );
   }
   return records;
 }

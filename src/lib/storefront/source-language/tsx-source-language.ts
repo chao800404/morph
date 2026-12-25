@@ -1,5 +1,6 @@
 import { hoistColocatedContentFieldsForPreview } from "../ast/hoist-colocated-content-fields";
 import { injectPreviewBindings } from "../ast/inject-preview-bindings";
+import { COLOCATED_CONTENT_FIELDS_EXPORT } from "../ast/theme-content-fields-source";
 import { stripEditorMarkers } from "../ast/strip-editor-markers";
 import { applyHideGuards } from "../ast/theme-hide-guard";
 import { isHideGuardedModule } from "../ast/theme-hide-capability";
@@ -54,6 +55,10 @@ export function prepareSourcesForLivePreview(
  * the running preview must carry that route as a full layout of the same
  * source would. A module whose prepared output did not change is reported
  * unchanged by the write and not rewritten.
+ *
+ * When no pass can change what is written, the files are returned as sent.
+ * `src/pages/` counts too: the route manifest is judged against `snapshot`,
+ * so what it holds there must be what the preview holds.
  */
 export function prepareChangedSourcesForLivePreview(
   changedFiles: readonly SourceFile[],
@@ -63,25 +68,54 @@ export function prepareChangedSourcesForLivePreview(
   const analysisFiles = new Map(sourceFiles.map((file) => [file.path, file]));
   for (const file of changedFiles) analysisFiles.set(file.path, file);
 
-  const prepared = prepareSourcesForLivePreview([...analysisFiles.values()]);
+  const snapshot = [...analysisFiles.values()];
+  const guardable = guardableModules(snapshot);
+  if (
+    guardable.length === 0 &&
+    !changedFiles.some(passesRewrite) &&
+    !snapshot.some(
+      (file) => file.path.startsWith("src/pages/") && passesRewrite(file),
+    )
+  ) {
+    return { files: [...changedFiles], snapshot };
+  }
+
+  const prepared = prepareSourcesForLivePreview(snapshot);
   const preparedByPath = new Map(
     prepared.files.map((file) => [file.path, file]),
   );
 
   return {
-    ...prepared,
+    /** Every file of the snapshot, as the running preview now holds it. */
+    snapshot: prepared.files,
     files: [
       ...changedFiles.flatMap((file) => {
         const output = preparedByPath.get(file.path);
         return output && changedPaths.has(output.path) ? [output] : [];
       }),
-      ...guardableModules([...analysisFiles.values()]).flatMap((path) => {
+      ...guardable.flatMap((path) => {
         if (changedPaths.has(path)) return [];
         const output = preparedByPath.get(path);
         return output ? [output] : [];
       }),
     ],
   };
+}
+
+/**
+ * Whether the preview passes can write this file differently from its source.
+ *
+ * Identity is written into JSX modules only, and the lift touches only a
+ * module that exports `contentFields`; an `.astro` file with frontmatter is
+ * not one it can read. So a save of a page, a stylesheet or plain logic on a
+ * Theme without guardable modules (an Astro site) needs none of the work.
+ */
+function passesRewrite(file: SourceFile): boolean {
+  if (/\.(tsx|jsx)$/.test(file.path)) return true;
+  if (!file.content.includes(COLOCATED_CONTENT_FIELDS_EXPORT)) return false;
+  return !(
+    file.path.endsWith(".astro") && file.content.trimStart().startsWith("---")
+  );
 }
 
 /** The paths of the modules Morph's hide guard can be written into. */

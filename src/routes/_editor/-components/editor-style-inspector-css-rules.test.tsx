@@ -26,6 +26,7 @@ const declared: Record<string, string> = {
   "margin-top": "5vh",
   "max-width": "30em",
   "margin-left": "",
+  "padding-bottom": "2rem",
 };
 
 describe("the Style panel of an element that CSS rules style", () => {
@@ -62,6 +63,10 @@ describe("the Style panel of an element that CSS rules style", () => {
               marginTop: "51.4px",
               marginLeft: "12px",
               marginBottom: "0px",
+              paddingTop: "0px",
+              paddingRight: "0px",
+              paddingBottom: "32px",
+              paddingLeft: "0px",
               maxWidth: "600px",
               fontFamily: '"Helvetica Neue", Arial, sans-serif',
               color: "rgb(10, 20, 30)",
@@ -83,6 +88,8 @@ describe("the Style panel of an element that CSS rules style", () => {
     expect(value("Bottom margin")).toBe("0");
     // Its sides differ: one side's margin is not said of them all.
     expect(value("Section margin")).toBe("0");
+    expect(value("Bottom padding")).toBe("2");
+    expect(value("Section padding")).toBe("0");
     expect(value("Element maximum width")).toBe("30");
     expect(screen.getByDisplayValue("#0a141e")).toBeTruthy();
     expect(screen.getByLabelText("Font family").textContent).toContain(
