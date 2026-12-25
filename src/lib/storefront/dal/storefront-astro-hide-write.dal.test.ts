@@ -1055,4 +1055,63 @@ const about = await morph.pages.get("/about");
     expect(view.status.kind).toBe("refused");
     expect(view.hide).toBeUndefined();
   });
+
+  it("reuses the route reading instead of re-parsing the page or unrelated pages", async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
+         VALUES ('file:unrelated', 'storefront-a', 'theme-a', 'src/pages/unrelated.astro', ?, 'now', 'now')`,
+      )
+      .run(`---
+const label = "Unrelated";
+---
+<p>{label}</p>
+`);
+    const seenSources: string[] = [];
+    const decoder = new TextDecoder();
+    const binding = parser.binding;
+    mock.env[parser.bindingName] = {
+      fetch: async (input: string, init: RequestInit) => {
+        const body = init.body;
+        if (typeof body === "string") {
+          seenSources.push(body);
+        } else if (body instanceof Uint8Array) {
+          seenSources.push(decoder.decode(body));
+        } else if (body instanceof ArrayBuffer) {
+          seenSources.push(decoder.decode(new Uint8Array(body)));
+        } else if (ArrayBuffer.isView(body)) {
+          seenSources.push(
+            decoder.decode(
+              new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+            ),
+          );
+        } else {
+          seenSources.push("");
+        }
+        return binding.fetch(input, init);
+      },
+    };
+    const view = await viewOfAbout();
+    expect(view.status).toEqual({ kind: "confirmed" });
+    expect(view.hide).toEqual({
+      status: "planned",
+      sections: { team: { supported: true }, intro: { supported: true } },
+    });
+    expect(
+      seenSources.some((src) => src.includes('const label = "Unrelated"')),
+    ).toBe(false);
+    // `about.astro` is parsed once by `readAstroRoute` (not re-parsed by
+    // `astroRouteHideView`); `Hero.astro` once as its reachable module;
+    // `index.astro` once by `analyzeAstroSourceDefaults` (same component).
+    expect(
+      seenSources.filter((src) => src === ABOUT_PAGE),
+    ).toHaveLength(1);
+    expect(
+      seenSources.filter((src) => src === D3_HERO),
+    ).toHaveLength(1);
+    expect(
+      seenSources.filter((src) => src === INDEX_PAGE),
+    ).toHaveLength(1);
+    expect(seenSources).toHaveLength(3);
+  });
 });
