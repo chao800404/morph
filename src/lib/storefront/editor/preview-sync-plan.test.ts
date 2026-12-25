@@ -219,3 +219,109 @@ describe("a component and its <Name>.fields.ts are sent together", () => {
     ).toEqual([{ path: OTHER, content: "footer edited", baseVersion: 1 }]);
   });
 });
+
+describe("deduplicating identical preview syncs while preserving safety invariants", () => {
+  const workspace = {
+    [HERO]: saved(HERO, "hero v2", 2),
+    [HELLO]: saved(HELLO, "hello v5", 5),
+  };
+
+  it("skips a draft already confirmed written with the same content and baseVersion", () => {
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2 draft" }],
+        workspace,
+        new Map([[HERO, { content: "hero v2 draft", baseVersion: 2 }]]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("skips a draft matching an identical write already in flight", () => {
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2 draft" }],
+        workspace,
+        new Map(),
+        new Set(),
+        {
+          inFlight: new Map([
+            [HERO, { content: "hero v2 draft", baseVersion: 2 }],
+          ]),
+          unsettledPaths: new Set([HERO]),
+        },
+      ),
+    ).toEqual([]);
+  });
+
+  it("still sends a refused write restore (takeBackTo) even when prior content was saved", () => {
+    // Draft B was written; refusal reverts to saved A -> must send A.
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2" }],
+        workspace,
+        new Map([[HERO, { content: "hero v2 bad edit", baseVersion: 2 }]]),
+      ),
+    ).toEqual([{ path: HERO, content: "hero v2", baseVersion: 2 }]);
+  });
+
+  it("still sends undo B -> A while B is still in flight", () => {
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2" }],
+        workspace,
+        new Map([[HERO, { content: "hero v2", baseVersion: 2 }]]),
+        new Set(),
+        {
+          inFlight: new Map([
+            [HERO, { content: "hero v2 edit B", baseVersion: 2 }],
+          ]),
+          unsettledPaths: new Set([HERO]),
+        },
+      ),
+    ).toEqual([{ path: HERO, content: "hero v2", baseVersion: 2 }]);
+  });
+
+  it("still sends consecutive edits B -> C while B is in flight or confirmed", () => {
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2 edit C" }],
+        workspace,
+        new Map([[HERO, { content: "hero v2 edit B", baseVersion: 2 }]]),
+        new Set(),
+        {
+          inFlight: new Map([
+            [HERO, { content: "hero v2 edit B", baseVersion: 2 }],
+          ]),
+          unsettledPaths: new Set([HERO]),
+        },
+      ),
+    ).toEqual([{ path: HERO, content: "hero v2 edit C", baseVersion: 2 }]);
+  });
+
+  it("still sends when baseVersion advances (e.g. retryAfterOwnSave)", () => {
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2 draft" }],
+        { [HERO]: saved(HERO, "hero v2", 3) },
+        new Map([[HERO, { content: "hero v2 draft", baseVersion: 2 }]]),
+      ),
+    ).toEqual([{ path: HERO, content: "hero v2 draft", baseVersion: 3 }]);
+  });
+
+  it("still sends on explicit resend (justSavedPaths) even if content and baseVersion match", () => {
+    expect(
+      planPreviewSync(
+        [{ path: HERO, content: "hero v2 draft" }],
+        workspace,
+        new Map([[HERO, { content: "hero v2 draft", baseVersion: 2 }]]),
+        new Set([HERO]),
+        {
+          inFlight: new Map([
+            [HERO, { content: "hero v2 draft", baseVersion: 2 }],
+          ]),
+          unsettledPaths: new Set([HERO]),
+        },
+      ),
+    ).toEqual([{ path: HERO, content: "hero v2 draft", baseVersion: 2 }]);
+  });
+});

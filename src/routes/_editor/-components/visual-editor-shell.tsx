@@ -11419,6 +11419,24 @@ export function VisualEditorShell({
   const lastStaleNoticeRef = useRef<string | null>(null);
   /** What this tab last wrote into the shared preview, by path. */
   const previewWrittenRef = useRef(new Map<string, string>());
+  /** Content and baseVersion of each confirmed preview write, for deduplicating saves. */
+  const previewWrittenStateRef = useRef(
+    new Map<string, { content: string; baseVersion: number | null }>(),
+  );
+  /** Latest in-flight preview write per path (scoped to its preview instance). */
+  const previewSyncInFlightRef = useRef(
+    new Map<
+      string,
+      {
+        previewKey: string | null;
+        content: string;
+        baseVersion: number | null;
+        sequence: number;
+      }
+    >(),
+  );
+  /** Highest styleRevision deduped onto an already in-flight sync sequence. */
+  const previewSyncDedupedRevisionRef = useRef(new Map<number, number>());
   /**
    * What the editor knows the preview's workspace holds: what this tab wrote
    * into it, and the saved files for the rest. Not the drafts: a diagnosis of
@@ -11510,23 +11528,48 @@ export function VisualEditorShell({
       }
       // A fresh preview holds the saved files, not what this tab wrote into
       // the one before it.
-      if (options?.initialSync) previewWrittenRef.current = new Map();
+      if (options?.initialSync) {
+        previewWrittenRef.current = new Map();
+        previewWrittenStateRef.current = new Map();
+        previewSyncInFlightRef.current = new Map();
+        previewSyncDedupedRevisionRef.current = new Map();
+      }
       // A file matching what this tab last wrote and saved is skipped as
       // already there — unless a write of it is still unsettled. Undoing B
       // back to A while B's refused write waits for its retry, or while B's
       // write is unanswered, matched both, so the undo sent nothing and the
       // preview kept B. Sending it makes it the latest write of that file,
       // which also stands down the waiting retry (`superseded` below).
+      // An exact duplicate (`{ content, baseVersion }`) already in flight or
+      // confirmed written on this preview instance is skipped so typing
+      // followed by save does not trigger a second full preview sync.
+      const workspaceFiles = useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(context.storefront.id, context.theme.id);
+      const inFlightForPreview = new Map<
+        string,
+        { content: string; baseVersion: number | null }
+      >();
+      const inFlightSequences = new Map<string, number>();
+      for (const [path, entry] of previewSyncInFlightRef.current.entries()) {
+        if (entry.previewKey !== (targetPreviewKey ?? null)) continue;
+        inFlightForPreview.set(path, {
+          content: entry.content,
+          baseVersion: entry.baseVersion,
+        });
+        inFlightSequences.set(path, entry.sequence);
+      }
+      const explicitResend = new Set(options?.justSavedPaths ?? []);
+      const unsettledPaths = new Set(previewSyncUnsettledRef.current.keys());
       const planned = planPreviewSync(
         files,
-        useThemeWorkspaceStore
-          .getState()
-          .getWorkspaceFiles(context.storefront.id, context.theme.id),
-        previewWrittenRef.current,
-        new Set([
-          ...(options?.justSavedPaths ?? []),
-          ...previewSyncUnsettledRef.current.keys(),
-        ]),
+        workspaceFiles,
+        previewWrittenStateRef.current,
+        explicitResend,
+        {
+          inFlight: inFlightForPreview,
+          unsettledPaths,
+        },
       );
       // Every revision is told to the page, written or not. It is the
       // handshake the page stamps its selection reports with, and the editor
@@ -11541,9 +11584,33 @@ export function VisualEditorShell({
           ? {}
           : { renderDocument: options.renderDocument }),
       });
-      // The preview already holds everything this tab has saved, so there is
-      // nothing to write and no hot update coming to confirm.
+      // The preview already holds everything this tab has saved, or an
+      // identical write for these exact files is already in flight.
       if (planned.length === 0) {
+        const matchedSequences = files.flatMap((file) => {
+          if (explicitResend.has(file.path)) return [];
+          const pending = inFlightForPreview.get(file.path);
+          const state = workspaceFiles[file.path];
+          const baseVersion = state?.serverExists ? state.serverVersion : null;
+          if (
+            pending &&
+            pending.content === file.content &&
+            pending.baseVersion === baseVersion
+          ) {
+            const seq = inFlightSequences.get(file.path);
+            return seq !== undefined ? [seq] : [];
+          }
+          return [];
+        });
+        if (matchedSequences.length > 0) {
+          for (const seq of matchedSequences) {
+            const prev = previewSyncDedupedRevisionRef.current.get(seq) ?? 0;
+            if (styleRevision > prev) {
+              previewSyncDedupedRevisionRef.current.set(seq, styleRevision);
+            }
+          }
+          return styleRevision;
+        }
         if (targetPreviewKey) {
           confirmPreviewStyleRevision({
             previewKey: targetPreviewKey,
@@ -11574,6 +11641,12 @@ export function VisualEditorShell({
       for (const file of planned) {
         lastPreviewSyncByPathRef.current.set(file.path, sequence);
         previewSyncUnsettledRef.current.set(file.path, sequence);
+        previewSyncInFlightRef.current.set(file.path, {
+          previewKey: targetPreviewKey ?? null,
+          content: file.content,
+          baseVersion: file.baseVersion,
+          sequence,
+        });
       }
       // This write's paths are settled once it is answered for good, unless
       // a later write of the same path has taken them over.
@@ -11582,15 +11655,26 @@ export function VisualEditorShell({
           if (previewSyncUnsettledRef.current.get(file.path) === sequence) {
             previewSyncUnsettledRef.current.delete(file.path);
           }
+          if (
+            previewSyncInFlightRef.current.get(file.path)?.sequence === sequence
+          ) {
+            previewSyncInFlightRef.current.delete(file.path);
+          }
         }
+        previewSyncDedupedRevisionRef.current.delete(sequence);
+      };
+      const effectiveRevision = () => {
+        const deduped = previewSyncDedupedRevisionRef.current.get(sequence) ?? 0;
+        previewSyncDedupedRevisionRef.current.delete(sequence);
+        return Math.max(styleRevision, deduped);
       };
       let awaitingRetry = false;
       // Only a write the server made is announced as written: that is what
       // makes the page pull the hot update and confirm the revision.
-      const announceWritten = () => {
+      const announceWritten = (revision: number) => {
         postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
           type: "morph:storefront-preview-theme-files-written",
-          styleRevision,
+          styleRevision: revision,
         });
       };
       // Files always go through the real preview server's filesystem. Vite
@@ -11625,18 +11709,26 @@ export function VisualEditorShell({
           ) {
             for (const file of planned) {
               previewWrittenRef.current.set(file.path, file.content);
+              previewWrittenStateRef.current.set(file.path, {
+                content: file.content,
+                baseVersion: file.baseVersion,
+              });
             }
             confirmPreviewStyleRevision({
               previewKey: targetPreviewKey,
-              styleRevision,
+              styleRevision: effectiveRevision(),
             });
             return;
           }
           if (result?.success === true) {
             for (const file of planned) {
               previewWrittenRef.current.set(file.path, file.content);
+              previewWrittenStateRef.current.set(file.path, {
+                content: file.content,
+                baseVersion: file.baseVersion,
+              });
             }
-            announceWritten();
+            announceWritten(effectiveRevision());
             previewCompileRecoveryRef.current.noteSourceWritten();
             reloadFrameAfterCompileFailure(targetPreviewKey);
             return;
@@ -11694,7 +11786,7 @@ export function VisualEditorShell({
             if (targetPreviewKey) {
               confirmPreviewStyleRevision({
                 previewKey: targetPreviewKey,
-                styleRevision,
+                styleRevision: effectiveRevision(),
               });
             }
             return;
