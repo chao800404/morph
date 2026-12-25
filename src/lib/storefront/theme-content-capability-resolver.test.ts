@@ -550,10 +550,16 @@ const { title, desc } = Astro.props;
       [astroPath]: astroSource,
       [sidecarPath]: sidecar,
       "src/components/Card.tsx":
-        "export default function Card() { return <div />; }",
+        "export const contentFields = {}; export default function Card() { return <div />; }",
+      "src/components/Plain.tsx":
+        "export default function Plain() { return <div />; }",
+      "src/styles.css": "body { margin: 0 }",
     });
     expect(parsedPaths).toContain(sidecarPath);
     expect(parsedPaths).toContain("src/components/Card.tsx");
+    // Nor of a file with nothing to read in it.
+    expect(parsedPaths).not.toContain("src/components/Plain.tsx");
+    expect(parsedPaths).not.toContain("src/styles.css");
     expect(parsedPaths).not.toContain(astroPath);
   });
 

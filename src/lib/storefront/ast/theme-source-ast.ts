@@ -56,7 +56,36 @@ function utf8LengthUpToLimit(source: string): number {
   return bytes;
 }
 
+/** The parse kept with this file object, if it is still of its content. */
+function keptThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult | null {
+  const cached = astBySource.get(file as object);
+  return cached?.path === file.path && cached.content === file.content
+    ? cached.result
+    : null;
+}
+
 export function parseThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult {
+  const kept = keptThemeSourceAst(file);
+  if (kept) return kept;
+  const result = scanThemeSourceAst(file);
+  if (typeof file.content === "string") {
+    astBySource.set(file as object, {
+      path: file.path,
+      content: file.content,
+      result,
+    });
+  }
+  return result;
+}
+
+/**
+ * The same parse, not kept: for a caller that reads a few facts from a
+ * module and is done with it. The ASTs of a Theme's every module, kept at
+ * once, are most of what one save costs the Worker in memory.
+ */
+export function scanThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult {
+  const kept = keptThemeSourceAst(file);
+  if (kept) return kept;
   const content = file.content;
   if (typeof content !== "string") {
     return {
@@ -64,11 +93,6 @@ export function parseThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult
       reason: "missing-source",
       message: `Theme source "${file.path}" is unavailable.`,
     };
-  }
-
-  const cached = astBySource.get(file as object);
-  if (cached?.path === file.path && cached.content === content) {
-    return cached.result;
   }
 
   let result: ThemeSourceAstResult;
@@ -99,7 +123,6 @@ export function parseThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult
     }
   }
 
-  astBySource.set(file as object, { path: file.path, content, result });
   return result;
 }
 

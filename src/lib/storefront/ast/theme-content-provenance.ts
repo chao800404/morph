@@ -61,6 +61,7 @@ import {
 } from "./b1-scope";
 import {
   parseThemeSourceAst,
+  scanThemeSourceAst,
   type ThemeSourceAstResult,
   type ParsedThemeAst,
 } from "./theme-source-ast";
@@ -445,10 +446,25 @@ function parseModule(
   return result.ok ? result.ast : null;
 }
 
+/** The parses of one analysis, by path and content. */
+type AnalysisSourceParser = Readonly<{
+  /** The parse, kept for the rest of the analysis. */
+  read: (path: string, content: string) => ThemeSourceAstResult;
+  /** The parse, kept only if it was already. */
+  scan: (path: string, content: string) => ThemeSourceAstResult;
+  /** Keeps a scanned parse the analysis turns out to read again. */
+  keep: (path: string, content: string, result: ThemeSourceAstResult) => void;
+}>;
+
+/** A caller's parser shares its parses anyway, so a scan is a read. */
+const sharedAnalysisSourceParser = (
+  read: (path: string, content: string) => ThemeSourceAstResult,
+): AnalysisSourceParser => ({ read, scan: read, keep: () => {} });
+
 function createAnalysisSourceParser(
   files: readonly Readonly<{ path: string; content: string }>[],
   parsedModules?: B1ParsedModules,
-): (path: string, content: string) => ThemeSourceAstResult {
+): AnalysisSourceParser {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const cache = new Map<string, { content: string; result: ThemeSourceAstResult }>();
   for (const [path, ast] of parsedModules ?? []) {
@@ -460,19 +476,35 @@ function createAnalysisSourceParser(
       });
     }
   }
-  return (sourcePath, content) => {
-    const path = normalizeThemeSourcePath(sourcePath);
+  const cachedParse = (path: string, content: string) => {
     const cached = cache.get(path);
-    if (cached?.content === content) return cached.result;
-    // The caller's own file object: `parseThemeSourceAst` keeps the parse of
-    // a file with its object, so the next analysis of the same snapshot
-    // (another page of the Theme) does not parse it again.
+    return cached?.content === content ? cached.result : null;
+  };
+  const fileOf = (path: string, content: string) => {
     const file = byPath.get(path);
-    const result = parseThemeSourceAst(
-      file?.content === content ? file : { path, content },
-    );
-    cache.set(path, { content, result });
-    return result;
+    return file?.content === content ? file : { path, content };
+  };
+  return {
+    read: (sourcePath, content) => {
+      const path = normalizeThemeSourcePath(sourcePath);
+      const cached = cachedParse(path, content);
+      if (cached) return cached;
+      // The caller's own file object: `parseThemeSourceAst` keeps the parse of
+      // a file with its object, so the next analysis of the same snapshot
+      // (another page of the Theme) does not parse it again.
+      const result = parseThemeSourceAst(fileOf(path, content));
+      cache.set(path, { content, result });
+      return result;
+    },
+    scan: (sourcePath, content) => {
+      const path = normalizeThemeSourcePath(sourcePath);
+      return (
+        cachedParse(path, content) ?? scanThemeSourceAst(fileOf(path, content))
+      );
+    },
+    keep: (sourcePath, content, result) => {
+      cache.set(normalizeThemeSourcePath(sourcePath), { content, result });
+    },
   };
 }
 
@@ -1594,40 +1626,161 @@ function collectTaints(ctx: ModuleContext, taints: TaintSet): void {
   }
 }
 
-/** Other modules that can reach this route's loader data at all. */
-function otherModuleReachesLoaderData(
-  file: B1SourceFile,
-  routeFile: string,
-  filePaths: ReadonlySet<string>,
-  ast: ParsedThemeAst | null,
-): boolean {
-  if (!ast) return true;
+/**
+ * What the analysis needs to know of a module other than the route, short of
+ * its use of the content module. A function of the module's own content: no
+ * path, no other file and no route is part of it.
+ */
+type ModuleFacts = Readonly<{
+  /** False for one that cannot be parsed: its effects are unknown. */
+  parsed: boolean;
+  /** Every module it can execute: imports, re-exports, `import()`, `require`. */
+  executes: readonly string[];
+  /** An `import()` or `require` of something other than a literal. */
+  unboundedDynamicImport: boolean;
+  /** The sources of its `import … from` statements, type-only ones included. */
+  importSources: readonly string[];
+  /** It imports a router API that reads loader data (or all of the router). */
+  importsLoaderDataApi: boolean;
+  /** See `changesPrototypes`. */
+  changesPrototypes: boolean;
+}>;
+
+const UNPARSED_MODULE: ModuleFacts = {
+  parsed: false,
+  executes: [],
+  unboundedDynamicImport: false,
+  importSources: [],
+  importsLoaderDataApi: false,
+  changesPrototypes: false,
+};
+
+/**
+ * Text `changesPrototypes` cannot answer yes without: the names it looks for,
+ * or a backslash, which can spell one of them in an identifier or a string.
+ */
+const MAY_CHANGE_PROTOTYPES = /prototype|PrototypeOf|__proto__|__define|\\/;
+
+function readModuleFacts(
+  content: string,
+  result: ThemeSourceAstResult,
+  backend: B1ScopeBackend,
+): ModuleFacts {
+  if (!result.ok) return UNPARSED_MODULE;
+  const { ast } = result;
+  const importSources: string[] = [];
+  let importsLoaderDataApi = false;
   for (const statement of ast.program.body ?? []) {
     if (statement.type !== "ImportDeclaration") continue;
-    if (statement.source.value === ROUTER_MODULE) {
-      for (const specifier of statement.specifiers ?? []) {
-        if (specifier.type === "ImportNamespaceSpecifier") return true;
-        if (specifier.type !== "ImportSpecifier") continue;
-        const imported = moduleExportName(specifier.imported);
-        if (imported && LOADER_DATA_APIS.has(imported)) return true;
+    importSources.push(statement.source.value);
+    if (statement.source.value !== ROUTER_MODULE) continue;
+    for (const specifier of statement.specifiers ?? []) {
+      if (specifier.type === "ImportNamespaceSpecifier") {
+        importsLoaderDataApi = true;
       }
-    } else if (
-      resolveThemeSourceImport(file.path, statement.source.value, filePaths) ===
-      routeFile
-    ) {
-      return true;
+      if (specifier.type !== "ImportSpecifier") continue;
+      const imported = moduleExportName(specifier.imported);
+      if (imported && LOADER_DATA_APIS.has(imported)) {
+        importsLoaderDataApi = true;
+      }
     }
   }
-  return false;
+  return {
+    parsed: true,
+    ...executedModules(ast),
+    importSources,
+    importsLoaderDataApi,
+    changesPrototypes:
+      MAY_CHANGE_PROTOTYPES.test(content) && changesPrototypes(ast, backend(ast)),
+  };
 }
 
-export type ReachableThemeModules = Readonly<{
+/**
+ * The facts of modules already read, by content, across requests: a save
+ * changes one module and leaves the rest of the Theme as it was. Bounded by
+ * the characters its keys hold; the oldest go first.
+ */
+const factsByContent = new Map<string, ModuleFacts>();
+const MAX_FACTS_CHARS = 4_000_000;
+let factsChars = 0;
+
+function rememberFacts(content: string, facts: ModuleFacts): void {
+  if (content.length > MAX_FACTS_CHARS || factsByContent.has(content)) return;
+  factsByContent.set(content, facts);
+  factsChars += content.length;
+  for (const oldest of factsByContent.keys()) {
+    if (factsChars <= MAX_FACTS_CHARS) break;
+    factsByContent.delete(oldest);
+    factsChars -= oldest.length;
+  }
+}
+
+type ReachableThemeModules = Readonly<{
   paths: ReadonlySet<string>;
   /** An unresolved dynamic import could execute any local Theme module. */
   unboundedDynamicImport: boolean;
   /** A reachable script could not be parsed, so its effects are unknown. */
   unparseable: boolean;
 }>;
+
+/** The modules running `ast` can execute, by the specifiers it names. */
+function executedModules(
+  ast: ParsedThemeAst,
+): Pick<ModuleFacts, "executes" | "unboundedDynamicImport"> {
+  const specifiers: string[] = [];
+  let unboundedDynamicImport = false;
+  const visit = (node: AnyNode) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(visit);
+
+    if (
+      node.type === "ImportDeclaration" &&
+      node.importKind !== "type" &&
+      typeof node.source?.value === "string"
+    ) {
+      specifiers.push(node.source.value);
+    } else if (
+      (node.type === "ExportNamedDeclaration" ||
+        node.type === "ExportAllDeclaration") &&
+      typeof node.source?.value === "string"
+    ) {
+      specifiers.push(node.source.value);
+    } else if (node.type === "ImportExpression") {
+      const source = node.source;
+      if (source?.type === "StringLiteral") specifiers.push(source.value);
+      else unboundedDynamicImport = true;
+    } else if (
+      node.type === "CallExpression" &&
+      node.callee?.type === "Import"
+    ) {
+      const source = node.arguments?.[0];
+      if (source?.type === "StringLiteral") specifiers.push(source.value);
+      else unboundedDynamicImport = true;
+    } else if (
+      node.type === "CallExpression" &&
+      node.callee?.type === "Identifier" &&
+      node.callee.name === "require"
+    ) {
+      const source = node.arguments?.[0];
+      if (source?.type === "StringLiteral") specifiers.push(source.value);
+      else unboundedDynamicImport = true;
+    }
+
+    for (const [key, value] of Object.entries(node)) {
+      if (
+        key === "loc" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments"
+      ) {
+        continue;
+      }
+      visit(value);
+    }
+  };
+  visit(ast.program);
+  return { executes: [...new Set(specifiers)], unboundedDynamicImport };
+}
 
 /**
  * The root values in two route modules are not the same object just because
@@ -1637,15 +1790,12 @@ export type ReachableThemeModules = Readonly<{
  * around every route even though the generated route tree is not authored
  * source and therefore is not in this import graph.
  */
-export function reachableThemeModules(
+function reachableThemeModules(
   routeFile: string,
   files: readonly B1SourceFile[],
-  filePaths: ReadonlySet<string> = new Set(files.map((file) => file.path)),
-  parsedAstFor: (
-    path: string,
-    content: string,
-  ) => ThemeSourceAstResult = createAnalysisSourceParser(files),
-  profile: B1FrameworkProfile = START_B1_PROFILE,
+  filePaths: ReadonlySet<string>,
+  factsFor: (path: string, content: string) => ModuleFacts,
+  profile: B1FrameworkProfile,
 ): ReachableThemeModules {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const paths = new Set<string>();
@@ -1663,65 +1813,13 @@ export function reachableThemeModules(
     const file = byPath.get(path);
     if (!file) continue;
 
-    const parsed = parsedAstFor(file.path, file.content);
-    if (!parsed.ok) {
+    const facts = factsFor(file.path, file.content);
+    if (!facts.parsed) {
       unparseable = true;
       continue;
     }
-
-    const specifiers: string[] = [];
-    const visit = (node: AnyNode) => {
-      if (!node || typeof node !== "object") return;
-      if (Array.isArray(node)) return node.forEach(visit);
-
-      if (
-        node.type === "ImportDeclaration" &&
-        node.importKind !== "type" &&
-        typeof node.source?.value === "string"
-      ) {
-        specifiers.push(node.source.value);
-      } else if (
-        (node.type === "ExportNamedDeclaration" ||
-          node.type === "ExportAllDeclaration") &&
-        typeof node.source?.value === "string"
-      ) {
-        specifiers.push(node.source.value);
-      } else if (node.type === "ImportExpression") {
-        const source = node.source;
-        if (source?.type === "StringLiteral") specifiers.push(source.value);
-        else unboundedDynamicImport = true;
-      } else if (
-        node.type === "CallExpression" &&
-        node.callee?.type === "Import"
-      ) {
-        const source = node.arguments?.[0];
-        if (source?.type === "StringLiteral") specifiers.push(source.value);
-        else unboundedDynamicImport = true;
-      } else if (
-        node.type === "CallExpression" &&
-        node.callee?.type === "Identifier" &&
-        node.callee.name === "require"
-      ) {
-        const source = node.arguments?.[0];
-        if (source?.type === "StringLiteral") specifiers.push(source.value);
-        else unboundedDynamicImport = true;
-      }
-
-      for (const [key, value] of Object.entries(node)) {
-        if (
-          key === "loc" ||
-          key === "leadingComments" ||
-          key === "trailingComments" ||
-          key === "innerComments"
-        ) {
-          continue;
-        }
-        visit(value);
-      }
-    };
-    visit(parsed.ast.program);
-
-    for (const specifier of specifiers) {
+    if (facts.unboundedDynamicImport) unboundedDynamicImport = true;
+    for (const specifier of facts.executes) {
       const target = resolveThemeSourceImport(path, specifier, filePaths);
       if (target && !paths.has(target)) pending.push(target);
     }
@@ -2379,7 +2477,7 @@ export function analyzeB1Route(
     routeFile,
     backend,
     parsedModules,
-    sharedSourceParser,
+    sharedSourceParser && sharedAnalysisSourceParser(sharedSourceParser),
     START_B1_PROFILE,
   );
 }
@@ -2458,19 +2556,27 @@ export function analyzeB1AstroRoute(args: {
     }),
     parsedModules,
   );
-  const parser = (path: string, content: string): ThemeSourceAstResult => {
+  const projected = (
+    path: string,
+    content: string,
+  ): ThemeSourceAstResult | null => {
     const normalized = normalizeThemeSourcePath(path);
-    if (ASTRO_MODULE.test(normalized)) {
-      const ast = parsedModules.get(normalized);
-      return ast && contentByPath.get(normalized) === content
-        ? { ok: true, ast }
-        : {
-            ok: false,
-            reason: "syntax",
-            message: `${normalized}: an .astro module is read only through its parser projection`,
-          };
-    }
-    return fallback(path, content);
+    if (!ASTRO_MODULE.test(normalized)) return null;
+    const ast = parsedModules.get(normalized);
+    return ast && contentByPath.get(normalized) === content
+      ? { ok: true, ast }
+      : {
+          ok: false,
+          reason: "syntax",
+          message: `${normalized}: an .astro module is read only through its parser projection`,
+        };
+  };
+  const parser: AnalysisSourceParser = {
+    read: (path, content) =>
+      projected(path, content) ?? fallback.read(path, content),
+    scan: (path, content) =>
+      projected(path, content) ?? fallback.scan(path, content),
+    keep: fallback.keep,
   };
   const analysis = analyzeRouteModule(
     args.files,
@@ -2499,8 +2605,7 @@ function analyzeRouteModule(
   routeFile: string,
   backend: B1ScopeBackend,
   parsedModules: B1ParsedModules | undefined,
-  sharedSourceParser:
-    ((path: string, content: string) => ThemeSourceAstResult) | undefined,
+  sharedParser: AnalysisSourceParser | undefined,
   profile: B1FrameworkProfile,
 ): B1RouteAnalysis {
   const normalizedRoute = normalizeThemeSourcePath(routeFile);
@@ -2513,12 +2618,13 @@ function analyzeRouteModule(
   const contentByPath = new Map(
     normalizedFiles.map((file) => [file.path, file.content]),
   );
-  const parsedSourceFor =
-    sharedSourceParser ??
+  const sourceParser =
+    sharedParser ??
     createAnalysisSourceParser(
       normalizedFiles.map(({ path, content }) => ({ path, content })),
       parsedModules,
     );
+  const parsedSourceFor = sourceParser.read;
   const parsedAstFor = (path: string, content: string) => {
     const result = parsedSourceFor(path, content);
     return result.ok ? result.ast : null;
@@ -2587,11 +2693,37 @@ function analyzeRouteModule(
     taints.add(taintKey("page", null));
   };
   if (changesPrototypes(ast, ctx.oracle)) taintEveryRoot();
+  /** Whether it imports from where `content` or `morph` come from. */
+  const readsContentModule = (path: string, facts: ModuleFacts) =>
+    facts.importSources.some(
+      (source) =>
+        profile.isContentModuleSource(path, source, filePaths) ||
+        profile.isMorphSource(path, source, filePaths),
+    );
+  const factsOf = new Map<string, ModuleFacts>();
+  const factsFor = (path: string, content: string): ModuleFacts => {
+    const known = factsOf.get(path);
+    if (known) return known;
+    // An `.astro` module's AST is its projection's, not its content's alone,
+    // and another scope oracle's answers are not this one's.
+    const shared = backend === buildHandScopeOracle && !ASTRO_MODULE.test(path);
+    let facts = shared ? factsByContent.get(content) : undefined;
+    if (!facts) {
+      const result = sourceParser.scan(path, content);
+      facts = readModuleFacts(content, result, backend);
+      if (shared) rememberFacts(content, facts);
+      if (readsContentModule(path, facts)) {
+        sourceParser.keep(path, content, result);
+      }
+    }
+    factsOf.set(path, facts);
+    return facts;
+  };
   const reachable = reachableThemeModules(
     normalizedRoute,
-    normalizedFiles.map(({ path, content }) => ({ path, content })),
+    normalizedFiles,
     filePaths,
-    parsedSourceFor,
+    factsFor,
     profile,
   );
   if (reachable.unboundedDynamicImport || reachable.unparseable) {
@@ -2608,33 +2740,54 @@ function analyzeRouteModule(
       continue;
     }
     if (file.path === profile.trustedContentModule) continue;
-    const otherAstResult = parsedSourceFor(file.path, file.content);
-    const other = otherAstResult.ok ? otherAstResult.ast : null;
-    if (!other) continue;
-    const otherOracle = backend(other);
-    const otherPartial = { ast: other, oracle: otherOracle, path: file.path };
-    if (changesPrototypes(other, otherOracle)) taintEveryRoot();
-    const otherContent = contentImportBinding(otherPartial, filePaths, profile);
-    const otherMorph = morphImportBinding(otherPartial, filePaths, profile);
-    if (otherContent.aliases > 1) taints.add(taintKey("content", null));
-    if (otherContent.binding || (profile.scansMorphOnlyModules && otherMorph)) {
-      collectTaints(
-        {
-          ...otherPartial,
-          contentBinding: otherContent.binding,
-          morphBinding: otherMorph,
-          sectionHiddenBinding: null,
-          routeBinding: null,
-          loaderOrigin: false,
-          routePath: null,
-        },
-        taints,
-      );
+    const facts = factsFor(file.path, file.content);
+    if (!facts.parsed) continue;
+    if (facts.changesPrototypes) taintEveryRoot();
+    const parsedModule = () => {
+      const result = parsedSourceFor(file.path, file.content);
+      return result.ok ? result.ast : null;
+    };
+    const other = readsContentModule(file.path, facts) ? parsedModule() : null;
+    if (other) {
+      const otherPartial = {
+        ast: other,
+        oracle: backend(other),
+        path: file.path,
+      };
+      const otherContent = contentImportBinding(otherPartial, filePaths, profile);
+      const otherMorph = morphImportBinding(otherPartial, filePaths, profile);
+      if (otherContent.aliases > 1) taints.add(taintKey("content", null));
+      if (
+        otherContent.binding ||
+        (profile.scansMorphOnlyModules && otherMorph)
+      ) {
+        collectTaints(
+          {
+            ...otherPartial,
+            contentBinding: otherContent.binding,
+            morphBinding: otherMorph,
+            sectionHiddenBinding: null,
+            routeBinding: null,
+            loaderOrigin: false,
+            routePath: null,
+          },
+          taints,
+        );
+      }
     }
-    if (otherModuleReachesLoaderData(file, normalizedRoute, filePaths, other)) {
+    const reachesLoaderData =
+      facts.importsLoaderDataApi ||
+      facts.importSources.some(
+        (source) =>
+          resolveThemeSourceImport(file.path, source, filePaths) ===
+          normalizedRoute,
+      );
+    if (reachesLoaderData) {
       // Only this route's own loader data matters; a module that can reach
       // router state can reach it.
-      if (file.path !== "src/routes/__root.tsx" || rootReadsLoaderData(other)) {
+      const root =
+        file.path === "src/routes/__root.tsx" ? parsedModule() : null;
+      if (!root || rootReadsLoaderData(root)) {
         taints.add(taintKey("loader", null));
       }
     }
@@ -3743,7 +3896,8 @@ export function analyzeB1SlotUses(
   }));
   const filePaths = new Set(normalizedFiles.map((file) => file.path));
   const parsedSourceFor =
-    options.sharedSourceParser ?? createAnalysisSourceParser(normalizedFiles);
+    options.sharedSourceParser ??
+    createAnalysisSourceParser(normalizedFiles).read;
   const entry = normalizedFiles.find((file) => file.path === normalizedModule);
   const parsed = entry ? parsedSourceFor(entry.path, entry.content) : null;
   if (!entry || !parsed?.ok) {
