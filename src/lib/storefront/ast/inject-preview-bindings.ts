@@ -1,3 +1,4 @@
+import { COLOCATED_CONTENT_FIELDS_EXPORT } from "./theme-content-fields-source";
 import { parse } from "@babel/parser";
 import { morphImageSpreadPicture } from "./sdk-image-import";
 import {
@@ -187,6 +188,8 @@ type RowScope = Readonly<{ item: string | null; index: string | null }>;
 
 const JSX_FILE = /\.(tsx|jsx)$/;
 const SCRIPT_FILE = /\.(tsx|jsx|ts|js|mjs|cjs)$/;
+/** How every JSX element or fragment ends: `</name>`, `</>` or `/>`. */
+const JSX_TAG_END = /<\s*\/|\/\s*>/;
 
 function isHostElement(name: any): boolean {
   // Lowercase names are DOM elements. A capitalised name is another component,
@@ -1183,9 +1186,18 @@ export function injectPreviewBindings(
       parsedAstFor,
     );
 
+  // What the passes below look for: JSX, and components that declare fields.
+  // A plain logic module has neither, and parsing each one made a save's cost
+  // grow with code no pass here would touch.
+  const concernsPasses = (file: PreviewBindingFile) =>
+    JSX_FILE.test(file.path) ||
+    JSX_TAG_END.test(file.content) ||
+    file.content.includes(COLOCATED_CONTENT_FIELDS_EXPORT) ||
+    sidecarOf(file.path) !== undefined;
   const asts = new Map<string, any>();
   for (const file of files) {
     if (!SCRIPT_FILE.test(file.path)) continue;
+    if (!concernsPasses(file)) continue;
     const parsed = sourceAstReader.read(file.path, file.content);
     if (parsed.ok) asts.set(file.path, parsed.ast);
     else if (parsed.reason === "too-large" && JSX_FILE.test(file.path)) {

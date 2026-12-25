@@ -1489,7 +1489,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             changedFiles.map((file) => [file.path, file.content]),
           );
           syncedSnapshot = {
-            prepared: prepared.hoist.files.map((file) => ({
+            prepared: prepared.snapshot.map((file) => ({
               path: file.path,
               content: file.content,
             })),
