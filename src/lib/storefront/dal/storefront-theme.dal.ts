@@ -73,6 +73,7 @@ import {
   type AstroRouteBindingsView,
   type AstroRouteHideVerdict,
   type AstroRouteHideView,
+  type AstroRouteReading,
 } from "@/lib/storefront/source-language/astro-route-bindings";
 import { verifyAstroSectionWriteIdentity } from "@/lib/storefront/source-language/astro-instance-identity";
 import { parseAstroInstanceIdentity } from "@/lib/storefront/theme-framework/astro-preview-locate";
