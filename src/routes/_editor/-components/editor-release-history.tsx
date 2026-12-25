@@ -335,7 +335,7 @@ function ReleaseHistorySurface({
     {
       key: "id",
       header: "ID",
-      className: "w-[15%]",
+      className: "w-[13%]",
       // Its own column because it is what matches a release to a build or a
       // log line, which a description cannot do.
       cell: (row) => (
@@ -345,7 +345,7 @@ function ReleaseHistorySurface({
     {
       key: "status",
       header: "Status",
-      className: "w-[17%]",
+      className: "w-[14%]",
       // One control for all three states, so they read as one scale rather
       // than a filled badge beside an outlined one beside bare text. The dot
       // colour is what distinguishes them, which is how status reads
@@ -369,7 +369,7 @@ function ReleaseHistorySurface({
     {
       key: "content",
       header: "Content",
-      className: "w-[12%]",
+      className: "w-[10%]",
       cell: (row) =>
         row.hasPublishedContent ? (
           <CheckCircle2
@@ -383,9 +383,9 @@ function ReleaseHistorySurface({
     {
       key: "published",
       header: "Published",
-      className: "w-[21%]",
+      className: "w-44",
       cell: (row) => (
-        <span className="whitespace-nowrap text-xs text-muted-foreground">
+        <span className="block truncate whitespace-nowrap text-xs text-muted-foreground">
           {new Date(row.createdAt).toLocaleString()}
         </span>
       ),
@@ -403,8 +403,8 @@ function ReleaseHistorySurface({
         hideHeader
         layout="fill"
         className="h-full rounded-none ring-0"
-        tableClassName="table-fixed"
-        rowActionsClassName="w-[10%]"
+        tableClassName="min-w-[840px] table-fixed"
+        rowActionsClassName="w-40"
         searchScope="release"
         columns={columns}
         rows={rows}
@@ -436,7 +436,7 @@ function ReleaseHistorySurface({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="gap-1.5"
+                className="shrink-0 gap-1.5"
                 disabled={activate.isPending}
                 onClick={() => activate.mutate(row.id)}
               >
