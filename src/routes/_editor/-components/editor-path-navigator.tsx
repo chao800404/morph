@@ -168,10 +168,10 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
   };
 
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex min-w-0 max-w-full items-center gap-0.5">
       <button
         type="button"
-        className="flex size-7 items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+        className="flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
         onClick={(e) => {
           e.stopPropagation();
           onRefresh();

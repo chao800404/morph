@@ -275,6 +275,27 @@ describe("EditorReleaseHistoryDialog", () => {
     expect(descriptionHeader.className).toContain("w-[25%]");
   });
 
+  it("reserves enough width for Published and row actions so Activate cannot overlap the date at narrow widths", async () => {
+    renderDialog();
+
+    await screen.findByText("Live");
+    const headers = screen.getAllByRole("columnheader");
+    const actionsHeader = headers[headers.length - 1];
+    expect(actionsHeader.className).toContain("w-40");
+
+    const publishedHeader = screen.getByRole("columnheader", {
+      name: /Published/i,
+    });
+    expect(publishedHeader.className).toContain("w-44");
+    expect(screen.getByRole("table").className).toContain("min-w-[840px]");
+
+    const publishedCell = screen
+      .getByText(new Date(releases[1].createdAt).toLocaleString())
+      .closest("td");
+    expect(publishedCell?.className).toContain("w-44");
+    expect(publishedCell?.querySelector("span")?.className).toContain("truncate");
+  });
+
   it("optimistically updates description before server responds", async () => {
     let resolveRename: (value: unknown) => void;
     renameStorefrontRelease.mockImplementation(

@@ -22,6 +22,15 @@ type ScrubbableNumberInputProps = {
   ariaLabel: string;
   className?: string;
   inputClassName?: string;
+  /** Additional unit suffixes accepted by typed input (e.g. `["px", "rem"]`). */
+  supportedUnits?: readonly string[];
+  /** Keywords accepted by typed input (e.g. `["auto", "none"]`). */
+  supportedKeywords?: readonly string[];
+  /** Optional per-unit clamp bounds when a typed unit differs from the active one. */
+  unitBounds?: Readonly<Record<string, { min: number; max: number }>>;
+  onValueWithUnitChange?: (value: number, unit: string) => void;
+  onKeywordChange?: (keyword: string) => void;
+  onUnsupportedUnit?: (rawText: string, typedUnit: string) => void;
   /**
    * Where a drag goes while it is still in flight.
    *
@@ -56,6 +65,12 @@ export function ScrubbableNumberInput({
   ariaLabel,
   className,
   inputClassName,
+  supportedUnits,
+  supportedKeywords,
+  unitBounds,
+  onValueWithUnitChange,
+  onKeywordChange,
+  onUnsupportedUnit,
   onValuePreview,
   onValueChange,
 }: ScrubbableNumberInputProps) {
@@ -97,9 +112,65 @@ export function ScrubbableNumberInput({
   };
 
   const commitDraft = () => {
-    const parsed = Number(draftValueRef.current);
+    const raw = draftValueRef.current.trim();
+    if (raw === "") {
+      setDraftValue(String(value));
+      onValuePreview(value);
+      return;
+    }
+
+    const keyword = raw.toLowerCase();
+    if (
+      onKeywordChange &&
+      supportedKeywords?.some((candidate) => candidate.toLowerCase() === keyword)
+    ) {
+      onKeywordChange(keyword);
+      return;
+    }
+
+    const unitMatch = raw.match(/^([+-]?(?:\d+\.?\d*|\.\d+))\s*([a-z%×]+)$/i);
+    if (unitMatch) {
+      const parsed = Number(unitMatch[1]);
+      const typedUnit = unitMatch[2]!.toLowerCase();
+      if (!Number.isFinite(parsed)) {
+        setDraftValue(String(value));
+        onValuePreview(value);
+        return;
+      }
+
+      const matchedUnit = supportedUnits?.find(
+        (candidate) => candidate.toLowerCase() === typedUnit,
+      );
+      if (onValueWithUnitChange && matchedUnit) {
+        const bounds = unitBounds?.[matchedUnit] ?? unitBounds?.[typedUnit];
+        const nextValue = clamp(
+          parsed,
+          bounds?.min ?? min,
+          bounds?.max ?? max,
+        );
+        setDraftValue(String(nextValue));
+        onValueWithUnitChange(nextValue, matchedUnit);
+        return;
+      }
+
+      if (suffix && suffix.toLowerCase() === typedUnit) {
+        const nextValue = clamp(parsed, min, max);
+        setDraftValue(String(nextValue));
+        onValuePreview(nextValue);
+        onValueChange(nextValue);
+        return;
+      }
+
+      setDraftValue(String(value));
+      onValuePreview(value);
+      onUnsupportedUnit?.(raw, unitMatch[2]!);
+      return;
+    }
+
+    const parsed = Number(raw);
     if (!Number.isFinite(parsed)) {
       setDraftValue(String(value));
+      onValuePreview(value);
       return;
     }
 
@@ -237,7 +308,11 @@ export function ScrubbableNumberInput({
       <Input
         ref={inputRef}
         variant="bare"
-        type="number"
+        type="text"
+        role="spinbutton"
+        aria-valuenow={value}
+        aria-valuemin={min}
+        aria-valuemax={max}
         inputMode="decimal"
         min={min}
         max={max}

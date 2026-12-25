@@ -28292,7 +28292,7 @@ function EditorSmallScreenNotice() {
 const editorCompactRadioItemClassName =
   "h-6 py-0 pr-1.5 pl-6 text-xs leading-none [&>span:first-child]:left-1.5";
 
-function EditorControls({
+export function EditorControls({
   context,
   search,
   onSearchChange,
@@ -28331,7 +28331,7 @@ function EditorControls({
     <div className="pointer-events-none absolute inset-x-0 bottom-5 z-40 flex justify-center px-3">
       <EditorToolbar
         aria-label="Storefront canvas controls"
-        className="pointer-events-auto"
+        className="pointer-events-auto h-auto min-h-10 flex-wrap justify-center overflow-visible"
         // The toolbar lives inside the canvas pan surface. Stop its pointer
         // events from reaching the canvas handler, which otherwise captures
         // the pointer for panning and prevents the button click from firing.

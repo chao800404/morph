@@ -419,6 +419,57 @@ describe("planThemeWorkerDeployment", () => {
     });
   });
 
+  it("uploads .ico static assets as image/x-icon when a manifest recorded octet-stream, without changing other types", () => {
+    const base = manifest();
+    const result = planThemeWorkerDeployment({
+      target: "production",
+      storefrontId: "sf_1",
+      manifest: {
+        ...base,
+        files: [
+          ...base.files,
+          {
+            path: "runtime/client/favicon.ico",
+            contentType: "application/octet-stream",
+            sizeBytes: 120,
+            sha256: "1".repeat(64),
+          },
+          {
+            path: "runtime/client/assets/data.bin",
+            contentType: "application/octet-stream",
+            sizeBytes: 64,
+            sha256: "2".repeat(64),
+          },
+          {
+            path: "runtime/client/logo.png",
+            contentType: "image/png",
+            sizeBytes: 256,
+            sha256: "3".repeat(64),
+          },
+        ],
+      },
+      workerConfig: REAL_WORKER_CONFIG,
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(
+      result.plan.assets.find((a) => a.servedPath === "/favicon.ico")
+        ?.contentType,
+    ).toBe("image/x-icon");
+    expect(
+      result.plan.assets.find((a) => a.servedPath === "/assets/data.bin")
+        ?.contentType,
+    ).toBe("application/octet-stream");
+    expect(
+      result.plan.assets.find((a) => a.servedPath === "/logo.png")?.contentType,
+    ).toBe("image/png");
+    expect(
+      result.plan.assets.find(
+        (a) => a.servedPath === "/assets/index-CnFAHZmF.js",
+      )?.contentType,
+    ).toBe("application/javascript");
+  });
+
   it("targets the storefront-stable script name, ignoring the name baked into the artifact", () => {
     const result = planThemeWorkerDeployment({
       target: "production",
