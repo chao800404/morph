@@ -887,6 +887,10 @@ actually served.
 - An authorized user can open the dashboard
 - Asset listing and asset delivery through `/assets/*` work
 - Any feature changed by the release behaves correctly
+- `/third-party-licenses.md` answers with the licences of the browser's packages
+- `wrangler tail` shows an error's stack in Morph's own source files. The stack
+  read back later from Workers Logs names the built files instead; that is how
+  Cloudflare stores it, not a missing source map
 - The Theme Worker has no address of its own. Morph Core reaches it through
   the service binding only; the deployer writes `workers_dev: false` and
   `preview_urls: false`. In the Cloudflare dashboard, the Theme Worker's
