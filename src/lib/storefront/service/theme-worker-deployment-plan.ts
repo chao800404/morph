@@ -533,6 +533,18 @@ export function planThemeWorkerDeployment(args: {
   const assets: ThemeWorkerAsset[] = [];
   let clientOutputWritten = false;
 
+  // Older build runners lacked `.ico` in `getMimeType` and recorded it as
+  // `application/octet-stream`; re-deploying those manifests should still
+  // upload icons as `image/x-icon` without altering any other file type.
+  const resolveClientAssetContentType = (
+    servedPath: string,
+    recorded?: string,
+  ): string => {
+    if (recorded && recorded !== "application/octet-stream") return recorded;
+    if (servedPath.toLowerCase().endsWith(".ico")) return "image/x-icon";
+    return recorded || "application/octet-stream";
+  };
+
   for (const file of files) {
     const path = file.path.replace(/\\/g, "/");
 
@@ -559,7 +571,7 @@ export function planThemeWorkerDeployment(args: {
         ...(file.storedBuildId ? { storedBuildId: file.storedBuildId } : {}),
         servedPath: `/${servedPath}`,
         artifactPath: path,
-        contentType: file.contentType || "application/octet-stream",
+        contentType: resolveClientAssetContentType(servedPath, file.contentType),
       });
     }
   }
