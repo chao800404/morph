@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { formatEditorCode } from "./editor-code-formatter";
+import { formatEditorCodeNow } from "./editor-code-formatter";
+
+const formatEditorCode = async (content: string, path: string) =>
+  (await formatEditorCodeNow(content, path, [])).content;
 
 describe("editor code formatter", () => {
   it("uses standard Prettier indentation for nested TSX and long attributes", async () => {
@@ -26,7 +29,7 @@ describe("editor code formatter", () => {
     await expect(formatEditorCode("body{color:red}", "theme.css")).resolves.toContain(
       "body {\n  color: red;\n}",
     );
-    await expect(formatEditorCode('{"title":"Hero"}', "theme.json")).resolves.toBe(
+    await expect(formatEditorCode('{"title":"Hero"}', "package.json")).resolves.toBe(
       '{\n  "title": "Hero"\n}\n',
     );
   });

@@ -1,7 +1,20 @@
-import type { Plugin } from "prettier";
+import type { Options, Plugin } from "prettier";
+
+import {
+  readSiteFormat,
+  type FormatConfigFile,
+} from "./editor-code-format-config";
 
 type FormatterConfig = {
-  parser: "typescript" | "babel" | "css" | "json-stringify" | "html";
+  parser:
+    | "typescript"
+    | "babel"
+    | "css"
+    | "scss"
+    | "less"
+    | "json"
+    | "json-stringify"
+    | "html";
   loadPlugins: () => Promise<Plugin[]>;
 };
 
@@ -16,10 +29,10 @@ const pluginLoaders: Record<
   typescript: () => import("prettier/plugins/typescript"),
 };
 
-let prettierPromise: Promise<typeof import("prettier/standalone")> | null = null;
+let prettierPromise: Promise<typeof import("prettier/standalone")> | null =
+  null;
 
-const loadPrettier = () =>
-  (prettierPromise ??= import("prettier/standalone"));
+const loadPrettier = () => (prettierPromise ??= import("prettier/standalone"));
 
 const plugin = async (name: string): Promise<Plugin> => {
   const module = await pluginLoaders[name]();
@@ -50,7 +63,7 @@ const formatterConfigs: Record<string, FormatterConfig> = {
     loadPlugins: async () => [await plugin("postcss")],
   },
   json: {
-    parser: "json-stringify",
+    parser: "json",
     loadPlugins: async () => [await plugin("babel"), await plugin("estree")],
   },
   html: {
@@ -59,16 +72,23 @@ const formatterConfigs: Record<string, FormatterConfig> = {
   },
 };
 
+const postcss = async () => [await plugin("postcss")];
+formatterConfigs.scss = { parser: "scss", loadPlugins: postcss };
+formatterConfigs.less = { parser: "less", loadPlugins: postcss };
+for (const module of ["mjs", "cjs"])
+  formatterConfigs[module] = formatterConfigs.js;
+for (const module of ["mts", "cts"])
+  formatterConfigs[module] = formatterConfigs.ts;
+
+/** The JSON files npm writes, which Prettier prints as npm does. */
+const NPM_JSON = /(^|\/)(package|package-lock|composer)\.json$/;
+
 function getFormatterConfig(filePath: string): FormatterConfig | null {
   const extension = filePath.split(".").pop()?.toLowerCase();
   return extension ? (formatterConfigs[extension] ?? null) : null;
 }
 
-/** Format an editor buffer with standard Prettier defaults in the browser. */
-export async function formatEditorCode(
-  content: string,
-  filePath: string,
-): Promise<string> {
+async function format(content: string, filePath: string, options: Options) {
   const config = getFormatterConfig(filePath);
   if (!config) return content;
 
@@ -77,7 +97,51 @@ export async function formatEditorCode(
     config.loadPlugins(),
   ]);
   return prettier.format(content, {
-    parser: config.parser,
+    ...options,
+    parser: NPM_JSON.test(filePath) ? "json-stringify" : config.parser,
     plugins,
   });
+}
+
+/**
+ * The text a save writes: formatted only when the site configures Prettier
+ * and that configuration can be followed exactly, else as typed.
+ */
+export async function formatEditorCode(
+  content: string,
+  filePath: string,
+  files: readonly FormatConfigFile[],
+): Promise<string> {
+  if (!getFormatterConfig(filePath)) return content;
+  const site = await readSiteFormat(filePath, files);
+  return site.kind === "configured" && site.missingPlugins.length === 0
+    ? format(content, filePath, site.options)
+    : content;
+}
+
+/**
+ * The Format command: the author asked, so a site with no configuration gets
+ * Prettier's defaults. `note` says what was not done, or null.
+ */
+export async function formatEditorCodeNow(
+  content: string,
+  filePath: string,
+  files: readonly FormatConfigFile[],
+): Promise<{ content: string; note: string | null }> {
+  const site = await readSiteFormat(filePath, files);
+  if (site.kind === "ignored") {
+    return { content, note: "Not formatted: .prettierignore lists this file." };
+  }
+  if (site.kind === "unreadable") {
+    return {
+      content,
+      note: `Not formatted: ${site.configPath} cannot be read in the editor.`,
+    };
+  }
+  const missing = site.kind === "configured" ? site.missingPlugins : [];
+  return {
+    content: await format(content, filePath, site.options),
+    note:
+      missing.length > 0 ? `Formatted without ${missing.join(", ")}.` : null,
+  };
 }
