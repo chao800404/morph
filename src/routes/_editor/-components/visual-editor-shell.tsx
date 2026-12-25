@@ -8639,6 +8639,7 @@ export function VisualEditorShell({
       astroBindingSourceGeneration,
     ),
     enabled:
+      editorMode === "design" &&
       astroBindingRoutePath !== null &&
       Number.isSafeInteger(astroBindingSourceGeneration) &&
       astroBindingSourceGeneration >= 1,
@@ -28198,6 +28199,7 @@ export function VisualEditorShell({
           pageElement={isImmutableBuildPreview ? null : pageElement}
           componentCssRules={componentCssRules.selected}
           collectionEntry={
+            editorMode === "design" &&
             collectionEntryRoutePath !== null &&
             // Core parses one Astro source at a time: a static page's
             // binding view is read first.

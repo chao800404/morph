@@ -139,6 +139,7 @@ import {
 import {
   astroHidePlanVerdict,
   planAstroHideGuards,
+  planAstroPageHideGuards,
 } from "../theme-framework/astro-hide-plan";
 import { hideRefusalMessage } from "../ast/theme-hide-capability";
 import {
@@ -1762,31 +1763,36 @@ export const PUBLISH_SCOPE_CHANGED = "PUBLISH_SCOPE_CHANGED";
 
 /**
  * D3 Hide: each section of a page's view judged by the Theme's whole Hide
- * plan on `files` (`planAstroHideGuards` + `astroHidePlanVerdict`), the plan
- * a Hide write, the Live Preview, publish and a source save all use. A hint
- * for the editor's eye; the write plans again on its own snapshot.
+ * plan on `files`, reusing the route's own reading (`planAstroPageHideGuards`)
+ * so the page and unrelated pages are not parsed again. A hint for the
+ * editor's eye; the write plans again on its own snapshot.
  */
 async function astroRouteHideView(args: {
   files: readonly Readonly<{ path: string; content: string }>[];
-  routePath: string;
+  reading: AstroRouteReading;
   sectionIds: readonly string[];
 }): Promise<AstroRouteHideView> {
-  const planned = await planAstroHideGuards({
-    binding: astroParserForFiles(env, args.files),
+  if (args.sectionIds.length === 0) return { status: "planned", sections: {} };
+  const planned = planAstroPageHideGuards({
+    reading: args.reading,
     files: args.files,
   });
-  if (!planned.ok) return { status: "unavailable", detail: planned.detail };
   const sections: Record<string, AstroRouteHideVerdict> = {};
   for (const sectionId of new Set(args.sectionIds)) {
-    const verdict = astroHidePlanVerdict(planned, args.routePath, sectionId);
-    sections[sectionId] = verdict.ok
-      ? { supported: true }
-      : {
-          supported: false,
-          reason: verdict.reason,
-          message: hideRefusalMessage(verdict.reason),
-          detail: verdict.detail,
-        };
+    if (planned.ok && planned.sites.some((site) => site.slot === sectionId)) {
+      sections[sectionId] = { supported: true };
+      continue;
+    }
+    const refusal = planned.refusals.get(sectionId) ?? {
+      reason: "no-call-site" as const,
+      detail: `nothing on ${args.reading.route.path} renders ${sectionId}`,
+    };
+    sections[sectionId] = {
+      supported: false,
+      reason: refusal.reason,
+      message: hideRefusalMessage(refusal.reason),
+      detail: refusal.detail,
+    };
   }
   return { status: "planned", sections };
 }
@@ -2762,7 +2768,7 @@ export const storefrontThemeDal = {
         ...view,
         hide: await astroRouteHideView({
           files,
-          routePath,
+          reading,
           sectionIds: view.instances.flatMap((instance) =>
             instance.section ? [instance.section] : [],
           ),
