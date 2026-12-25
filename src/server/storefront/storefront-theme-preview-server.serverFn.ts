@@ -6,6 +6,10 @@ import {
   previewConfigStaleMessage,
 } from "@/lib/storefront/compiler/preview-config-identity";
 import { THEME_DEPENDENCY_PREVIEW_STAGE } from "@/lib/storefront/compiler/theme-dependency-install";
+import {
+  INVALID_THEME_ROUTES,
+  themeRoutesPreviewMessage,
+} from "@/lib/storefront/theme-route-refusal";
 import { parsePreviewServing } from "@/lib/storefront/editor/preview-serving";
 import { POSSIBLE_SAVE_SOURCES } from "@/lib/storefront/editor/source-saved-elsewhere";
 import {
@@ -460,6 +464,15 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
           error:
             /^([A-Z][A-Z0-9_]+):/.exec(started.errorMessage)?.[1] ??
             started.stage,
+        });
+      }
+      // A route file that cannot be read, most often saved half-written:
+      // the author's own source too, and the editor starts the preview again
+      // once a save lands.
+      const routesMessage = themeRoutesPreviewMessage(started.errorMessage);
+      if (routesMessage) {
+        return fail(`${routesMessage} (reference ${traceId})`, {
+          error: INVALID_THEME_ROUTES,
         });
       }
       return fail(

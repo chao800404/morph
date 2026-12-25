@@ -11,6 +11,7 @@ import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
 import { computeThemeInputHash } from "./theme-compiler-hasher";
 import type { ThemeCompilerFile } from "./theme-compiler.types";
+import { invalidThemeRoutesError } from "../theme-route-refusal";
 import { buildThemeRouteRegistry } from "./theme-route-registry";
 import {
   isPlatformOwnedThemeBuildPath,
@@ -313,9 +314,7 @@ export function normalizeRevisionSnapshot(
   if (!astro && routerFramework === "tanstack-start") {
     const routeRegistry = buildThemeRouteRegistry(sortedFiles);
     if (!routeRegistry.valid) {
-      throw new Error(
-        `INVALID_THEME_ROUTES: ${routeRegistry.diagnostics.map((diagnostic) => diagnostic.message).join("; ")}`,
-      );
+      throw invalidThemeRoutesError(routeRegistry);
     }
     if (!fileMap.has("src/router.tsx")) {
       throw new Error(

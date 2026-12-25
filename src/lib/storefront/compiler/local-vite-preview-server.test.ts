@@ -225,6 +225,34 @@ describe("the local Live Preview transport", () => {
     expect(started.processId).toBeUndefined();
   }, 120_000);
 
+  it("answers a route file that cannot be read as a refused start, not a thrown one", async () => {
+    const server = newServer({ workspacesRoot });
+    const started = await start(server, {
+      previewRuntime: "start",
+      entry: "src/router.tsx",
+      files: [
+        {
+          path: "morph.theme.json",
+          content: JSON.stringify({ router: { framework: "tanstack-start" } }),
+        },
+        { path: "src/router.tsx", content: "export const getRouter = () => null;\n" },
+        {
+          path: "src/routes/__root.tsx",
+          content:
+            'import { createRootRoute } from "@tanstack/react-router";\nexport const Route = createRootRoute({});\n',
+        },
+        { path: "src/routes/index.tsx", content: "const" },
+      ],
+    });
+
+    expect(started.ok).toBe(false);
+    if (started.ok) return;
+    expect(started.errorMessage).toMatch(
+      /^INVALID_THEME_ROUTES: src\/routes\/index\.tsx: /,
+    );
+    expect(server.servingPreviewIds()).toEqual([]);
+  });
+
   it("refuses a preview host that is not this machine", async () => {
     const server = newServer({ workspacesRoot });
     const started = await start(server, {

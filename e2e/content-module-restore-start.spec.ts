@@ -11,6 +11,7 @@ import {
   restoreCommand,
   type Listing,
 } from "./helpers/content-module-restore";
+import { writeThemeFiles } from "./native-compat";
 
 /**
  * The restore of a deleted `src/morph/content.ts`, on the full Start lane
@@ -100,5 +101,52 @@ test.describe("the author's content module", () => {
       previewFrame(page).locator("[data-storefront-section-id]").first(),
     ).toBeAttached({ timeout: 60_000 });
     await expect(page.getByText(/Remote source changes detected/i)).toHaveCount(0);
+  });
+});
+
+test.describe("a route file saved half-written", () => {
+  test("names the file, and a saved fix starts the Live Preview again", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const ROUTE = "src/routes/index.tsx";
+    await openEditor(page);
+    const { scope, editorPath } = await createOwnTheme(page);
+    const original = byPath(await listFiles(page, scope)).get(ROUTE)!.content;
+    expect(
+      (
+        await writeThemeFiles(page, scope, [
+          { path: ROUTE, content: `${original}const` },
+        ])
+      ).success,
+    ).toBe(true);
+
+    // The start reads the half-written file.
+    await page.goto(editorPath, { waitUntil: "domcontentloaded" });
+    await expect(
+      page.getByText(`Live Preview cannot start: ${ROUTE}:`),
+    ).toBeVisible({ timeout: 90_000 });
+
+    await openCodeMode(page);
+    await page.locator(`[data-file-tree-file="${ROUTE}"]`).click();
+    const code = page.locator(".monaco-editor .view-lines").first();
+    await expect(code).toContainText("createFileRoute", { timeout: 45_000 });
+    await code.click();
+    await page.keyboard.press("Control+End");
+    for (const _ of "const") await page.keyboard.press("Backspace");
+    await page.keyboard.press("Control+s");
+    await expect
+      .poll(
+        async () => byPath(await listFiles(page, scope)).get(ROUTE)?.content,
+        { timeout: 30_000 },
+      )
+      .toBe(original);
+
+    // Nothing else is pressed: the preview is back on its own.
+    await page.getByRole("button", { name: "Design", exact: true }).click();
+    await expect(
+      previewFrame(page).locator("[data-storefront-section-id]").first(),
+    ).toBeAttached({ timeout: 90_000 });
+    await expect(page.getByText("Live Preview cannot start")).toHaveCount(0);
   });
 });

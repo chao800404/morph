@@ -1,4 +1,5 @@
 import type { ThemeCompilerFile } from "./theme-compiler.types";
+import { invalidThemeRoutesError } from "../theme-route-refusal";
 import {
   buildThemeRouteRegistry,
   type ThemeRouteRecord,
@@ -283,12 +284,7 @@ if (container) {
 
   const registry = buildThemeRouteRegistry(args.files);
   if (!registry.valid) {
-    throw new Error(
-      `INVALID_THEME_ROUTES: ${registry.diagnostics
-        .filter((diagnostic) => diagnostic.level === "error")
-        .map((diagnostic) => diagnostic.message)
-        .join("; ")}`,
-    );
+    throw invalidThemeRoutesError(registry);
   }
 
   const root = registry.routes.find((route) => route.kind === "root");

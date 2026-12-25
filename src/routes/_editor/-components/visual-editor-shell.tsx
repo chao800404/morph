@@ -448,6 +448,7 @@ import {
   type InstanceContentReplay,
 } from "@/lib/storefront/editor/preview-instance-content";
 import { PreviewCompileErrorAlert } from "./preview-compile-error-alert";
+import { isThemeRoutesRefused } from "@/lib/storefront/theme-route-refusal";
 import {
   PreviewPackagesNotInstalledNotice,
   isThemePackagesNotInstalled,
@@ -6401,6 +6402,25 @@ export function VisualEditorShell({
     },
     [dispatchPreviewLifecycle],
   );
+  /**
+   * A start refused for the Theme's own route files is asked for again once a
+   * save lands: the author fixed the source, and Retry Preview would do only
+   * this. A save that lands while a start is out may be newer than what that
+   * start read, so it is judged with that start's answer.
+   */
+  const routesRefusedRef = useRef(false);
+  routesRefusedRef.current = isThemeRoutesRefused(previewServer.data);
+  const savedDuringStartRef = useRef(false);
+  const noteSourceSaved = useCallback(() => {
+    if (previewServerFetchingRef.current) {
+      savedDuringStartRef.current = true;
+    } else if (
+      routesRefusedRef.current &&
+      previewLifecycleDispatchedRef.current.state.phase === "failed"
+    ) {
+      dispatchPreviewLifecycle({ type: "manual-recovery" });
+    }
+  }, [dispatchPreviewLifecycle]);
   // What the client-only preview cannot run in this Theme, as the start that
   // is serving it reported when it started; null for the full Start preview.
   // Not recomputed on file apply: the notice says it reflects that start.
@@ -10815,6 +10835,15 @@ export function VisualEditorShell({
     previewStartGeneration,
     previewStartSucceeded,
   ]);
+  // A save that landed while a refused start was out (`noteSourceSaved`).
+  useEffect(() => {
+    if (previewServer.isFetching) return;
+    const saved = savedDuringStartRef.current;
+    savedDuringStartRef.current = false;
+    if (saved && routesRefusedRef.current) {
+      dispatchPreviewLifecycle({ type: "manual-recovery" });
+    }
+  }, [dispatchPreviewLifecycle, previewServerAnswers, previewServer.isFetching]);
   useEffect(() => {
     const waiting = pageAddStartSyncRef.current;
     if (waiting === null) return;
@@ -13520,6 +13549,8 @@ export function VisualEditorShell({
         notePreviewRestartIntent(
           (result.file as { sourceGeneration?: unknown }).sourceGeneration,
         );
+      } else if (result.file) {
+        noteSourceSaved();
       }
 
       return result.file;
@@ -13528,6 +13559,7 @@ export function VisualEditorShell({
       getScopedOpKey,
       markWorkspaceError,
       notePreviewRestartIntent,
+      noteSourceSaved,
       saveThemeFileSequentially,
       themeFiles,
       updateWorkspaceLocal,

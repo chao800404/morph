@@ -275,6 +275,7 @@ export const LANE_EXCLUSIVE_SPECS = Object.freeze([
     lane: "start",
     titles: Object.freeze([
       "deleted in Code mode, it is restored by the command, saved, and the Live Preview renders",
+      "names the file, and a saved fix starts the Live Preview again",
     ]),
   }),
   Object.freeze({
