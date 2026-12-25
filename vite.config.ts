@@ -229,8 +229,8 @@ function morphServerOutput(): Plugin {
           minifyWhitespace: true,
           minifyIdentifiers: false,
           minifySyntax: false,
-          // Unchanged from Vite's default; whether license comments must be
-          // kept is a separate decision.
+          // Unchanged from Vite's default. These files are not distributed;
+          // the browser's have their notices in third-party-licenses.md.
           legalComments: "none",
           sourcemap: true,
         });
@@ -359,6 +359,11 @@ const config = defineConfig({
     browserOnlyServerGuard(),
   ],
   environments: {
+    // The licences of the packages in the browser's files, which are sent to
+    // whoever opens Morph while the minifier takes their notices out: one
+    // file beside them, served as /third-party-licenses.md. The server's
+    // files are not handed to anyone, so they need none.
+    client: { build: { license: { fileName: "third-party-licenses.md" } } },
     // Source maps for the server chunks, which `morphServerOutput` prints
     // without line breaks: a stack trace's positions map back to Morph's
     // source through them. They stay in dist/server, which is not served as

@@ -5,7 +5,6 @@ import {
   Heading,
   Hr,
   Html,
-  Img,
   Link,
   Preview,
   Section,
@@ -16,15 +15,13 @@ interface PasswordResetEmailProps {
   verificationCode?: string;
   appName?: string;
   email?: string;
-  logoUrl?: string;
   supportAddress?: string;
 }
 
 export default function PasswordResetEmail({
   verificationCode,
-  appName = "Medusa",
+  appName = "Morph",
   email,
-  logoUrl,
   supportAddress = `support@${appName.toLowerCase()}.com`,
 }: PasswordResetEmailProps) {
   return (
@@ -35,17 +32,7 @@ export default function PasswordResetEmail({
         <Container style={container}>
           <Section style={coverSection}>
             <Section style={imageSection}>
-              {logoUrl ? (
-                <Img
-                  src={logoUrl}
-                  width="80"
-                  height="80"
-                  alt={`${appName} Logo`}
-                  style={{ margin: "0 auto" }}
-                />
-              ) : (
-                <Heading style={logoText}>{appName}</Heading>
-              )}
+              <Heading style={logoText}>{appName}</Heading>
             </Section>
             <Section style={upperSection}>
               <Heading style={h1}>Reset Your Password</Heading>

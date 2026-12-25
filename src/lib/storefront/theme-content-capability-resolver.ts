@@ -4,6 +4,7 @@ import {
   isAstroComponentSource,
   readComponentContentFields,
 } from "./ast/theme-content-fields-declaration";
+import { COLOCATED_CONTENT_FIELDS_EXPORT } from "./ast/theme-content-fields-source";
 import { inferThemeContentFields } from "./ast/infer-theme-content-fields";
 import type { ParsedThemeAst } from "./ast/theme-source-ast";
 import {
@@ -98,7 +99,7 @@ function readReExportedContentFieldsSpecifier(
   parsedAst?: ParsedThemeAst | null,
 ): string | null {
   if (isAstroComponentSource(path)) return null;
-  if (!source.includes("contentFields")) return null;
+  if (!source.includes(COLOCATED_CONTENT_FIELDS_EXPORT)) return null;
   try {
     const ast =
       parsedAst === undefined
@@ -372,6 +373,9 @@ function expandReExportedContentFields({
     for (const [path, source] of entries) {
       if (typeof source !== "string") continue;
       if (isAstroComponentSource(path)) continue;
+      // Asked before the parse, which every file of the Theme (stylesheets
+      // and data included) would otherwise get here.
+      if (!source.includes(COLOCATED_CONTENT_FIELDS_EXPORT)) continue;
       const specifier = readReExportedContentFieldsSpecifier(
         path,
         source,
@@ -514,9 +518,14 @@ export function resolveThemeContentCapabilitiesFromFiles(
       continue;
     }
     const sidecarPath = contentFieldsSidecarPath(path);
-    const parsedSourceAst = isAstroComponentSource(path)
-      ? undefined
-      : options.parsedAstFor?.(path, source);
+    // Only what is read below is parsed: a declaration is looked for where
+    // the source names one, and props are inferred for sections only.
+    const parsedSourceAst =
+      !isAstroComponentSource(path) &&
+      (source.includes(COLOCATED_CONTENT_FIELDS_EXPORT) ||
+        isThemeSectionSourcePath(path))
+        ? options.parsedAstFor?.(path, source)
+        : undefined;
     const sidecarContent =
       sidecarPath && byPath.has(sidecarPath)
         ? (byPath.get(sidecarPath) ?? null)

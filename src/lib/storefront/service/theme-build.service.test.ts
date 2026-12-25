@@ -483,19 +483,58 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       },
     };
 
-    // The run's own completion write then loses to the cancellation; that
-    // outcome is not what this test is about.
-    await service
-      .requestPreviewBuild({
-        storefrontId: "storefront-1",
-        themeId: "theme-1",
-        sourceRevisionId: "rev-still-running",
-        createdBy: "user-test",
-        runner: runner as never,
-      })
-      .catch(() => undefined);
+    // The run's own completion write then loses to the cancellation.
+    const build = await service.requestPreviewBuild({
+      storefrontId: "storefront-1",
+      themeId: "theme-1",
+      sourceRevisionId: "rev-still-running",
+      createdBy: "user-test",
+      runner: runner as never,
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    });
 
     expect(answers).toEqual([true, false]);
+    expect(build.status).toBe("cancelled");
+  });
+
+  it.each([
+    ["throws", () => Promise.reject(new Error("the container is gone"))],
+    [
+      "reports a failure",
+      () => Promise.resolve({ success: false, errorMessage: "it was stopped" }),
+    ],
+  ])("ends with the cancelled build when its runner %s because of it", async (_name, end) => {
+    seedStorefront("storefront-1");
+    seedTheme("storefront-1", "theme-1");
+    seedRevision("storefront-1", "theme-1", "rev-cancelled", 1, [
+      { path: "src/index.tsx", content: "export default () => <h1>Home</h1>;" },
+    ]);
+    const fake = new FakeThemeBuildRunner({ shouldSucceed: true });
+    const runner = {
+      id: fake.id,
+      isolation: fake.isolation,
+      run: async (input: Parameters<typeof fake.run>[0]) => {
+        await service.cancelBuild({
+          storefrontId: input.storefrontId,
+          themeId: input.themeId,
+          buildId: input.buildId,
+        });
+        return end();
+      },
+    };
+
+    // An error here is a queue message sent again for a build that is over.
+    const build = await service.requestPreviewBuild({
+      storefrontId: "storefront-1",
+      themeId: "theme-1",
+      sourceRevisionId: "rev-cancelled",
+      createdBy: "user-test",
+      runner: runner as never,
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    });
+
+    expect(build.status).toBe("cancelled");
+    expect(build.errorMessage ?? "").not.toMatch(/container is gone|stopped/);
   });
 
   it("transitions to failed when artifact store throws an exception during file upload", async () => {

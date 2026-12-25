@@ -128,11 +128,25 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
   });
 
   it("parses a module of the snapshot once, however many pages it plans", async () => {
-    const helper = "export const unrelated = { to: \"every page\" };\n";
+    const helper = "export const used = { by: \"every page\" };\n";
+    const unused = "export const used = { by: \"no page\" };\n";
     vi.mocked(babel.parse).mockClear();
     const result = await planAstroHideGuards({
       binding: parser.bound,
-      files: files([{ path: "src/lib/helper.ts", content: helper }]),
+      files: files([
+        { path: "src/lib/helper.ts", content: helper },
+        { path: "src/lib/unused.ts", content: unused },
+      ]).map((file) =>
+        file.path === INDEX || file.path === ABOUT
+          ? {
+              ...file,
+              content: file.content.replace(
+                "---\n",
+                () => '---\nimport "../lib/helper";\n',
+              ),
+            }
+          : file,
+      ),
     });
     if (!result.ok) throw new Error(result.detail);
     expect(result.plan.pages).toHaveLength(2);
@@ -140,6 +154,7 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
       vi.mocked(babel.parse).mock.calls.filter(([source]) => source === content)
         .length;
     expect(parsesOf(helper)).toBe(1);
+    expect(parsesOf(unused)).toBe(0);
     expect(parsesOf(d3HeroFields())).toBe(1);
   });
 

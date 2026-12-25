@@ -672,6 +672,69 @@ it("reads referenced Worker modules and client assets from their immutable origi
   }
 });
 
+it("uploads the Worker modules of the server output and leaves the other files out", async () => {
+  // A Start build writes the stylesheet its server code only names by address
+  // into the server directory. Cloudflare refuses a version that holds one.
+  const cf = createStatefulMockCloudflare();
+  const uploadedTypes = new Map<string, string>();
+  const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    if (/\/versions(\?|$)/.test(String(input)) && init?.body instanceof FormData) {
+      for (const [name, value] of init.body.entries()) {
+        if (value instanceof File && name !== "metadata") uploadedTypes.set(name, value.type);
+      }
+    }
+    return cf.fetchImpl(input, init);
+  });
+  const files = [
+    ["index.js", "application/javascript", "export default { fetch() { return new Response('ok'); } };"],
+    ["assets/router.js", "application/javascript", "export const css = '/assets/router.css';"],
+    ["assets/router.css", "text/css", "body{color:red}"],
+    ["assets/logo.png", "image/png", "png"],
+    ["assets/router.js.map", "application/json", "{}"],
+    ["assets/query.sql", "application/octet-stream", "select 1"],
+    ["assets/data.json", "application/json", "{}"],
+    ["assets/engine.wasm", "application/wasm", "wasm"],
+  ].map(([path, contentType, text]) => ({
+    path: `runtime/server/${path}`,
+    contentType: contentType!,
+    bytes: toBytes(text!),
+  }));
+  const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+    r2Bucket: makeR2(Object.fromEntries(files.map((f) => [`${PREFIX}/${f.path}`, f.bytes])))
+      .bucket,
+    credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+  });
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const result = await deployer.deploy({
+      plan: makePlan({
+        modules: files.map((f) => ({
+          modulePath: f.path.slice("runtime/server/".length),
+          artifactPath: f.path,
+          contentType: f.contentType,
+        })),
+        assets: [],
+      }),
+      manifest: makeManifest("bld-1", files),
+      artifactPrefix: PREFIX,
+      storefrontId: "sf-1",
+      releaseId: "rel-1",
+      themeBuildId: "bld-1",
+    });
+    expect(result.success).toBe(true);
+    expect(Object.fromEntries(uploadedTypes)).toEqual({
+      "index.js": "application/javascript+module",
+      "assets/router.js": "application/javascript+module",
+      "assets/query.sql": "text/plain",
+      "assets/data.json": "application/json",
+      "assets/engine.wasm": "application/wasm",
+    });
+  } finally {
+    info.mockRestore();
+  }
+});
+
 describe("CloudflareDirectUploadThemeWorkerDeployer stateful lifecycle (all 7 scenarios)", () => {
   it("handles first deploy on empty service, repeat (0 R2 reads), single-file edit, delete, same bytes/diff MIME, rollback without retired secret, and cache eviction", async () => {
     const cf = createStatefulMockCloudflare();

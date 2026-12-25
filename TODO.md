@@ -10,8 +10,11 @@
   - 範圍：Code 儲存、Design 修改、Live Preview、建置、發布與回滾。
   - 原因：伺服器產物改由 `morphServerOutput` 輸出（ASCII、無空白），只在建置時生效；本機 E2E 跑的是 `vite dev`，測不到它。#159 只以量測流程對建置產物做了煙霧測試（SSR、登入後 17 個編輯步驟、全部 chunk 載入）。
   - 以 `vite preview` 跑完整編輯器 E2E 時，基線與變更後都在 Live Preview 的前置檢查失敗，原因尚未定位；未執行的測試不算通過。
-- [ ] 確認正式環境的錯誤堆疊能經上傳的 source map 還原到 Morph 原始碼（`upload_source_maps`，#159）。
-- [ ] 依各套件授權要求核對授權註解。伺服器與瀏覽器產物目前都不保留（Vite 預設 `legalComments: "none"`）；「之前就是零個」不代表符合要求。
+- [x] 錯誤堆疊能經上傳的 source map 還原到原始碼（`upload_source_maps`，#159；2026-12-25 核對）
+  - staging 的 767 份 source map 都已上傳；以同樣大小的測試 Worker 實測，即時記錄（`wrangler tail`）顯示原始檔名與行號。
+  - 事後從 Workers Logs 的查詢 API 讀到的仍是輸出檔的位置，不分大小都一樣；要看原始位置就用即時記錄。
+  - 上限是壓縮後 15 MiB、未壓縮 60 MiB，超過時部署直接失敗；目前約 12 MB／42.5 MB。
+- [x] 套件授權聲明（2026-12-25）：瀏覽器產物用到的套件，授權全文隨建置輸出在 `/third-party-licenses.md`（Vite 的 `build.license`）。伺服器產物不對外散布，不另外輸出。
 - [ ] 主 Worker 的尖峰記憶體：#158（約 6.3 MiB）與 #159（約 15.3–15.7 MiB）各自量測，只證明 GC 後的常駐量下降；GC 前在編輯 session 後仍可到 130 MiB。正式環境的計算方式與尖峰仍需在雲端量測，且不作為把解析器放回主 Worker 的理由。
 - [x] 建置容器關閉外連（2026-10-08 提出）：不做，改以憑證隔離處理（2026-12-25 核對）
   - 後來決定網站可以自帶套件、建置時可以讀外部資料，建置就必須能連網；關閉外連會擋掉作者正常的寫法。兩種預覽容器仍不能連外。
@@ -25,7 +28,17 @@
   - 新類別是 `BuildContainer` 與 `BuildPreviewContainer`；同時建置最多 5 個、預先安裝套件最多 2 個。
 - [ ] 移除 Sandbox SDK 0.12.14 與它的舊容器類別（`Sandbox`、`PreviewSandbox`、`BuildPreviewSandbox`）
   - 目前留著當退路（`MORPH_BUILD_CONTAINER=sandbox`、`MORPH_PREVIEW_CONTAINER=sandbox`）。0.x 的錯誤與安全性修正只到 2026-12-31；新類別在雲端用過一段時間、確定不需要退路後移除。
-- [ ] 容器規格（#157）在雲端的實際驗證，以及最壞情況用量：`max_instances`、`sleepAfter` 各套用在哪些容器類別、同時開啟的預覽數上限。
+- [x] 容器規格與最壞情況用量（2026-12-25 核對）：規格寫在各容器類別的程式中，不再靠 `max_instances`
+
+  | 用途 | 每個容器 | 同時最多 | 何時停止 |
+  |---|---|---|---|
+  | 建置與部署 | 4 vCPU／12 GiB | 5 個（佇列上限） | 做完就停 |
+  | 預先安裝套件 | 4 vCPU／12 GiB | 2 個（佇列上限） | 做完就停 |
+  | Live Preview | 2 vCPU／4 GiB（沒有快照時 6 GiB） | 每位管理員、每個網站一個 | 閒置 10 分鐘；編輯器還連著時 30 分鐘 |
+  | Build Preview | 1 vCPU／3 GiB | 每個開過動態頁面的建置一個 | 閒置後自動停 |
+
+  - 預覽不另設總數上限：只有管理員能開，一個商家一個網站時，數量就是同時在編輯的人數。改成多商家時要重新決定。
+- [ ] 後台的網站圖示（`public/favicon.ico`）仍是 React 的標誌，需要 Morph 自己的圖示。
 - [ ] 上線當週跑一次 `pnpm check:dependency-advisories`，並複查 `scripts/dependency-advisories.json` 的例外。平時每週自動檢查一次。
 
 ## 接真實金流前必須完成

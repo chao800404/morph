@@ -147,14 +147,12 @@ export async function sendPasswordResetEmail({
 }) {
   try {
     const config = getConfig();
-    const baseUrl = process.env.PUBLIC_URL || "http://localhost:3000";
 
     const emailHtml = await render(
       PasswordResetEmail({
         verificationCode: otp,
         email,
         appName: config.server.appName,
-        logoUrl: `${baseUrl}/logo192.png`,
         supportAddress: config.server.emailSupportAddress,
       }),
     );
