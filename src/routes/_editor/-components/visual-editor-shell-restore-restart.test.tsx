@@ -264,15 +264,17 @@ function releaseNotifications() {
 /** Called on every commit of the shell's tree (React Profiler). */
 let onShellCommit: ((phase: string) => void) | null = null;
 
-function renderShell() {
+function renderShell(
+  startAnswer: unknown = {
+    success: true,
+    message: "Live Preview server ready",
+    data: { url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview` },
+  },
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(
     themePreviewServerQueries.forTheme("storefront-1", "theme-1").queryKey,
-    {
-      success: true,
-      message: "Live Preview server ready",
-      data: { url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview` },
-    } as never,
+    startAnswer as never,
   );
   client.setQueryData(
     storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
@@ -730,4 +732,88 @@ describe("a restart whose request fails still leaves reconnecting", () => {
       }, 40_000);
     }
   }
+});
+
+describe("a start refused for the Theme's own route files", () => {
+  const refused = (error: string) => ({
+    success: false,
+    message: "The start was refused",
+    error,
+  });
+  const saveFix = async (content: string) => {
+    fireEvent.change(await screen.findByLabelText("Code editor"), {
+      target: { value: content },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+  };
+  const savesLand = () => {
+    let version = 1;
+    vi.mocked(saveStorefrontThemeFile).mockImplementation((async ({
+      data,
+    }: {
+      data: { content: string };
+    }) => {
+      version += 1;
+      return {
+        success: true,
+        message: "Saved",
+        data: {
+          ...heroFile,
+          content: data.content,
+          version,
+          sourceGeneration: version,
+        },
+      };
+    }) as never);
+  };
+  const starts = () => vi.mocked(startThemePreviewServer).mock.calls.length;
+
+  it("starts again once a save lands, without Retry Preview", async () => {
+    savesLand();
+    renderShell(refused("INVALID_THEME_ROUTES"));
+    await screen.findByText("The start was refused");
+    await openCodeMode();
+    const before = starts();
+    await saveFix("export default function Hero() { return null; }\n");
+    await waitFor(() => expect(starts()).toBe(before + 1));
+  }, 40_000);
+
+  it("starts again for a save that landed while the refused start was out", async () => {
+    savesLand();
+    renderShell(refused("INVALID_THEME_ROUTES"));
+    await screen.findByText("The start was refused");
+    await openCodeMode();
+    const answer = deferred<unknown>();
+    vi.mocked(startThemePreviewServer).mockImplementation((() =>
+      answer.promise) as never);
+    const before = starts();
+    await saveFix("const");
+    await waitFor(() => expect(starts()).toBe(before + 1));
+    await saveFix("export default function Hero() { return null; }\n");
+    await waitFor(() =>
+      expect(vi.mocked(saveStorefrontThemeFile).mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            content: "export default function Hero() { return null; }\n",
+          }),
+        }),
+      ),
+    );
+    await sleep(100);
+    expect(starts()).toBe(before + 1);
+    answer.resolve(refused("INVALID_THEME_ROUTES"));
+    await waitFor(() => expect(starts()).toBe(before + 2));
+  }, 40_000);
+
+  it("leaves a preview that failed for another reason to Retry Preview", async () => {
+    savesLand();
+    renderShell(refused("preview-server-start"));
+    await screen.findByText("The start was refused");
+    await openCodeMode();
+    const before = starts();
+    await saveFix("export default function Hero() { return null; }\n");
+    await waitFor(() => expect(saveStorefrontThemeFile).toHaveBeenCalled());
+    await sleep(300);
+    expect(starts()).toBe(before);
+  }, 40_000);
 });

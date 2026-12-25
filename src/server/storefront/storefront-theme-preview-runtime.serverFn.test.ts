@@ -560,6 +560,34 @@ describe("the runtime startThemePreviewServer starts the preview with", () => {
     },
   );
 
+  it("tells the author which route file stopped the preview from starting", async () => {
+    dal.findEditorContext.mockResolvedValue(editorContext("start"));
+    dal.start.mockResolvedValue({
+      ok: false,
+      stage: "preview-server-start",
+      errorMessage:
+        "INVALID_THEME_ROUTES: src/routes/index.tsx: Unexpected token (3:5)",
+      logs: [],
+      attemptId: "attempt",
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await call(startThemePreviewServer, {
+        storefrontId: STOREFRONT,
+        themeId: THEME,
+      });
+      expect(result).toMatchObject({
+        success: false,
+        error: "INVALID_THEME_ROUTES",
+      });
+      expect(result.message).toMatch(
+        /^Live Preview cannot start: src\/routes\/index\.tsx: Unexpected token \(3:5\)\. .* \(reference [0-9a-f]{8}\)$/,
+      );
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it("reports a recorded Start preview that fails to start, and never falls back to client", async () => {
     // Recorded start, deployment unset: nothing would select Start but the
     // record, so a fallback would be indistinguishable from success.
