@@ -74,6 +74,26 @@ async function openFileInCode(page: Page) {
   await row.click();
 }
 
+/** The test file as the store has it. */
+const storedSource = (
+  page: Page,
+  scope: ReturnType<typeof themeScopeFromEditorPath>,
+) =>
+  page.evaluate(
+    async ({ module, scope, path }) => {
+      const fns = await import(/* @vite-ignore */ module);
+      const listed = await fns.listStorefrontThemeFiles({ data: scope });
+      return listed.data.files.find(
+        (file: { path: string }) => file.path === path,
+      )?.content as string | undefined;
+    },
+    {
+      module: "/src/server/storefront/storefront-theme-files.serverFn.ts",
+      scope,
+      path: PATH,
+    },
+  );
+
 const editorLoad = (page: Page) => page.locator("[data-code-editor-load]");
 
 test.describe("Code mode's bundled Monaco", () => {
@@ -125,8 +145,7 @@ test.describe("Code mode's bundled Monaco", () => {
     // does. One word, so Monaco holds it as one undo step. Each step is read
     // back at once (Monaco applies undo synchronously) rather than polled,
     // and no further round is taken: the workspace autosaves a draft shortly
-    // after edits settle, and the save formats the file, an edit of its own
-    // that would then be the next undo (seen on a loaded machine).
+    // after edits settle.
     const marker = "offlineUndoMarker";
     await page.locator(".monaco-editor .view-lines").first().click();
     await page.keyboard.press("Control+End");
@@ -174,21 +193,7 @@ test.describe("Code mode's bundled Monaco", () => {
     const response = await saved;
     expect(response.ok()).toBe(true);
     expect(await response.text()).toContain("Theme file saved");
-    const stored = () =>
-      page.evaluate(
-        async ({ module, scope, path }) => {
-          const fns = await import(/* @vite-ignore */ module);
-          const listed = await fns.listStorefrontThemeFiles({ data: scope });
-          return listed.data.files.find(
-            (file: { path: string }) => file.path === path,
-          )?.content as string | undefined;
-        },
-        {
-          module: "/src/server/storefront/storefront-theme-files.serverFn.ts",
-          scope: scope(),
-          path: PATH,
-        },
-      );
+    const stored = () => storedSource(page, scope());
     await expect
       .poll(stored, { timeout: 15_000 })
       .toContain("offlineBroken: string = 42");
@@ -205,6 +210,38 @@ test.describe("Code mode's bundled Monaco", () => {
     expect(monacoRequests.some((url) => /ts\.worker/.test(url))).toBe(true);
     expect(monacoRequests.some((url) => /editor\.worker/.test(url))).toBe(true);
     expect(monacoRequests.some((url) => /codicon/.test(url))).toBe(true);
+  });
+
+  test("a save keeps the author's own layout; Format file changes it, as one undo step", async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    await openFileInCode(page);
+    await expect(page.locator(".monaco-editor").first()).toBeVisible({
+      timeout: 45_000,
+    });
+    await expect
+      .poll(() => readMonacoModel(page, `/${PATH}`), { timeout: 30_000 })
+      .toBe(SOURCE);
+
+    // The Starter configures no formatter, so a save writes what was typed.
+    const typed = `${SOURCE}const  pair={a:1,b:2}`;
+    await page.locator(".monaco-editor .view-lines").first().click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.insertText("const  pair={a:1,b:2}");
+    await page.keyboard.press("Control+s");
+    await expect
+      .poll(() => storedSource(page, scope()), { timeout: 30_000 })
+      .toBe(typed);
+    expect(await readMonacoModel(page, `/${PATH}`)).toBe(typed);
+
+    await page.getByRole("button", { name: "Format file" }).click();
+    await expect
+      .poll(() => readMonacoModel(page, `/${PATH}`), { timeout: 30_000 })
+      .toBe(`${SOURCE}const pair = { a: 1, b: 2 };\n`);
+    await page.locator(".monaco-editor .view-lines").first().click();
+    await page.keyboard.press("Control+z");
+    expect(await readMonacoModel(page, `/${PATH}`)).toBe(typed);
   });
 
   test("a runtime that does not arrive shows the error, and Retry opens the editor", async ({
