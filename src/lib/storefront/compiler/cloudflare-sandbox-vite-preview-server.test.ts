@@ -3323,6 +3323,35 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
     });
   });
 
+  it("reports a broken route when the previous start still owns the workspace", async () => {
+    const { start, pauses } = setup();
+    expect((await start({ sourceGeneration: 1 })).ok).toBe(true);
+    const refused = await start({
+      sourceGeneration: 2,
+      previewRuntime: "start",
+      entry: "src/router.tsx",
+      files: [
+        {
+          path: "morph.theme.json",
+          content: JSON.stringify({ router: { framework: "tanstack-start" } }),
+        },
+        { path: "src/router.tsx", content: "export const getRouter = () => null;\n" },
+        {
+          path: "src/routes/__root.tsx",
+          content:
+            'import { createRootRoute } from "@tanstack/react-router";\nexport const Route = createRootRoute({});\n',
+        },
+        { path: "src/routes/index.tsx", content: "const" },
+      ],
+    });
+    expect(refused).toMatchObject({
+      ok: false,
+      errorMessage: expect.stringMatching(/^INVALID_THEME_ROUTES: src\/routes\/index\.tsx: /),
+    });
+    expect(pauses).toEqual([]);
+    expect((await start({ sourceGeneration: 3 })).ok).toBe(true);
+  });
+
   describe("a stopped or superseded start", () => {
     it("is not sent again when the author stops the preview during the pause, and starts no container", async () => {
       let afterStop = { writes: 0, commands: 0, execs: 0 };

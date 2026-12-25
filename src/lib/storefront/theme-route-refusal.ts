@@ -8,6 +8,8 @@ export const INVALID_THEME_ROUTES = "INVALID_THEME_ROUTES";
 
 const PREFIX = `${INVALID_THEME_ROUTES}: `;
 
+export class InvalidThemeRoutesError extends Error {}
+
 /** The refusal of a route registry with errors, naming each file. */
 export function invalidThemeRoutesError(
   registry: Readonly<{
@@ -20,7 +22,7 @@ export function invalidThemeRoutesError(
     >;
   }>,
 ): Error {
-  return new Error(
+  return new InvalidThemeRoutesError(
     PREFIX +
       registry.diagnostics
         .filter((diagnostic) => diagnostic.level === "error")

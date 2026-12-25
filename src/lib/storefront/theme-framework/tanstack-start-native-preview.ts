@@ -1,3 +1,4 @@
+import { InvalidThemeRoutesError } from "../theme-route-refusal";
 import {
   isBinaryWorkspaceFile,
   planOwnConfigStartPreviewWorkspace,
@@ -184,12 +185,25 @@ export function planStartThemeWorkspace(
   input: PlanThemeWorkspaceInput,
 ): PrepareThemeWorkspaceResult {
   if (input.mode !== "preview-server") return planThemeSandboxWorkspace(input);
-  const configPaths = themeOwnStartConfigPaths(input.files);
-  if (configPaths.length === 0) return planThemeSandboxWorkspace(input);
-  if (input.nativeStartBuild !== true) {
-    return refuse(nativeStartPreviewUnavailableMessage(configPaths));
+  try {
+    const configPaths = themeOwnStartConfigPaths(input.files);
+    if (configPaths.length === 0) return planThemeSandboxWorkspace(input);
+    if (input.nativeStartBuild !== true) {
+      return refuse(nativeStartPreviewUnavailableMessage(configPaths));
+    }
+    return planNativeStartPreviewWorkspace(input);
+  } catch (error) {
+    // Planning precedes the sandbox claim. A thrown failure there can see
+    // the previous owner and look superseded. Both transports already retire
+    // a refused plan under their normal ownership checks.
+    if (!(error instanceof InvalidThemeRoutesError)) throw error;
+    return {
+      ok: false,
+      stage: "preview-workspace",
+      errorMessage: error.message,
+      errors: [{ severity: "error", message: error.message }],
+    };
   }
-  return planNativeStartPreviewWorkspace(input);
 }
 
 /**
