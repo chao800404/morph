@@ -148,14 +148,49 @@ export function patchSavedThemeFileInTreeData<
   if (index === -1) {
     return { patched: false, data: old };
   }
+  const existing = old.files[index]!;
+  // Reject stale file version for the same row id (never overwrite newer cache).
+  if (existing.id === saved.id && saved.version < existing.version) {
+    return { patched: false, data: old };
+  }
+  // Require an exact server generation to prove no cross-tab write was missed:
+  // - `old.sourceGeneration + 1`: normal contiguous single-file save.
+  // - `old.sourceGeneration` with identical id/version/content: idempotent
+  //   second pass after `visual-editor-shell.tsx` already applied this save.
+  // Missing generation, stale generation, or a gap (> +1) falls back to full
+  // invalidation so cross-tab changes are never silently hidden.
+  const incomingGen = saved.sourceGeneration;
+  if (
+    typeof incomingGen !== "number" ||
+    !Number.isSafeInteger(incomingGen) ||
+    incomingGen < 1
+  ) {
+    return { patched: false, data: old };
+  }
+  const isContiguous = incomingGen === old.sourceGeneration + 1;
+  const isIdempotentSameSave =
+    incomingGen === old.sourceGeneration &&
+    existing.id === saved.id &&
+    existing.version === saved.version &&
+    existing.content === saved.content;
+  if (!isContiguous && !isIdempotentSameSave) {
+    return { patched: false, data: old };
+  }
+  if (isIdempotentSameSave) {
+    const nextTree = updateFileTreeNode(old.tree, saved);
+    return {
+      patched: true,
+      data: nextTree === old.tree ? old : { ...old, tree: nextTree },
+    };
+  }
   const nextFiles = old.files.slice();
-  nextFiles[index] = { ...old.files[index]!, ...saved };
+  nextFiles[index] = { ...existing, ...saved };
   const nextTree = updateFileTreeNode(old.tree, saved);
   return {
     patched: true,
     data: {
       ...old,
-      sourceGeneration: saved.sourceGeneration ?? old.sourceGeneration,
+      sourceGeneration: incomingGen,
       files: nextFiles,
       tree: nextTree,
     },

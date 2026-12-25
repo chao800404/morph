@@ -470,6 +470,8 @@ function withGeneratedRouteTree(
  * under it — and a context menu open on a row closed itself whenever the
  * workspace re-rendered, as it does while a preview restarts.
  */
+const ACCEPT_ALL_DROPS = () => true;
+
 function FolderRow({
   node,
   disabled,
@@ -479,23 +481,32 @@ function FolderRow({
   disabled: boolean;
   children: React.ReactNode;
 }) {
+  const dragData = useMemo(() => ({ path: node.path }), [node.path]);
+  const dropData = useMemo(() => ({ folder: node.path }), [node.path]);
   const { ref: dragRef, isDragging } = useDraggable({
     id: `path:${node.path}`,
-    data: { path: node.path },
+    data: dragData,
     disabled,
   });
   const { ref: dropRef, isDropTarget } = useDroppable({
     id: `folder:${node.path}`,
-    data: { folder: node.path },
-    accept: () => true,
+    data: dropData,
+    accept: ACCEPT_ALL_DROPS,
   });
+  // Stable callback ref: an inline arrow detaches and re-attaches both
+  // `@dnd-kit/react` refs on every render, triggering O(N^2) signal + DOM
+  // attribute scans across the entire file tree during saves and typing.
+  const mergedRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      dragRef(element);
+      dropRef(element);
+    },
+    [dragRef, dropRef],
+  );
 
   return (
     <div
-      ref={(element) => {
-        dragRef(element);
-        dropRef(element);
-      }}
+      ref={mergedRef}
       // The header alone is the drop zone. Wrapping the whole subtree would
       // make dropping on any descendant mean "into this folder" and would
       // highlight everything under it, which says nothing about where the
@@ -526,9 +537,10 @@ function FileRow({
   disabled: boolean;
   children: React.ReactNode;
 }) {
+  const dragData = useMemo(() => ({ path }), [path]);
   const { ref, isDragging } = useDraggable({
     id: `path:${path}`,
-    data: { path },
+    data: dragData,
     disabled,
   });
   return (

@@ -137,7 +137,78 @@ describe("patchSavedThemeFileInTreeData", () => {
         ...baseFile,
         id: "pub-1",
         path: "public/robots.txt",
+        sourceGeneration: 2,
       }).patched,
     ).toBe(false);
+  });
+
+  it("refuses stale generation, stale version, missing generation, or generation gaps (> +1), while accepting idempotent re-application", () => {
+    const published = {
+      id: "rev-1",
+      revisionNumber: 3,
+      snapshot: [{ path: baseFile.path, content: baseFile.content }],
+    };
+    const oldData = {
+      files: [{ ...baseFile, version: 3 }],
+      binaryFiles: [],
+      tree: buildFileTree([{ ...baseFile, version: 3 }]),
+      sourceGeneration: 10,
+      latestPublishedRevision: published,
+    };
+
+    // Missing generation -> fallback to full invalidation.
+    expect(
+      patchSavedThemeFileInTreeData(oldData, {
+        ...baseFile,
+        version: 4,
+      }).patched,
+    ).toBe(false);
+
+    // Stale generation (9 < 10) -> must not overwrite newer cache.
+    expect(
+      patchSavedThemeFileInTreeData(oldData, {
+        ...baseFile,
+        version: 4,
+        sourceGeneration: 9,
+      }).patched,
+    ).toBe(false);
+
+    // Generation gap (12 > 10 + 1) -> missed cross-tab write, must refetch.
+    expect(
+      patchSavedThemeFileInTreeData(oldData, {
+        ...baseFile,
+        version: 4,
+        sourceGeneration: 12,
+      }).patched,
+    ).toBe(false);
+
+    // Stale file version (2 < 3) even with contiguous generation.
+    expect(
+      patchSavedThemeFileInTreeData(oldData, {
+        ...baseFile,
+        version: 2,
+        sourceGeneration: 11,
+      }).patched,
+    ).toBe(false);
+
+    // Different content at the same generation -> must not silently overwrite.
+    expect(
+      patchSavedThemeFileInTreeData(oldData, {
+        ...baseFile,
+        content: "changed",
+        version: 3,
+        sourceGeneration: 10,
+      }).patched,
+    ).toBe(false);
+
+    // Idempotent second pass (same generation, id, version, content) succeeds.
+    const idem = patchSavedThemeFileInTreeData(oldData, {
+      ...baseFile,
+      version: 3,
+      sourceGeneration: 10,
+    });
+    expect(idem.patched).toBe(true);
+    expect(idem.data.sourceGeneration).toBe(10);
+    expect(idem.data.latestPublishedRevision).toBe(published);
   });
 });
