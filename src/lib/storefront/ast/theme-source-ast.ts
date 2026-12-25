@@ -64,6 +64,11 @@ function keptThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult | null 
     : null;
 }
 
+/** Whether a parsed AST is currently retained in the WeakMap for this file object. */
+export function hasCachedThemeSourceAst(file: ThemeSourceFile): boolean {
+  return keptThemeSourceAst(file) !== null;
+}
+
 export function parseThemeSourceAst(file: ThemeSourceFile): ThemeSourceAstResult {
   const kept = keptThemeSourceAst(file);
   if (kept) return kept;

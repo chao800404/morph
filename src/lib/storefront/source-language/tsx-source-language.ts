@@ -65,8 +65,18 @@ export function prepareChangedSourcesForLivePreview(
   sourceFiles: readonly SourceFile[],
 ) {
   const changedPaths = new Set(changedFiles.map((file) => file.path));
-  const analysisFiles = new Map(sourceFiles.map((file) => [file.path, file]));
-  for (const file of changedFiles) analysisFiles.set(file.path, file);
+  // Short-lived `{ path, content }` copies let the passes share parsed ASTs
+  // within this call without pinning them in `theme-source-ast`'s WeakMap onto
+  // caller `sourceFiles` or `changedFiles` objects that stay alive during I/O.
+  const analysisFiles = new Map(
+    sourceFiles.map((file) => [
+      file.path,
+      { path: file.path, content: file.content },
+    ]),
+  );
+  for (const file of changedFiles) {
+    analysisFiles.set(file.path, { path: file.path, content: file.content });
+  }
 
   const snapshot = [...analysisFiles.values()];
   const guardable = guardableModules(snapshot);
@@ -81,13 +91,19 @@ export function prepareChangedSourcesForLivePreview(
   }
 
   const prepared = prepareSourcesForLivePreview(snapshot);
+  // Detach returned entries from the short-lived analysis objects so unmodified
+  // pass-through files cannot keep WeakMap-cached ASTs alive after returning.
+  const detachedSnapshot = prepared.files.map((file) => ({
+    path: file.path,
+    content: file.content,
+  }));
   const preparedByPath = new Map(
-    prepared.files.map((file) => [file.path, file]),
+    detachedSnapshot.map((file) => [file.path, file]),
   );
 
   return {
     /** Every file of the snapshot, as the running preview now holds it. */
-    snapshot: prepared.files,
+    snapshot: detachedSnapshot,
     files: [
       ...changedFiles.flatMap((file) => {
         const output = preparedByPath.get(file.path);

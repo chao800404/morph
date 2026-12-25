@@ -1433,6 +1433,11 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     };
 
     let syncedBinaryPaths: string[] = [];
+    const routesDirectories = (["tanstack-start", "astro"] as const).map(
+      (framework) => `${routeManifestSourceDirectory(framework)}/`,
+    );
+    const touchesRoutesDirectory = (path: string) =>
+      routesDirectories.some((directory) => path.startsWith(directory));
     let syncedSnapshot: {
       prepared: Array<{ path: string; content: string }>;
       saved: Array<{ path: string; content: string }>;
@@ -1496,26 +1501,31 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             sourceFiles,
           );
           // Every file of this snapshot as the passes leave it, and as it
-          // was saved: what the workspace holds after this sync, and what
-          // the route registry reads (the route manifest's shadow record).
-          const changed = new Map(
-            changedFiles.map((file) => [file.path, file.content]),
-          );
-          syncedSnapshot = {
-            prepared: prepared.snapshot.map((file) => ({
-              path: file.path,
-              content: file.content,
-            })),
-            saved: [
-              ...sourceFiles
-                .filter((file) => !changed.has(file.path))
-                .map((file) => ({ path: file.path, content: file.content })),
-              ...changedFiles.map((file) => ({
+          // was saved: kept only when a routes directory path is involved,
+          // since `recordPreviewRouteManifestAfterSync` only runs then.
+          if (
+            changedFiles.some((file) => touchesRoutesDirectory(file.path)) ||
+            prepared.files.some((file) => touchesRoutesDirectory(file.path))
+          ) {
+            const changed = new Map(
+              changedFiles.map((file) => [file.path, file.content]),
+            );
+            syncedSnapshot = {
+              prepared: prepared.snapshot.map((file) => ({
                 path: file.path,
                 content: file.content,
               })),
-            ],
-          };
+              saved: [
+                ...sourceFiles
+                  .filter((file) => !changed.has(file.path))
+                  .map((file) => ({ path: file.path, content: file.content })),
+                ...changedFiles.map((file) => ({
+                  path: file.path,
+                  content: file.content,
+                })),
+              ],
+            };
+          }
           return prepared.files;
         },
         isGenerated: isPreviewSyncSkippedPath,
@@ -1565,9 +1575,6 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     // mode, after this answer (preview-route-manifest.ts). Which framework's
     // directory counts is decided with the Theme's record, below. Nothing
     // here waits for it or reads it.
-    const routesDirectories = (["tanstack-start", "astro"] as const).map(
-      (framework) => `${routeManifestSourceDirectory(framework)}/`,
-    );
     const snapshot = syncedSnapshot as {
       prepared: Array<{ path: string; content: string }>;
       saved: Array<{ path: string; content: string }>;
@@ -1575,9 +1582,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     if (
       snapshot &&
       selection.enabled &&
-      result.changed.some((path) =>
-        routesDirectories.some((directory) => path.startsWith(directory)),
-      )
+      result.changed.some(touchesRoutesDirectory)
     ) {
       const sandboxRecord = async (file: string) => {
         // Bounded like a start's read: one step in the container, and timed.
