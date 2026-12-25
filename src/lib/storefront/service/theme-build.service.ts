@@ -708,7 +708,7 @@ export class ThemeBuildService {
       if (current && current.status !== "queued") {
         return current;
       }
-      return await this.dal.markBuildFailed(
+      return await this.failBuild(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -781,7 +781,7 @@ export class ThemeBuildService {
         return current;
       }
 
-      return await this.dal.markBuildFailed(
+      return await this.failBuild(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -838,7 +838,7 @@ export class ThemeBuildService {
         if (current && current.status !== "queued") {
           return current;
         }
-        return await this.dal.markBuildFailed(
+        return await this.failBuild(
           params.storefrontId,
           params.themeId,
           params.buildId,
@@ -915,7 +915,7 @@ export class ThemeBuildService {
           ? runnerException.message
           : String(runnerException);
 
-      return await this.dal.markBuildFailed(
+      return await this.failBuild(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -944,7 +944,7 @@ export class ThemeBuildService {
     }
 
     if (!runnerResult.success) {
-      return await this.dal.markBuildFailed(
+      return await this.failBuild(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -973,7 +973,7 @@ export class ThemeBuildService {
     const artifactStartedAt = Date.now();
     try {
       if (!artifactStore) {
-        return await this.dal.markBuildFailed(
+        return await this.failBuild(
           params.storefrontId,
           params.themeId,
           params.buildId,
@@ -1009,7 +1009,7 @@ export class ThemeBuildService {
             ? storeException.message
             : String(storeException);
 
-        return await this.dal.markBuildFailed(
+        return await this.failBuild(
           params.storefrontId,
           params.themeId,
           params.buildId,
@@ -1087,7 +1087,7 @@ export class ThemeBuildService {
           ? finalizeError.message
           : String(finalizeError);
 
-      outcome = await this.dal.markBuildFailed(
+      outcome = await this.failBuild(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -1102,6 +1102,32 @@ export class ThemeBuildService {
     }
     await over;
     return outcome;
+  }
+
+  /**
+   * Records that this run failed, unless the build was settled first: a
+   * cancel destroys the container the run is in, so the failure that follows
+   * is the cancel's own, and the build is answered as it was settled.
+   */
+  private async failBuild(
+    ...[storefrontId, themeId, buildId, options]: Parameters<
+      typeof this.dal.markBuildFailed
+    >
+  ): Promise<StorefrontThemeBuildDTO> {
+    try {
+      return await this.dal.markBuildFailed(
+        storefrontId,
+        themeId,
+        buildId,
+        options,
+      );
+    } catch (error) {
+      const current = await this.dal
+        .getBuild(storefrontId, themeId, buildId)
+        .catch(() => null);
+      if (current && isTerminalThemeBuildStatus(current.status)) return current;
+      throw error;
+    }
   }
 
   /** The content an earlier build was sealed with, by its publication. */
