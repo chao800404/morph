@@ -2547,7 +2547,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   const computedPaddingBottom = parsePx(containerComputedStyle?.paddingBottom);
   const computedPaddingLeft = parsePx(containerComputedStyle?.paddingLeft);
   const computedPaddingRight = parsePx(containerComputedStyle?.paddingRight);
-  const sourcePaddingAll = sourcePadding.all ?? propNumber("padding") ?? 48;
+  const sourcePaddingAll =
+    sourcePadding.all ??
+    propNumber("padding") ??
+    // Styled by CSS rules, it has no Section default; as for its margin.
+    (declaredStyle ? 0 : 48);
 
   const effectivePaddingTop =
     optimisticNumber("paddingTop") ??
