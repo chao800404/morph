@@ -732,16 +732,34 @@ export function verifyCandidateVersionBindings(
   return { ok: false, missing, unexpected, mismatched };
 }
 
-function moduleContentType(modulePath: string, fallback: string): string {
-  const lower = modulePath.toLowerCase();
-  if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
-    return "application/javascript+module";
+/**
+ * The type a file of the server output is uploaded as, or null for one that is
+ * no Worker module: a stylesheet, an image or a source map the build left
+ * beside the code. Cloudflare refuses a version that holds one (10162). The
+ * types are those Wrangler uploads, and JSON. A file left out that the code
+ * does import is refused by name when the version is uploaded.
+ */
+function moduleContentType(modulePath: string): string | null {
+  const extension = /\.([a-z]+)$/.exec(modulePath.toLowerCase())?.[1];
+  switch (extension) {
+    case "js":
+    case "mjs":
+      return "application/javascript+module";
+    case "cjs":
+      return "application/javascript";
+    case "wasm":
+      return "application/wasm";
+    case "json":
+      return "application/json";
+    case "txt":
+    case "html":
+    case "sql":
+      return "text/plain";
+    case "bin":
+      return "application/octet-stream";
+    default:
+      return null;
   }
-  if (lower.endsWith(".cjs")) return "application/javascript";
-  if (lower.endsWith(".wasm")) return "application/wasm";
-  if (lower.endsWith(".json")) return "application/json";
-  if (lower.endsWith(".txt") || lower.endsWith(".html")) return "text/plain";
-  return fallback || "application/octet-stream";
 }
 
 function deploymentVarValues(plan: ThemeWorkerDeploymentPlan): string[] {
@@ -1357,13 +1375,19 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       // Verify every Worker module locally before making any Cloudflare API call.
       const verifiedModules: Array<{
         module: ThemeWorkerDeploymentPlan["modules"][number];
+        type: string;
         bytes: Uint8Array;
       }> = [];
       // Preserve plan order in the multipart body. Drain outstanding reads
       // on failure before returning, with no requests to the deployment API.
       const moduleStart = Date.now();
-      const indexed = request.plan.modules.map((module, index) => ({ module, index }));
-      await runWithConcurrency(indexed, 4, async ({ module, index }) => {
+      const indexed = request.plan.modules
+        .flatMap((module) => {
+          const type = moduleContentType(module.modulePath);
+          return type ? [{ module, type }] : [];
+        })
+        .map((entry, index) => ({ ...entry, index }));
+      await runWithConcurrency(indexed, 4, async ({ module, type, index }) => {
         const hint = manifestHints.get(module.artifactPath);
         if (!hint?.sha256) {
           throw new DeployFailureError(
@@ -1406,7 +1430,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
             `Worker module "${module.modulePath}" SHA-256 does not match stored checksum.`,
           );
         }
-        verifiedModules[index] = { module, bytes: loaded.bytes };
+        verifiedModules[index] = { module, type, bytes: loaded.bytes };
       });
       const moduleVerifyMs = Date.now() - moduleStart;
 
@@ -1694,12 +1718,10 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         );
       }
 
-      for (const { module, bytes } of verifiedModules) {
+      for (const { module, type, bytes } of verifiedModules) {
         form.set(
           module.modulePath,
-          new Blob([bytes.slice().buffer], {
-            type: moduleContentType(module.modulePath, module.contentType),
-          }),
+          new Blob([bytes.slice().buffer], { type }),
           module.modulePath,
         );
       }
