@@ -235,7 +235,9 @@ test.describe("Code mode's bundled Monaco", () => {
       .toBe(typed);
     expect(await readMonacoModel(page, `/${PATH}`)).toBe(typed);
 
-    await page.getByRole("button", { name: "Format file" }).click();
+    // Format file moved from a standalone icon button into the More actions menu.
+    await page.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Format file" }).click();
     await expect
       .poll(() => readMonacoModel(page, `/${PATH}`), { timeout: 30_000 })
       .toBe(`${SOURCE}const pair = { a: 1, b: 2 };\n`);

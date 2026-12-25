@@ -45,6 +45,13 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   themeFileWritePrecondition,
@@ -138,6 +145,7 @@ import {
   Folder,
   FolderOpen,
   LoaderCircle,
+  MoreHorizontal,
   Paintbrush,
   History,
   Images as ImagesIcon,
@@ -199,6 +207,13 @@ import {
   draftAfterLostWriteSettled,
   syncBufferToServer,
 } from "@/lib/storefront/editor/code-save-confirmation";
+import {
+  buildCodeSaveWriteKey,
+  canCoalesceInFlightCodeWrite,
+  getFormatFileDisabledReason,
+  isAlreadyConfirmedCodeWrite,
+  summarizeSaveAllResults,
+} from "@/lib/storefront/editor/code-save-coordinator";
 import { planThemeFileCopies } from "@/lib/storefront/editor/theme-file-copy";
 import {
   EditorCodeCommandCenter,
@@ -836,6 +851,28 @@ const EditorCodeWorkspaceContent = forwardRef<
   const suppressModelChangeRef = useRef(false);
   const saveInFlightRef = useRef(false);
   const pendingSavePromiseRef = useRef<Promise<unknown> | null>(null);
+  const inFlightWriteRef = useRef<{
+    key: string;
+    path: string;
+    content: string;
+    confirmed: boolean;
+    promise: Promise<
+      | "saved"
+      | "already-confirmed"
+      | "held"
+      | "skipped"
+      | "deferred"
+      | "failed"
+    >;
+  } | null>(null);
+  const [activeSaveWorkflowCount, setActiveSaveWorkflowCount] = useState(0);
+  const formatJustTriggeredRef = useRef(false);
+  const beginSaveWorkflow = useCallback(() => {
+    setActiveSaveWorkflowCount((count) => count + 1);
+  }, []);
+  const endSaveWorkflow = useCallback(() => {
+    setActiveSaveWorkflowCount((count) => (count > 0 ? count - 1 : 0));
+  }, []);
   const renameJustStartedRef = useRef(false);
   /**
    * An inline create input opened from a folder's menu. The menu hands focus
@@ -3368,98 +3405,293 @@ const EditorCodeWorkspaceContent = forwardRef<
   ]);
 
   const dirtyPathSet = useMemo(() => new Set(dirtyPaths), [dirtyPaths]);
+  const isSaving = saveMutation.isPending || activeSaveWorkflowCount > 0;
 
-  const handleSaveCurrentFile = useCallback(async () => {
-    if (
-      !activeFilePath ||
-      activeFileIsGenerated ||
-      saveMutation.isPending ||
-      saveInFlightRef.current
-    )
-      return;
+  type PersistOutcome =
+    | "saved"
+    | "already-confirmed"
+    | "held"
+    | "skipped"
+    | "deferred"
+    | "failed";
 
-    saveInFlightRef.current = true;
-    const pendingAutoSave = autoSaveTimersRef.current.get(activeFilePath);
-    if (pendingAutoSave) clearTimeout(pendingAutoSave);
-    autoSaveTimersRef.current.delete(activeFilePath);
-    const originalContent = getCurrentEditorContent(activeFilePath);
-    let content = originalContent;
-    const editor = editorRef.current;
-    const model = editor?.getModel?.();
-    const initialDraftRevision = draftRevisionRef.current[activeFilePath] ?? 0;
+  const persistWorkspaceFile = useCallback(
+    async (args: {
+      path: string;
+      format: boolean;
+      confirmed: boolean;
+      silent: boolean;
+      source: "manual" | "auto" | "save-all";
+    }): Promise<PersistOutcome> => {
+      const { path, format, confirmed, silent, source } = args;
+      if (!path || path === GENERATED_ROUTE_TREE_PATH) return "skipped";
 
-    try {
+      if (source === "auto") {
+        if (
+          externalConflictFiles?.[path] ||
+          !draftDirtyRef.current[path] ||
+          hasUnconfirmedSave(workspaceScope) ||
+          isHeldFromAutoSave(workspaceScope, path)
+        ) {
+          return "skipped";
+        }
+        if (
+          inFlightWriteRef.current ||
+          saveInFlightRef.current ||
+          saveMutation.isPending
+        ) {
+          autoSaveTimersRef.current.set(
+            path,
+            setTimeout(() => {
+              autoSaveTimersRef.current.delete(path);
+              void autoSaveFileRef.current?.(path);
+            }, 250),
+          );
+          return "deferred";
+        }
+      }
+
+      const clearAutoSaveTimer = (targetPath: string) => {
+        const pendingAutoSave = autoSaveTimersRef.current.get(targetPath);
+        if (pendingAutoSave) clearTimeout(pendingAutoSave);
+        autoSaveTimersRef.current.delete(targetPath);
+      };
+
+      const readFileState = (targetPath: string) =>
+        useThemeWorkspaceStore
+          .getState()
+          .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+          targetPath
+        ];
+
+      const buildWriteKey = (targetPath: string, targetContent: string) => {
+        const storeState = useThemeWorkspaceStore.getState();
+        const fileState = readFileState(targetPath);
+        return buildCodeSaveWriteKey({
+          storefrontId: workspaceScope.storefrontId,
+          themeId: workspaceScope.themeId,
+          path: targetPath,
+          serverExists: Boolean(fileState?.serverExists),
+          serverFileId: fileState?.serverExists ? fileState.serverFileId : null,
+          serverVersion: fileState?.serverExists ? fileState.serverVersion : null,
+          sourceGeneration:
+            storeState.getAcceptedSourceGeneration(workspaceScope),
+          content: targetContent,
+        });
+      };
+
+      const isConfirmed = (targetPath: string, targetContent: string) =>
+        isAlreadyConfirmedCodeWrite({
+          content: targetContent,
+          draftDirty: Boolean(draftDirtyRef.current[targetPath]),
+          hasExternalConflict: Boolean(externalConflictFiles?.[targetPath]),
+          hasUnconfirmedSave: hasUnconfirmedSave(workspaceScope),
+          fileState: readFileState(targetPath),
+        });
+
+      const scheduleFollowUpAutoSave = (targetPath: string) => {
+        if (
+          draftDirtyRef.current[targetPath] &&
+          !externalConflictFiles?.[targetPath] &&
+          !hasUnconfirmedSave(workspaceScope) &&
+          !isHeldFromAutoSave(workspaceScope, targetPath) &&
+          !autoSaveTimersRef.current.has(targetPath)
+        ) {
+          autoSaveTimersRef.current.set(
+            targetPath,
+            setTimeout(() => {
+              autoSaveTimersRef.current.delete(targetPath);
+              void autoSaveFileRef.current?.(targetPath);
+            }, 700),
+          );
+        }
+      };
+
+      if (source === "manual") clearAutoSaveTimer(path);
+
+      const originalContent = getCurrentEditorContent(path);
+      if (!inFlightWriteRef.current && isConfirmed(path, originalContent)) {
+        return "already-confirmed";
+      }
+
+      const trackWorkflow = source !== "save-all";
+      if (trackWorkflow) beginSaveWorkflow();
       try {
-        const formattedContent = isThemePublicPath(activeFilePath)
-          ? originalContent
-          : await formatEditorCode(originalContent, activeFilePath, files);
-        const latestModelContent = model?.getValue?.();
-        const modelChangedWhileFormatting =
-          typeof latestModelContent === "string" &&
-          (latestModelContent !== originalContent ||
-            (draftRevisionRef.current[activeFilePath] ?? 0) !==
-              initialDraftRevision);
+        let content = originalContent;
+        if (format && !isThemePublicPath(path)) {
+          const editor = editorRef.current;
+          const model = editor?.getModel?.();
+          const initialDraftRevision = draftRevisionRef.current[path] ?? 0;
+          try {
+            const formattedContent = await formatEditorCode(
+              originalContent,
+              path,
+              files,
+            );
+            const latestModelContent = model?.getValue?.();
+            const modelChangedWhileFormatting =
+              typeof latestModelContent === "string" &&
+              (latestModelContent !== originalContent ||
+                (draftRevisionRef.current[path] ?? 0) !== initialDraftRevision);
 
-        if (modelChangedWhileFormatting) {
-          // A newer user edit wins over a formatter result that was computed
-          // from the older snapshot.
-          content = latestModelContent;
-        } else {
-          content = formattedContent;
-          if (formattedContent !== originalContent) {
-            replaceEditorText(editor, formattedContent);
+            if (modelChangedWhileFormatting) {
+              // A newer user edit wins over a formatter result that was
+              // computed from the older snapshot.
+              content = latestModelContent;
+            } else {
+              content = formattedContent;
+              if (formattedContent !== originalContent) {
+                replaceEditorText(editor, formattedContent);
+              }
+            }
+          } catch {
+            const latestModelContent = model?.getValue?.();
+            content =
+              typeof latestModelContent === "string" &&
+              latestModelContent !== originalContent
+                ? latestModelContent
+                : originalContent;
           }
         }
-      } catch {
-        const latestModelContent = model?.getValue?.();
-        content =
-          typeof latestModelContent === "string" &&
-          latestModelContent !== originalContent
-            ? latestModelContent
-            : originalContent;
-      }
 
-      const draftRevision = draftRevisionRef.current[activeFilePath] ?? 0;
-      // Save is the source/workspace boundary: sync the complete transient
-      // Monaco model exactly once before invoking the existing OCC mutation.
-      updateWorkspaceLocal(activeFilePath, content, workspaceScope);
-      // A keyboard save is the author asking to save.
-      const savePromise = saveMutation.mutateAsync({
-        path: activeFilePath,
-        content,
-        draftRevision,
-        confirmed: true,
-      });
-      pendingSavePromiseRef.current = savePromise;
-      try {
-        await savePromise;
-      } catch {
-        // The mutation's onError handler owns the visible failure state.
-        // Keep the command safe when it is invoked as a fire-and-forget UI
-        // action while still allowing flush callers to observe their result.
-      } finally {
-        if (pendingSavePromiseRef.current === savePromise) {
-          pendingSavePromiseRef.current = null;
+        let writeKey = buildWriteKey(path, content);
+        const existingInFlight = inFlightWriteRef.current;
+        if (existingInFlight) {
+          if (
+            canCoalesceInFlightCodeWrite({
+              inFlightKey: existingInFlight.key,
+              requestedKey: writeKey,
+              inFlightConfirmed: existingInFlight.confirmed,
+              requestedConfirmed: confirmed,
+            })
+          ) {
+            return await existingInFlight.promise;
+          }
+          if (
+            existingInFlight.key === writeKey &&
+            !existingInFlight.confirmed &&
+            confirmed
+          ) {
+            const settled = await existingInFlight.promise;
+            if (settled === "saved") {
+              scheduleFollowUpAutoSave(path);
+              return settled;
+            }
+          } else {
+            await existingInFlight.promise.catch(() => undefined);
+          }
+
+          // Re-read fresh editor text and server basis after awaiting the
+          // prior write so newer edits or generation updates are respected.
+          content = getCurrentEditorContent(path);
+          if (isConfirmed(path, content)) return "already-confirmed";
+          writeKey = buildWriteKey(path, content);
         }
-      }
-    } finally {
-      saveInFlightRef.current = false;
-    }
-  }, [
-    activeFileIsGenerated,
-    activeFilePath,
-    files,
-    getCurrentEditorContent,
-    saveMutation,
-    updateWorkspaceLocal,
-    workspaceScope,
-  ]);
 
+        if (isConfirmed(path, content)) return "already-confirmed";
+        if (
+          source === "auto" &&
+          (externalConflictFiles?.[path] ||
+            !draftDirtyRef.current[path] ||
+            hasUnconfirmedSave(workspaceScope) ||
+            isHeldFromAutoSave(workspaceScope, path))
+        ) {
+          return "skipped";
+        }
+
+        clearAutoSaveTimer(path);
+        const draftRevision = draftRevisionRef.current[path] ?? 0;
+        const sentContent = content;
+        saveInFlightRef.current = true;
+        const saveOperation: Promise<PersistOutcome> = (async () => {
+          try {
+            // Save is the source/workspace boundary: sync the complete
+            // transient Monaco model exactly once before invoking the OCC
+            // mutation.
+            updateWorkspaceLocal(path, sentContent, workspaceScope);
+            const outcome = await saveMutation.mutateAsync({
+              path,
+              content: sentContent,
+              draftRevision,
+              silent,
+              confirmed,
+            });
+            if (!outcome) return "held";
+            return "saved";
+          } catch (error) {
+            if (isEditorWritePaused(error)) return "held";
+            // The mutation's onError handler owns the visible failure state.
+            return "failed";
+          }
+        })();
+
+        const entry = {
+          key: writeKey,
+          path,
+          content: sentContent,
+          confirmed,
+          promise: saveOperation,
+        };
+        inFlightWriteRef.current = entry;
+        pendingSavePromiseRef.current = saveOperation;
+
+        let result: PersistOutcome;
+        try {
+          result = await saveOperation;
+        } finally {
+          saveInFlightRef.current = false;
+          if (inFlightWriteRef.current === entry) {
+            inFlightWriteRef.current = null;
+          }
+          if (pendingSavePromiseRef.current === saveOperation) {
+            pendingSavePromiseRef.current = null;
+          }
+        }
+
+        if (result === "saved") {
+          scheduleFollowUpAutoSave(path);
+        }
+        return result;
+      } finally {
+        if (trackWorkflow) endSaveWorkflow();
+      }
+    },
+    [
+      beginSaveWorkflow,
+      endSaveWorkflow,
+      externalConflictFiles,
+      files,
+      getCurrentEditorContent,
+      saveMutation,
+      updateWorkspaceLocal,
+      workspaceScope,
+    ],
+  );
+
+  const handleSaveCurrentFile = useCallback(async () => {
+    if (!activeFilePath || activeFileIsGenerated) return;
+    await persistWorkspaceFile({
+      path: activeFilePath,
+      format: true,
+      confirmed: true,
+      silent: false,
+      source: "manual",
+    });
+  }, [activeFileIsGenerated, activeFilePath, persistWorkspaceFile]);
+
+  const isFormattableActiveFile = isFormattablePath(activeFilePath);
   const canFormatActiveFile =
     Boolean(activeFilePath) &&
     !activeFileIsGenerated &&
     !isThemePublicPath(activeFilePath) &&
-    isFormattablePath(activeFilePath);
+    isFormattableActiveFile;
+  const formatDisabledReason = getFormatFileDisabledReason({
+    activeFilePath,
+    activeFileIsGenerated,
+    isFormattable: isFormattableActiveFile,
+    isSaving,
+    monacoStatus: monacoLoad.status,
+  });
 
   /** Formats the open file's text; saving it stays the author's step. */
   const handleFormatFile = useCallback(async () => {
@@ -3476,7 +3708,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       // Another file was opened, or this one edited, since.
       if (editor?.getModel?.() !== model || model.getValue() !== before) return;
       if (content !== before) replaceEditorText(editor, content);
-      // The button took the focus, and Ctrl+Z works only in the code.
+      // Menu/button took the focus, and Ctrl+Z works only in the code.
       editor?.focus();
       if (note) toast.info(note);
     } catch {
@@ -3486,158 +3718,138 @@ const EditorCodeWorkspaceContent = forwardRef<
 
   const handleAutoSaveFile = useCallback(
     async (path: string): Promise<void> => {
-      if (externalConflictFiles?.[path] || !draftDirtyRef.current[path]) return;
-      // A save went out and was never answered. Autosave sends nothing more
-      // until the server has been asked whether it landed, which the
-      // author's own save (or the notice's) does; this also ends an autosave
-      // that was waiting behind that save.
-      if (hasUnconfirmedSave(workspaceScope)) return;
-      // Refused for an earlier sign-in, or for a Theme that moved on since:
-      // only the author's own save sends it (for the latter, the source
-      // conflict notice's Save my changes, which reads the newest Theme
-      // first). Sent again on its own, it would carry the generation that
-      // was just refused.
-      if (isHeldFromAutoSave(workspaceScope, path)) return;
-      if (saveInFlightRef.current || saveMutation.isPending) {
-        autoSaveTimersRef.current.set(
-          path,
-          setTimeout(() => {
-            autoSaveTimersRef.current.delete(path);
-            void autoSaveFileRef.current?.(path);
-          }, 250),
-        );
-        return;
-      }
-
-      const content = getCurrentEditorContent(path);
-      const draftRevision = draftRevisionRef.current[path] ?? 0;
-      saveInFlightRef.current = true;
-      const saveOperation = (async () => {
-        updateWorkspaceLocal(path, content, workspaceScope);
-        const saved = await saveMutation.mutateAsync({
-          path,
-          content,
-          draftRevision,
-          silent: true,
-          // Autosave is never the author asking to save.
-          confirmed: false,
-        });
-        if (!saved) return false;
-        return true;
-      })();
-      pendingSavePromiseRef.current = saveOperation;
-      try {
-        const saved = await saveOperation;
-        if (!saved) return;
-      } catch {
-        // onError keeps the draft and exposes the actionable failure state.
-        return;
-      } finally {
-        saveInFlightRef.current = false;
-        if (pendingSavePromiseRef.current === saveOperation) {
-          pendingSavePromiseRef.current = null;
-        }
-      }
-
-      if (
-        draftDirtyRef.current[path] &&
-        !externalConflictFiles?.[path] &&
-        !hasUnconfirmedSave(workspaceScope) &&
-        !isHeldFromAutoSave(workspaceScope, path)
-      ) {
-        autoSaveTimersRef.current.set(
-          path,
-          setTimeout(() => {
-            autoSaveTimersRef.current.delete(path);
-            void autoSaveFileRef.current?.(path);
-          }, 700),
-        );
-      }
+      await persistWorkspaceFile({
+        path,
+        format: false,
+        confirmed: false,
+        silent: true,
+        source: "auto",
+      });
     },
-    [
-      externalConflictFiles,
-      getCurrentEditorContent,
-      saveMutation,
-      updateWorkspaceLocal,
-      workspaceScope,
-    ],
+    [persistWorkspaceFile],
   );
   autoSaveFileRef.current = handleAutoSaveFile;
 
   const handleSaveAll = useCallback(
     async (options?: EditorCodeSaveAllOptions): Promise<boolean> => {
-      if (saveInFlightRef.current) {
-        const pending = pendingSavePromiseRef.current;
-        if (!pending) return false;
-        try {
-          await pending;
-        } catch {
+      const confirmed = options?.confirmed ?? false;
+      const showSummaryToast = confirmed && !options?.leave;
+      const leave = options?.leave;
+      const allDirtyPaths = [...combinedDirtyPathsRef.current];
+      const skippedPaths: string[] = [];
+      const paths: string[] = [];
+
+      for (const path of allDirtyPaths) {
+        if (
+          leave?.has(path) &&
+          leave.get(path) === getCurrentEditorContent(path)
+        ) {
+          continue;
+        }
+        if (
+          externalConflictFiles?.[path] ||
+          path === GENERATED_ROUTE_TREE_PATH
+        ) {
+          skippedPaths.push(path);
+          continue;
+        }
+        paths.push(path);
+      }
+
+      if (paths.length === 0) {
+        if (skippedPaths.length > 0) {
+          const summary = summarizeSaveAllResults({
+            savedPaths: [],
+            skippedPaths,
+            failedPaths: [],
+            heldPaths: [],
+            remainingDirtyCount: combinedDirtyPathsRef.current.length,
+          });
+          appendOutput(summary.message);
+          if (showSummaryToast) toast.warning(summary.message);
           return false;
         }
-        // The promise above is the authoritative completion signal. The
-        // mutation hook's `isPending` value belongs to the render that created
-        // this callback and can still be true for one render after the promise
-        // has settled.
-        if (saveInFlightRef.current) return false;
+        return allDirtyPaths.length === 0;
       }
-      for (const timer of autoSaveTimersRef.current.values()) {
-        clearTimeout(timer);
-      }
-      autoSaveTimersRef.current.clear();
-      const dirtyPaths = combinedDirtyPathsRef.current;
-      const leave = options?.leave;
-      const paths = combinedDirtyPathsRef.current.filter(
-        (path) =>
-          !externalConflictFiles?.[path] &&
-          !(
-            leave?.has(path) &&
-            leave.get(path) === getCurrentEditorContent(path)
-          ),
-      );
-      if (paths.length === 0) return dirtyPaths.length === 0;
 
-      saveInFlightRef.current = true;
+      for (const path of paths) {
+        const timer = autoSaveTimersRef.current.get(path);
+        if (timer) clearTimeout(timer);
+        autoSaveTimersRef.current.delete(path);
+      }
+
+      beginSaveWorkflow();
       appendOutput(
         `Saving ${paths.length} file${paths.length === 1 ? "" : "s"}…`,
       );
-      const saveOperation = (async () => {
-        try {
-          for (const path of paths) {
-            const content = getCurrentEditorContent(path);
-            const draftRevision = draftRevisionRef.current[path] ?? 0;
-            updateWorkspaceLocal(path, content, workspaceScope);
-            await saveMutation.mutateAsync({
-              path,
-              content,
-              draftRevision,
-              confirmed: options?.confirmed ?? false,
-            });
-          }
-          appendOutput(
-            `Saved ${paths.length} file${paths.length === 1 ? "" : "s"}.`,
-          );
-          return combinedDirtyPathsRef.current.length === 0;
-        } catch {
-          return false;
-        } finally {
-          saveInFlightRef.current = false;
-        }
-      })();
-      pendingSavePromiseRef.current = saveOperation;
+      const savedPaths: string[] = [];
+      const failedPaths: string[] = [];
+      const heldPaths: string[] = [];
+
       try {
-        return await saveOperation;
-      } finally {
-        if (pendingSavePromiseRef.current === saveOperation) {
-          pendingSavePromiseRef.current = null;
+        for (let index = 0; index < paths.length; index += 1) {
+          const path = paths[index]!;
+          const outcome = await persistWorkspaceFile({
+            path,
+            format: false,
+            confirmed,
+            silent: true,
+            source: "save-all",
+          });
+          if (outcome === "saved") {
+            savedPaths.push(path);
+          } else if (outcome === "already-confirmed") {
+            // Already confirmed cleanly; nothing to rewrite.
+          } else if (outcome === "skipped") {
+            skippedPaths.push(path);
+          } else if (outcome === "held" || outcome === "deferred") {
+            heldPaths.push(path);
+            const fileState = useThemeWorkspaceStore
+              .getState()
+              .getWorkspaceFiles(
+                workspaceScope.storefrontId,
+                workspaceScope.themeId,
+              )[path];
+            if (hasUnconfirmedSave(workspaceScope) || fileState?.authPaused) {
+              for (let rest = index + 1; rest < paths.length; rest += 1) {
+                heldPaths.push(paths[rest]!);
+              }
+              break;
+            }
+          } else {
+            failedPaths.push(path);
+          }
         }
+
+        const summary = summarizeSaveAllResults({
+          savedPaths,
+          skippedPaths,
+          failedPaths,
+          heldPaths,
+          remainingDirtyCount: combinedDirtyPathsRef.current.length,
+        });
+        appendOutput(summary.message);
+        if (showSummaryToast) {
+          if (summary.severity === "success") {
+            toast.success(summary.message);
+          } else if (summary.severity === "error") {
+            toast.error(summary.message);
+          } else {
+            toast.warning(summary.message);
+          }
+        }
+        return summary.allSucceeded;
+      } finally {
+        endSaveWorkflow();
       }
     },
     [
       appendOutput,
+      beginSaveWorkflow,
+      endSaveWorkflow,
       externalConflictFiles,
       getCurrentEditorContent,
-      saveMutation,
-      updateWorkspaceLocal,
+      persistWorkspaceFile,
       workspaceScope,
     ],
   );
@@ -3742,10 +3954,18 @@ const EditorCodeWorkspaceContent = forwardRef<
       } else if (commandKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
         setBottomPanelOpen((current) => !current);
-      } else if (commandKey && e.altKey && e.key.toLowerCase() === "s") {
+      } else if (
+        commandKey &&
+        e.altKey &&
+        (e.key.toLowerCase() === "s" || e.code === "KeyS")
+      ) {
         e.preventDefault();
-        void handleSaveAll();
-      } else if (commandKey && e.key.toLowerCase() === "s") {
+        void handleSaveAll({ confirmed: true });
+      } else if (
+        commandKey &&
+        !e.altKey &&
+        (e.key.toLowerCase() === "s" || e.code === "KeyS")
+      ) {
         e.preventDefault();
         void handleSaveCurrentFile();
       }
@@ -4001,14 +4221,19 @@ const EditorCodeWorkspaceContent = forwardRef<
         label: "File: Save",
         shortcut: "Ctrl+S",
         icon: Save,
-        disabled: !activeFilePath || !dirtyPathSet.has(activeFilePath),
+        disabled:
+          isSaving ||
+          !activeFilePath ||
+          !(activeFileDirty || dirtyPathSet.has(activeFilePath)) ||
+          Boolean(externalConflictFiles?.[activeFilePath]),
         run: () => void handleSaveCurrentFile(),
       },
       {
         id: "format",
         label: "File: Format",
         icon: AlignLeft,
-        disabled: !canFormatActiveFile,
+        disabled:
+          isSaving || !canFormatActiveFile || monacoLoad.status !== "ready",
         run: () => void handleFormatFile(),
       },
       {
@@ -4016,8 +4241,8 @@ const EditorCodeWorkspaceContent = forwardRef<
         label: "File: Save All",
         shortcut: "Ctrl+Alt+S",
         icon: SaveAll,
-        disabled: dirtyPaths.length === 0,
-        run: () => void handleSaveAll(),
+        disabled: isSaving || dirtyPaths.length === 0,
+        run: () => void handleSaveAll({ confirmed: true }),
       },
       {
         id: "new-file",
@@ -4122,16 +4347,20 @@ const EditorCodeWorkspaceContent = forwardRef<
     ],
     [
       activeFilePath,
+      activeFileDirty,
       activeFileIsGenerated,
       contentModuleExists,
       createFile,
       createPending,
       dirtyPathSet,
       dirtyPaths.length,
+      externalConflictFiles,
       canFormatActiveFile,
       handleFormatFile,
       handleSaveAll,
       handleSaveCurrentFile,
+      isSaving,
+      monacoLoad.status,
       onBuildPreview,
       onReviewStarterUpgrade,
       setDependenciesDialogOpen,
@@ -5030,7 +5259,7 @@ const EditorCodeWorkspaceContent = forwardRef<
               className="min-w-12 text-right text-[10px] text-muted-foreground"
               role="status"
             >
-              {saveMutation.isPending
+              {isSaving
                 ? "Saving…"
                 : dirtyPathSet.has(activeFilePath)
                   ? "Unsaved"
@@ -5040,7 +5269,7 @@ const EditorCodeWorkspaceContent = forwardRef<
               <EditorStartPages
                 key={activeFilePath}
                 files={sourceFiles}
-                disabled={saveMutation.isPending || Boolean(activeFileConflict) || monacoLoad.status !== "ready"}
+                disabled={isSaving || Boolean(activeFileConflict) || monacoLoad.status !== "ready"}
                 editor={() => {
                   const editor = editorRef.current;
                   const uri = monacoRef.current?.Uri.parse(getThemeModelUri(workspaceScope, activeFilePath));
@@ -5048,33 +5277,18 @@ const EditorCodeWorkspaceContent = forwardRef<
                 }}
               />
             )}
-            {canFormatActiveFile && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                title="Format file"
-                aria-label="Format file"
-                disabled={
-                  saveMutation.isPending || monacoLoad.status !== "ready"
-                }
-                onClick={() => void handleFormatFile()}
-              >
-                <AlignLeft className="size-3.5" />
-              </Button>
-            )}
             <Button
               variant="form"
               size="xs"
               onClick={handleSaveCurrentFile}
               disabled={
-                saveMutation.isPending ||
+                isSaving ||
                 !(activeFileDirty || dirtyPathSet.has(activeFilePath)) ||
                 Boolean(externalConflictFiles?.[activeFilePath])
               }
               className="h-7 gap-1.5 text-xs font-medium"
             >
-              {saveMutation.isPending ? (
+              {isSaving ? (
                 <LoaderCircle className="size-3 animate-spin" />
               ) : (
                 <Save className="size-3" />
@@ -5082,17 +5296,60 @@ const EditorCodeWorkspaceContent = forwardRef<
               <span>Save</span>
               <span className="text-[10px] opacity-70">Ctrl+S</span>
             </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-7"
-              title="Save All (Ctrl+Alt+S)"
-              aria-label="Persist all dirty files"
-              disabled={saveMutation.isPending || dirtyPaths.length === 0}
-              onClick={() => void handleSaveAll()}
-            >
-              <SaveAll className="size-3.5" />
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  title="More actions"
+                  aria-label="More actions"
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="min-w-44"
+                onCloseAutoFocus={(event) => {
+                  if (formatJustTriggeredRef.current) {
+                    formatJustTriggeredRef.current = false;
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <DropdownMenuItem
+                  disabled={isSaving || dirtyPaths.length === 0}
+                  title={
+                    isSaving
+                      ? "Wait for the current save to finish."
+                      : dirtyPaths.length === 0
+                        ? "No unsaved changes."
+                        : "Save All (Ctrl+Alt+S)"
+                  }
+                  onSelect={() => void handleSaveAll({ confirmed: true })}
+                >
+                  <SaveAll className="size-3.5" />
+                  <span>Save All</span>
+                  <DropdownMenuShortcut>Ctrl+Alt+S</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={
+                    isSaving ||
+                    !canFormatActiveFile ||
+                    monacoLoad.status !== "ready"
+                  }
+                  title={formatDisabledReason ?? "Format file"}
+                  onSelect={() => {
+                    formatJustTriggeredRef.current = true;
+                    void handleFormatFile();
+                  }}
+                >
+                  <AlignLeft className="size-3.5" />
+                  <span>Format file</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
