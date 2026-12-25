@@ -24,24 +24,66 @@ import type { ThemeWorkspaceFileState } from "@/lib/storefront/store/theme-works
  * refused for a moment instead, and sends again once it has (see
  * `awaitsOwnSave`).
  */
+export type PreviewSyncEntry = Readonly<{
+  content: string;
+  baseVersion: number | null;
+}>;
+
+export type PlanPreviewSyncOptions = Readonly<{
+  /** Writes currently in flight on the same preview instance, by path. */
+  inFlight?: ReadonlyMap<string, PreviewSyncEntry>;
+  /**
+   * Paths whose latest preview write is still unsettled (in flight or waiting
+   * to retry). They bypass the `untouched` skip so an undo back to saved text
+   * still supersedes an older pending edit, unless `inFlight` matches the exact
+   * same `{ content, baseVersion }`.
+   */
+  unsettledPaths?: ReadonlySet<string>;
+}>;
+
 export function planPreviewSync(
   files: readonly { path: string; content: string }[],
   workspace: Readonly<Record<string, ThemeWorkspaceFileState>>,
   /** What this tab last wrote into the preview, by path. */
-  written: ReadonlyMap<string, string>,
+  written: ReadonlyMap<string, string | PreviewSyncEntry>,
   /** Paths returned by a successful source write in this tab, not all saved files. */
   justSavedPaths: ReadonlySet<string> = new Set(),
+  options?: PlanPreviewSyncOptions,
 ): PreviewSyncFile[] {
+  const inFlight = options?.inFlight;
+  const unsettledPaths = options?.unsettledPaths;
   const planned: PreviewSyncFile[] = [];
   for (const file of files) {
     const state = workspace[file.path];
-    const lastWritten = written.get(file.path);
-    const untouched =
-      state !== undefined &&
-      file.content === state.serverContent &&
-      (lastWritten === undefined || lastWritten === file.content);
-    if (untouched && !justSavedPaths.has(file.path)) continue;
-    planned.push(planFile(file, state));
+    const next = planFile(file, state);
+    const explicitResend = justSavedPaths.has(file.path);
+    if (!explicitResend) {
+      const pending = inFlight?.get(file.path);
+      if (
+        pending &&
+        pending.content === next.content &&
+        pending.baseVersion === next.baseVersion
+      ) {
+        continue;
+      }
+      if (!unsettledPaths?.has(file.path)) {
+        const lastWritten = written.get(file.path);
+        const lastContent =
+          typeof lastWritten === "string" ? lastWritten : lastWritten?.content;
+        const lastVersion =
+          typeof lastWritten === "string" ? undefined : lastWritten?.baseVersion;
+        const untouched =
+          state !== undefined &&
+          file.content === state.serverContent &&
+          (lastContent === undefined || lastContent === file.content);
+        const alreadyWritten =
+          lastVersion !== undefined &&
+          lastContent === next.content &&
+          lastVersion === next.baseVersion;
+        if (untouched || alreadyWritten) continue;
+      }
+    }
+    planned.push(next);
   }
   return withContentFieldsCompanions(planned, files, workspace);
 }
