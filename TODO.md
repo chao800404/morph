@@ -38,8 +38,6 @@
   | Build Preview | 1 vCPU／3 GiB | 每個開過動態頁面的建置一個 | 閒置後自動停 |
 
   - 預覽不另設總數上限：只有管理員能開，一個商家一個網站時，數量就是同時在編輯的人數。改成多商家時要重新決定。
-- [ ] 新建的 Start 網站首圖是破圖：預設內容與元件指向 `/static/storefront/theme-preview-default.png`，這個檔案只在 Morph 後台，不在網站中，預覽與發布後都是 404（2026-12-25 在 staging 看到）
-  - 做法：把圖片放進新網站自己的 `public/` 同一個網址，元件與內容不用改；原圖 2.1 MB，要先縮小。圖片是二進位檔，建立網站的流程目前只寫文字檔，需要補上。
 - [ ] 後台的網站圖示（`public/favicon.ico`）仍是 React 的標誌，需要 Morph 自己的圖示。
 - [ ] 上線當週跑一次 `pnpm check:dependency-advisories`，並複查 `scripts/dependency-advisories.json` 的例外。平時每週自動檢查一次。
 

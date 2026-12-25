@@ -46,6 +46,7 @@ import {
   reviewThemeCatalog,
   type ThemeCatalogReview,
 } from "../service/theme-catalog-setup";
+import { addStarterPicture } from "../service/starter-picture";
 import { storeCatalogDal } from "./store-catalog.dal";
 import { storeContextDal } from "./store-context.dal";
 import { themeSourceStore } from "../storage/theme-storage.server";
@@ -1104,6 +1105,7 @@ export const storefrontDal = {
         createdBy: data.createdBy,
       }),
     );
+    await addStarterPicture(data);
     return true;
   },
   /** What a Starter upgrade would do to this Theme. Writes nothing. */
@@ -1570,6 +1572,12 @@ export const storefrontDal = {
           record: workspace.filesSaved,
         }),
       );
+      if (workspace.filesSaved) {
+        await addStarterPicture({
+          storefrontId: existing.id,
+          themeId: existing.activeThemeId,
+        });
+      }
       return;
     }
 
@@ -1669,5 +1677,6 @@ export const storefrontDal = {
         record: workspace.filesSaved,
       }),
     );
+    if (workspace.filesSaved) await addStarterPicture({ storefrontId, themeId });
   },
 };
