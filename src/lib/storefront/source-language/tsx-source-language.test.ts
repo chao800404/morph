@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { hoistColocatedContentFieldsForPreview } from "../ast/hoist-colocated-content-fields";
 import { injectPreviewBindings } from "../ast/inject-preview-bindings";
 import { stripEditorMarkers } from "../ast/strip-editor-markers";
+import { hasCachedThemeSourceAst } from "../ast/theme-source-ast";
 import { livePreviewPlatformFiles } from "@/lib/test-utils/live-preview-render";
 import {
   prepareSourcesForBuild,
@@ -166,6 +167,36 @@ export default function Teaser() { return <p>{${body}}</p>; }
     // Exactly what a full layout of the same source writes.
     expect(route!.content).toBe(
       prepareSourcesForLivePreview(saved(edited)).files.find(
+        (file) => file.path === ROUTE,
+      )!.content,
+    );
+  });
+
+  it("does not retain parsed ASTs on caller objects or returned snapshot/files", () => {
+    const edited = teaser(`"teaser"`);
+    const sourceFiles = saved(edited);
+    const changedFiles = [edited];
+    const prepared = prepareChangedSourcesForLivePreview(
+      changedFiles,
+      sourceFiles,
+    );
+
+    // No WeakMap-pinned AST may remain on caller inputs or returned entries.
+    for (const file of [
+      ...sourceFiles,
+      ...changedFiles,
+      ...prepared.files,
+      ...prepared.snapshot,
+    ]) {
+      expect(
+        hasCachedThemeSourceAst(file),
+        `AST remained cached on ${file.path}`,
+      ).toBe(false);
+    }
+
+    // Output matches a full layout.
+    expect(prepared.files.find((file) => file.path === ROUTE)!.content).toBe(
+      prepareSourcesForLivePreview(saved(teaser(`"teaser"`))).files.find(
         (file) => file.path === ROUTE,
       )!.content,
     );
