@@ -35,10 +35,15 @@ type SourceFile = Readonly<{ path: string; content: string }>;
  */
 export function prepareSourcesForLivePreview(
   files: readonly SourceFile[],
-  options: Readonly<{ hideGuards?: boolean }> = {},
+  options: Readonly<{
+    hideGuards?: boolean;
+    targetPaths?: ReadonlySet<string>;
+  }> = {},
 ) {
   const bindings = injectPreviewBindings(files, options);
-  const hoist = hoistColocatedContentFieldsForPreview(bindings.files);
+  const hoist = hoistColocatedContentFieldsForPreview(bindings.files, {
+    targetPaths: options.targetPaths,
+  });
   return { bindings, hoist, files: hoist.files };
 }
 
@@ -63,6 +68,7 @@ export function prepareSourcesForLivePreview(
 export function prepareChangedSourcesForLivePreview(
   changedFiles: readonly SourceFile[],
   sourceFiles: readonly SourceFile[],
+  options: Readonly<{ includeSnapshot?: boolean }> = {},
 ) {
   const changedPaths = new Set(changedFiles.map((file) => file.path));
   // Short-lived `{ path, content }` copies let the passes share parsed ASTs
@@ -80,17 +86,32 @@ export function prepareChangedSourcesForLivePreview(
 
   const snapshot = [...analysisFiles.values()];
   const guardable = guardableModules(snapshot);
+  const touchesRoutes = (path: string) =>
+    path.startsWith("src/routes/") || path.startsWith("src/pages/");
+  const needsPagesRewrite = snapshot.some(
+    (file) => file.path.startsWith("src/pages/") && passesRewrite(file),
+  );
   if (
     guardable.length === 0 &&
     !changedFiles.some(passesRewrite) &&
-    !snapshot.some(
-      (file) => file.path.startsWith("src/pages/") && passesRewrite(file),
-    )
+    !needsPagesRewrite
   ) {
     return { files: [...changedFiles], snapshot };
   }
 
-  const prepared = prepareSourcesForLivePreview(snapshot);
+  const needsFullSnapshot =
+    options.includeSnapshot !== false ||
+    needsPagesRewrite ||
+    changedFiles.some((file) => touchesRoutes(file.path)) ||
+    guardable.some(touchesRoutes);
+  const targetPaths = needsFullSnapshot
+    ? undefined
+    : new Set([...changedPaths, ...guardable]);
+
+  const prepared = prepareSourcesForLivePreview(
+    snapshot,
+    targetPaths ? { targetPaths } : {},
+  );
   // Detach returned entries from the short-lived analysis objects so unmodified
   // pass-through files cannot keep WeakMap-cached ASTs alive after returning.
   const detachedSnapshot = prepared.files.map((file) => ({

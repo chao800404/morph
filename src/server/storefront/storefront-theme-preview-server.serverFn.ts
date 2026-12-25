@@ -1499,6 +1499,11 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           const prepared = prepareChangedSourcesForLivePreview(
             changedFiles,
             sourceFiles,
+            {
+              includeSnapshot: changedFiles.some((file) =>
+                touchesRoutesDirectory(file.path),
+              ),
+            },
           );
           // Every file of this snapshot as the passes leave it, and as it
           // was saved: kept only when a routes directory path is involved,

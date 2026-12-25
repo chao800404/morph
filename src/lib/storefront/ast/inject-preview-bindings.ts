@@ -1101,6 +1101,12 @@ export function injectPreviewBindings(
   options: Readonly<{
     /** Off only to show, in a test, what a page does without the guard. */
     hideGuards?: boolean;
+    /**
+     * When provided, only these paths are rewritten and emitted; unrelated
+     * sibling modules without `contentFields`, a sidecar, or route/content
+     * imports are not parsed. Omitting it preserves full-workspace analysis.
+     */
+    targetPaths?: ReadonlySet<string>;
   }> = {},
 ): PreviewBindingsResult {
   const annotated: Record<string, number> = {};
@@ -1108,8 +1114,10 @@ export function injectPreviewBindings(
   const sections: Record<string, readonly string[]> = {};
   const skipped: Array<{ path: string; reason: string }> = [];
   const warnings: Array<{ path: string; message: string }> = [];
+  const fileByPath = new Map(files.map((file) => [file.path, file]));
   const contentByPath = new Map(files.map((file) => [file.path, file.content]));
   const filePaths = new Set(contentByPath.keys());
+  const targetPaths = options.targetPaths;
   const sourceAstReader = createThemeSourceAstReader(files);
   const parsedAstFor = sourceAstReader.ast;
   // The call sites Morph can hide, from the same snapshot every other pass
@@ -1195,13 +1203,44 @@ export function injectPreviewBindings(
     file.content.includes(COLOCATED_CONTENT_FIELDS_EXPORT) ||
     sidecarOf(file.path) !== undefined;
   const asts = new Map<string, any>();
-  for (const file of files) {
-    if (!SCRIPT_FILE.test(file.path)) continue;
-    if (!concernsPasses(file)) continue;
+  const parsedAttempted = new Set<string>();
+  const hasDeclaredFieldsCandidate = (file: PreviewBindingFile) =>
+    file.content.includes(COLOCATED_CONTENT_FIELDS_EXPORT) ||
+    sidecarOf(file.path) !== undefined;
+  const hasRouteCandidateText = (file: PreviewBindingFile) =>
+    file.content.includes("@tanstack/react-router") ||
+    file.content.includes("morph/content");
+  const astFor = (path: string): any => {
+    if (asts.has(path)) return asts.get(path);
+    if (!targetPaths || parsedAttempted.has(path)) return undefined;
+    parsedAttempted.add(path);
+    const file = fileByPath.get(path);
+    if (!file || !SCRIPT_FILE.test(file.path) || !concernsPasses(file)) {
+      return undefined;
+    }
     const parsed = sourceAstReader.read(file.path, file.content);
-    if (parsed.ok) asts.set(file.path, parsed.ast);
-    else if (parsed.reason === "too-large" && JSX_FILE.test(file.path)) {
+    if (parsed.ok) {
+      asts.set(file.path, parsed.ast);
+      return parsed.ast;
+    }
+    if (
+      parsed.reason === "too-large" &&
+      JSX_FILE.test(file.path) &&
+      targetPaths.has(file.path)
+    ) {
       skipped.push({ path: file.path, reason: parsed.message });
+    }
+    return undefined;
+  };
+  if (!targetPaths) {
+    for (const file of files) {
+      if (!SCRIPT_FILE.test(file.path)) continue;
+      if (!concernsPasses(file)) continue;
+      const parsed = sourceAstReader.read(file.path, file.content);
+      if (parsed.ok) asts.set(file.path, parsed.ast);
+      else if (parsed.reason === "too-large" && JSX_FILE.test(file.path)) {
+        skipped.push({ path: file.path, reason: parsed.message });
+      }
     }
   }
 
@@ -1211,7 +1250,8 @@ export function injectPreviewBindings(
   const rowThreads = new Map<string, RowThread>();
   const threadedExports = new Map<string, Set<string>>();
   for (const file of files) {
-    const ast = asts.get(file.path);
+    if (targetPaths && !hasDeclaredFieldsCandidate(file)) continue;
+    const ast = astFor(file.path);
     if (!ast) continue;
     const declared = declaredFor(file);
     if (!declared || declared.rows.size === 0) continue;
@@ -1249,7 +1289,7 @@ export function injectPreviewBindings(
           JSX_FILE.test(componentPath) &&
           fields &&
           threadablePropsPattern(
-            findExportedFunction(asts.get(componentPath), binding.exportName),
+            findExportedFunction(astFor(componentPath), binding.exportName),
           )
         ) {
           rowThreads.set(`${file.path}:${row.start}`, {
@@ -1327,7 +1367,8 @@ export function injectPreviewBindings(
   const b1SectionInstances = new Map<string, B1Instance>();
   const b1ComponentPropElements = new Map<string, ReadonlyMap<number, string>>();
   for (const file of files) {
-    const routeAst = asts.get(file.path);
+    if (targetPaths && !hasRouteCandidateText(file)) continue;
+    const routeAst = astFor(file.path);
     if (!routeAst) continue;
     const analysis = sectionReaderFor(file.path, routeAst).b1Analysis;
     for (const instance of analysis?.instances ?? []) {
@@ -1346,7 +1387,7 @@ export function injectPreviewBindings(
       const componentFile = files.find(
         (candidate) => candidate.path === instance.componentPath,
       );
-      const componentAst = asts.get(instance.componentPath);
+      const componentAst = astFor(instance.componentPath);
       if (!componentFile || !componentAst) continue;
 
       const routeNode = (() => {
@@ -1423,7 +1464,6 @@ export function injectPreviewBindings(
   // For a row component also used as a section, preserve the per-prop mapping
   // when the row thread takes precedence over the section thread.
   const sectionThreadFields = new Map<string, Record<string, string>>();
-  const fileByPath = new Map(files.map((file) => [file.path, file]));
   const addFunction = (into: Map<string, any[]>, path: string, fn: any) => {
     const list = into.get(path) ?? [];
     if (!list.includes(fn)) list.push(fn);
@@ -1447,14 +1487,14 @@ export function injectPreviewBindings(
       : null;
     if (!componentPath || !JSX_FILE.test(componentPath)) return null;
     const fn = findExportedFunction(
-      asts.get(componentPath),
+      astFor(componentPath),
       binding.exportName,
     );
     return fn ? { path: componentPath, fn } : null;
   };
   /** Every component call in `root`, which renders inside some section. */
   const scanSectionSubtree = (path: string, root: any) => {
-    const ast = asts.get(path);
+    const ast = astFor(path);
     const file = fileByPath.get(path);
     if (!ast || !file) return;
     const declared = declaredFor(file);
@@ -1517,7 +1557,7 @@ export function injectPreviewBindings(
   const rowThreadedFunctions = new Set<string>();
   for (const thread of rowThreads.values()) {
     const fn = findExportedFunction(
-      asts.get(thread.componentPath),
+      astFor(thread.componentPath),
       thread.exportName,
     );
     if (fn) rowThreadedFunctions.add(`${thread.componentPath}:${fn.start}`);
@@ -1527,7 +1567,8 @@ export function injectPreviewBindings(
   // override from a variable name or prop-name equality: that was the source
   // of the spread-after-override misbinding this path guards against.
   for (const file of files) {
-    const ast = asts.get(file.path);
+    if (targetPaths && !hasRouteCandidateText(file)) continue;
+    const ast = astFor(file.path);
     if (!ast) continue;
     const analysis = sectionReaderFor(file.path, ast).b1Analysis;
     const openingByStart = new Map<number, any>();
@@ -1550,7 +1591,7 @@ export function injectPreviewBindings(
       if (instance.section === null || !instance.componentPath) continue;
       const componentFn = instance.componentExport
         ? findExportedFunction(
-            asts.get(instance.componentPath),
+            astFor(instance.componentPath),
             instance.componentExport,
           )
         : null;
@@ -1605,7 +1646,8 @@ export function injectPreviewBindings(
     }
   }
   for (const file of files) {
-    const ast = asts.get(file.path);
+    if (targetPaths && !hasRouteCandidateText(file)) continue;
+    const ast = astFor(file.path);
     if (!ast) continue;
     const { b1Instances } = sectionReaderFor(file.path, ast);
     const findSections = (node: any) => {
@@ -1640,9 +1682,10 @@ export function injectPreviewBindings(
   }
 
   const out = files.map((file) => {
+    if (targetPaths && !targetPaths.has(file.path)) return file;
     if (!JSX_FILE.test(file.path)) return file;
 
-    const ast = asts.get(file.path);
+    const ast = astFor(file.path);
     if (!ast) {
       // The author's own error to see and fix. Annotating a guess at what they
       // meant would only change which error they get.

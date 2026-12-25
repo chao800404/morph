@@ -184,12 +184,15 @@ function blank(source: string, span: ExportKeywordSpan): string {
 
 export function hoistColocatedContentFieldsForPreview(
   files: readonly ThemeFile[],
+  options: Readonly<{ targetPaths?: ReadonlySet<string> }> = {},
 ): ContentFieldsHoistResult {
   const consumed = collectCrossModuleConsumers(files);
   const hoisted: string[] = [];
   const skipped: ContentFieldsHoistSkip[] = [];
+  const targetPaths = options.targetPaths;
 
   const transformed = files.map((file) => {
+    if (targetPaths && !targetPaths.has(file.path)) return file;
     if (!file.content.includes(COLOCATED_CONTENT_FIELDS_EXPORT)) return file;
 
     const span = findExportKeyword(file.content);
