@@ -1,8 +1,10 @@
 import {
   isBinaryThemeFile,
+  type StorefrontThemeFileDTO,
   type StorefrontThemeFileTreeNode,
   type StorefrontThemeWorkspaceEntryDTO,
 } from "./dto/storefront-theme-file.dto";
+import { isThemePublicPath } from "./theme-public-files";
 
 /**
  * The file tree of a workspace. Client-safe (no server imports) because the
@@ -66,4 +68,131 @@ export function buildFileTree(
 
   sortNodes(root);
   return root;
+}
+
+/**
+ * Immutably updates an existing text file leaf's `size` and `mimeType` in the
+ * cached tree without rebuilding untouched branches. Returns the original array
+ * reference when the path is missing or nothing changed.
+ */
+export function updateFileTreeNode(
+  nodes: readonly StorefrontThemeFileTreeNode[],
+  saved: { path: string; content: string; mimeType?: string | null },
+): StorefrontThemeFileTreeNode[] {
+  const parts = saved.path.split("/").filter(Boolean);
+  if (parts.length === 0) return nodes as StorefrontThemeFileTreeNode[];
+
+  const patchLevel = (
+    level: readonly StorefrontThemeFileTreeNode[],
+    depth: number,
+  ): readonly StorefrontThemeFileTreeNode[] => {
+    const part = parts[depth]!;
+    const index = level.findIndex((node) => node.name === part);
+    if (index === -1) return level;
+    const target = level[index]!;
+    const isLeaf = depth === parts.length - 1;
+    if (isLeaf) {
+      if (target.isDirectory) return level;
+      const nextSize = saved.content.length;
+      const nextMimeType = saved.mimeType ?? target.mimeType;
+      if (target.size === nextSize && target.mimeType === nextMimeType) {
+        return level;
+      }
+      const next = level.slice();
+      next[index] = { ...target, size: nextSize, mimeType: nextMimeType };
+      return next;
+    }
+    if (!target.children) return level;
+    const nextChildren = patchLevel(target.children, depth + 1);
+    if (nextChildren === target.children) return level;
+    const next = level.slice();
+    next[index] = {
+      ...target,
+      children: nextChildren as StorefrontThemeFileTreeNode[],
+    };
+    return next;
+  };
+
+  return patchLevel(nodes, 0) as StorefrontThemeFileTreeNode[];
+}
+
+export type ThemeFilesTreeCacheShape<
+  TFile extends StorefrontThemeFileDTO = StorefrontThemeFileDTO,
+  TBinary = unknown,
+  TRevision = unknown,
+> = {
+  files: TFile[];
+  binaryFiles?: TBinary;
+  tree: StorefrontThemeFileTreeNode[];
+  sourceGeneration: number;
+  latestPublishedRevision?: TRevision;
+};
+
+/**
+ * Incrementally patches an existing non-public text file in the cached
+ * `storefrontThemeFileQueries.tree(...)` payload, keeping `binaryFiles` and
+ * `latestPublishedRevision` intact. Returns `patched: false` when the caller
+ * must fall back to invalidation (cold cache, newly created file, or public
+ * path).
+ */
+export function patchSavedThemeFileInTreeData<
+  T extends ThemeFilesTreeCacheShape,
+>(
+  old: T | undefined,
+  saved: StorefrontThemeFileDTO & { sourceGeneration?: number | null },
+): { patched: true; data: T } | { patched: false; data: T | undefined } {
+  if (!old?.files || isThemePublicPath(saved.path)) {
+    return { patched: false, data: old };
+  }
+  const index = old.files.findIndex((file) => file.path === saved.path);
+  if (index === -1) {
+    return { patched: false, data: old };
+  }
+  const existing = old.files[index]!;
+  // Reject stale file version for the same row id (never overwrite newer cache).
+  if (existing.id === saved.id && saved.version < existing.version) {
+    return { patched: false, data: old };
+  }
+  // Require an exact server generation to prove no cross-tab write was missed:
+  // - `old.sourceGeneration + 1`: normal contiguous single-file save.
+  // - `old.sourceGeneration` with identical id/version/content: idempotent
+  //   second pass after `visual-editor-shell.tsx` already applied this save.
+  // Missing generation, stale generation, or a gap (> +1) falls back to full
+  // invalidation so cross-tab changes are never silently hidden.
+  const incomingGen = saved.sourceGeneration;
+  if (
+    typeof incomingGen !== "number" ||
+    !Number.isSafeInteger(incomingGen) ||
+    incomingGen < 1
+  ) {
+    return { patched: false, data: old };
+  }
+  const isContiguous = incomingGen === old.sourceGeneration + 1;
+  const isIdempotentSameSave =
+    incomingGen === old.sourceGeneration &&
+    existing.id === saved.id &&
+    existing.version === saved.version &&
+    existing.content === saved.content;
+  if (!isContiguous && !isIdempotentSameSave) {
+    return { patched: false, data: old };
+  }
+  if (isIdempotentSameSave) {
+    const nextTree = updateFileTreeNode(old.tree, saved);
+    return {
+      patched: true,
+      data: nextTree === old.tree ? old : { ...old, tree: nextTree },
+    };
+  }
+  const nextFiles = old.files.slice();
+  nextFiles[index] = { ...existing, ...saved };
+  const nextTree = updateFileTreeNode(old.tree, saved);
+  return {
+    patched: true,
+    data: {
+      ...old,
+      sourceGeneration: incomingGen,
+      files: nextFiles,
+      tree: nextTree,
+    },
+  };
 }

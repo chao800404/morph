@@ -38,6 +38,7 @@ import {
 } from "@/lib/storefront/editor/astro-design-selection";
 import type { AstroRouteBindingsView } from "@/lib/storefront/source-language/astro-route-bindings";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
+import { updateFileTreeNode } from "@/lib/storefront/theme-file-tree";
 import { writeThemePublicTextFile } from "../-queries/theme-binary-files";
 import {
   commitPendingContent,
@@ -13150,11 +13151,25 @@ export function VisualEditorShell({
               ).queryKey,
               (old) => {
                 if (!old?.files || isThemePublicPath(filePath)) return old;
-                const exists = old.files.some((file) => file.path === filePath);
+                const incomingGen = res.data.sourceGeneration;
+                if (
+                  typeof incomingGen === "number" &&
+                  incomingGen < old.sourceGeneration
+                ) {
+                  return old;
+                }
+                const existing = old.files.find((file) => file.path === filePath);
+                if (
+                  existing &&
+                  existing.id === res.data.id &&
+                  res.data.version < existing.version
+                ) {
+                  return old;
+                }
+                const exists = Boolean(existing);
                 return {
                   ...old,
-                  sourceGeneration:
-                    res.data.sourceGeneration ?? old.sourceGeneration,
+                  sourceGeneration: incomingGen ?? old.sourceGeneration,
                   files: exists
                     ? old.files.map((file) =>
                         file.path === filePath
@@ -13162,6 +13177,9 @@ export function VisualEditorShell({
                           : file,
                       )
                     : [...old.files, res.data],
+                  tree: exists
+                    ? updateFileTreeNode(old.tree, res.data)
+                    : old.tree,
                 };
               },
             );

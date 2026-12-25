@@ -64,6 +64,7 @@ import {
 import { writeThemeBinaryFile, writeThemePublicTextFile } from "../-queries/theme-binary-files";
 import { isEditablePublicTextPath } from "@/lib/storefront/editor/public-text-file";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
+import { patchSavedThemeFileInTreeData } from "@/lib/storefront/theme-file-tree";
 import {
   isEditorWritePaused,
   refusalOfThemeBinaryWrite,
@@ -466,6 +467,8 @@ function withGeneratedRouteTree(
  * under it — and a context menu open on a row closed itself whenever the
  * workspace re-rendered, as it does while a preview restarts.
  */
+const ACCEPT_ALL_DROPS = () => true;
+
 function FolderRow({
   node,
   disabled,
@@ -475,23 +478,32 @@ function FolderRow({
   disabled: boolean;
   children: React.ReactNode;
 }) {
+  const dragData = useMemo(() => ({ path: node.path }), [node.path]);
+  const dropData = useMemo(() => ({ folder: node.path }), [node.path]);
   const { ref: dragRef, isDragging } = useDraggable({
     id: `path:${node.path}`,
-    data: { path: node.path },
+    data: dragData,
     disabled,
   });
   const { ref: dropRef, isDropTarget } = useDroppable({
     id: `folder:${node.path}`,
-    data: { folder: node.path },
-    accept: () => true,
+    data: dropData,
+    accept: ACCEPT_ALL_DROPS,
   });
+  // Stable callback ref: an inline arrow detaches and re-attaches both
+  // `@dnd-kit/react` refs on every render, triggering O(N^2) signal + DOM
+  // attribute scans across the entire file tree during saves and typing.
+  const mergedRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      dragRef(element);
+      dropRef(element);
+    },
+    [dragRef, dropRef],
+  );
 
   return (
     <div
-      ref={(element) => {
-        dragRef(element);
-        dropRef(element);
-      }}
+      ref={mergedRef}
       // The header alone is the drop zone. Wrapping the whole subtree would
       // make dropping on any descendant mean "into this folder" and would
       // highlight everything under it, which says nothing about where the
@@ -522,9 +534,10 @@ function FileRow({
   disabled: boolean;
   children: React.ReactNode;
 }) {
+  const dragData = useMemo(() => ({ path }), [path]);
   const { ref, isDragging } = useDraggable({
     id: `path:${path}`,
-    data: { path },
+    data: dragData,
     disabled,
   });
   return (
@@ -1452,14 +1465,28 @@ const EditorCodeWorkspaceContent = forwardRef<
       confirmed?: boolean;
     }) => {
       const { path, content, confirmed } = variables;
+      // Captured before `onSaveFile` runs because the shell updates
+      // `storefrontThemeFileQueries.tree(...)` before returning to `onSuccess`.
+      const treeKey = storefrontThemeFileQueries.tree(
+        storefrontId,
+        themeId,
+      ).queryKey;
+      const existedInTreeCache =
+        !isThemePublicPath(path) &&
+        Boolean(
+          queryClient
+            .getQueryData(treeKey)
+            ?.files?.some((file) => file.path === path),
+        );
       // Answered in `onSettled`, which receives this same object.
       sentWritesRef.current.sent(variables);
       markWorkspaceSaving(path, workspaceScope);
       if (onSaveFile) {
-        return onSaveFile(path, content, {
+        const saved = await onSaveFile(path, content, {
           confirmed,
           codeEdit: authorEditedPathsRef.current.has(path),
         });
+        return saved ? { saved, existedInTreeCache } : null;
       }
 
       const state = useThemeWorkspaceStore
@@ -1500,10 +1527,12 @@ const EditorCodeWorkspaceContent = forwardRef<
         }
         throw new Error(res.message);
       }
-      return res.data;
+      return { saved: res.data, existedInTreeCache };
     },
-    onSuccess: (saved, variables) => {
+    onSuccess: (outcome, variables) => {
+      const saved = outcome?.saved;
       if (!saved) return;
+      const existedInTreeCache = outcome.existedInTreeCache;
       // This answer confirms the write it belongs to, never an undo, redo
       // or typing that came after the write was sent. Decided before the
       // baseline moves, so the sync effect sees the outcome.
@@ -1529,9 +1558,54 @@ const EditorCodeWorkspaceContent = forwardRef<
       syncCombinedDirtyPaths(
         useThemeWorkspaceStore.getState().getDirtyFiles(workspaceScope),
       );
-      queryClient.invalidateQueries({
-        queryKey: storefrontThemeFileQueries.all(),
-      });
+      const treeKey = storefrontThemeFileQueries.tree(
+        storefrontId,
+        themeId,
+      ).queryKey;
+      let patchedTree = false;
+      if (existedInTreeCache && !isThemePublicPath(saved.path)) {
+        const currentTree = queryClient.getQueryData(treeKey);
+        const patched = patchSavedThemeFileInTreeData(currentTree, saved);
+        if (patched.patched) {
+          queryClient.setQueryData(treeKey, patched.data);
+          patchedTree = true;
+        }
+      }
+      if (patchedTree) {
+        // Keep the tree cache hot for existing non-public text file saves;
+        // invalidate only dependent non-tree queries (inactive unless open).
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.file(
+            storefrontId,
+            themeId,
+            saved.path,
+          ).queryKey,
+        });
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.contentAudit(
+            storefrontId,
+            themeId,
+          ).queryKey,
+        });
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.manifestMigrationPreview(
+            storefrontId,
+            themeId,
+          ).queryKey,
+        });
+        queryClient.invalidateQueries({
+          queryKey: [
+            "storefront-theme-files",
+            storefrontId,
+            themeId,
+            "rollback-preview",
+          ],
+        });
+      } else {
+        queryClient.invalidateQueries({
+          queryKey: storefrontThemeFileQueries.all(),
+        });
+      }
       if (!variables.silent) toast.success(`Saved ${saved.path}`);
       // The editor shell's save boundary has already written the complete
       // workspace into the running preview and asked Vite to apply its native
