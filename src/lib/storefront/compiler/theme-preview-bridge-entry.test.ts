@@ -2256,6 +2256,69 @@ describe("the ping a ready is confirmed with (C5 option A)", () => {
     .program as unknown as Node & { body: Node[] };
   const text = (node: Node) => BRIDGE.slice(node.start, node.end);
 
+  function scheduleReady(navigation: boolean, state: DocumentReadyState, hydrated = false) {
+    const block = ast.body.find(
+      (node) => node.type === "IfStatement" && text(node.test as Node) === "channel",
+    ) as Node & { consequent: { body: Node[] } };
+    const schedule = block.consequent.body.find(
+      (node) => node.type === "IfStatement" && text(node).includes("queueMicrotask(reportReady)"),
+    )!;
+    const ready = vi.fn();
+    const redraw = vi.fn();
+    const win = Object.assign(new EventTarget(), {
+      __morphPreviewRouter: hydrated,
+      $_TSR: { hydrated },
+      requestAnimationFrame: (callback: () => void) => queueMicrotask(callback),
+    });
+    const doc = Object.assign(new EventTarget(), { readyState: state });
+    new Function(
+      "window", "document", "documentNavigation", "reportReady", "drawOverlays",
+      "selectedItem", "hoveredItem", text(schedule),
+    )(win, doc, navigation, ready, redraw, {}, null);
+    return { win, doc, ready, redraw };
+  }
+
+  it("enables the parsed Astro page before slow assets finish and redraws without a second ready", async () => {
+    const { win, ready, redraw } = scheduleReady(true, "interactive");
+    await Promise.resolve();
+    expect(ready).toHaveBeenCalledTimes(1);
+    win.dispatchEvent(new Event("load"));
+    await Promise.resolve();
+    expect(redraw).toHaveBeenCalledTimes(1);
+    expect(ready).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces asset changes into one redraw and releases the listeners on load", async () => {
+    const { win, doc, redraw } = scheduleReady(true, "interactive");
+    doc.dispatchEvent(new Event("load"));
+    doc.dispatchEvent(new Event("error"));
+    await Promise.resolve();
+    expect(redraw).toHaveBeenCalledTimes(1);
+    win.dispatchEvent(new Event("load"));
+    await Promise.resolve();
+    doc.dispatchEvent(new Event("load"));
+    await Promise.resolve();
+    expect(redraw).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the load gate for a still-parsing document and an unhydrated router", async () => {
+    for (const page of [scheduleReady(true, "loading"), scheduleReady(false, "interactive")]) {
+      await Promise.resolve();
+      expect(page.ready).not.toHaveBeenCalled();
+      page.win.dispatchEvent(new Event("load"));
+      expect(page.ready).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("keeps immediate readiness after load or Start hydration", async () => {
+    for (const page of [scheduleReady(true, "complete"), scheduleReady(false, "interactive", true)]) {
+      await Promise.resolve();
+      expect(page.ready).toHaveBeenCalledTimes(1);
+      page.win.dispatchEvent(new Event("load"));
+      expect(page.ready).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("answers it from a listener added at module evaluation, before the ready is scheduled, through the protocol's poster", () => {
     // Both are statements of the one top-level `if (channel) { ... }`
     // block, run once when the module is evaluated: no function between.
