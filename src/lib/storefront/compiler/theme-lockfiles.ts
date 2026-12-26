@@ -12,9 +12,7 @@ import { parseJsonc } from "../theme-framework/jsonc";
  */
 export type ThemeLockfileManager = "pnpm" | "yarn" | "bun";
 
-export const THEME_LOCKFILE_PATHS: Readonly<
-  Record<ThemeLockfileManager, string>
-> = { pnpm: "pnpm-lock.yaml", yarn: "yarn.lock", bun: "bun.lock" };
+export { MANAGER_LOCKFILES as THEME_LOCKFILE_PATHS } from "../theme-framework/theme-package-files";
 
 export type LockedThemePackage = Readonly<{
   /** The package installed, and the name it is installed under (an alias). */

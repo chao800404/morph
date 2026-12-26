@@ -1,7 +1,11 @@
 import { parse } from "@babel/parser";
 import type { Node } from "@babel/types";
 
-import { literalOptions } from "./literal-config";
+import {
+  literalOptions,
+  runtimeValue,
+  singleRuntimeImport,
+} from "./literal-config";
 
 function off(node?: Node) {
   return !node || (node.type === "BooleanLiteral" && !node.value);
@@ -41,16 +45,20 @@ export function staticAstroConfig(
     return false;
   if (files.some(astroRendersOnDemand)) return false;
   try {
-    const { body } = parse(configs[0]!.content, {
+    const { program } = parse(configs[0]!.content, {
       sourceType: "module",
-    }).program;
+      plugins: configs[0]!.path.endsWith("ts") ? ["typescript"] : [],
+    });
+    const body = program.body.filter(
+      (node) => node.type !== "ImportDeclaration" || node.importKind !== "type",
+    );
     if (body.length !== 3) return false;
     let adapter: string | undefined;
     let define: string | undefined;
     for (const decl of body.slice(0, 2)) {
-      if (decl.type !== "ImportDeclaration" || decl.specifiers.length !== 1)
-        return false;
-      const spec = decl.specifiers[0]!;
+      if (decl.type !== "ImportDeclaration") return false;
+      const spec = singleRuntimeImport(decl);
+      if (!spec) return false;
       if (
         decl.source.value === "@astrojs/cloudflare" &&
         spec.type === "ImportDefaultSpecifier"
@@ -68,7 +76,7 @@ export function staticAstroConfig(
     const statement = body[2];
     if (!adapter || !define || statement?.type !== "ExportDefaultDeclaration")
       return false;
-    const call = statement.declaration;
+    const call = runtimeValue(statement.declaration);
     if (
       call.type !== "CallExpression" ||
       call.callee.type !== "Identifier" ||

@@ -225,7 +225,8 @@ export class ThemeBuildService {
         return content === null ? [] : [{ path, content }];
       };
       const files = (await Promise.all(THEME_LOCKFILE_PATHS.map(read))).flat();
-      if (lockedAstroVersion(files) === null) {
+      // With competing locks packageManager selects the one installed.
+      if (files.length > 1 || lockedAstroVersion(files) === null) {
         files.push(
           ...(await Promise.all(THEME_TOOLCHAIN_HINT_PATHS.map(read))).flat(),
         );

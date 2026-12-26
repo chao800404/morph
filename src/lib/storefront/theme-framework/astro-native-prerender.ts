@@ -254,9 +254,12 @@ export function astroWrapperConfigSource(
   return `// Written by Morph for this build (astro-native-prerender.ts). The
 // project's own config is imported unchanged; Morph adds only its
 // integration, last, and the Cloudflare adapter when the project names none.
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import themeConfig from ${JSON.stringify(`../${themeConfigPath}`)};
-import { morphAstroBuild } from ${JSON.stringify(`./${ASTRO_BUILD_INTEGRATION_PATH.split("/").pop()}`)};
+// Astro closes Vite's config runner before the build hooks run. Load only
+// Morph's integration via Node so its deferred imports survive that close.
+const { morphAstroBuild } = createRequire(import.meta.url)(${JSON.stringify(`./${ASTRO_BUILD_INTEGRATION_PATH.split("/").pop()}`)});
 
 const own = (await themeConfig) ?? {};
 // Astro's default project: no adapter, a static site.

@@ -63,6 +63,7 @@ export type MaterializeThemeBuildInputParams = {
   astroThemes?: boolean;
 };
 
+import { planNativeWranglerConfig } from "../theme-framework/cloudflare-native-build";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 
 export { NATIVE_START_COMPILER_ID };
@@ -342,9 +343,23 @@ export function normalizeRevisionSnapshot(
       const upgrade = hasEarlierStarterPins(sortedFiles)
         ? ` Apply the Starter upgrade (Starter ${STOREFRONT_STARTER_TEMPLATE_VERSION}) in the editor before building again: package.json still has toolchain versions an earlier Starter wrote.`
         : "";
-      throw new Error(
-        `INVALID_START_PACKAGE: ${packageDiagnostics.join("; ")}${upgrade}${ownPackages?.ok && ownPackages.install === null && ownPackages.notUsed ? ` To build with this project's own packages instead: ${ownPackages.notUsed.message}` : ""}`,
-      );
+      // A package mismatch must not hide a second, independent deployment
+      // blocker. Read the author config with the same contract as the build.
+      const diagnostics = [packageDiagnostics.join("; ") + upgrade];
+      if (ownPackages) {
+        if (!ownPackages.ok) diagnostics.push(ownPackages.message);
+        else if (!ownPackages.install && ownPackages.notUsed) {
+          diagnostics.push(
+            `To build with this project's own packages instead: ${ownPackages.notUsed.message}`,
+          );
+        }
+        const config = planNativeWranglerConfig(
+          new Map(sortedFiles.map(({ path, content }) => [path, content])),
+          { contract: "start-ssr" },
+        );
+        if (!config.ok) diagnostics.push(config.message);
+      }
+      throw new Error(`INVALID_START_PACKAGE: ${diagnostics.join(" ")}`);
     }
   }
 

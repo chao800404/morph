@@ -367,6 +367,7 @@ snapshots:
 
   it("checks pnpm 12's manager and project documents separately, installing the original bytes", () => {
     const install = installed(two());
+    expect(installed(project("pnpm", { lockfile: (s) => header + s })).manager?.version).toBe("12.9.1");
     expect(install.lockfile).toBe(header + MANAGED_LOCKFILES.pnpm.content);
     expect(install.manager?.version).toBe("12.9.1");
     expect(install.packageNames).not.toContain("pnpm");

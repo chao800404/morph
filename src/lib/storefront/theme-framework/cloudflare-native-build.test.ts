@@ -975,9 +975,26 @@ it("supplies a checked Start config for a project with the Vite adapter and no W
   files.set("wrangler.jsonc", "{broken");
   expect(plan().ok).toBe(false);
   files.delete("wrangler.jsonc");
+  files.set("vite.config.ts", 'import * as cf from "@cloudflare/vite-plugin"; export default { plugins: [cf.cloudflare()] };');
+  expect(plan().ok).toBe(true);
+  files.set("vite.config.ts", 'import type * as cf from "@cloudflare/vite-plugin"; cf.cloudflare()');
+  expect(plan().ok).toBe(false);
   files.set(
     "vite.config.ts",
     '// import {cloudflare} from "@cloudflare/vite-plugin"; cloudflare()',
   );
   expect(plan().ok).toBe(false);
+});
+
+it("distinguishes generated Nitro Workers config from a verified Cloudflare Vite build", async () => {
+  const { planNativeWranglerConfig } = await import("./cloudflare-native-build");
+  const files = new Map([
+    ["vite.config.ts", 'import {nitro} from "nitro/vite"; export default {plugins:[nitro({preset:"cloudflare-module"})]};'],
+    ["package.json", '{"devDependencies":{"nitro":"3.0.0"}}'],
+  ]);
+  expect(planNativeWranglerConfig(files, { contract: "start-ssr" })).toMatchObject({
+    ok: false,
+    code: "NATIVE_WRANGLER_CONFIG",
+    message: expect.stringMatching(/Nitro.*@cloudflare\/vite-plugin/),
+  });
 });

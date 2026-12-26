@@ -618,6 +618,20 @@ describe("Theme Build Input Materializer (Phase 4B-2)", () => {
       },
     ];
 
+    const native = [
+      ...files.filter((file) => file.path !== "package.json"),
+      { path: "package.json", content: '{"dependencies":{"react":"18.0.0"}}' },
+      { path: "vite.config.ts", content: "export default {}" },
+    ];
+    const checkNative = () => normalizeRevisionSnapshot(native, "rev-native", {
+      nativeStartBuild: true,
+    });
+    expect(checkNative).toThrow(/INVALID_START_PACKAGE:.*NATIVE_WRANGLER_CONFIG/);
+    native.push({
+      path: "wrangler.jsonc",
+      content: '{"compatibility_date":"2025-09-02","migrations":[{"tag":"v1"}]}',
+    });
+    expect(checkNative).toThrow(/INVALID_START_PACKAGE:.*NATIVE_BINDINGS_UNMAPPED:.*migrations/);
     expect(() => normalizeRevisionSnapshot(files, "rev-start")).not.toThrow();
     expect(() =>
       normalizeRevisionSnapshot(

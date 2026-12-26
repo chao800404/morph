@@ -1,3 +1,4 @@
+import { declaredManager } from "../theme-framework/theme-package-files";
 import { JSON_SCHEMA, load as loadYaml } from "js-yaml";
 import {
   THEME_LOCKFILE_PATHS,
@@ -80,19 +81,6 @@ const refused = (
   code: Extract<ThemePackageManagerChoice, { kind: "refused" }>["code"],
   message: string,
 ): ThemePackageManagerChoice => ({ kind: "refused", code, message });
-
-/** `pnpm@10.34.5+sha512.…`, as Corepack writes it. */
-function declaredManager(
-  manifest: Readonly<Record<string, unknown>>,
-): Readonly<{ name: string; version: string }> | null {
-  const match =
-    typeof manifest.packageManager === "string"
-      ? /^([a-z]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/.exec(
-          manifest.packageManager,
-        )
-      : null;
-  return match ? { name: match[1]!, version: match[2]! } : null;
-}
 
 /**
  * A key that says where packages come from, who asks, or what code runs in
@@ -367,7 +355,7 @@ export function chooseThemePackageManager(
       ? declared.version
       : legacyPnpm
         ? "8.15.9"
-        : defaultVersion(name, read.format);
+        : (read.managerVersion ?? defaultVersion(name, read.format));
   if (read.managerVersion && version !== read.managerVersion) {
     return refused(
       "THEME_DEPS_LOCKFILE_UNSUPPORTED",
