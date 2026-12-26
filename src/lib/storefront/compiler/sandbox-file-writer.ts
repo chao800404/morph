@@ -220,6 +220,62 @@ export function sandboxUnpackCommand(
   return `{ mkdir -p ${directories.join(" ")} && ${steps.join(" && ")}; }; unpacked=$?; rm -f ${quotedPack}; [ "$unpacked" -eq 0 ]`;
 }
 
+// Live Preview has Node in its container. For a full pack the portable
+// command would spawn hundreds of processes. Use one process, retaining
+// the on-disk digest check for each destination. Only data travels in argv.
+// On smaller packs Node startup can outweigh the subprocess savings.
+const PREVIEW_NODE_MIN_FILES = 16;
+const PREVIEW_UNPACK = `// morph:unpack-preview
+const fs = require("node:fs");
+const { createHash } = require("node:crypto");
+const { dirname } = require("node:path");
+const [pack, files] = JSON.parse(process.argv[1]);
+try {
+  const size = files.reduce((n, file) => n + file.sizeBytes, 0);
+  if (fs.statSync(pack).size !== size) throw Error("Unexpected pack size");
+  const input = fs.openSync(pack, "r");
+  const bytes = Buffer.alloc(Math.max(...files.map(file => file.sizeBytes)));
+  const dirs = new Set();
+  function read(fd, length) {
+    let offset = 0;
+    while (offset < length) {
+      const n = fs.readSync(fd, bytes, offset, length - offset, null);
+      if (!n) throw Error("Truncated file");
+      offset += n;
+    }
+    return bytes.subarray(0, length);
+  }
+  for (const { path, sizeBytes, sha256 } of files) {
+    const dir = dirname(path);
+    if (!dirs.has(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+      dirs.add(dir);
+    }
+    fs.writeFileSync(path, read(input, sizeBytes));
+    const output = fs.openSync(path, "r");
+    if (fs.fstatSync(output).size !== sizeBytes ||
+        createHash("sha256").update(read(output, sizeBytes)).digest("hex") !== sha256) {
+      throw Error("File verification failed");
+    }
+    fs.closeSync(output);
+  }
+  fs.closeSync(input);
+} finally {
+  fs.unlinkSync(pack);
+}
+`;
+
+function previewUnpackCommand(
+  pack: string,
+  files: readonly SandboxPackedFile[],
+): string {
+  const data = shellSingleQuote(JSON.stringify([pack, files]));
+  const command = `node -e ${shellSingleQuote(PREVIEW_UNPACK)} ${data}`;
+  return Buffer.byteLength(command) <= SANDBOX_UNPACK_COMMAND_CHARS
+    ? command
+    : sandboxUnpackCommand(pack, files);
+}
+
 /** Stored files written into a sandbox, small ones several to a call. */
 export type SandboxPackedWriter = Readonly<{
   /**
@@ -265,6 +321,7 @@ export function sandboxPackedWriter(
     maxPackFiles?: number;
     /** Maximum packs uploaded and unpacked concurrently (default 1: serial). */
     flushConcurrency?: number;
+    nodeUnpack?: boolean;
   }>,
 ): SandboxPackedWriter {
   const partBytes = options.partBytes ?? SANDBOX_WRITE_PART_BYTES;
@@ -313,7 +370,11 @@ export function sandboxPackedWriter(
     await session.writeFile(pack, encoded, { encoding: "base64" });
     encoded = null;
     const unpacked = await session
-      .exec(sandboxUnpackCommand(pack, described))
+      .exec(
+        options.nodeUnpack && described.length >= PREVIEW_NODE_MIN_FILES
+          ? previewUnpackCommand(pack, described)
+          : sandboxUnpackCommand(pack, described),
+      )
       .catch(async (error: unknown) => {
         await session
           .exec(`rm -f ${shellSingleQuote(pack)}`)
@@ -480,6 +541,7 @@ export function sandboxBulkWriter(
     partBytes?: number;
     maxPackFiles?: number;
     flushConcurrency?: number;
+    nodeUnpack?: boolean;
   }>,
 ): SandboxBulkWriter {
   const packed = sandboxPackedWriter(session, options);
