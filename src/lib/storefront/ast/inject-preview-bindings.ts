@@ -1679,11 +1679,8 @@ export function injectPreviewBindings(
       // The author's own error to see and fix. Annotating a guess at what they
       // meant would only change which error they get.
       skipped.push({ path: file.path, reason: "Source could not be parsed." });
-      asts.delete(file.path);
       return file;
     }
-
-    try {
 
     const declared = declaredFor(file);
     const attributeForwardingComponents =
@@ -2387,9 +2384,6 @@ export function injectPreviewBindings(
     content += file.content.slice(copied);
     annotated[file.path] = count;
     return { path: file.path, content };
-    } finally {
-      asts.delete(file.path);
-    }
   });
 
   return { files: out, annotated, sections, skipped, warnings, hideGuarded };
