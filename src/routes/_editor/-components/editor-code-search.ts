@@ -44,15 +44,6 @@ function createSearchExpression(
   }
 }
 
-function lineAndColumn(content: string, offset: number) {
-  const prefix = content.slice(0, offset);
-  const lines = prefix.split("\n");
-  return {
-    line: lines.length,
-    column: (lines.at(-1)?.length ?? 0) + 1,
-  };
-}
-
 export function findEditorCodeMatches(
   files: readonly EditorCodeSearchFile[],
   query: string,
@@ -65,18 +56,29 @@ export function findEditorCodeMatches(
   const results: EditorCodeSearchMatch[] = [];
   for (const file of files) {
     expression.lastIndex = 0;
+    const content = file.content;
+    // Advance forward per file so each character is scanned at most once
+    // for line/column numbers instead of slicing from offset 0 per match.
+    let cursor = 0;
+    let line = 1;
+    let lineStart = 0;
     let match: RegExpExecArray | null;
-    while ((match = expression.exec(file.content))) {
-      const position = lineAndColumn(file.content, match.index);
-      const lineStart = file.content.lastIndexOf("\n", match.index - 1) + 1;
-      const nextLineBreak = file.content.indexOf("\n", match.index);
-      const lineEnd = nextLineBreak < 0 ? file.content.length : nextLineBreak;
+    while ((match = expression.exec(content))) {
+      let nl = content.indexOf("\n", cursor);
+      while (nl !== -1 && nl < match.index) {
+        line += 1;
+        lineStart = nl + 1;
+        nl = content.indexOf("\n", lineStart);
+      }
+      cursor = match.index;
+      const column = match.index - lineStart + 1;
+      const lineEnd = nl < 0 ? content.length : nl;
       results.push({
         path: file.path,
-        line: position.line,
-        column: position.column,
-        endColumn: position.column + match[0].length,
-        preview: file.content.slice(lineStart, lineEnd).trim(),
+        line,
+        column,
+        endColumn: column + match[0].length,
+        preview: content.slice(lineStart, lineEnd).trim(),
         match: match[0],
       });
       if (results.length >= limit) return results;

@@ -50,7 +50,9 @@ export function EditorCodeSearchPanel({
   const grouped = useMemo(() => {
     const result = new Map<string, EditorCodeSearchMatch[]>();
     for (const match of matches) {
-      result.set(match.path, [...(result.get(match.path) ?? []), match]);
+      const bucket = result.get(match.path);
+      if (bucket) bucket.push(match);
+      else result.set(match.path, [match]);
     }
     return [...result.entries()];
   }, [matches]);
