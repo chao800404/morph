@@ -942,3 +942,42 @@ describe("Astro's planner, which shares the Wrangler copy", () => {
     expect(planned.file.content).toBe(`${JSON.stringify(config, null, 2)}\n`);
   });
 });
+
+it("supplies a checked Start config for a project with the Vite adapter and no Wrangler file", async () => {
+  const { planNativeWranglerConfig } =
+    await import("./cloudflare-native-build");
+  const files = new Map([
+    [
+      "vite.config.ts",
+      'import {cloudflare as cf} from "@cloudflare/vite-plugin"; export default {plugins:[cf()]};',
+    ],
+    [
+      "package.json",
+      JSON.stringify({
+        devDependencies: { "@cloudflare/vite-plugin": "1.62.4" },
+      }),
+    ],
+    ["src/server.ts", "export default {}"],
+  ]);
+  const plan = () => planNativeWranglerConfig(files, { contract: "start-ssr" });
+  const result = plan();
+  if (!result.ok) throw new Error(result.message);
+  expect(JSON.parse(result.file.content)).toMatchObject({
+    main: "../src/server.ts",
+    compatibility_date: "2025-09-02",
+  });
+  expect(result.notices?.length).toBe(1);
+  expect(files.has("wrangler.jsonc")).toBe(false);
+  expect(planNativeWranglerConfig(files).ok).toBe(false);
+  files.set("wrangler.toml", "name='author'");
+  expect(plan().ok).toBe(false);
+  files.delete("wrangler.toml");
+  files.set("wrangler.jsonc", "{broken");
+  expect(plan().ok).toBe(false);
+  files.delete("wrangler.jsonc");
+  files.set(
+    "vite.config.ts",
+    '// import {cloudflare} from "@cloudflare/vite-plugin"; cloudflare()',
+  );
+  expect(plan().ok).toBe(false);
+});

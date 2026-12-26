@@ -1,3 +1,5 @@
+import { resolveThemeStartServerEntry } from "../compiler/theme-start-toolchain";
+import { callsCloudflarePlugin } from "./config-source";
 import {
   isIgnoredThemeProjectFile,
   isPackageManagerConfigPath,
@@ -171,11 +173,43 @@ export function refuseNativeReservedPaths(
     : null;
 }
 
+// Only a Start project already targeting the Cloudflare Vite plugin can
+// use a binding-free default. Never replace a different deployment config.
+function startWorkerDefaults(
+  files: ReadonlyMap<string, string>,
+): string | null {
+  if (files.has("cloudflare.config.ts")) return null;
+  const config = [...files.keys()].find((path) =>
+    /^vite\.config\.(ts|js|mjs)$/.test(path),
+  );
+  if (!config || !callsCloudflarePlugin(files.get(config)!)) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(files.get("package.json") ?? "null");
+  } catch {
+    return null;
+  }
+  if (
+    ![manifest?.dependencies, manifest?.devDependencies].some(
+      (group) => typeof group?.["@cloudflare/vite-plugin"] === "string",
+    )
+  )
+    return null;
+  return JSON.stringify({
+    name: "morph-start",
+    main: resolveThemeStartServerEntry(
+      [...files.keys()].map((path) => ({ path })),
+    ),
+    compatibility_date: "2025-09-02",
+    compatibility_flags: ["nodejs_compat"],
+  });
+}
+
 /**
  * Morph's copy of the project's Wrangler config, the file the Cloudflare
  * plugin is pointed at, or why the project's config cannot be supplied.
  *
- * The project has exactly one `wrangler.jsonc` or `wrangler.json`; it is read
+ * Where present, a single `wrangler.jsonc` or `wrangler.json` is read
  * as written and declares no binding Morph cannot map.
  *
  * `contract: "start-ssr"` holds the config to the Wrangler key contract
@@ -202,7 +236,11 @@ export function planNativeWranglerConfig(
   const wranglerConfigs = WRANGLER_CONFIG_FILES.filter((path) =>
     byPath.has(path),
   );
-  if (wranglerConfigs.length !== 1) {
+  const defaults =
+    options.contract === "start-ssr" && !wranglerConfigs.length
+      ? startWorkerDefaults(byPath)
+      : null;
+  if (!defaults && wranglerConfigs.length !== 1) {
     return refuseNativeBuild(
       "NATIVE_WRANGLER_CONFIG",
       wranglerConfigs.length === 0
@@ -210,9 +248,10 @@ export function planNativeWranglerConfig(
         : "The project has both wrangler.jsonc and wrangler.json.",
     );
   }
+  const file = wranglerConfigs[0] ?? NATIVE_WRANGLER_CONFIG_PATH;
   let wrangler: Record<string, unknown>;
   try {
-    const parsed = parseJsonc(byPath.get(wranglerConfigs[0]!)!);
+    const parsed = parseJsonc(defaults ?? byPath.get(file)!);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("not an object");
     }
@@ -224,7 +263,6 @@ export function planNativeWranglerConfig(
     );
   }
   if (options.contract === "start-ssr") {
-    const file = wranglerConfigs[0]!;
     const refused = checkNativeWranglerConfig(wrangler, {
       shape: "author",
       file,
@@ -239,9 +277,24 @@ export function planNativeWranglerConfig(
         path: NATIVE_WRANGLER_CONFIG_PATH,
         content: `${JSON.stringify(copy.config, null, 2)}\n`,
       },
-      ...(site.ok && site.notices.length > 0
-        ? { notices: site.notices.map((notice) => ({ ...notice, path: file })) }
-        : {}),
+      ...(defaults
+        ? {
+            notices: [
+              {
+                code: "NATIVE_WRANGLER_DEFAULTS",
+                message:
+                  "No Wrangler file was provided. Morph uses a binding-free Start Worker with nodejs_compat and compatibility date 2025-09-02.",
+              },
+            ],
+          }
+        : site.ok && site.notices.length > 0
+          ? {
+              notices: site.notices.map((notice) => ({
+                ...notice,
+                path: file,
+              })),
+            }
+          : {}),
     };
   }
   const declaredBindings = unmappedBindings(wrangler);
