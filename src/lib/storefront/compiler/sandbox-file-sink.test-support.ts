@@ -15,6 +15,19 @@ export function readSandboxUnpackCommand(command: string): {
   pack: string;
   files: Array<{ offset: number; size: number; path: string; sha256: string }>;
 } | null {
+  if (command.startsWith("node -e '// morph:unpack-preview")) {
+    const [pack, described] = JSON.parse(quotedWords(command)[1]!) as [
+      string,
+      Array<{ path: string; sizeBytes: number; sha256: string }>,
+    ];
+    let offset = 0;
+    const files = described.map(({ path, sizeBytes, sha256 }) => {
+      const file = { path, offset, size: sizeBytes, sha256 };
+      offset += sizeBytes;
+      return file;
+    });
+    return { pack, files };
+  }
   const steps = [...command.matchAll(UNPACK_STEP)];
   const end = UNPACK_END.exec(command);
   if (steps.length === 0 || !end) return null;

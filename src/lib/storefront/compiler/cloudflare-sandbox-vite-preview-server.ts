@@ -2872,6 +2872,7 @@ export class CloudflareSandboxVitePreviewServer {
             {
               partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
               flushConcurrency: 1,
+              nodeUnpack: true,
             },
           ),
         ...(session.listFiles

@@ -207,6 +207,53 @@ describe("a pack of small files, cut by a real shell", () => {
   });
 });
 
+describe("Live Preview staging packs", () => {
+  it("unpacks many files in one process and verifies their bytes on disk", async () => {
+    const session = shellSession("preview");
+    const writer = sandboxBulkWriter(session, {
+      partsDirectory: session.parts,
+      nodeUnpack: true,
+    });
+    const files = Array.from({ length: 64 }, (_, i) => ({
+      path: `${session.base}/深い dir/${i} ' $(id).bin`,
+      content: i === 0 ? new Uint8Array() : allBytes,
+    }));
+    try {
+      for (const file of files) await writer.write(file);
+      await writer.flush();
+      const commands = session.calls.exec.filter((cmd) => cmd.startsWith("node -e "));
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).not.toContain("tail -c");
+      expect(session.calls.writeFile).toEqual([`${session.parts}/pack-0`]);
+      expect(readdirSync(session.parts)).toEqual([]);
+      for (const { path, content } of files) {
+        expect(readFileSync(path).equals(content)).toBe(true);
+      }
+    } finally {
+      await writer.close();
+    }
+  });
+
+  it.each(["digest", "truncated", "extra"])("refuses a pack with a %s mismatch and cleans up", async (failure) => {
+    const session = shellSession("preview-" + failure);
+    const writeFile = session.writeFile;
+    session.writeFile = async (path, content, options) => {
+      const bytes = Buffer.from(content, "base64");
+      if (failure === "digest") bytes[0] = 77;
+      const altered = failure === "extra"
+        ? Buffer.concat([bytes, Buffer.from([1])])
+        : failure === "truncated" ? bytes.subarray(1) : bytes;
+      await writeFile(path, altered.toString("base64"), options);
+    };
+    const writer = sandboxPackedWriter(session, { partsDirectory: session.parts, nodeUnpack: true });
+    for (let i = 0; i < 32; i++) {
+      await writer.write({ path: `${session.base}/${i}`, body: allBytes, sizeBytes: allBytes.length });
+    }
+    await expect(writer.flush()).rejects.toThrow("SANDBOX_FILE_NOT_WRITTEN");
+    expect(readdirSync(session.parts)).toEqual([]);
+  });
+});
+
 describe("how many calls stored files cost a sandbox", () => {
   const PARTS = "/workspace/x.parts";
 
