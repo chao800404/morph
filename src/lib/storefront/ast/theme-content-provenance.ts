@@ -40,7 +40,7 @@
  *   function, a method call on it) makes every claim at or under that path
  *   `unknown` — in every module of the Theme that can reach the same object.
  */
-import { createHash } from "node:crypto";
+import { sha256 } from "../compiler/theme-compiler-hasher";
 import {
   hasProvenRouteLoaderPageOrigin,
   normalizeThemeSourcePath,
@@ -1706,7 +1706,7 @@ const factsByDigest = new Map<string, ModuleFacts>();
 const MAX_FACTS_ENTRIES = 1024;
 
 function factsKeyFor(content: string): string {
-  return createHash("sha256").update(content, "utf8").digest("hex");
+  return `${content.length}:${sha256(content)}`;
 }
 
 function rememberFacts(digest: string, facts: ModuleFacts): void {
