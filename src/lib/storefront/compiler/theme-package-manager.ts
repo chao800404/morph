@@ -361,11 +361,25 @@ export function chooseThemePackageManager(
             `${lockfilePath} is not a lockfile Morph can read (${read.detail}). Write it again: ${relockCommand[name]}.`,
           );
   }
+  const legacyPnpm = name === "pnpm" && read.format === "6.0";
   const version =
     declared?.name === name
       ? declared.version
-      : defaultVersion(name, read.format);
-  if (!version || Number(version.split(".")[0]) < OLDEST_MAJOR[name]) {
+      : legacyPnpm
+        ? "8.15.9"
+        : defaultVersion(name, read.format);
+  if (read.managerVersion && version !== read.managerVersion) {
+    return refused(
+      "THEME_DEPS_LOCKFILE_UNSUPPORTED",
+      `The pnpm lockfile names pnpm ${read.managerVersion}. Set packageManager to the same version and regenerate the lockfile.`,
+    );
+  }
+  if (
+    !version ||
+    (legacyPnpm
+      ? version !== "8.15.9"
+      : Number(version.split(".")[0]) < OLDEST_MAJOR[name])
+  ) {
     return refused(
       "THEME_DEPS_LOCKFILE_UNSUPPORTED",
       `${lockfilePath} (format ${read.format || "unknown"}) is of a ${name} older than Morph installs with. Write it again with a current ${name}: ${relockCommand[name]}.`,

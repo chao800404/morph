@@ -1299,3 +1299,20 @@ describe("a lockfile written before a security patch of Vite", () => {
     });
   });
 });
+
+it("checks a native Start project's own ranges against its lock even when all names are on the platform", () => {
+  const files = editedStartPackages((lock, manifest) => {
+    for (const name of ["nanoid", "zustand"]) {
+      delete manifest.dependencies[name];
+      delete lock.packages[""]!.dependencies[name];
+      delete lock.packages[`node_modules/${name}`];
+    }
+    manifest.dependencies.react = "^19.2.1";
+    lock.packages[""]!.dependencies.react = "^19.2.1";
+  });
+  expect(planThemeDependencyInstall(files, START)).toMatchObject({
+    ok: true,
+    install: { mode: "install" },
+  });
+  expect(() => materialize(files, "tanstack-start")).not.toThrow();
+});

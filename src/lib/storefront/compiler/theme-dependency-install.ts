@@ -1,3 +1,8 @@
+import { THEME_LOCKFILE_PATHS } from "../theme-framework/theme-package-files";
+import {
+  hasEarlierStarterPins,
+  validateThemeStartPackageContract,
+} from "./theme-start-toolchain";
 import type { ThemeToolchain } from "../theme-framework/theme-toolchains";
 import { sha256 } from "./theme-compiler-hasher";
 import type { LockedThemePackage } from "./theme-lockfiles";
@@ -594,7 +599,21 @@ export function planThemeDependencyInstall(
   const declared = declaredPackages(
     files.find((file) => file.path === THEME_PACKAGE_MANIFEST_PATH)?.content,
   );
-  if (!declared || packagesOutside(declared, toolchain).length === 0) {
+  // A project may use only familiar names but declare ranges or its own
+  // React pair. Only choose an install when the linked contract would fail
+  // and the project's frozen lock passes all of the normal pin checks.
+  if (!declared) return { ok: true, install: null };
+  if (packagesOutside(declared, toolchain).length === 0) {
+    if (
+      files.some((file) =>
+        THEME_LOCKFILE_PATHS.some((path) => path === file.path),
+      ) &&
+      validateThemeStartPackageContract(files).length > 0 &&
+      !hasEarlierStarterPins(files)
+    ) {
+      const locked = planOwnPackages(files, toolchain);
+      if (locked.ok && locked.install) return locked;
+    }
     return { ok: true, install: null };
   }
   const plan = planOwnPackages(files, toolchain);
@@ -1152,19 +1171,6 @@ function planManagedPackages(
     ...Object.keys(stringMap(manifest.devDependencies)),
     ...Object.keys(stringMap(manifest.optionalDependencies)),
   ]);
-  // Declared, not only installed: pnpm lets a project import nothing else.
-  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
-  const required = [
-    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []),
-    ...(supplied ? [supplied] : []),
-  ].find((name) => !declared.has(name) || versionsOf(name).length === 0);
-  if (required) {
-    return refuse(
-      "UNSUPPORTED_THEME_TOOLCHAIN",
-      `package.json does not declare "${required}", which Morph builds this Theme with: run ${add(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
-    );
-  }
-
   const warnings: string[] = [];
   const platform = [...pinned.framework, ...pinned.tools];
   for (const name of platform) {
@@ -1228,6 +1234,31 @@ function planManagedPackages(
     }
   }
 
+  // A hoisted pnpm tree exposes the same top-level imports as npm.
+  // Never shadow an existing adapter or change a project's linker.
+  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
+  const supplyFrom =
+    supplied &&
+    by === "pnpm" &&
+    manager.settings.includes("node-linker=hoisted") &&
+    !declared.has(supplied) &&
+    !packages.some(
+      (pkg) => pkg.name === supplied || pkg.installedAs === supplied,
+    ) &&
+    versionsOf("vite").length === 1
+      ? toolchain.root
+      : null;
+  const required = [
+    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []),
+    ...(supplied && !supplyFrom ? [supplied] : []),
+  ].find((name) => !declared.has(name) || versionsOf(name).length === 0);
+  if (required) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `package.json does not declare "${required}", which Morph builds this Theme with: run ${add(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
+    );
+  }
+
   const single = SINGLE_COPY[toolchain.framework] ?? [];
   for (const name of single) {
     const versions = versionsOf(name);
@@ -1254,6 +1285,7 @@ function planManagedPackages(
       manifest: sha256(installManifest),
       lockfile: sha256(lockfile),
       manager,
+      ...(supplyFrom ? { supplied } : {}),
     }),
   );
   return {
@@ -1272,7 +1304,7 @@ function planManagedPackages(
           ...declared,
         ]),
       ].sort(),
-      suppliedPackages: [],
+      suppliedPackages: supplyFrom && supplied ? [supplied] : [],
       rootScripts: scripts.rootScripts,
       npmFlags: [],
       ignoredNpmrcKeys: [
@@ -1282,7 +1314,7 @@ function planManagedPackages(
         ...choice.ignored,
       ],
       warnings,
-      supplyFrom: null,
+      supplyFrom,
     },
   };
 

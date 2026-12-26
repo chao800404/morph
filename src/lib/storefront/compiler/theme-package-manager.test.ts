@@ -343,3 +343,100 @@ describe("the project's own settings of its package manager", () => {
     ).toBe("accepted");
   });
 });
+
+describe("pnpm lockfile layouts", () => {
+  const header = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm: {specifier: 12.9.1, version: 12.9.1}
+packages:
+  pnpm@12.9.1:
+    resolution: {integrity: sha512-abc}
+snapshots:
+  pnpm@12.9.1: {}
+---
+`;
+  const two = (prefix = header, version = "12.9.1") =>
+    project("pnpm", {
+      manifest: { packageManager: "pnpm@" + version },
+      lockfile: (source) => prefix + source,
+    });
+
+  it("checks pnpm 12's manager and project documents separately, installing the original bytes", () => {
+    const install = installed(two());
+    expect(install.lockfile).toBe(header + MANAGED_LOCKFILES.pnpm.content);
+    expect(install.manager?.version).toBe("12.9.1");
+    expect(install.packageNames).not.toContain("pnpm");
+    expect(install.packageNames).toContain("astro");
+    expect(refusal(two(header, "12.9.2"))).toMatch(/LOCKFILE_UNSUPPORTED/);
+    for (const invalid of [
+      header + header,
+      header.replace("configDependencies: {}", "configDependencies: {hook: 1}"),
+      header.replace("sha512-abc", ""),
+      header.replace("integrity: sha512-abc", "tarball: 'file:./pnpm'"),
+      header.replace("packages:", "packages:\n  'other@1': {}"),
+    ])
+      expect(refusal(two(invalid))).toMatch(/LOCKFILE_UNSUPPORTED/);
+  });
+
+  it("reads pnpm 8 package keys and peer variants without flattening the dependency graph", () => {
+    const source = `lockfileVersion: '6.0'
+dependencies:
+  alias: {specifier: 'npm:lib@1.0.0', version: /lib@1.0.0}
+packages:
+  /lib@1.0.0:
+    resolution: {integrity: sha512-abc}
+  /@scope/pkg@2.0.0(react@18.0.0):
+    resolution: {integrity: sha512-abc}
+    dependencies: {lib: 1.0.0}
+  /@scope/pkg@2.0.0(react@19.0.0):
+    resolution: {integrity: sha512-abc}
+    dependencies: {lib: 1.0.0}
+`;
+    const read = readThemeLockfile("pnpm", source);
+    if (!read.ok) throw new Error(read.detail);
+    expect(read.packages.find((p) => p.name === "@scope/pkg")).toMatchObject({
+      version: "2.0.0",
+      copies: 2,
+    });
+    expect(read.packages.find((p) => p.installedAs === "alias")?.name).toBe(
+      "lib",
+    );
+    expect(
+      read.packages.find((p) => p.name === "@scope/pkg")?.dependency("lib"),
+    ).toContain("1.0.0");
+    expect(
+      readThemeLockfile("pnpm", source.replace("/lib@1.0.0}", "link:../lib}")),
+    ).toMatchObject({ ok: false, reason: "local" });
+  });
+});
+
+describe("pnpm adapter supply", () => {
+  const files = (hoist: boolean, legacy: boolean) =>
+    project("pnpm", {
+      manifest: { dependencies: { astro: "7.5.2", ms: "2.1.3" } },
+      files: hoist ? [{ path: ".npmrc", content: "node-linker=hoisted" }] : [],
+      lockfile: () => `lockfileVersion: '${legacy ? "6.0" : "9.0"}'
+packages:
+  ${legacy ? "/" : ""}astro@7.5.2:
+    resolution: {integrity: sha512-abc}
+  ${legacy ? "/" : ""}vite@8.4.4:
+    resolution: {integrity: sha512-abc}
+  ${legacy ? "/" : ""}ms@2.1.3:
+    resolution: {integrity: sha512-abc}
+`,
+    });
+  it.each([false, true])(
+    "only supplies a missing adapter to an explicitly hoisted tree (legacy %s)",
+    (legacy) => {
+      expect(refusal(files(false, legacy))).toContain("@astrojs/cloudflare");
+      const install = installed(files(true, legacy));
+      expect(install.suppliedPackages).toEqual(["@astrojs/cloudflare"]);
+      expect(install.supplyFrom).toBeTruthy();
+      if (legacy) expect(install.manager?.version).toBe("8.15.9");
+    },
+  );
+});

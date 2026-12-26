@@ -1,4 +1,4 @@
-import { FAILSAFE_SCHEMA, load as loadYaml } from "js-yaml";
+import { FAILSAFE_SCHEMA, load as loadYaml, loadAll } from "js-yaml";
 import { parseJsonc } from "../theme-framework/jsonc";
 
 /**
@@ -42,6 +42,7 @@ export type ReadThemeLockfile =
       ok: true;
       /** The lockfile's own format, as it states it. */
       format: string;
+      managerVersion?: string;
       packages: readonly LockedThemePackage[];
     }>
   | Readonly<{
@@ -79,16 +80,120 @@ const local = (name: string): ReadThemeLockfile => ({
   detail: name,
 });
 
+// pnpm 12 can prepend a second graph for the package manager itself.
+// Never let an arbitrary YAML document disappear from the dependency checks.
+function managerGraph(header: YamlMap): string {
+  const reject = (): never => {
+    throw new Error("Invalid pnpm manager document");
+  };
+  const only = (record: YamlMap, keys: string[]) => {
+    if (Object.keys(record).some((key) => !keys.includes(key))) reject();
+  };
+  only(header, ["lockfileVersion", "importers", "packages", "snapshots"]);
+  const importers = map(header.importers);
+  only(importers, ["."]);
+  const root = map(importers["."]);
+  only(root, ["packageManagerDependencies", "configDependencies"]);
+  if (
+    root.configDependencies !== undefined &&
+    (!root.configDependencies ||
+      typeof root.configDependencies !== "object" ||
+      Array.isArray(root.configDependencies) ||
+      Object.keys(root.configDependencies).length !== 0)
+  )
+    reject();
+  const managers = map(root.packageManagerDependencies);
+  only(managers, ["pnpm"]);
+  const manager = map(managers.pnpm);
+  only(manager, ["specifier", "version"]);
+  const version = text(manager.version);
+  if (
+    header.lockfileVersion !== "9.0" ||
+    !/^12\.\d+\.\d+$/.test(version) ||
+    version !== manager.specifier
+  )
+    reject();
+  const packages = map(header.packages);
+  const snapshots = map(header.snapshots);
+  const id = "pnpm@" + version;
+  const optional = map(map(snapshots[id]).optionalDependencies);
+  if (!Object.hasOwn(packages, id) || !Object.hasOwn(snapshots, id)) reject();
+  if (Object.keys(snapshots).some((key) => !Object.hasOwn(packages, key)))
+    reject();
+  for (const [key, value] of Object.entries(packages)) {
+    if (key !== id) {
+      const [name, locked] = splitAt(key);
+      if (
+        !/^@pnpm\/exe\.[a-z0-9-]+$/.test(name) ||
+        locked !== version ||
+        optional[name] !== version
+      )
+        reject();
+    }
+    const entry = map(value);
+    only(entry, ["resolution", "engines", "hasBin", "cpu", "os", "libc"]);
+    const resolution = map(entry.resolution);
+    only(resolution, ["integrity"]);
+    if (!text(resolution.integrity) || !Object.hasOwn(snapshots, key)) reject();
+    only(
+      map(snapshots[key]),
+      key === id ? ["optionalDependencies"] : ["optional"],
+    );
+  }
+  for (const name of Object.keys(optional)) {
+    if (!Object.hasOwn(packages, name + "@" + version)) reject();
+  }
+  return version;
+}
+
 function readPnpm(content: string): ReadThemeLockfile {
-  const lock = yaml(content);
+  const docs = loadAll(content, undefined, { schema: FAILSAFE_SCHEMA });
+  if (docs.length !== 1 && docs.length !== 2)
+    throw new Error("Unexpected pnpm document count");
+  const managerVersion =
+    docs.length === 2 ? managerGraph(map(docs[0])) : undefined;
+  const lock = map(docs.at(-1));
   const format = text(lock.lockfileVersion);
-  const importers = map(lock.importers);
+  if (format !== "9.0" && (format !== "6.0" || managerVersion))
+    throw new Error("Unsupported pnpm lockfile format " + format);
+  const legacy = format === "6.0";
+  const importers =
+    legacy && lock.importers === undefined
+      ? { ".": lock }
+      : map(lock.importers);
   const others = Object.keys(importers).filter((path) => path !== ".");
   if (others.length > 0) {
     return { ok: false, reason: "workspaces", detail: others.join(", ") };
   }
-  const snapshots = map(lock.snapshots);
+  // v6 stores each peer variant and its dependency edges in one entry.
+  // Preserve the original bytes for the frozen install. Normalize only the
+  // view used for the same source, alias and multiple-copy checks as v9.
+  const snapshots = legacy
+    ? (Object.create(null) as YamlMap)
+    : map(lock.snapshots);
+  const packages = map(lock.packages);
+  const withoutSlash = (id: string) => (legacy ? id.replace(/^\//, "") : id);
+  const packageEntries = new Map<string, unknown>();
   const withoutPeers = (id: string) => id.split("(")[0]!;
+  for (const [key, value] of Object.entries(packages)) {
+    const full = withoutSlash(key);
+    if (legacy && (!key.startsWith("/") || !splitAt(full)[1]))
+      return local(key);
+    const id = legacy ? withoutPeers(full) : full;
+    if (legacy) {
+      snapshots[full] = value;
+      if (packageEntries.has(id)) {
+        const previous = map(map(packageEntries.get(id)).resolution);
+        const next = map(map(value).resolution);
+        if (
+          Object.keys(previous).length !== Object.keys(next).length ||
+          Object.keys(previous).some((key) => previous[key] !== next[key])
+        )
+          throw new Error("Inconsistent resolutions for " + id);
+      }
+    }
+    packageEntries.set(id, value);
+  }
   const byId = new Map<string, YamlMap[]>();
   for (const [key, value] of Object.entries(snapshots)) {
     const id = withoutPeers(key);
@@ -96,7 +201,7 @@ function readPnpm(content: string): ReadThemeLockfile {
   }
   const versionOf = (locked: string) => {
     // An alias is given as `real@1.0.0`, any other package as `1.0.0`.
-    const bare = withoutPeers(locked);
+    const bare = withoutPeers(withoutSlash(locked));
     return /^\d/.test(bare) ? bare : splitAt(bare)[1];
   };
 
@@ -104,14 +209,18 @@ function readPnpm(content: string): ReadThemeLockfile {
   const aliases = new Map<string, string[]>();
   const noteAliases = (dependencies: YamlMap, read: (v: unknown) => string) => {
     for (const [as, value] of Object.entries(dependencies)) {
-      const locked = withoutPeers(read(value));
+      const locked = withoutPeers(withoutSlash(read(value)));
       const [name] = splitAt(locked);
-      if (/^\d/.test(locked) || name === as || !(locked in packages)) continue;
+      if (/^\d/.test(locked) || name === as || !packageEntries.has(locked))
+        continue;
       aliases.set(locked, [...(aliases.get(locked) ?? []), as]);
     }
   };
-  const packages = map(lock.packages);
-  for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+  for (const field of [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+  ]) {
     for (const [name, value] of Object.entries(map(root[field]))) {
       if (LOCAL.test(text(map(value).version))) return local(name);
     }
@@ -123,7 +232,7 @@ function readPnpm(content: string): ReadThemeLockfile {
   }
 
   const found: LockedThemePackage[] = [];
-  for (const [id, value] of Object.entries(packages)) {
+  for (const [id, value] of packageEntries) {
     const entry = map(value);
     const [name, rest] = splitAt(id);
     const resolution = map(entry.resolution);
@@ -152,7 +261,12 @@ function readPnpm(content: string): ReadThemeLockfile {
       });
     }
   }
-  return { ok: true, format, packages: found };
+  return {
+    ok: true,
+    format,
+    packages: found,
+    ...(managerVersion ? { managerVersion } : {}),
+  };
 }
 
 type YarnEntry = {
