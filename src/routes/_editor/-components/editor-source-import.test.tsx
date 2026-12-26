@@ -121,3 +121,30 @@ it("after a failed commit, asks for a fresh dry-run and uploads only bytes the s
   });
   vi.unstubAllGlobals();
 });
+
+it("reviews all issues and requires a separate replacement after safe repair", async () => {
+  const zip = new JSZip();
+  for (const name of ["a", "b"])
+    zip.file(
+      "root/public/" + name + ".svg",
+      '<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>',
+    );
+  const bytes = await zip.generateAsync({ type: "arraybuffer" });
+  mocks.commit.mockClear();
+  render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
+  fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
+    target: { files: [{ arrayBuffer: async () => bytes }] },
+  });
+  const fix = await screen.findByRole("button", {
+    name: "Fix all safe issues",
+  });
+  screen.getByText("public/a.svg");
+  screen.getByText("public/b.svg");
+  const replace = screen.getByRole("button", { name: "Replace the workspace" });
+  expect(replace.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(fix);
+  await screen.findByText("Replaced 0 files");
+  expect(replace.hasAttribute("disabled")).toBe(false);
+  expect(mocks.commit).not.toHaveBeenCalled();
+});

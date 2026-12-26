@@ -4,7 +4,7 @@ import { formatBytes } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { FileImage, FileType, Trash2, Upload } from "lucide-react";
 
-const FONT_EXTENSIONS = /\.woff2?$/i;
+const FONT_EXTENSIONS = /\.(?:woff2?|ttf)$/i;
 
 /** The Explorer's icon for a binary file: a font, or otherwise an image. */
 export function BinaryFileIcon({ path }: { path: string }) {
