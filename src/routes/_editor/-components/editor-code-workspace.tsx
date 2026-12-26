@@ -164,6 +164,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
@@ -582,6 +583,504 @@ function StaticFileRow({
   return <div data-file-tree-file={path}>{children}</div>;
 }
 
+const MONACO_BASE_EDITOR_OPTIONS = {
+  fontSize: 13,
+  fontFamily: "var(--font-mono, Menlo, Monaco, Consolas, monospace)",
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  lineNumbers: "on",
+  renderLineHighlight: "all",
+  tabSize: 2,
+  wordWrap: "on",
+  automaticLayout: true,
+  padding: { top: 12, bottom: 12 },
+  autoClosingBrackets: "always",
+  autoClosingQuotes: "always",
+  autoSurround: "languageDefined",
+  formatOnPaste: true,
+  formatOnType: true,
+  parameterHints: {
+    enabled: true,
+    cycle: true,
+  },
+  quickSuggestions: {
+    other: true,
+    comments: false,
+    strings: true,
+  },
+  quickSuggestionsDelay: 80,
+  acceptSuggestionOnEnter: "smart",
+  acceptSuggestionOnCommitCharacter: true,
+  suggestSelection: "first",
+  snippetSuggestions: "inline",
+  tabCompletion: "on",
+  suggestOnTriggerCharacters: true,
+  inlayHints: { enabled: "on" },
+} as const;
+
+type CursorPosition = { line: number; column: number };
+type CursorPositionStore = {
+  get: () => CursorPosition;
+  set: (next: CursorPosition) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
+function createCursorPositionStore(): CursorPositionStore {
+  let current: CursorPosition = { line: 1, column: 1 };
+  const listeners = new Set<() => void>();
+  return {
+    get: () => current,
+    set: (next) => {
+      if (current.line === next.line && current.column === next.column) return;
+      current = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+/**
+ * Isolated footer readout so cursor/selection moves do not re-render
+ * `EditorCodeWorkspaceContent`, the Explorer file tree, or Monaco options.
+ */
+function EditorCursorPositionStatus({
+  store,
+}: {
+  store: CursorPositionStore;
+}) {
+  const position = useSyncExternalStore(store.subscribe, store.get, store.get);
+  return (
+    <span className="ml-auto px-1.5">
+      Ln {position.line}, Col {position.column}
+    </span>
+  );
+}
+
+type ExplorerMenuFlags = Readonly<{
+  createPending: boolean;
+  movePending: boolean;
+  binaryWritePending: boolean;
+  deletePending: boolean;
+  deleteFolderPending: boolean;
+  copyPending: boolean;
+  hasCopiedPaths: boolean;
+}>;
+
+type ExplorerRowActions = {
+  selectExplorerPath: (path: string, event: React.MouseEvent<HTMLElement>) => void;
+  toggleFolder: (path: string) => void;
+  handleOpenFile: (path: string) => void;
+  startCreatingIn: (path: string) => void;
+  startCreatingFolder: (path: string) => void;
+  startUpload: (path: string) => void;
+  canUploadInto: (path: string) => boolean;
+  handleCopyPaths: (paths: string[]) => void;
+  handlePasteInto: (path: string) => void;
+  handleDeleteFolder: (path: string) => void;
+  startRenamingFile: (path: string) => void;
+  startReplace: (path: string) => void;
+  handleDeleteFile: (path: string) => void;
+  handleDuplicateFile: (path: string) => void;
+  renderCreateInput: (depth: number, parentPath: string) => React.ReactNode;
+  renderFolderCreateInput: (
+    depth: number,
+    parentPath: string,
+  ) => React.ReactNode;
+  renderRenameInput: (path: string, depth: number) => React.ReactNode;
+};
+
+function isPathInsideFolder(
+  target: string | null,
+  folderPath: string,
+): boolean {
+  return (
+    target !== null &&
+    (target === folderPath || target.startsWith(`${folderPath}/`))
+  );
+}
+
+const MemoizedExplorerFileLeaf = memo(function MemoizedExplorerFileLeaf({
+  path,
+  name,
+  encoding,
+  depth,
+  isActive,
+  isDirty,
+  isSelected,
+  isGenerated,
+  isRenaming,
+  inlineValue,
+  menuFlags,
+  actionsRef,
+  renameJustStartedRef,
+}: {
+  path: string;
+  name: string;
+  encoding?: "utf8" | "binary";
+  depth: number;
+  isActive: boolean;
+  isDirty: boolean;
+  isSelected: boolean;
+  isGenerated: boolean;
+  isRenaming: boolean;
+  inlineValue: string;
+  menuFlags: ExplorerMenuFlags;
+  actionsRef: React.RefObject<ExplorerRowActions>;
+  renameJustStartedRef: React.RefObject<boolean>;
+}) {
+  void inlineValue;
+  const isBinary = encoding === "binary";
+  if (isRenaming) {
+    // Keep the editing control outside the inner FileRow component so
+    // keystrokes do not remount it and drop focus.
+    return (
+      <div data-file-tree-file={path}>
+        {actionsRef.current.renderRenameInput(path, depth)}
+      </div>
+    );
+  }
+  const Row = isGenerated ? StaticFileRow : FileRow;
+  return (
+    <Row path={path} disabled={menuFlags.movePending}>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div
+            onClick={(event) => {
+              actionsRef.current.selectExplorerPath(path, event);
+              actionsRef.current.handleOpenFile(path);
+            }}
+            className={cn(
+              "flex cursor-pointer items-center justify-between rounded-sm px-2 py-1 text-xs select-none transition-colors",
+              isActive || isSelected
+                ? "bg-accent text-accent-foreground font-medium"
+                : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+            )}
+            style={{ paddingLeft: depth * 12 + 18 }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {isBinary ? <BinaryFileIcon path={path} /> : getFileIcon(name)}
+              <span className="truncate">{name}</span>
+              {isGenerated ? (
+                <span className="shrink-0 text-[9px] text-muted-foreground/70">
+                  generated
+                </span>
+              ) : null}
+            </div>
+            {isDirty ? (
+              <span className="size-1.5 rounded-full bg-primary shrink-0" />
+            ) : null}
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent
+          onCloseAutoFocus={(event) => {
+            if (renameJustStartedRef.current) {
+              event.preventDefault();
+              renameJustStartedRef.current = false;
+            }
+          }}
+        >
+          {isGenerated ? (
+            <ContextMenuItem disabled>
+              <FileCode2 className="size-3.5" />
+              Generated by TanStack Router
+            </ContextMenuItem>
+          ) : isBinary ? (
+            <>
+              <ContextMenuItem
+                onClick={() => actionsRef.current.handleCopyPaths([path])}
+              >
+                <Copy className="size-3.5" />
+                Copy
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={menuFlags.movePending}
+                onClick={() => actionsRef.current.startRenamingFile(path)}
+              >
+                <FileText className="size-3.5" />
+                Rename
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={menuFlags.binaryWritePending}
+                onClick={() => actionsRef.current.startReplace(path)}
+              >
+                <Upload className="size-3.5" />
+                Replace…
+              </ContextMenuItem>
+              <ContextMenuItem
+                variant="destructive"
+                disabled={menuFlags.deletePending}
+                onClick={() => actionsRef.current.handleDeleteFile(path)}
+              >
+                <Trash2 className="size-3.5" />
+                Delete
+              </ContextMenuItem>
+            </>
+          ) : (
+            <>
+              <ContextMenuItem
+                onClick={() => actionsRef.current.handleCopyPaths([path])}
+              >
+                <Copy className="size-3.5" />
+                Copy
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={menuFlags.createPending}
+                onClick={() => actionsRef.current.handleDuplicateFile(path)}
+              >
+                <Copy className="size-3.5" />
+                Duplicate
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={menuFlags.movePending}
+                onClick={() => actionsRef.current.startRenamingFile(path)}
+              >
+                <FileText className="size-3.5" />
+                Rename
+              </ContextMenuItem>
+              <ContextMenuItem
+                variant="destructive"
+                disabled={menuFlags.deletePending}
+                onClick={() => actionsRef.current.handleDeleteFile(path)}
+              >
+                <Trash2 className="size-3.5" />
+                Delete File
+              </ContextMenuItem>
+            </>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
+    </Row>
+  );
+});
+
+const MemoizedExplorerFolderBranch = memo(
+  function MemoizedExplorerFolderBranch({
+    node,
+    depth,
+    isCollapsed,
+    isSelected,
+    creatingMode,
+    activeFilePath,
+    dirtyPathSet,
+    selectedPathSet,
+    collapsedFolders,
+    renamingPath,
+    creatingInFolder,
+    creatingFolderIn,
+    inlineValue,
+    menuFlags,
+    actionsRef,
+    createJustStartedRef,
+    createInputRef,
+    renameJustStartedRef,
+  }: {
+    node: StorefrontThemeFileTreeNode;
+    depth: number;
+    isCollapsed: boolean;
+    isSelected: boolean;
+    creatingMode: "file" | "folder" | null;
+    activeFilePath: string;
+    dirtyPathSet: Set<string>;
+    selectedPathSet: Set<string>;
+    collapsedFolders: Record<string, boolean>;
+    renamingPath: string | null;
+    creatingInFolder: string | null;
+    creatingFolderIn: string | null;
+    inlineValue: string;
+    menuFlags: ExplorerMenuFlags;
+    actionsRef: React.RefObject<ExplorerRowActions>;
+    createJustStartedRef: React.RefObject<boolean>;
+    createInputRef: React.RefObject<HTMLInputElement | null>;
+    renameJustStartedRef: React.RefObject<boolean>;
+  }) {
+    const pinned = isPinnedThemeFolder(node.path);
+    return (
+      <div className="select-none">
+        <FolderRow node={node} disabled={menuFlags.movePending || pinned}>
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <div
+                onClick={(event) => {
+                  actionsRef.current.selectExplorerPath(node.path, event);
+                  actionsRef.current.toggleFolder(node.path);
+                }}
+                className={cn(
+                  "flex cursor-pointer items-center gap-1.5 rounded-sm px-2 py-1 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors",
+                  isSelected && "bg-accent text-accent-foreground",
+                )}
+                style={{ paddingLeft: `${depth * 12 + 8}px` }}
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="size-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="size-3 shrink-0" />
+                )}
+                {isCollapsed ? (
+                  <Folder className="size-3.5 text-amber-500/80 shrink-0" />
+                ) : (
+                  <FolderOpen className="size-3.5 text-amber-500 shrink-0" />
+                )}
+                <span className="font-medium truncate">{node.name}</span>
+              </div>
+            </ContextMenuTrigger>
+            <ContextMenuContent
+              onCloseAutoFocus={(event) => {
+                if (createJustStartedRef.current) {
+                  // Focus goes to the input this menu opened, not back to
+                  // the folder row.
+                  event.preventDefault();
+                  createJustStartedRef.current = false;
+                  createInputRef.current?.focus();
+                }
+              }}
+            >
+              <ContextMenuItem
+                disabled={menuFlags.createPending}
+                onClick={() => actionsRef.current.startCreatingIn(node.path)}
+              >
+                <FilePlus2 className="size-3.5" />
+                New File
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={menuFlags.createPending}
+                onClick={() =>
+                  actionsRef.current.startCreatingFolder(node.path)
+                }
+              >
+                <FolderPlus className="size-3.5" />
+                New Folder
+              </ContextMenuItem>
+              {actionsRef.current.canUploadInto(node.path) ? (
+                <ContextMenuItem
+                  disabled={menuFlags.binaryWritePending}
+                  onClick={() => actionsRef.current.startUpload(node.path)}
+                >
+                  <Upload className="size-3.5" />
+                  Upload Files…
+                </ContextMenuItem>
+              ) : null}
+              <ContextMenuItem
+                onClick={() => actionsRef.current.handleCopyPaths([node.path])}
+              >
+                <Copy className="size-3.5" />
+                Copy
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!menuFlags.hasCopiedPaths || menuFlags.copyPending}
+                onClick={() => actionsRef.current.handlePasteInto(node.path)}
+              >
+                <Files className="size-3.5" />
+                Paste
+              </ContextMenuItem>
+              {pinned ? null : (
+                <ContextMenuItem
+                  variant="destructive"
+                  disabled={
+                    menuFlags.deleteFolderPending || menuFlags.deletePending
+                  }
+                  onClick={() =>
+                    actionsRef.current.handleDeleteFolder(node.path)
+                  }
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete Folder
+                </ContextMenuItem>
+              )}
+            </ContextMenuContent>
+          </ContextMenu>
+        </FolderRow>
+        {creatingMode === "file"
+          ? actionsRef.current.renderCreateInput(depth + 1, node.path)
+          : creatingMode === "folder"
+            ? actionsRef.current.renderFolderCreateInput(depth + 1, node.path)
+            : null}
+        {!isCollapsed && node.children ? (
+          <div>
+            {node.children.map((child) =>
+              child.isDirectory ? (
+                <MemoizedExplorerFolderBranch
+                  key={child.path}
+                  node={child}
+                  depth={depth + 1}
+                  isCollapsed={Boolean(collapsedFolders[child.path])}
+                  isSelected={selectedPathSet.has(child.path)}
+                  creatingMode={
+                    creatingInFolder === child.path
+                      ? "file"
+                      : creatingFolderIn === child.path
+                        ? "folder"
+                        : null
+                  }
+                  activeFilePath={
+                    isPathInsideFolder(activeFilePath, child.path)
+                      ? activeFilePath
+                      : ""
+                  }
+                  dirtyPathSet={dirtyPathSet}
+                  selectedPathSet={selectedPathSet}
+                  collapsedFolders={collapsedFolders}
+                  renamingPath={
+                    isPathInsideFolder(renamingPath, child.path)
+                      ? renamingPath
+                      : null
+                  }
+                  creatingInFolder={
+                    isPathInsideFolder(creatingInFolder, child.path)
+                      ? creatingInFolder
+                      : null
+                  }
+                  creatingFolderIn={
+                    isPathInsideFolder(creatingFolderIn, child.path)
+                      ? creatingFolderIn
+                      : null
+                  }
+                  inlineValue={
+                    isPathInsideFolder(creatingInFolder, child.path) ||
+                    isPathInsideFolder(creatingFolderIn, child.path) ||
+                    isPathInsideFolder(renamingPath, child.path)
+                      ? inlineValue
+                      : ""
+                  }
+                  menuFlags={menuFlags}
+                  actionsRef={actionsRef}
+                  createJustStartedRef={createJustStartedRef}
+                  createInputRef={createInputRef}
+                  renameJustStartedRef={renameJustStartedRef}
+                />
+              ) : (
+                <MemoizedExplorerFileLeaf
+                  key={child.path}
+                  path={child.path}
+                  name={child.name}
+                  encoding={child.encoding}
+                  depth={depth + 1}
+                  isActive={activeFilePath === child.path}
+                  isDirty={
+                    child.path !== GENERATED_ROUTE_TREE_PATH &&
+                    dirtyPathSet.has(child.path)
+                  }
+                  isSelected={selectedPathSet.has(child.path)}
+                  isGenerated={child.path === GENERATED_ROUTE_TREE_PATH}
+                  isRenaming={renamingPath === child.path}
+                  inlineValue={renamingPath === child.path ? inlineValue : ""}
+                  menuFlags={menuFlags}
+                  actionsRef={actionsRef}
+                  renameJustStartedRef={renameJustStartedRef}
+                />
+              ),
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+);
+
 const EditorCodeWorkspaceContent = forwardRef<
   EditorCodeWorkspaceHandle,
   EditorCodeWorkspaceProps
@@ -776,10 +1275,11 @@ const EditorCodeWorkspaceContent = forwardRef<
   const [outputLines, setOutputLines] = useState<string[]>([
     "Theme workspace ready.",
   ]);
-  const [cursorPosition, setCursorPosition] = useState({
-    line: 1,
-    column: 1,
-  });
+  const cursorPositionStoreRef = useRef<CursorPositionStore | null>(null);
+  if (!cursorPositionStoreRef.current) {
+    cursorPositionStoreRef.current = createCursorPositionStore();
+  }
+  const cursorPositionStore = cursorPositionStoreRef.current;
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [copiedPaths, setCopiedPaths] = useState<string[]>([]);
   const [searchRevision, setSearchRevision] = useState(0);
@@ -1152,7 +1652,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       if (typeof editor.onDidChangeCursorPosition === "function") {
         editorDisposablesRef.current.push(
           editor.onDidChangeCursorPosition((event) =>
-            setCursorPosition({
+            cursorPositionStore.set({
               line: event.position.lineNumber,
               column: event.position.column,
             }),
@@ -1172,7 +1672,7 @@ const EditorCodeWorkspaceContent = forwardRef<
         editor.focus();
       }
     },
-    [activeFilePath, jumpLocation, refreshDiagnostics],
+    [activeFilePath, cursorPositionStore, jumpLocation, refreshDiagnostics],
   );
 
   useEffect(
@@ -4298,7 +4798,7 @@ const EditorCodeWorkspaceContent = forwardRef<
         run: () => setLocalSyncDialogOpen(true),
       },
       {
-        id: "format",
+        id: "format-document",
         label: "Format Document",
         shortcut: "Shift+Alt+F",
         icon: Braces,
@@ -4646,247 +5146,68 @@ const EditorCodeWorkspaceContent = forwardRef<
     });
   };
 
-  const renderTreeNode = (node: StorefrontThemeFileTreeNode, depth = 0) => {
-    if (node.isDirectory) {
-      const isCollapsed = Boolean(collapsedFolders[node.path]);
-      return (
-        <div key={node.path} className="select-none">
-          <FolderRow
-            node={node}
-            disabled={moveMutation.isPending || isPinnedThemeFolder(node.path)}
-          >
-            <ContextMenu>
-              <ContextMenuTrigger asChild>
-                <div
-                  onClick={(event) => {
-                    selectExplorerPath(node.path, event);
-                    toggleFolder(node.path);
-                  }}
-                  className={cn(
-                    "flex cursor-pointer items-center gap-1.5 rounded-sm px-2 py-1 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors",
-                    selectedPaths.includes(node.path) &&
-                      "bg-accent text-accent-foreground",
-                  )}
-                  style={{ paddingLeft: `${depth * 12 + 8}px` }}
-                >
-                  {isCollapsed ? (
-                    <ChevronRight className="size-3 shrink-0" />
-                  ) : (
-                    <ChevronDown className="size-3 shrink-0" />
-                  )}
-                  {isCollapsed ? (
-                    <Folder className="size-3.5 text-amber-500/80 shrink-0" />
-                  ) : (
-                    <FolderOpen className="size-3.5 text-amber-500 shrink-0" />
-                  )}
-                  <span className="font-medium truncate">{node.name}</span>
-                </div>
-              </ContextMenuTrigger>
-              <ContextMenuContent
-                onCloseAutoFocus={(event) => {
-                  if (createJustStartedRef.current) {
-                    // Focus goes to the input this menu opened, not back to
-                    // the folder row.
-                    event.preventDefault();
-                    createJustStartedRef.current = false;
-                    createInputRef.current?.focus();
-                  }
-                }}
-              >
-                <ContextMenuItem
-                  disabled={createMutation.isPending}
-                  onClick={() => startCreatingIn(node.path)}
-                >
-                  <FilePlus2 className="size-3.5" />
-                  New File
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={createMutation.isPending}
-                  onClick={() => startCreatingFolder(node.path)}
-                >
-                  <FolderPlus className="size-3.5" />
-                  New Folder
-                </ContextMenuItem>
-                {canUploadInto(node.path) ? (
-                  <ContextMenuItem
-                    disabled={binaryWriteMutation.isPending}
-                    onClick={() => startUpload(node.path)}
-                  >
-                    <Upload className="size-3.5" />
-                    Upload Files…
-                  </ContextMenuItem>
-                ) : null}
-                <ContextMenuItem onClick={() => handleCopyPaths([node.path])}>
-                  <Copy className="size-3.5" />
-                  Copy
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={copiedPaths.length === 0 || copyMutation.isPending}
-                  onClick={() => handlePasteInto(node.path)}
-                >
-                  <Files className="size-3.5" />
-                  Paste
-                </ContextMenuItem>
-                {isPinnedThemeFolder(node.path) ? null : (
-                  <ContextMenuItem
-                    variant="destructive"
-                    disabled={
-                      deleteFolderMutation.isPending || deleteMutation.isPending
-                    }
-                    onClick={() => handleDeleteFolder(node.path)}
-                  >
-                    <Trash2 className="size-3.5" />
-                    Delete Folder
-                  </ContextMenuItem>
-                )}
-              </ContextMenuContent>
-            </ContextMenu>
-          </FolderRow>
-          {creatingInFolder === node.path
-            ? renderCreateInput(depth + 1, node.path)
-            : creatingFolderIn === node.path
-              ? renderFolderCreateInput(depth + 1, node.path)
-              : null}
-          {!isCollapsed && node.children ? (
-            <div>
-              {node.children.map((child) => renderTreeNode(child, depth + 1))}
-            </div>
-          ) : null}
-        </div>
-      );
-    }
-
-    const isActive = activeFilePath === node.path;
-    const isGenerated = node.path === GENERATED_ROUTE_TREE_PATH;
-    const isBinary = node.encoding === "binary";
-    const isDirty = !isGenerated && dirtyPathSet.has(node.path);
-    const isRenaming = renamingPath === node.path;
-
-    if (isRenaming) {
-      // Keep the editing control outside the inner FileRow component. That
-      // component is declared inside the workspace and is recreated whenever
-      // its parent renders; nesting a controlled input inside it would remount
-      // the input on every keystroke and drop focus.
-      return (
-        <div key={node.path} data-file-tree-file={node.path}>
-          {renderRenameInput(node.path, depth)}
-        </div>
-      );
-    }
-
-    const Row = isGenerated ? StaticFileRow : FileRow;
-    return (
-      <Row key={node.path} path={node.path} disabled={moveMutation.isPending}>
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
-            <div
-              onClick={(event) => {
-                selectExplorerPath(node.path, event);
-                handleOpenFile(node.path);
-              }}
-              className={cn(
-                "flex cursor-pointer items-center justify-between rounded-sm px-2 py-1 text-xs select-none transition-colors",
-                isActive || selectedPaths.includes(node.path)
-                  ? "bg-accent text-accent-foreground font-medium"
-                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-              )}
-              style={{ paddingLeft: depth * 12 + 18 }}
-            >
-              <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                {isBinary ? (
-                  <BinaryFileIcon path={node.path} />
-                ) : (
-                  getFileIcon(node.name)
-                )}
-                <span className="truncate">{node.name}</span>
-                {isGenerated ? (
-                  <span className="shrink-0 text-[9px] text-muted-foreground/70">
-                    generated
-                  </span>
-                ) : null}
-              </div>
-              {isDirty ? (
-                <span className="size-1.5 rounded-full bg-primary shrink-0" />
-              ) : null}
-            </div>
-          </ContextMenuTrigger>
-          <ContextMenuContent
-            onCloseAutoFocus={(event) => {
-              if (renameJustStartedRef.current) {
-                event.preventDefault();
-                renameJustStartedRef.current = false;
-              }
-            }}
-          >
-            {isGenerated ? (
-              <ContextMenuItem disabled>
-                <FileCode2 className="size-3.5" />
-                Generated by TanStack Router
-              </ContextMenuItem>
-            ) : isBinary ? (
-              <>
-                <ContextMenuItem onClick={() => handleCopyPaths([node.path])}>
-                  <Copy className="size-3.5" />
-                  Copy
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={moveMutation.isPending}
-                  onClick={() => startRenamingFile(node.path)}
-                >
-                  <FileText className="size-3.5" />
-                  Rename
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={binaryWriteMutation.isPending}
-                  onClick={() => startReplace(node.path)}
-                >
-                  <Upload className="size-3.5" />
-                  Replace…
-                </ContextMenuItem>
-                <ContextMenuItem
-                  variant="destructive"
-                  disabled={deleteMutation.isPending}
-                  onClick={() => handleDeleteFile(node.path)}
-                >
-                  <Trash2 className="size-3.5" />
-                  Delete
-                </ContextMenuItem>
-              </>
-            ) : (
-              <>
-                <ContextMenuItem onClick={() => handleCopyPaths([node.path])}>
-                  <Copy className="size-3.5" />
-                  Copy
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={createMutation.isPending}
-                  onClick={() => handleDuplicateFile(node.path)}
-                >
-                  <Copy className="size-3.5" />
-                  Duplicate
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={moveMutation.isPending}
-                  onClick={() => startRenamingFile(node.path)}
-                >
-                  <FileText className="size-3.5" />
-                  Rename
-                </ContextMenuItem>
-                <ContextMenuItem
-                  variant="destructive"
-                  disabled={deleteMutation.isPending}
-                  onClick={() => handleDeleteFile(node.path)}
-                >
-                  <Trash2 className="size-3.5" />
-                  Delete File
-                </ContextMenuItem>
-              </>
-            )}
-          </ContextMenuContent>
-        </ContextMenu>
-      </Row>
-    );
+  const selectedPathSet = useMemo(
+    () => new Set(selectedPaths),
+    [selectedPaths],
+  );
+  const explorerMenuFlags = useMemo<ExplorerMenuFlags>(
+    () => ({
+      createPending: createMutation.isPending,
+      movePending: moveMutation.isPending,
+      binaryWritePending: binaryWriteMutation.isPending,
+      deletePending: deleteMutation.isPending,
+      deleteFolderPending: deleteFolderMutation.isPending,
+      copyPending: copyMutation.isPending,
+      hasCopiedPaths: copiedPaths.length > 0,
+    }),
+    [
+      binaryWriteMutation.isPending,
+      copiedPaths.length,
+      copyMutation.isPending,
+      createMutation.isPending,
+      deleteFolderMutation.isPending,
+      deleteMutation.isPending,
+      moveMutation.isPending,
+    ],
+  );
+  const explorerActionsRef = useRef<ExplorerRowActions>(
+    null as unknown as ExplorerRowActions,
+  );
+  explorerActionsRef.current = {
+    selectExplorerPath,
+    toggleFolder,
+    handleOpenFile,
+    startCreatingIn,
+    startCreatingFolder,
+    startUpload,
+    canUploadInto,
+    handleCopyPaths,
+    handlePasteInto,
+    handleDeleteFolder,
+    startRenamingFile,
+    startReplace,
+    handleDeleteFile,
+    handleDuplicateFile,
+    renderCreateInput,
+    renderFolderCreateInput,
+    renderRenameInput,
   };
+  const explorerInlineValue =
+    creatingInFolder !== null
+      ? newFilePath
+      : creatingFolderIn !== null
+        ? newFolderName
+        : renamingPath !== null
+          ? renameName
+          : "";
+  const monacoEditorOptions = useMemo(
+    () => ({
+      ...MONACO_BASE_EDITOR_OPTIONS,
+      readOnly: activeFileIsGenerated,
+      domReadOnly: activeFileIsGenerated,
+    }),
+    [activeFileIsGenerated],
+  );
 
   if (files.length === 0 && pendingFolders.length === 0) {
     return (
@@ -5183,7 +5504,81 @@ const EditorCodeWorkspaceContent = forwardRef<
                   : creatingFolderIn === ""
                     ? renderFolderCreateInput(0, "")
                     : null}
-                {visibleTree.map((node) => renderTreeNode(node, 0))}
+                {visibleTree.map((node) =>
+                  node.isDirectory ? (
+                    <MemoizedExplorerFolderBranch
+                      key={node.path}
+                      node={node}
+                      depth={0}
+                      isCollapsed={Boolean(collapsedFolders[node.path])}
+                      isSelected={selectedPathSet.has(node.path)}
+                      creatingMode={
+                        creatingInFolder === node.path
+                          ? "file"
+                          : creatingFolderIn === node.path
+                            ? "folder"
+                            : null
+                      }
+                      activeFilePath={
+                        isPathInsideFolder(activeFilePath, node.path)
+                          ? activeFilePath
+                          : ""
+                      }
+                      dirtyPathSet={dirtyPathSet}
+                      selectedPathSet={selectedPathSet}
+                      collapsedFolders={collapsedFolders}
+                      renamingPath={
+                        isPathInsideFolder(renamingPath, node.path)
+                          ? renamingPath
+                          : null
+                      }
+                      creatingInFolder={
+                        isPathInsideFolder(creatingInFolder, node.path)
+                          ? creatingInFolder
+                          : null
+                      }
+                      creatingFolderIn={
+                        isPathInsideFolder(creatingFolderIn, node.path)
+                          ? creatingFolderIn
+                          : null
+                      }
+                      inlineValue={
+                        isPathInsideFolder(creatingInFolder, node.path) ||
+                        isPathInsideFolder(creatingFolderIn, node.path) ||
+                        isPathInsideFolder(renamingPath, node.path)
+                          ? explorerInlineValue
+                          : ""
+                      }
+                      menuFlags={explorerMenuFlags}
+                      actionsRef={explorerActionsRef}
+                      createJustStartedRef={createJustStartedRef}
+                      createInputRef={createInputRef}
+                      renameJustStartedRef={renameJustStartedRef}
+                    />
+                  ) : (
+                    <MemoizedExplorerFileLeaf
+                      key={node.path}
+                      path={node.path}
+                      name={node.name}
+                      encoding={node.encoding}
+                      depth={0}
+                      isActive={activeFilePath === node.path}
+                      isDirty={
+                        node.path !== GENERATED_ROUTE_TREE_PATH &&
+                        dirtyPathSet.has(node.path)
+                      }
+                      isSelected={selectedPathSet.has(node.path)}
+                      isGenerated={node.path === GENERATED_ROUTE_TREE_PATH}
+                      isRenaming={renamingPath === node.path}
+                      inlineValue={
+                        renamingPath === node.path ? explorerInlineValue : ""
+                      }
+                      menuFlags={explorerMenuFlags}
+                      actionsRef={explorerActionsRef}
+                      renameJustStartedRef={renameJustStartedRef}
+                    />
+                  ),
+                )}
               </div>
             </DragDropProvider>
           </ScrollArea>
@@ -5406,43 +5801,7 @@ const EditorCodeWorkspaceContent = forwardRef<
               beforeMount={handleEditorWillMount}
               onMount={handleEditorDidMount}
               theme="vs-dark"
-              options={{
-                readOnly: activeFileIsGenerated,
-                domReadOnly: activeFileIsGenerated,
-                fontSize: 13,
-                fontFamily:
-                  "var(--font-mono, Menlo, Monaco, Consolas, monospace)",
-                minimap: { enabled: false },
-                scrollBeyondLastLine: false,
-                lineNumbers: "on",
-                renderLineHighlight: "all",
-                tabSize: 2,
-                wordWrap: "on",
-                automaticLayout: true,
-                padding: { top: 12, bottom: 12 },
-                autoClosingBrackets: "always",
-                autoClosingQuotes: "always",
-                autoSurround: "languageDefined",
-                formatOnPaste: true,
-                formatOnType: true,
-                parameterHints: {
-                  enabled: true,
-                  cycle: true,
-                },
-                quickSuggestions: {
-                  other: true,
-                  comments: false,
-                  strings: true,
-                },
-                quickSuggestionsDelay: 80,
-                acceptSuggestionOnEnter: "smart",
-                acceptSuggestionOnCommitCharacter: true,
-                suggestSelection: "first",
-                snippetSuggestions: "inline",
-                tabCompletion: "on",
-                suggestOnTriggerCharacters: true,
-                inlayHints: { enabled: "on" },
-              }}
+              options={monacoEditorOptions}
             />
           ) : activePublicTextMetadata && isEditablePublicTextPath(activeFilePath) ? (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground" role="status">
@@ -5496,9 +5855,7 @@ const EditorCodeWorkspaceContent = forwardRef<
           {dirtyPaths.length > 0 ? (
             <span className="ml-2">{dirtyPaths.length} unsaved</span>
           ) : null}
-          <span className="ml-auto px-1.5">
-            Ln {cursorPosition.line}, Col {cursorPosition.column}
-          </span>
+          <EditorCursorPositionStatus store={cursorPositionStore} />
           <span className="px-1.5">UTF-8</span>
           <span className="px-1.5 capitalize">
             {activeFilePath ? getLanguage(activeFilePath) : "Plain Text"}
