@@ -183,3 +183,33 @@ it("preserves the recorded framework", () => {
     checkImportFramework("astro", [{ path: "astro.config.ts" }]),
   ).not.toThrow();
 });
+
+it("lists repository pictures as skipped without inflating them or dropping source assets", async () => {
+  const paths = ["site/.github/assets/demo.webp", "site/_report.PNG"];
+  const plan = await planImport([
+    ...paths.map((path) => ({
+      path,
+      read: async () => {
+        throw new Error("unexpected read");
+      },
+    })),
+    file("site/src/index.ts"),
+    file("site/.github/workflows/build.yml"),
+  ]);
+  expect(plan.skipped).toEqual(paths);
+  expect(plan.files.map((f) => f.path)).toEqual([
+    "src/index.ts",
+    ".github/workflows/build.yml",
+  ]);
+  expect(classify("src/favicon.ico")).toBe("binary");
+  expect(classify("public/favicon.ico")).toBe("binary");
+  expect(classify("src/.private/icon.ico")).toBeNull();
+});
+
+it("reports JPEG bytes under a PNG name and does not rewrite the file", async () => {
+  await expect(
+    planImport([
+      file("src/banner.png", new Uint8Array([255, 216, 255, 224, 0, 16])),
+    ]),
+  ).rejects.toThrow(/src\/banner.png.*JPEG/);
+});

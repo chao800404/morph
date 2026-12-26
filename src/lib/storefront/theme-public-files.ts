@@ -306,6 +306,7 @@ const SOURCE_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
   "jpeg",
   "webp",
   "gif",
+  "ico",
   "avif",
   "woff",
   "woff2",
@@ -587,6 +588,6 @@ export function describeThemePublicProblem(
     case "source-svg-not-allowed":
       return "SVG files are not accepted under src/; keep them in public/.";
     case "unsupported-source-format":
-      return "Under src/, only PNG, JPEG, WebP, GIF, AVIF, WOFF and WOFF2 are supported.";
+      return "Under src/, only PNG, JPEG, WebP, GIF, AVIF, ICO, WOFF and WOFF2 are supported.";
   }
 }

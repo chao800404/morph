@@ -95,6 +95,7 @@ describe("a binary file's path under src/", () => {
       ["src/assets/a.webp", "image/webp"],
       ["src/assets/a.avif", "image/avif"],
       ["src/assets/a.gif", "image/gif"],
+      ["src/assets/favicon.ICO", "image/x-icon"],
       ["src/fonts/inter.woff2", "font/woff2"],
     ] as const) {
       expect(checkThemeSourceAssetPath(path), path).toEqual({ ok: true, mimeType });
@@ -112,7 +113,7 @@ describe("a binary file's path under src/", () => {
   });
 
   it("refuses every other format, video and audio among them", () => {
-    for (const path of ["src/a.ico", "src/a.mp4", "src/a.mp3", "src/a.bin", "src/a.json", "src/a"]) {
+    for (const path of ["src/a.bmp", "src/a.mp4", "src/a.mp3", "src/a.bin", "src/a.json", "src/a"]) {
       expect(checkThemeSourceAssetPath(path), path).toMatchObject({
         ok: false,
         reason: "unsupported-source-format",
@@ -198,4 +199,23 @@ describe("a src/ image's bytes", () => {
   it("checks a font by its signature only", () => {
     expect(checkThemePublicBytes("src/fonts/a.woff2", bytes(...ascii("wOF2"), 0, 0))).toEqual({ ok: true });
   });
+});
+
+it("checks every embedded icon frame against the directory and the file bounds", () => {
+  const png = solidPng(1, 1);
+  const ico = new Uint8Array(38 + 48 + png.length);
+  ico.set([0, 0, 1, 0, 2, 0]);
+  ico.set([1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 38], 6);
+  ico.set([1, 1, 0, 0, 1, 0, 32, 0, png.length, 0, 0, 0, 86], 22);
+  ico.set([40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32], 38);
+  ico.set(png, 86);
+  const allowed = (data: Uint8Array) => checkThemePublicBytes("src/assets/icon.ico", data).ok;
+  expect(allowed(ico)).toBe(true);
+  expect(allowed(png)).toBe(true);
+  expect(allowed(ico.slice(0, -1))).toBe(false);
+  for (const [index, value] of [[4, 0], [4, 3], [18, 0], [30, 255], [42, 2], [46, 6], [86, 0], [102, 127]] as const) {
+    const bad = ico.slice();
+    bad[index] = value;
+    expect(allowed(bad), String(index)).toBe(false);
+  }
 });

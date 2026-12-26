@@ -297,7 +297,7 @@ export function EditorSourceImport({
                   ["Removed", plan.removed],
                 ] as const
               ).map(([label, items]) => (
-                <details key={label}>
+                <details key={label} open={label === "Skipped" && items.length > 0}>
                   <summary className="cursor-pointer">
                     {label} {items.length}{" "}
                     {items.length === 1 ? "file" : "files"}

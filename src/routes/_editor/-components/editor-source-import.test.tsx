@@ -25,13 +25,18 @@ it("shows the changes before committing and sends only the confirmed generation 
   const zip = new JSZip();
   for (const path of ["new.ts", ".env.production", ".dev.vars"])
     zip.file("folder/" + path, "a");
+  zip.file("folder/.github/assets/demo.webp", new Uint8Array([255]));
   const bytes = await zip.generateAsync({ type: "arraybuffer" });
   render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
   fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
   fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
     target: { files: [{ arrayBuffer: async () => bytes }] },
   });
-  await screen.findByText("Skipped 2 files");
+  await screen.findByText("Skipped 3 files");
+  expect(
+    screen.getByText("folder/.github/assets/demo.webp").closest("details")
+      ?.open,
+  ).toBe(true);
   screen.getByText("Replaced 1 file");
   screen.getByText("Removed 1 file");
   expect(mocks.commit).not.toHaveBeenCalled();
