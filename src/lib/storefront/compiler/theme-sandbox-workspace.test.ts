@@ -763,6 +763,7 @@ export const Route = createFileRoute("/about")({ component: () => <main></main> 
       const before = viteConfigFor("start", []);
       expect(before).toContain("tanstackStart()");
       expect(before).toContain('name: "morph-preview-ssr-route-delete"');
+      expect(before).toContain('name: "morph-preview-start-optimize-deps"');
       expect(viteConfigFor("start", [PAGE])).toBe(before);
     });
 
@@ -771,9 +772,11 @@ export const Route = createFileRoute("/about")({ component: () => <main></main> 
       expect(clientConfig).toContain('"/workspace/src/routes/about.tsx"');
       expect(clientConfig).toContain("const previewSsrRouteDeletePlugin = null;");
       expect(clientConfig).not.toContain('name: "morph-preview-ssr-route-delete"');
+      expect(clientConfig).toContain("const previewStartOptimizeDepsPlugin = null;");
+      expect(clientConfig).not.toContain('name: "morph-preview-start-optimize-deps"');
     });
 
-    it("never includes the SSR deleted-route HMR guard in a build", () => {
+    it("never includes the SSR deleted-route HMR guard or Start optimizeDeps plugin in a build", () => {
       const plan = planThemeSandboxWorkspace({
         files: [...STARTER_THEME_FILES],
         entry: "src/routes/index.tsx",
@@ -790,6 +793,121 @@ export const Route = createFileRoute("/about")({ component: () => <main></main> 
         config && "content" in config ? String(config.content) : "";
       expect(viteConfig).toContain("const previewSsrRouteDeletePlugin = null;");
       expect(viteConfig).not.toContain('name: "morph-preview-ssr-route-delete"');
+      expect(viteConfig).toContain("const previewStartOptimizeDepsPlugin = null;");
+      expect(viteConfig).not.toContain('name: "morph-preview-start-optimize-deps"');
+    });
+
+    it("allows only canonical TanStack Start default-entry files during a Start serve dep-scan", async () => {
+      const os = await import("node:os");
+      const nodeFs = await import("node:fs");
+      const nodePath = await import("node:path");
+      const tmp = nodeFs.mkdtempSync(
+        nodePath.join(os.tmpdir(), "morph-depscan-guard-"),
+      );
+      try {
+        const hostRoot = nodePath.join(tmp, "workspace");
+        const toolchainRoot = nodePath.join(tmp, "toolchain");
+        const entryDir = nodePath.join(
+          toolchainRoot,
+          "node_modules/@tanstack/react-start/dist/plugin/default-entry",
+        );
+        const outsideDir = nodePath.join(toolchainRoot, "node_modules/evil-pkg");
+        nodeFs.mkdirSync(hostRoot, { recursive: true });
+        nodeFs.mkdirSync(entryDir, { recursive: true });
+        nodeFs.mkdirSync(outsideDir, { recursive: true });
+        const clientEntry = nodePath.join(entryDir, "client.tsx");
+        const outsideFile = nodePath.join(outsideDir, "index.js");
+        nodeFs.writeFileSync(clientEntry, "export {}\n");
+        nodeFs.writeFileSync(outsideFile, "export {}\n");
+        nodeFs.symlinkSync(outsideFile, nodePath.join(entryDir, "escape.tsx"));
+
+        const makePlugin = (
+          approved: string[],
+          mode: "preview-server" | "build" = "preview-server",
+          previewRuntime: "start" | "client" = "start",
+        ) => {
+          const plan = planThemeSandboxWorkspace({
+            files: [...STARTER_THEME_FILES],
+            entry: "src/routes/index.tsx",
+            buildId: "depscan-guard",
+            approvedDependencies: new Set(approved),
+            mode,
+            previewRuntime,
+            hostWorkspaceRoot: hostRoot,
+            toolchainRoot,
+          });
+          if (!plan.ok) throw new Error(`plan refused at ${plan.stage}`);
+          const file = plan.workspaceFiles.find(
+            (entry) => entry.path === "/workspace/vite.config.ts",
+          );
+          const src = file && "content" in file ? String(file.content) : "";
+          const start = src.indexOf("const approvedSet =");
+          const end = src.indexOf("const workerDependencyEnforcerPlugin =");
+          const body = src.slice(start, end);
+          const factory = new Function(
+            "path",
+            "fs",
+            `${body}\nreturn dependencyEnforcerPlugin;`,
+          );
+          return factory(nodePath, nodeFs) as {
+            configResolved(cfg: { command: "serve" | "build" }): void;
+            resolveId(
+              source: string,
+              importer?: string,
+              options?: { scan?: boolean },
+            ): null | undefined;
+          };
+        };
+
+        const indexHtml = nodePath.join(hostRoot, "index.html");
+        const servePlugin = makePlugin([...DEFAULT_APPROVED_DEPENDENCIES]);
+        servePlugin.configResolved({ command: "serve" });
+
+        // Exact Start default-entry during serve dep-scan is allowed.
+        expect(
+          servePlugin.resolveId(clientEntry, indexHtml, { scan: true }),
+        ).toBeNull();
+        expect(
+          servePlugin.resolveId(`${clientEntry}?tsr-test=1`, indexHtml, {
+            scan: true,
+          }),
+        ).toBeNull();
+
+        // Every boundary violation must throw UNAPPROVED_DEPENDENCY_PATH or WORKSPACE_PATH_ESCAPE.
+        for (const [label, source, importer, opts] of [
+          ["dotdot escape", nodePath.join(entryDir, "../../../../evil-pkg/index.js"), indexHtml, { scan: true }],
+          ["symlink escape", nodePath.join(entryDir, "escape.tsx"), indexHtml, { scan: true }],
+          ["other node_modules pkg", outsideFile, indexHtml, { scan: true }],
+          ["scan false", clientEntry, indexHtml, { scan: false }],
+          ["scan omitted", clientEntry, indexHtml, undefined],
+          ["non-index.html importer", clientEntry, nodePath.join(hostRoot, "src/routes/index.tsx"), { scan: true }],
+        ] as const) {
+          expect(
+            () => servePlugin.resolveId(source, importer, opts),
+            label,
+          ).toThrow(/UNAPPROVED_DEPENDENCY_PATH|WORKSPACE_PATH_ESCAPE/);
+        }
+
+        // Refused in vite build even with scan: true.
+        const buildPlugin = makePlugin(
+          [...DEFAULT_APPROVED_DEPENDENCIES],
+          "build",
+          "start",
+        );
+        buildPlugin.configResolved({ command: "build" });
+        expect(() =>
+          buildPlugin.resolveId(clientEntry, indexHtml, { scan: true }),
+        ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+
+        // Refused when @tanstack/react-start is not approved.
+        const unapprovedPlugin = makePlugin(["react", "react-dom"]);
+        unapprovedPlugin.configResolved({ command: "serve" });
+        expect(() =>
+          unapprovedPlugin.resolveId(clientEntry, indexHtml, { scan: true }),
+        ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      } finally {
+        nodeFs.rmSync(tmp, { recursive: true, force: true });
+      }
     });
   });
 });
