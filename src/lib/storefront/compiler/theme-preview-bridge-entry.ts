@@ -3344,11 +3344,35 @@ if (channel) {
     }
   });
 
-  // React has to have rendered before there is anything to enumerate, and the
-  // editor asks again whenever it needs a fresher answer.
-  // Start imports the bridge after shell hydration. Its document can
-  // keep streaming, so waiting for load would block editor interaction.
-  if (document.readyState === "complete" || (window.__morphPreviewRouter && window.$_TSR?.hydrated === true)) {
+  // The Astro client imports this bridge after parsing the server-rendered
+  // page and loading its content snapshot. An outstanding image need not hold
+  // the editor handshake. Islands still report structural changes above.
+  if (documentNavigation && document.readyState === "interactive") {
+    // Late resources can move a selected element without a DOM mutation.
+    // Coalesce their layout reads and release the capture listeners at load.
+    let pending = false;
+    const redraw = () => {
+      if (pending || (!selectedItem && !hoveredItem)) return;
+      pending = true;
+      window.requestAnimationFrame(() => {
+        pending = false;
+        drawOverlays();
+      });
+    };
+    document.addEventListener("load", redraw, { capture: true });
+    document.addEventListener("error", redraw, { capture: true });
+    window.addEventListener("load", () => {
+      document.removeEventListener("load", redraw, { capture: true });
+      document.removeEventListener("error", redraw, { capture: true });
+      redraw();
+    }, { once: true });
+    document.fonts?.ready.then(redraw);
+    queueMicrotask(reportReady);
+  } else if (
+    document.readyState === "complete" ||
+    // Start imports the bridge after shell hydration even while streaming.
+    (window.__morphPreviewRouter && window.$_TSR?.hydrated === true)
+  ) {
     queueMicrotask(reportReady);
   } else {
     window.addEventListener("load", reportReady, { once: true });
