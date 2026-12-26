@@ -79,6 +79,7 @@ beforeEach(() => {
       status text NOT NULL,
       framework text,
       preview_runtime text,
+      metadata text,
       created_at text NOT NULL,
       updated_at text NOT NULL,
       deleted_at text
@@ -198,7 +199,17 @@ describe("storefrontPreviewContentTicketDal.readConsistentContentSnapshot", () =
       id: "th-1",
       framework: "tanstack-start",
       previewRuntime: "start",
+      starterVersion: undefined,
     });
+    sqlite.exec(
+      `UPDATE storefront_themes SET metadata = '{"starterTemplateVersion":1}' WHERE id = 'th-1'`,
+    );
+    const withVersion =
+      await storefrontPreviewContentTicketDal.readConsistentContentSnapshot({
+        storefrontId: "sf-1",
+        themeId: "th-1",
+      });
+    expect(withVersion!.theme.starterVersion).toBe(1);
     expect(snapshot!.versions).toBe(expectedVersions);
     expect(snapshot!.d1SqlMs).toBeCloseTo(1.2, 2);
     expect(snapshot!.pages).toEqual([

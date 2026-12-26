@@ -16,7 +16,10 @@ vi.mock("@/server/storefront/storefront-theme-preview-server.serverFn", () => ({
 }));
 vi.mock("../-queries/theme-preview-server.queries", () => ({
   themePreviewServerQueries: {
-    forTheme: (...ids: string[]) => ({ queryKey: ["preview", ...ids] }),
+    forTheme: (storefrontId: string, themeId: string, options?: unknown) => ({
+      queryKey: ["preview", storefrontId, themeId],
+      options,
+    }),
   },
 }));
 
@@ -75,7 +78,7 @@ describe("opening a direct editor URL", () => {
     expect(wake).toHaveBeenCalledTimes(1);
   });
 
-  it("starts the preview once the Theme's source is settled, not after its files are listed", async () => {
+  it("starts the preview in parallel with detailQuery and passes waitForStarterInit, without waiting for detailQuery or files", async () => {
     wake.mockReset().mockResolvedValue(undefined);
     let settle!: (detail: unknown) => void;
     const provision = new Promise((resolve) => { settle = resolve; });
@@ -83,7 +86,7 @@ describe("opening a direct editor URL", () => {
       ensureQueryData: vi.fn(() => provision),
       // The file tree never answers here: the preview does not wait for it.
       fetchQuery: vi.fn(() => new Promise(() => {})),
-      prefetchQuery: vi.fn(async () => undefined),
+      prefetchQuery: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
     };
     const load = Route.options.loader;
     if (typeof load !== "function") throw new Error("Missing editor loader");
@@ -92,25 +95,68 @@ describe("opening a direct editor URL", () => {
       params: { storefrontId: "store", themeId: "theme" },
       context: { queryClient },
     } as unknown as Parameters<typeof load>[0]);
-    await Promise.resolve();
-    // What provisioning writes, the preview must be started with.
-    expect(queryClient.prefetchQuery).not.toHaveBeenCalled();
+
+    // Fires immediately alongside detailQuery without waiting for it to settle.
+    expect(queryClient.prefetchQuery).toHaveBeenCalledTimes(1);
+    const arg = queryClient.prefetchQuery.mock.calls[0]?.[0] as unknown as {
+      queryKey: unknown[];
+      options?: { waitForStarterInit?: () => Promise<unknown> };
+    };
+    expect(arg.queryKey).toEqual(["preview", "store", "theme"]);
+    expect(queryClient.fetchQuery).not.toHaveBeenCalled();
+
     settle({ success: true });
     await vi.waitFor(() =>
-      expect(queryClient.prefetchQuery).toHaveBeenCalledExactlyOnceWith({
-        queryKey: ["preview", "store", "theme"],
-      }),
+      expect(queryClient.fetchQuery).toHaveBeenCalledWith({ queryKey: ["files"] }),
     );
   });
 
+  it("passes a waitForStarterInit callback that resolves with the in-flight detail promise", async () => {
+    wake.mockReset().mockResolvedValue(undefined);
+    const forThemeSpy = vi.fn((...args: unknown[]) => ({
+      queryKey: ["preview", args[0], args[1]],
+      options: args[2],
+    }));
+    const queriesMod = await import("../-queries/theme-preview-server.queries");
+    const origForTheme = queriesMod.themePreviewServerQueries.forTheme;
+    queriesMod.themePreviewServerQueries.forTheme =
+      forThemeSpy as unknown as typeof origForTheme;
+    try {
+      let settle!: (detail: unknown) => void;
+      const provision = new Promise((resolve) => { settle = resolve; });
+      const queryClient = {
+        ensureQueryData: vi.fn(() => provision),
+        fetchQuery: vi.fn(async () => ({})),
+        prefetchQuery: vi.fn(async () => undefined),
+      };
+      const load = Route.options.loader;
+      if (typeof load !== "function") throw new Error("Missing editor loader");
+      const pending = load({
+        cause: "enter",
+        params: { storefrontId: "store", themeId: "theme" },
+        context: { queryClient },
+      } as unknown as Parameters<typeof load>[0]);
+
+      expect(forThemeSpy).toHaveBeenCalledTimes(1);
+      const passedOptions = forThemeSpy.mock.calls[0]?.[2] as {
+        waitForStarterInit: () => Promise<unknown>;
+      };
+      const waited = passedOptions.waitForStarterInit();
+      settle({ success: true });
+      expect(await waited).toEqual({ success: true });
+      await pending;
+    } finally {
+      queriesMod.themePreviewServerQueries.forTheme = origForTheme;
+    }
+  });
+
   it.each([
-    ["a link only hovered", "preload", { success: true }],
-    ["an open editor that loads again", "stay", { success: true }],
-    ["a Theme that could not be read", "enter", { success: false }],
-  ])("starts no preview for %s", async (_name, cause, detail) => {
+    ["a link only hovered", "preload"],
+    ["an open editor that loads again", "stay"],
+  ])("starts no preview for %s", async (_name, cause) => {
     wake.mockReset().mockResolvedValue(undefined);
     const queryClient = {
-      ensureQueryData: vi.fn(async () => detail),
+      ensureQueryData: vi.fn(async () => ({ success: true })),
       fetchQuery: vi.fn(async () => ({})),
       prefetchQuery: vi.fn(async () => undefined),
     };

@@ -395,6 +395,7 @@ describe("startThemePreviewServer preflight parallelization", () => {
           id: THEME,
           framework: "tanstack-start",
           previewRuntime: "start",
+          starterVersion: undefined,
         },
         templates: [],
         pages: [],
@@ -447,6 +448,143 @@ describe("startThemePreviewServer preflight parallelization", () => {
         }) => Promise<{ success: boolean; error?: string }>
       )({ data: INPUT });
       expect(missingRes).toMatchObject({ success: false, error: "NOT_FOUND" });
+      expect(spies.start).toHaveBeenCalledTimes(1);
+    } finally {
+      delete mutableTicketDal.readConsistentContentSnapshot;
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("defers empty uninitialized Start Starter before touching a container when deferIfStarterUninitialized=true", async () => {
+    type ConsistentSnapshot = Awaited<
+      ReturnType<
+        NonNullable<
+          typeof storefrontPreviewContentTicketDal.readConsistentContentSnapshot
+        >
+      >
+    >;
+    const readConsistentContentSnapshot = vi.fn<
+      () => Promise<ConsistentSnapshot>
+    >();
+    const mutableTicketDal = storefrontPreviewContentTicketDal as unknown as {
+      readConsistentContentSnapshot?: typeof readConsistentContentSnapshot;
+    };
+    mutableTicketDal.readConsistentContentSnapshot =
+      readConsistentContentSnapshot;
+    const call = startThemePreviewServer as unknown as (args: {
+      data: typeof INPUT & { deferIfStarterUninitialized?: boolean };
+    }) => Promise<{ success: boolean; error?: string }>;
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    try {
+      spies.getWorkspaceSnapshotWithGeneration.mockResolvedValue({
+        sourceGeneration: 1,
+        entries: [],
+      });
+      // Empty Start theme with an older Starter version (state === "available")
+      // awaits `ensureStoredStarterPreview`, so defer before touching a container.
+      readConsistentContentSnapshot.mockResolvedValueOnce({
+        theme: {
+          id: THEME,
+          framework: null,
+          previewRuntime: "start",
+          starterVersion: 1,
+        },
+        templates: [],
+        pages: [],
+        versions: "v1",
+        d1SqlMs: 0.5,
+      });
+      expect(
+        await call({ data: { ...INPUT, deferIfStarterUninitialized: true } }),
+      ).toMatchObject({
+        success: false,
+        error: "PREVIEW_STARTER_INITIALIZING",
+      });
+      expect(spies.start).not.toHaveBeenCalled();
+
+      // Empty Start theme with unset/pending starterVersion is not provisioned
+      // on editor open, so return THEME_EMPTY immediately without deferring.
+      readConsistentContentSnapshot.mockResolvedValueOnce({
+        theme: {
+          id: THEME,
+          framework: null,
+          previewRuntime: "start",
+          starterVersion: undefined,
+        },
+        templates: [],
+        pages: [],
+        versions: "v1",
+        d1SqlMs: 0.5,
+      });
+      expect(
+        await call({ data: { ...INPUT, deferIfStarterUninitialized: true } }),
+      ).toMatchObject({
+        success: false,
+        error: "THEME_EMPTY",
+      });
+      expect(spies.start).not.toHaveBeenCalled();
+
+      // Without defer flag, returns THEME_EMPTY so caller never loops.
+      readConsistentContentSnapshot.mockResolvedValueOnce({
+        theme: {
+          id: THEME,
+          framework: null,
+          previewRuntime: "start",
+          starterVersion: 1,
+        },
+        templates: [],
+        pages: [],
+        versions: "v1",
+        d1SqlMs: 0.5,
+      });
+      expect(await call({ data: INPUT })).toMatchObject({
+        success: false,
+        error: "THEME_EMPTY",
+      });
+      expect(spies.start).not.toHaveBeenCalled();
+
+      // Empty Astro theme is never deferred as Start Starter.
+      readConsistentContentSnapshot.mockResolvedValueOnce({
+        theme: {
+          id: THEME,
+          framework: "astro",
+          previewRuntime: null,
+          starterVersion: undefined,
+        },
+        templates: [],
+        pages: [],
+        versions: "v1",
+        d1SqlMs: 0.5,
+      });
+      expect(
+        await call({ data: { ...INPUT, deferIfStarterUninitialized: true } }),
+      ).toMatchObject({
+        success: false,
+        error: "THEME_EMPTY",
+      });
+      expect(spies.start).not.toHaveBeenCalled();
+
+      // Non-empty older Start Starter starts immediately without deferring.
+      spies.getWorkspaceSnapshotWithGeneration.mockResolvedValueOnce({
+        sourceGeneration: 2,
+        entries: [TEXT_ENTRY],
+      });
+      readConsistentContentSnapshot.mockResolvedValueOnce({
+        theme: {
+          id: THEME,
+          framework: null,
+          previewRuntime: "start",
+          starterVersion: 1,
+        },
+        templates: [],
+        pages: [],
+        versions: "v2",
+        d1SqlMs: 0.5,
+      });
+      expect(
+        await call({ data: { ...INPUT, deferIfStarterUninitialized: true } }),
+      ).toMatchObject({ success: true });
       expect(spies.start).toHaveBeenCalledTimes(1);
     } finally {
       delete mutableTicketDal.readConsistentContentSnapshot;
