@@ -244,7 +244,9 @@ export function planNativeWranglerConfig(
     return refuseNativeBuild(
       "NATIVE_WRANGLER_CONFIG",
       wranglerConfigs.length === 0
-        ? "The project has no wrangler.jsonc."
+        ? options.contract === "start-ssr"
+          ? "Morph could not verify the Cloudflare Vite plugin or find a root wrangler.jsonc or wrangler.json. Configurations generated during a Nitro build or by wrangler deploy are not available at this step. Morph currently requires @cloudflare/vite-plugin for native Start builds."
+          : "The project has no wrangler.jsonc."
         : "The project has both wrangler.jsonc and wrangler.json.",
     );
   }

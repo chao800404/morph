@@ -87,6 +87,11 @@ describe("static page frontmatter", () => {
   ])("refuses %s", (source) => {
     expect(staticFrontmatter(source)).toBe(false);
   });
+  it("reads typed prerender values without trusting the type alone", () => {
+    expect(staticFrontmatter("export const prerender = true as const")).toBe(true);
+    expect(staticFrontmatter("export const prerender = false as true")).toBe(false);
+    expect(staticFrontmatter("export const prerender = flag as true")).toBe(false);
+  });
   it("allows an explicit constant and ordinary local code", () => {
     expect(
       staticFrontmatter(
@@ -676,4 +681,13 @@ describe("static Astro collection dynamic routes", () => {
     );
     expect("refused" in draftLayout).toBe(true);
   });
+});
+
+it("recognizes typed static output without trusting computed output", () => {
+  const source = 'import type { AstroUserConfig } from "astro";\n' +
+    astroConfig().replace('"server"', '"static" as const').replace("});", "} satisfies AstroUserConfig);");
+  const check = (content: string) =>
+    staticAstroConfig([{ path: "astro.config.mts", content }]);
+  expect(check(source)).toBe(true);
+  expect(check(source.replace('"static" as const', 'mode as "static"'))).toBe(false);
 });

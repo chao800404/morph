@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { nativeStartSpa, startPageEdit } from "./native-start-ssg";
+import {
+  nativeStartPages,
+  nativeStartSpa,
+  startPageEdit,
+} from "./native-start-ssg";
 import { nativeHtmlAssets } from "./native-start-proof";
 
 const files = (options: string) => [
@@ -112,4 +116,20 @@ describe("SPA shell dispatch conflicts", () => {
       }),
     ).toThrow(/base\.html.*\/base/i);
   });
+});
+
+it("reads typed SPA and fixed pages without erasing author type assertions", () => {
+  const typed = files("spa:{enabled:true as const}");
+  typed[0]!.content =
+    'import type { UserConfig } from "vite";\n' +
+    typed[0]!.content
+      .replace("{defineConfig}", "{defineConfig, type Plugin}")
+      .replace("]});", "]} satisfies UserConfig);");
+  expect(nativeStartSpa(typed)?.maskPath).toBe("/");
+  const ssg = files(
+    'prerender:{enabled:true,crawlLinks:false,autoStaticPathsDiscovery:false},pages:[{path:"/shop"}] as const',
+  );
+  expect(nativeStartPages(ssg)).toEqual(["/shop"]);
+  expect(startPageEdit(ssg[0]!.content, "/cart")).toBeNull();
+  expect(nativeStartSpa(files("spa:settings as {}"))).toBeNull();
 });

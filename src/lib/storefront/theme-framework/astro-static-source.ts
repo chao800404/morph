@@ -1,3 +1,4 @@
+import { runtimeValue } from "./literal-config";
 import { parse } from "@babel/parser";
 import { astroRouteRegistry } from "../compiler/astro-route-registry";
 import { astroStaticPagePaths } from "../compiler/astro-static-page-paths";
@@ -44,10 +45,11 @@ export function staticFrontmatter(
     for (const item of declaration.declarations) {
       if (item.id.type !== "Identifier") return false;
       if (allowGetStaticPaths && item.id.name === "getStaticPaths") continue;
+      const value = item.init && runtimeValue(item.init);
       if (
         item.id.name !== "prerender" ||
-        item.init?.type !== "BooleanLiteral" ||
-        !item.init.value
+        value?.type !== "BooleanLiteral" ||
+        !value.value
       )
         return false;
     }

@@ -91,6 +91,24 @@ describe.skipIf(!astroToolchainInstalled)(
   "an Astro project that names no adapter",
   () => {
     it(
+      "keeps build hooks usable after Astro closes its Vite config runner",
+      BUILD,
+      async () => {
+        // An extensionless TS import forces Astro's Vite fallback, as in
+        // projects that keep site settings outside their main config.
+        const source = files({
+          config: 'import { site } from "./site";\n' + CONFIG("site,"),
+          extra: [{ path: "site.ts", content: 'export const site: string = "https://shop.example";' }],
+        });
+        const run = await runAstroPrerenderBuild({ files: source, inspectorHook: true });
+        expect(run.exitCode, run.output).toBe(0);
+        expect(await astroPrerenderRecordsFailure(run.outputs, run.nonce)).toBeNull();
+        expect(text(run.outputs.get("dist/client/works/case-01/index.html"))).toContain("ADAPTERLESS-CASE-ONE");
+        expect(run.output).not.toContain("ROUTE_MANIFEST_CAPTURE_FAILED");
+      },
+    );
+
+    it(
       "builds every page, the getStaticPaths ones included, into the artifact a Theme Worker is deployed from",
       BUILD,
       async () => {

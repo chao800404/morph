@@ -1,6 +1,6 @@
-import { parse } from "@babel/parser";
+import { parse, parseExpression } from "@babel/parser";
 import type { Node } from "@babel/types";
-import { literalOptions } from "./literal-config";
+import { literalOptions, runtimeValue, singleRuntimeImport } from "./literal-config";
 
 const allowed = new Map([
   ["vite", "defineConfig"],
@@ -56,18 +56,13 @@ function literalStartCall(source: string) {
     let config: Node | undefined;
     for (const statement of program.body) {
       if (statement.type === "ExportDefaultDeclaration") {
-        config = statement.declaration;
+        config = runtimeValue(statement.declaration);
         continue;
       }
-      if (
-        statement.type !== "ImportDeclaration" ||
-        statement.importKind === "type" ||
-        statement.specifiers.length !== 1
-      )
-        return null;
-      const spec = statement.specifiers[0]!;
-      if (spec.type === "ImportSpecifier" && spec.importKind === "type")
-        return null;
+      if (statement.type !== "ImportDeclaration") return null;
+      if (statement.importKind === "type") continue;
+      const spec = singleRuntimeImport(statement);
+      if (!spec) return null;
       const name =
         spec.type === "ImportDefaultSpecifier"
           ? "default"
@@ -240,7 +235,15 @@ export function startPageEdit(source: string, path: string) {
   if (!config || !/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/.test(path))
     return null;
   const { from, to, callee, paths } = config;
-  if (/\/\*|\/\//.test(source.slice(from, to))) return null;
+  const original = source.slice(from, to);
+  if (/\/\*|\/\//.test(original)) return null;
+  // The editor serializes the entire plugin call as JS. Read typed options
+  // for the build, but never erase their assertions on a page toggle.
+  try {
+    if (parseExpression(original).type !== "CallExpression") return null;
+  } catch {
+    return null;
+  }
   const pages = paths.includes(path)
     ? paths.filter((p) => p !== path)
     : [...paths, path];
