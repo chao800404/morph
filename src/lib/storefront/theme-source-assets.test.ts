@@ -219,3 +219,26 @@ it("checks every embedded icon frame against the directory and the file bounds",
     expect(allowed(bad), String(index)).toBe(false);
   }
 });
+
+it("accepts a TrueType table directory only with bounded required tables", () => {
+  const path = "src/fonts/brand.ttf";
+  expect(checkThemeSourceAssetPath(path)).toEqual({
+    ok: true,
+    mimeType: "font/ttf",
+  });
+  const font = new Uint8Array(512);
+  const view = new DataView(font.buffer);
+  view.setUint32(0, 0x10000);
+  const names = ["cmap", "glyf", "head", "loca", "maxp"];
+  view.setUint16(4, names.length);
+  names.forEach((name, i) => {
+    const pos = 12 + 16 * i;
+    font.set(ascii(name), pos);
+    view.setUint32(pos + 8, 96 + i * 80);
+    view.setUint32(pos + 12, 80);
+  });
+  expect(checkThemePublicBytes(path, font)).toEqual({ ok: true });
+  view.setUint32(20, 0xffffffff);
+  expect(checkThemePublicBytes(path, font).ok).toBe(false);
+  expect(checkThemePublicBytes(path, font.slice(0, 5)).ok).toBe(false);
+});

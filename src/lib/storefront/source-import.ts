@@ -1,3 +1,4 @@
+import { safeImportFix, type SafeImportFix } from "./source-import-repair";
 import type JSZip from "jszip";
 import { safeThemeFilePathSchema } from "@/lib/validations/storefront-theme-file";
 import { themeSyncPathExclusion } from "./local-dev/theme-sync/sync-paths";
@@ -18,7 +19,6 @@ const excluded =
 function unsafe(path: string) {
   return (
     path.trim() !== path ||
-    themeSyncPathExclusion(path) === "local-only" ||
     !safeThemeFilePathSchema.safeParse(path).success ||
     path.split("/").some((p) => excluded.test(p))
   );
@@ -36,7 +36,7 @@ export function classify(path: string) {
   // A compressed SVG is neither text nor a src/ binary: the plan lists it as skipped.
   if (
     path.startsWith("public/") ||
-    /^src\/.*\.(svgz|ico|png|jpe?g|webp|gif|avif|woff2?)$/i.test(path)
+    /^src\/.*\.(svgz|ico|png|jpe?g|webp|gif|avif|ttf|woff2?)$/i.test(path)
   )
     return null;
   return "text";
@@ -129,10 +129,51 @@ export function validateImport(files: Sized[]) {
     );
 }
 
+export type ImportIssue = { path: string; message: string; fix?: string };
+export type ReadyImport = { files: Planned[]; skipped: string[] };
+export type ImportProblems = {
+  issues: ImportIssue[];
+  skipped: string[];
+  repair: () => Promise<ReadyImport | ImportProblems>;
+};
+
 export async function planImport(
   entries: Entry[],
   progress?: (message: string) => void,
-) {
+): Promise<ReadyImport> {
+  const review = await reviewImport(entries, progress);
+  if ("issues" in review)
+    throw new SourceImportRefusal(
+      review.issues.map((i) => i.path + " " + i.message).join("\n"),
+    );
+  return review;
+}
+
+// Keep the reviewed bytes for hashing and upload. Large sets use browser
+// Blob storage so the entire inflated archive need not stay on the JS heap.
+const MAX_IN_MEMORY_BYTES = 384 * 1024 * 1024;
+function storedBinary(path: string, bytes: Uint8Array, total: number): Planned {
+  if (
+    total > MAX_IN_MEMORY_BYTES &&
+    typeof Blob.prototype.arrayBuffer === "function"
+  ) {
+    const blob = new Blob([
+      bytes.buffer instanceof ArrayBuffer
+        ? (bytes as Uint8Array<ArrayBuffer>)
+        : new Uint8Array(bytes),
+    ]);
+    return { path, size: blob.size, read: blobReader(blob) };
+  }
+  return { path, size: bytes.length, read: async () => bytes };
+}
+function blobReader(blob: Blob) {
+  return async () => new Uint8Array(await blob.arrayBuffer());
+}
+
+export async function reviewImport(
+  entries: Entry[],
+  progress?: (message: string) => void,
+): Promise<ReadyImport | ImportProblems> {
   const skipped: string[] = [];
   const files: Planned[] = [];
   const roots = new Set(
@@ -153,7 +194,18 @@ export async function planImport(
     !/[\\:\0]/.test(root) &&
     !excluded.test(root) &&
     themeSyncPathExclusion(root) !== "local-only";
-  let textBytes = 0;
+  let textBytes = 0,
+    textCount = 0,
+    binaryBytes = 0,
+    count = 0;
+  const seen = new Set<string>();
+  const issues: ImportIssue[] = [];
+  const repairs: Array<{
+    issue: ImportIssue;
+    index: number;
+    size: number;
+    action: SafeImportFix;
+  }> = [];
   for (const [index, entry] of entries.entries()) {
     const path =
       strip && entry.path.startsWith(root + "/")
@@ -164,20 +216,43 @@ export async function planImport(
       skipped.push(entry.path);
       continue;
     }
+    if (++count > limits.maxFiles)
+      throw new SourceImportRefusal("More than 5000 files: " + path);
+    const key = kind === "binary" ? path.toLowerCase() : path;
+    if (seen.has(key)) {
+      issues.push({
+        path,
+        message: "Repeated or conflicting path. Rename one file.",
+      });
+      continue;
+    }
+    seen.add(key);
     progress?.(
       "Checking " + (index + 1) + " / " + entries.length + " · " + path,
     );
     const bytes = await entry.read();
     const size = bytes.length;
     if (kind === "binary") {
-      const check = checkThemePublicBytes(path, bytes);
-      if (!check.ok)
+      binaryBytes += size;
+      if (size > limits.maxFileBytes || binaryBytes > limits.maxTotalBytes)
         throw new SourceImportRefusal(
-          "File format or size does not match: " + path + " " + check.message,
+          "Binary file or total exceeds the import limit: " + path,
         );
-      files.push({ path, size, read: entry.read });
+      const check = checkThemePublicBytes(path, bytes);
+      if (!check.ok) {
+        const action = safeImportFix(path, bytes);
+        const issue = { path, message: check.message, fix: action?.label };
+        issues.push(issue);
+        if (action) repairs.push({ issue, index: count - 1, size, action });
+        continue;
+      }
+      files[count - 1] = storedBinary(path, bytes, binaryBytes);
     } else {
       textBytes += size;
+      if (++textCount > MAX_IMPORT_TEXT_FILES)
+        throw new SourceImportRefusal(
+          "More than " + MAX_IMPORT_TEXT_FILES + " text files: " + path,
+        );
       if (
         textBytes > textLimits.maxSaveBodyBytes ||
         size > textLimits.maxFileBytes
@@ -189,20 +264,59 @@ export async function planImport(
           ignoreBOM: true,
         }).decode(bytes);
         if (content.includes("\0")) throw new SourceImportRefusal();
-        files.push({ path, size, content });
+        files[count - 1] = { path, size, content };
       } catch {
-        throw new SourceImportRefusal("A UTF-8 text file is required: " + path);
+        issues.push({
+          path,
+          message:
+            "A UTF-8 text file is required. Save as UTF-8 without null bytes.",
+        });
       }
     }
-    if (files.length > limits.maxFiles)
-      throw new SourceImportRefusal("More than 5000 files: " + path);
   }
-  if (!files.length)
+  if (!count)
     throw new SourceImportRefusal(
       "No files to import; skipped " + skipped.length + " files",
     );
-  validateImport(files);
-  return { files, skipped };
+  if (!issues.length) return { files, skipped };
+  const ready = { files, skipped };
+  async function repair(): Promise<ImportProblems | ReadyImport> {
+    const remaining = issues.filter((i) => !i.fix);
+    for (const { issue, index, size, action } of repairs) {
+      const { path } = issue;
+      try {
+        const bytes = await action.apply();
+        const nextSize = binaryBytes - size + bytes.length;
+        if (
+          bytes.length > limits.maxFileBytes ||
+          nextSize > limits.maxTotalBytes
+        )
+          throw Error("Size limit");
+        const check = checkThemePublicBytes(path, bytes);
+        if (!check.ok) {
+          remaining.push({ path, message: check.message });
+          continue;
+        }
+        binaryBytes = nextSize;
+        files[index] = storedBinary(path, bytes, binaryBytes);
+      } catch {
+        remaining.push({
+          path,
+          message:
+            "Could not safely convert this image. Export a valid PNG under 25 MiB and choose the ZIP again.",
+        });
+      }
+    }
+    if (!remaining.length) return ready;
+    const blocked: ImportProblems = {
+      issues: remaining,
+      skipped,
+      repair: async () => blocked,
+    };
+    return blocked;
+  }
+  let result: Promise<ReadyImport | ImportProblems> | undefined;
+  return { issues, skipped, repair: () => (result ??= repair()) };
 }
 
 // JSZip exposes internalStream in its public API but omits it on JSZipObject's TS declaration.
@@ -230,6 +344,10 @@ function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
         reject(new SourceImportRefusal("Could not unzip: " + path)),
       )
       .on("end", () => {
+        if (chunks.length === 1) {
+          resolve(chunks[0]!);
+          return;
+        }
         const result = new Uint8Array(size);
         let offset = 0;
         for (const chunk of chunks) {

@@ -18,7 +18,9 @@ import {
   EDITOR_WRITER_HEADER,
 } from "@/lib/auth/editor-writer";
 import {
-  planImport,
+  reviewImport,
+  type ImportProblems,
+  type ReadyImport,
   zipEntries,
   checkImportFramework,
   refuseLegacyManifestReplace,
@@ -27,7 +29,7 @@ import { importThemeSource } from "@/server/storefront/source-import.serverFn";
 import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
 import { THEME_BINARY_FILE_ENDPOINT } from "../-queries/theme-binary-files";
 
-type Plan = Awaited<ReturnType<typeof planImport>> & {
+type Plan = ReadyImport & {
   generation: number;
   removed: string[];
   replaced: string[];
@@ -117,15 +119,41 @@ export function EditorSourceImport({
   const [plan, setPlan] = useState<Plan>();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  async function inspect(file: File) {
+  const [problems, setProblems] = useState<ImportProblems>();
+  const [fixed, setFixed] = useState<string[]>([]);
+  const reset = () => {
     setPlan(undefined);
     setError("");
-    setBusy("Reading the ZIP…");
+    setProblems(undefined);
+    setFixed([]);
+  };
+  async function inspect(file?: File) {
+    if (busy || disabled || (!file && !problems)) return;
+    if (file) reset();
+    setError("");
+    setBusy(file ? "Reading the ZIP…" : "Fixing files…");
     try {
-      const next = await planImport(
-        await zipEntries(await file.arrayBuffer()),
-        setBusy,
-      );
+      const next = file
+        ? await reviewImport(
+            await zipEntries(await file.arrayBuffer()),
+            setBusy,
+          )
+        : await problems!.repair();
+      if (!file && problems) {
+        const unresolved = new Set(
+          "issues" in next ? next.issues.map((i) => i.path) : [],
+        );
+        setFixed(
+          problems.issues
+            .filter((i) => i.fix && !unresolved.has(i.path))
+            .map((i) => i.path),
+        );
+      }
+      if ("issues" in next) {
+        setProblems(next);
+        return;
+      }
+      setProblems(undefined);
       checkImportFramework(framework, next.files);
       const result = await listStorefrontThemeFiles({
         data: { storefrontId, themeId },
@@ -151,7 +179,7 @@ export function EditorSourceImport({
     }
   }
   async function submit() {
-    if (!plan || busy || disabled) return;
+    if (!plan || problems || busy || disabled) return;
     setError("");
     try {
       const files: Array<
@@ -252,8 +280,7 @@ export function EditorSourceImport({
         onOpenChange={(v) => {
           if (!busy) {
             setOpen(v);
-            setPlan(undefined);
-            setError("");
+            reset();
           }
         }}
       >
@@ -273,13 +300,71 @@ export function EditorSourceImport({
             type="file"
             aria-label="Choose a ZIP"
             accept=".zip"
-            disabled={!!busy}
+            disabled={!!busy || disabled}
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = "";
               if (file) void inspect(file);
             }}
           />
+          {problems && (
+            <section className="space-y-3 text-sm" aria-label="Import issues">
+              <p role="alert" className="font-medium">
+                {problems.issues.length}{" "}
+                {problems.issues.length === 1 ? "issue" : "issues"} found.
+                Resolve all issues before replacing the workspace.
+              </p>
+              <ul className="max-h-60 space-y-3 overflow-auto break-words">
+                {problems.issues.map((issue, index) => (
+                  <li key={index}>
+                    <p className="break-all font-medium">{issue.path}</p>
+                    <p className="text-muted-foreground">{issue.message}</p>
+                    <p
+                      className={issue.fix ? "font-medium" : "text-destructive"}
+                    >
+                      {issue.fix ??
+                        "Fix in the original project and choose the ZIP again."}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              {problems.issues.some((i) => i.fix) && (
+                <>
+                  <p>Only the import copy changes. Your ZIP stays unchanged.</p>
+                  <Button
+                    type="button"
+                    disabled={!!busy || disabled}
+                    onClick={() => void inspect()}
+                  >
+                    Fix all safe issues
+                  </Button>
+                </>
+              )}
+              {problems.skipped.length > 0 && (
+                <details>
+                  <summary>Skipped {problems.skipped.length} files</summary>
+                  <ul className="max-h-36 overflow-auto break-all">
+                    {problems.skipped.map((p) => (
+                      <li key={p}>{p}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </section>
+          )}
+          {fixed.length > 0 && (
+            <details className="text-sm" open>
+              <summary>
+                Fixed {fixed.length} {fixed.length === 1 ? "file" : "files"} in
+                the import copy
+              </summary>
+              <ul className="max-h-36 overflow-auto break-all">
+                {fixed.map((path) => (
+                  <li key={path}>{path}</li>
+                ))}
+              </ul>
+            </details>
+          )}
           {plan && (
             <div className="space-y-2 text-sm">
               <p>
@@ -297,7 +382,10 @@ export function EditorSourceImport({
                   ["Removed", plan.removed],
                 ] as const
               ).map(([label, items]) => (
-                <details key={label} open={label === "Skipped" && items.length > 0}>
+                <details
+                  key={label}
+                  open={label === "Skipped" && items.length > 0}
+                >
                   <summary className="cursor-pointer">
                     {label} {items.length}{" "}
                     {items.length === 1 ? "file" : "files"}
@@ -327,15 +415,14 @@ export function EditorSourceImport({
               disabled={!!busy}
               onClick={() => {
                 setOpen(false);
-                setPlan(undefined);
-                setError("");
+                reset();
               }}
             >
               Cancel
             </Button>
             <Button
               variant="destructive"
-              disabled={!plan || !!busy || disabled}
+              disabled={!plan || !!problems || !!busy || disabled}
               onClick={() => void submit()}
             >
               Replace the workspace

@@ -310,6 +310,7 @@ const SOURCE_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
   "avif",
   "woff",
   "woff2",
+  "ttf",
 ]);
 
 /** The extensions `src/` accepts as binary files, as a picker's `accept` list. */
@@ -361,6 +362,7 @@ export function checkThemeSourceAssetPath(
   if (!SOURCE_ASSET_EXTENSIONS.has(extension)) {
     return { ok: false, reason: "unsupported-source-format" };
   }
+  if (extension === "ttf") return { ok: true, mimeType: "font/ttf" };
   return { ok: true, mimeType: FORMATS[extension]!.mimeType };
 }
 
@@ -482,6 +484,24 @@ export function checkThemePublicPath(
   return { ok: true, urlPath, mimeType: format.mimeType };
 }
 
+// TrueType source assets need an sfnt directory with bounded table ranges.
+function hasTrueTypeDirectory(bytes: Uint8Array) {
+  if (bytes.length < 12) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0) !== 0x00010000) return false;
+  const count = view.getUint16(4);
+  const end = 12 + 16 * count;
+  if (end > bytes.length || count > 4095) return false;
+  const required = new Set(["cmap", "glyf", "head", "loca", "maxp"]);
+  for (let i = 12; i < end; i += 16) {
+    const offset = view.getUint32(i + 8),
+      size = view.getUint32(i + 12);
+    if (offset < end || offset + size > bytes.length) return false;
+    if (size) required.delete(String.fromCharCode(...bytes.subarray(i, i + 4)));
+  }
+  return !required.size;
+}
+
 /**
  * Whether the bytes are the raster or font format the path says, which is
  * what the served MIME type is then taken from — never from what a client
@@ -489,6 +509,8 @@ export function checkThemePublicPath(
  * judged by `checkThemePublicBytes`, which every write goes through.
  */
 export function themePublicBytesMatch(path: string, bytes: Uint8Array) {
+  if (isThemeSourceAssetPath(path) && extensionOf(path) === "ttf")
+    return hasTrueTypeDirectory(bytes);
   const format = FORMATS[extensionOf(path)];
   return format !== undefined && format.matches(bytes);
 }
@@ -588,6 +610,6 @@ export function describeThemePublicProblem(
     case "source-svg-not-allowed":
       return "SVG files are not accepted under src/; keep them in public/.";
     case "unsupported-source-format":
-      return "Under src/, only PNG, JPEG, WebP, GIF, AVIF, ICO, WOFF and WOFF2 are supported.";
+      return "Under src/, only PNG, JPEG, WebP, GIF, AVIF, ICO, WOFF, WOFF2 and TTF are supported.";
   }
 }

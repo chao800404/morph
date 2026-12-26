@@ -260,6 +260,13 @@ test.describe("Astro layout-shared sections and canvas editing (D3 rows 14, 18, 
     const sent = record.writes.length;
     const frame = await liveFrame(page);
     await ensureSelection(page, frame);
+    // The first banner click can leave a top-center toast over the next
+    // page's banner. Its exit animation still accepts pointer events in
+    // the parent document, even when the iframe heading is actionable.
+    await expect(
+      page.locator('[data-sonner-toast][data-y-position="top"][data-x-position="center"]'),
+      "the previous notification has left the canvas click target",
+    ).toHaveCount(0);
     await frame.locator(selector).click();
     // Not a section's selection: the click opens the element's own source in
     // Design, or where that is not held is located in Code (L1.5a), and a

@@ -213,3 +213,129 @@ it("reports JPEG bytes under a PNG name and does not rewrite the file", async ()
     ]),
   ).rejects.toThrow(/src\/banner.png.*JPEG/);
 });
+
+const svgBody =
+  '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>';
+const svgFile = (name: string, content: string) =>
+  file("public/" + name + ".svg", new TextEncoder().encode(content));
+
+it("reviews every file once and fixes only recognized SVG declarations", async () => {
+  const { reviewImport } = await import("./source-import");
+  const inputs = [
+    file("index.ts"),
+    svgFile("one", "<!DOCTYPE svg>" + svgBody),
+    svgFile("two", "<!DOCTYPE svg>" + svgBody),
+  ];
+  const reads = inputs.map((entry) => vi.spyOn(entry, "read"));
+  const review = await reviewImport(inputs);
+  if (!("issues" in review)) throw Error("expected issues");
+  expect(review.issues.map((issue) => issue.path)).toEqual([
+    "public/one.svg",
+    "public/two.svg",
+  ]);
+  const fixed = await review.repair();
+  if (!("files" in fixed)) throw Error("expected repairs");
+  expect(fixed.files.map((f) => f.path)).toEqual(inputs.map((f) => f.path));
+  for (const f of fixed.files)
+    if ("read" in f)
+      expect(new TextDecoder().decode(await f.read())).toBe(svgBody);
+  for (const read of reads) expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("never returns a partial import after collecting unsafe files and fixing safe ones", async () => {
+  const { reviewImport } = await import("./source-import");
+  const review = await reviewImport([
+    svgFile("clean", "<!DOCTYPE svg>" + svgBody),
+    svgFile("entity", '<!DOCTYPE svg [<!ENTITY x "abc">]>' + svgBody),
+    svgFile(
+      "script",
+      "<!DOCTYPE svg>" + svgBody.replace("<path", "<script/> <path"),
+    ),
+    svgFile(
+      "system",
+      '<!DOCTYPE svg SYSTEM "https://example.org/evil">' + svgBody,
+    ),
+    file("bad.ts", new Uint8Array([255])),
+    file("src/bad.png", new Uint8Array([255, 216, 255, 224, 0, 16])),
+  ]);
+  if (!("issues" in review)) throw Error("unexpected pass");
+  expect(review.issues).toHaveLength(6);
+  expect(review.issues.filter((i) => i.fix).map((i) => i.path)).toEqual([
+    "public/clean.svg",
+  ]);
+  const repaired = await review.repair();
+  expect(repaired).not.toHaveProperty("files");
+  if ("issues" in repaired) expect(repaired.issues).toHaveLength(5);
+});
+
+it("checks JPEG dimensions before decoding and rejects an unsuccessful conversion", async () => {
+  const { reviewImport } = await import("./source-import");
+  const frame = (size: number) =>
+    new Uint8Array([
+      255,
+      216,
+      255,
+      192,
+      0,
+      17,
+      8,
+      size,
+      1,
+      size,
+      1,
+      3,
+      1,
+      17,
+      0,
+      2,
+      17,
+      0,
+      3,
+      17,
+      0,
+      255,
+      217,
+    ]);
+  const review = await reviewImport([
+    file("src/oversized.png", frame(100)),
+    file("src/truncated.png", frame(0)),
+  ]);
+  if (!("issues" in review)) throw Error("expected review");
+  expect(review.issues.filter((i) => i.fix).map((i) => i.path)).toEqual([
+    "src/truncated.png",
+  ]);
+  const decode = vi.fn(async () => {
+    throw Error("damaged");
+  });
+  vi.stubGlobal("createImageBitmap", decode);
+  try {
+    const [a, b] = await Promise.all([review.repair(), review.repair()]);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(a).toBe(b);
+    expect(a).not.toHaveProperty("files");
+    if ("issues" in a)
+      expect(a.issues.map((i) => i.path)).toEqual([
+        "src/oversized.png",
+        "src/truncated.png",
+      ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("rejects conflicting binary names and stops reading on import limits", async () => {
+  const { reviewImport } = await import("./source-import");
+  const conflict = await reviewImport([
+    svgFile("Icon", svgBody),
+    svgFile("icon", svgBody),
+  ]);
+  expect(conflict).toMatchObject({ issues: [{ path: "public/icon.svg" }] });
+  const next = vi.fn(async () => new Uint8Array());
+  await expect(
+    reviewImport([
+      file("src/big.jpg", new Uint8Array(THEME_PUBLIC_LIMITS.maxFileBytes + 1)),
+      { path: "src/later.ts", read: next },
+    ]),
+  ).rejects.toThrow("src/big.jpg");
+  expect(next).not.toHaveBeenCalled();
+});
