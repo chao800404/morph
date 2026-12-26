@@ -1488,6 +1488,54 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             };
           };
           if (
+            typeof themeSourceStore.getSourceFilesWithGeneration === "function"
+          ) {
+            const snapshot =
+              await themeSourceStore.getSourceFilesWithGeneration(
+                storefrontId,
+                themeId,
+              );
+            if (!snapshot) {
+              return {
+                files: new Map<string, { version: number; content: string }>(),
+                sourceFiles: [],
+                generation: null,
+              };
+            }
+            const wanted = new Set(paths);
+            const savedFiles = new Map<
+              string,
+              { version: number; content: string }
+            >();
+            for (const entry of snapshot.files) {
+              if (wanted.has(entry.path)) {
+                savedFiles.set(entry.path, {
+                  version: entry.version,
+                  content: entry.content,
+                });
+              }
+            }
+            syncedBinaryPaths = snapshot.binaryRoutePaths;
+            syncedConfig = await previewConfigIdentity(
+              snapshot.files.map((entry) => ({
+                path: entry.path,
+                content: entry.content,
+              })),
+              nativeStartBuildEnabled(
+                env as unknown as Record<string, unknown>,
+              ),
+            );
+            return {
+              files: savedFiles,
+              sourceFiles: snapshot.files.map((entry) => ({
+                path: entry.path,
+                content: entry.content,
+                version: entry.version,
+              })),
+              generation: snapshot.sourceGeneration,
+            };
+          }
+          if (
             typeof themeSourceStore.getWorkspaceSnapshotWithGeneration ===
             "function"
           ) {

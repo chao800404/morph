@@ -26,6 +26,8 @@ type CachedAst = Readonly<{
 export type ThemeSourceAstReader = Readonly<{
   read: (path: string, content: string) => ThemeSourceAstResult;
   ast: (path: string, content: string) => ParseResult | null;
+  /** Releases this reader's reference to a module's parsed AST. */
+  evict?: (path: string) => void;
 }>;
 
 /**
@@ -159,7 +161,7 @@ export function createThemeSourceAstReader(
       original?.content === content
         ? original
         : { path: normalizedPath, content };
-    const result = parseThemeSourceAst(source);
+    const result = scanThemeSourceAst(source);
     parsedByPath.set(normalizedPath, { content, result });
     return result;
   };
@@ -169,6 +171,9 @@ export function createThemeSourceAstReader(
     ast: (path, content) => {
       const result = read(path, content);
       return result.ok ? result.ast : null;
+    },
+    evict: (path) => {
+      parsedByPath.delete(path.replace(/\\/g, "/"));
     },
   };
 }

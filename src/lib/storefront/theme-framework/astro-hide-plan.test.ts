@@ -14,6 +14,7 @@ import {
 } from "@/lib/test-utils/astro-d3-cases";
 
 import { astroSourceDigest } from "../source-language/astro-instance-identity";
+import { boundAstroParser } from "../source-language/astro-parser-client";
 import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
 import {
   astroHidePlanVerdict,
@@ -302,5 +303,38 @@ describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
     expect(JSON.parse(astroHidePreviewPlanText(plan)).sources).toEqual(plan.sources);
     // Without a plan's own files, nothing is covered.
     expect(astroHidePreviewPlanFrom(files(), null).sources).toEqual({});
+  });
+
+  it("parses a shared .astro component once across multiple pages and skips caching single-use pages", async () => {
+    const sharedCard = `<div class="card"><slot /></div>\n`;
+    const page1 = `---\nimport SharedCard from "../components/SharedCard.astro";\n---\n<SharedCard><p>one</p></SharedCard>\n`;
+    const page2 = `---\nimport SharedCard from "../components/SharedCard.astro";\n---\n<SharedCard><p>two</p></SharedCard>\n`;
+    const seenSources: string[] = [];
+    const wrappedBinding = boundAstroParser(
+      {
+        async fetch(input, init) {
+          const body = init?.body;
+          const text =
+            body instanceof Uint8Array
+              ? new TextDecoder().decode(body)
+              : String(body ?? "");
+          seenSources.push(text);
+          return parser.binding.fetch(input, init);
+        },
+      },
+      parser.compiler,
+    );
+    const result = await planAstroHideGuards({
+      binding: wrappedBinding,
+      files: files([
+        { path: "src/components/SharedCard.astro", content: sharedCard },
+        { path: "src/pages/one.astro", content: page1 },
+        { path: "src/pages/two.astro", content: page2 },
+      ]),
+    });
+    if (!result.ok) throw new Error(result.detail);
+    expect(seenSources.filter((s) => s === sharedCard)).toHaveLength(1);
+    expect(seenSources.filter((s) => s === page1)).toHaveLength(1);
+    expect(seenSources.filter((s) => s === page2)).toHaveLength(1);
   });
 });

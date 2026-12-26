@@ -278,10 +278,12 @@ export async function recordsForWorkspaceSave(args: {
   const [currentFiles, knownDigests] = await Promise.all([
     args.workspaceSnapshot
       ? Promise.resolve(args.workspaceSnapshot)
-      : storefrontThemeFileDal.listWorkspaceEntries(
-          args.storefrontId,
-          args.themeId,
-        ),
+      : createRevision
+        ? storefrontThemeFileDal.listWorkspaceEntries(
+            args.storefrontId,
+            args.themeId,
+          )
+        : storefrontThemeFileDal.listFiles(args.storefrontId, args.themeId),
     createRevision
       ? knownSourceDigests(args.storefrontId, args.themeId)
       : Promise.resolve(undefined),
@@ -630,7 +632,9 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     const [currentFiles, knownDigests] = await Promise.all([
       options.workspaceSnapshot
         ? Promise.resolve(options.workspaceSnapshot)
-        : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
+        : createRevision
+          ? storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId)
+          : storefrontThemeFileDal.listFiles(storefrontId, themeId),
       createRevision
         ? knownSourceDigests(storefrontId, themeId)
         : Promise.resolve(undefined),
@@ -1008,6 +1012,8 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     storefrontThemeFileDal.getSourceSnapshot(...args),
   getWorkspaceSnapshotWithGeneration: (...args) =>
     storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(...args),
+  getSourceFilesWithGeneration: (...args) =>
+    storefrontThemeFileDal.getSourceFilesWithGeneration(...args),
 };
 
 /**

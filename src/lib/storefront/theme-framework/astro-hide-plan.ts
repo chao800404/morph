@@ -29,8 +29,11 @@ import type { AstroParserBinding } from "../source-language/astro-parser-client"
 import { astroSourceDigest } from "../source-language/astro-instance-identity";
 import {
   readAstroRoute,
+  reachableAstroModules,
   type AstroRouteReading,
 } from "../source-language/astro-route-bindings";
+import type { AstroProjection } from "../source-language/astro-source-language";
+import { normalizeThemeSourcePath } from "../ast/theme-content-binding";
 import type { parseAstroTemplate } from "../source-language/astro-parser-client";
 import {
   resolveThemeContentCapabilitiesFromFiles,
@@ -204,21 +207,99 @@ export async function planAstroHideGuards(args: {
   const pages: AstroHidePagePlan[] = [];
   const guarded = new Map<string, string>();
   const refusals = new Map<string, ReadonlyMap<string, AstroHidePlanRefusal>>();
-  const templateCache = new Map<
+  const planPages = astroHidePlanPages(args.files);
+  const contentByPath = new Map<string, string>();
+  let uniquePaths = true;
+  for (const file of args.files) {
+    const path = normalizeThemeSourcePath(file.path);
+    if (contentByPath.has(path)) {
+      uniquePaths = false;
+      break;
+    }
+    contentByPath.set(path, file.content);
+  }
+  const routeUses = new Map<string, number>();
+  const nonRouteUses = new Map<string, number>();
+  const reachableByPage: string[][] = [];
+  if (uniquePaths) {
+    for (const page of planPages) {
+      const routeFile = normalizeThemeSourcePath(page.sourcePath);
+      const reachable = contentByPath.has(routeFile)
+        ? reachableAstroModules(routeFile, contentByPath)
+        : [];
+      reachableByPage.push(reachable);
+      for (const path of reachable) {
+        const source = contentByPath.get(path);
+        if (source === undefined) continue;
+        const bucket = path === routeFile ? routeUses : nonRouteUses;
+        bucket.set(source, (bucket.get(source) ?? 0) + 1);
+      }
+    }
+  }
+  const templates = new Map<
     string,
     Awaited<ReturnType<typeof parseAstroTemplate>>
   >();
+  const projectionEntries = new Map<string, AstroProjection>();
+  const templateCache = {
+    get: (source: string) => templates.get(source),
+    set: (
+      source: string,
+      value: Awaited<ReturnType<typeof parseAstroTemplate>>,
+    ) => {
+      if ((routeUses.get(source) ?? 0) > 1) {
+        templates.set(source, value);
+      }
+    },
+  };
+  const projectionCache = {
+    get: (source: string) => projectionEntries.get(source),
+    set: (source: string, value: AstroProjection) => {
+      if ((nonRouteUses.get(source) ?? 0) > 1) {
+        projectionEntries.set(source, value);
+      }
+    },
+  };
   let capabilitiesCache: ThemeContentCapabilityResolution | undefined;
   const sharedCapabilities = () =>
     (capabilitiesCache ??= resolveThemeContentCapabilitiesFromFiles(args.files));
-  for (const page of astroHidePlanPages(args.files)) {
-    const reading = await readAstroRoute({
-      binding: args.binding,
-      files: args.files,
-      route: { path: page.path, sourcePath: page.sourcePath, dynamic: false },
-      templateCache,
-      sharedCapabilities,
-    });
+  for (let index = 0; index < planPages.length; index += 1) {
+    const page = planPages[index]!;
+    const routeFile = normalizeThemeSourcePath(page.sourcePath);
+    const reachable = uniquePaths ? (reachableByPage[index] ?? []) : [];
+    let reading: Awaited<ReturnType<typeof readAstroRoute>>;
+    try {
+      reading = await readAstroRoute({
+        binding: args.binding,
+        files: args.files,
+        route: { path: page.path, sourcePath: page.sourcePath, dynamic: false },
+        templateCache,
+        projectionCache,
+        sharedCapabilities,
+      });
+    } finally {
+      for (const path of reachable) {
+        const source = contentByPath.get(path);
+        if (source === undefined) continue;
+        if (path === routeFile) {
+          const left = (routeUses.get(source) ?? 1) - 1;
+          if (left <= 0) {
+            routeUses.delete(source);
+            templates.delete(source);
+          } else {
+            routeUses.set(source, left);
+          }
+        } else {
+          const left = (nonRouteUses.get(source) ?? 1) - 1;
+          if (left <= 0) {
+            nonRouteUses.delete(source);
+            projectionEntries.delete(source);
+          } else {
+            nonRouteUses.set(source, left);
+          }
+        }
+      }
+    }
     if (!reading.ok) {
       if (reading.class === "temporarily-unconfirmable") {
         return {
@@ -249,16 +330,18 @@ export async function planAstroHideGuards(args: {
     const planned = planAstroPageHideGuards({ reading, files: args.files });
     refusals.set(page.path, planned.refusals);
     if (!planned.ok || planned.sites.length === 0) continue;
-    const routeFile = reading.identityInput.routeFile;
-    const source = args.files.find((file) => file.path === routeFile)!.content;
+    const plannedRouteFile = reading.identityInput.routeFile;
+    const source = args.files.find(
+      (file) => file.path === plannedRouteFile,
+    )!.content;
     pages.push({
-      path: routeFile,
+      path: plannedRouteFile,
       sha256: await astroSourceDigest(source),
       routePath: page.path,
       frontmatterEnd: planned.frontmatterEnd,
       sites: planned.sites,
     });
-    guarded.set(routeFile, planned.code);
+    guarded.set(plannedRouteFile, planned.code);
   }
   return {
     ok: true,

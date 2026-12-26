@@ -1212,7 +1212,7 @@ export function injectPreviewBindings(
     file.content.includes("morph/content");
   const astFor = (path: string): any => {
     if (asts.has(path)) return asts.get(path);
-    if (!targetPaths || parsedAttempted.has(path)) return undefined;
+    if (parsedAttempted.has(path)) return undefined;
     parsedAttempted.add(path);
     const file = fileByPath.get(path);
     if (!file || !SCRIPT_FILE.test(file.path) || !concernsPasses(file)) {
@@ -1226,23 +1226,12 @@ export function injectPreviewBindings(
     if (
       parsed.reason === "too-large" &&
       JSX_FILE.test(file.path) &&
-      targetPaths.has(file.path)
+      (!targetPaths || targetPaths.has(file.path))
     ) {
       skipped.push({ path: file.path, reason: parsed.message });
     }
     return undefined;
   };
-  if (!targetPaths) {
-    for (const file of files) {
-      if (!SCRIPT_FILE.test(file.path)) continue;
-      if (!concernsPasses(file)) continue;
-      const parsed = sourceAstReader.read(file.path, file.content);
-      if (parsed.ok) asts.set(file.path, parsed.ast);
-      else if (parsed.reason === "too-large" && JSX_FILE.test(file.path)) {
-        skipped.push({ path: file.path, reason: parsed.message });
-      }
-    }
-  }
 
   // Rows rendered by a component of their own, found before any file is
   // written: the list passes the row and the component takes it, and those
@@ -1250,7 +1239,7 @@ export function injectPreviewBindings(
   const rowThreads = new Map<string, RowThread>();
   const threadedExports = new Map<string, Set<string>>();
   for (const file of files) {
-    if (targetPaths && !hasDeclaredFieldsCandidate(file)) continue;
+    if (!hasDeclaredFieldsCandidate(file)) continue;
     const ast = astFor(file.path);
     if (!ast) continue;
     const declared = declaredFor(file);
@@ -1367,7 +1356,7 @@ export function injectPreviewBindings(
   const b1SectionInstances = new Map<string, B1Instance>();
   const b1ComponentPropElements = new Map<string, ReadonlyMap<number, string>>();
   for (const file of files) {
-    if (targetPaths && !hasRouteCandidateText(file)) continue;
+    if (!hasRouteCandidateText(file)) continue;
     const routeAst = astFor(file.path);
     if (!routeAst) continue;
     const analysis = sectionReaderFor(file.path, routeAst).b1Analysis;
@@ -1567,7 +1556,7 @@ export function injectPreviewBindings(
   // override from a variable name or prop-name equality: that was the source
   // of the spread-after-override misbinding this path guards against.
   for (const file of files) {
-    if (targetPaths && !hasRouteCandidateText(file)) continue;
+    if (!hasRouteCandidateText(file)) continue;
     const ast = astFor(file.path);
     if (!ast) continue;
     const analysis = sectionReaderFor(file.path, ast).b1Analysis;
@@ -1646,7 +1635,7 @@ export function injectPreviewBindings(
     }
   }
   for (const file of files) {
-    if (targetPaths && !hasRouteCandidateText(file)) continue;
+    if (!hasRouteCandidateText(file)) continue;
     const ast = astFor(file.path);
     if (!ast) continue;
     const { b1Instances } = sectionReaderFor(file.path, ast);
