@@ -419,3 +419,128 @@ async function runPlan(
   );
   return ok;
 }
+
+export type WorkspaceBinaryReuseFile = Readonly<{
+  from: string;
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+}>;
+
+/**
+ * Container-side reuse of binary files already on `/workspace` during a warm
+ * start when file transfers are sealed. Every reused file must be a regular
+ * non-symlink file matching D1's trusted `sizeBytes` and SHA-256 digest.
+ */
+export const SANDBOX_BINARY_REUSE_SCRIPT = String.raw`"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { Transform } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
+const files = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+fs.rmSync(process.argv[2]);
+fs.rmSync(process.argv[1]);
+const CONCURRENCY = 8;
+const reused = [];
+const verifyAndCopy = async (file) => {
+  try {
+    const stat = fs.lstatSync(file.from);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== file.sizeBytes) {
+      return;
+    }
+    fs.mkdirSync(path.dirname(file.path), { recursive: true });
+    const hash = crypto.createHash("sha256");
+    let size = 0;
+    const check = new Transform({
+      transform(chunk, _encoding, done) {
+        size += chunk.length;
+        if (size > file.sizeBytes) return done(new Error("SIZE"));
+        hash.update(chunk);
+        done(null, chunk);
+      },
+      flush(done) {
+        done(size === file.sizeBytes && hash.digest("hex") === file.sha256
+          ? null : new Error("DIGEST"));
+      },
+    });
+    await pipeline(
+      fs.createReadStream(file.from),
+      check,
+      fs.createWriteStream(file.path),
+    );
+    reused.push(file.path);
+  } catch {
+    try { fs.rmSync(file.path, { force: true }); } catch {}
+  }
+};
+let next = 0;
+const worker = async () => {
+  while (next < files.length) {
+    const file = files[next++];
+    await verifyAndCopy(file);
+  }
+};
+Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, worker))
+  .then(() => {
+    process.stdout.write(JSON.stringify({ reused }));
+  })
+  .catch(() => {
+    process.stdout.write(JSON.stringify({ reused: [] }));
+  });
+`;
+
+/**
+ * Reuses matching binary files already present on disk in the container into
+ * `path` (staging) after verifying each file's size and SHA-256 against D1's
+ * trusted manifest. Fails closed: any error returns an empty set so the
+ * caller falls back to streaming binaries from R2.
+ */
+export async function reuseWorkspaceBinaries(
+  session: Pick<SandboxPullSession, "writeFile" | "exec">,
+  files: readonly WorkspaceBinaryReuseFile[],
+): Promise<{ reused: ReadonlySet<string> }> {
+  if (files.length === 0) return { reused: new Set() };
+  const startedAt = Date.now();
+  const base = `/tmp/morph-reuse-${crypto.randomUUID()}`;
+  const allowedPaths = new Set(files.map((file) => file.path));
+  try {
+    await session.writeFile(`${base}.cjs`, SANDBOX_BINARY_REUSE_SCRIPT);
+    await session.writeFile(`${base}.json`, JSON.stringify(files));
+    const ran = await session.exec(`node ${base}.cjs ${base}.json`);
+    const ok = ran.success ?? ran.exitCode === 0;
+    const reused = new Set<string>();
+    if (ok && ran.stdout) {
+      const parsed = JSON.parse(ran.stdout) as { reused?: unknown };
+      if (Array.isArray(parsed.reused)) {
+        for (const item of parsed.reused) {
+          if (typeof item === "string" && allowedPaths.has(item)) {
+            reused.add(item);
+          }
+        }
+      }
+    }
+    console.info(
+      JSON.stringify({
+        scope: "storefront.theme.container.reuse-binaries",
+        ok,
+        total: files.length,
+        reused: reused.size,
+        ms: Date.now() - startedAt,
+      }),
+    );
+    return { reused };
+  } catch (error) {
+    console.info(
+      JSON.stringify({
+        scope: "storefront.theme.container.reuse-binaries",
+        ok: false,
+        total: files.length,
+        reused: 0,
+        ms: Date.now() - startedAt,
+        reason: error instanceof Error ? error.message.slice(0, 200) : "error",
+      }),
+    );
+    return { reused: new Set() };
+  }
+}

@@ -40,6 +40,7 @@
  *   function, a method call on it) makes every claim at or under that path
  *   `unknown` — in every module of the Theme that can reach the same object.
  */
+import { createHash } from "node:crypto";
 import {
   hasProvenRouteLoaderPageOrigin,
   normalizeThemeSourcePath,
@@ -1697,22 +1698,23 @@ function readModuleFacts(
 }
 
 /**
- * The facts of modules already read, by content, across requests: a save
- * changes one module and leaves the rest of the Theme as it was. Bounded by
- * the characters its keys hold; the oldest go first.
+ * The facts of modules already read, keyed by SHA-256 digest across requests:
+ * a save changes one module and leaves the rest of the Theme as it was.
+ * Keying by digest prevents pinning full source strings in Worker memory.
  */
-const factsByContent = new Map<string, ModuleFacts>();
-const MAX_FACTS_CHARS = 4_000_000;
-let factsChars = 0;
+const factsByDigest = new Map<string, ModuleFacts>();
+const MAX_FACTS_ENTRIES = 1024;
 
-function rememberFacts(content: string, facts: ModuleFacts): void {
-  if (content.length > MAX_FACTS_CHARS || factsByContent.has(content)) return;
-  factsByContent.set(content, facts);
-  factsChars += content.length;
-  for (const oldest of factsByContent.keys()) {
-    if (factsChars <= MAX_FACTS_CHARS) break;
-    factsByContent.delete(oldest);
-    factsChars -= oldest.length;
+function factsKeyFor(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+function rememberFacts(digest: string, facts: ModuleFacts): void {
+  if (factsByDigest.has(digest)) return;
+  factsByDigest.set(digest, facts);
+  if (factsByDigest.size > MAX_FACTS_ENTRIES) {
+    const oldest = factsByDigest.keys().next().value;
+    if (oldest !== undefined) factsByDigest.delete(oldest);
   }
 }
 
@@ -2516,6 +2518,7 @@ export function analyzeB1AstroRoute(args: {
   route: B1AstroRoute;
   projections: ReadonlyMap<string, AstroProjection>;
   backend?: B1ScopeBackend;
+  sharedCapabilities?: () => ThemeContentCapabilityResolution;
 }): B1RouteAnalysis {
   const routeFile = normalizeThemeSourcePath(args.route.sourcePath);
   const contentByPath = new Map(
@@ -2592,6 +2595,7 @@ export function analyzeB1AstroRoute(args: {
       template: routeProjection.template as AnyNode,
       routePath,
     }),
+    args.sharedCapabilities,
   );
   return routePath === null
     ? {
@@ -2682,6 +2686,11 @@ function analyzeRouteModule(
   const { loaderOrigin } = ctx;
   if (contentAliases > 1)
     diagnostics.push("content is imported more than once");
+  const hasRouteRoot =
+    ctx.contentBinding !== null ||
+    ctx.morphBinding !== null ||
+    ctx.loaderOrigin ||
+    ctx.sectionHiddenBinding !== null;
 
   // Taints from this route and the modules it can actually reach. A separate
   // route's `content("hero")` call is a different request-root object; a
@@ -2699,102 +2708,112 @@ function analyzeRouteModule(
     taints.add(taintKey("page", null));
   };
   if (changesPrototypes(ast, ctx.oracle)) taintEveryRoot();
-  /** Whether it imports from where `content` or `morph` come from. */
-  const readsContentModule = (path: string, facts: ModuleFacts) =>
-    facts.importSources.some(
-      (source) =>
-        profile.isContentModuleSource(path, source, filePaths) ||
-        profile.isMorphSource(path, source, filePaths),
-    );
-  const factsOf = new Map<string, ModuleFacts>();
-  const factsFor = (path: string, content: string): ModuleFacts => {
-    const known = factsOf.get(path);
-    if (known) return known;
-    // An `.astro` module's AST is its projection's, not its content's alone,
-    // and another scope oracle's answers are not this one's.
-    const shared = backend === buildHandScopeOracle && !ASTRO_MODULE.test(path);
-    let facts = shared ? factsByContent.get(content) : undefined;
-    if (!facts) {
-      const result = sourceParser.scan(path, content);
-      facts = readModuleFacts(content, result, backend);
-      if (shared) rememberFacts(content, facts);
-      if (readsContentModule(path, facts)) {
-        sourceParser.keep(path, content, result);
-      }
-    }
-    factsOf.set(path, facts);
-    return facts;
-  };
-  const reachable = reachableThemeModules(
-    normalizedRoute,
-    normalizedFiles,
-    filePaths,
-    factsFor,
-    profile,
-  );
-  if (reachable.unboundedDynamicImport || reachable.unparseable) {
-    taints.add(taintKey("content", null));
-    taints.add(taintKey("loader", null));
-    taints.add(taintKey("page", null));
-  }
-  for (const file of normalizedFiles) {
-    if (
-      file.path === normalizedRoute ||
-      !reachable.paths.has(file.path) ||
-      !profile.isFollowedModule(file.path)
-    ) {
-      continue;
-    }
-    if (file.path === profile.trustedContentModule) continue;
-    const facts = factsFor(file.path, file.content);
-    if (!facts.parsed) continue;
-    if (facts.changesPrototypes) taintEveryRoot();
-    const parsedModule = () => {
-      const result = parsedSourceFor(file.path, file.content);
-      return result.ok ? result.ast : null;
-    };
-    const other = readsContentModule(file.path, facts) ? parsedModule() : null;
-    if (other) {
-      const otherPartial = {
-        ast: other,
-        oracle: backend(other),
-        path: file.path,
-      };
-      const otherContent = contentImportBinding(otherPartial, filePaths, profile);
-      const otherMorph = morphImportBinding(otherPartial, filePaths, profile);
-      if (otherContent.aliases > 1) taints.add(taintKey("content", null));
-      if (
-        otherContent.binding ||
-        (profile.scansMorphOnlyModules && otherMorph)
-      ) {
-        collectTaints(
-          {
-            ...otherPartial,
-            contentBinding: otherContent.binding,
-            morphBinding: otherMorph,
-            sectionHiddenBinding: null,
-            routeBinding: null,
-            loaderOrigin: false,
-            routePath: null,
-          },
-          taints,
-        );
-      }
-    }
-    const reachesLoaderData =
-      facts.importsLoaderDataApi ||
+  if (hasRouteRoot) {
+    /** Whether it imports from where `content` or `morph` come from. */
+    const readsContentModule = (path: string, facts: ModuleFacts) =>
       facts.importSources.some(
         (source) =>
-          resolveThemeSourceImport(file.path, source, filePaths) ===
-          normalizedRoute,
+          profile.isContentModuleSource(path, source, filePaths) ||
+          profile.isMorphSource(path, source, filePaths),
       );
-    if (reachesLoaderData) {
-      // Only this route's own loader data matters; a module that can reach
-      // router state can reach it.
-      const root =
-        file.path === "src/routes/__root.tsx" ? parsedModule() : null;
-      if (!root || rootReadsLoaderData(root)) {
-        taints.add(taintKey("loader", null));
+    const factsOf = new Map<string, ModuleFacts>();
+    const factsFor = (path: string, content: string): ModuleFacts => {
+      const known = factsOf.get(path);
+      if (known) return known;
+      // An `.astro` module's AST is its projection's, not its content's alone,
+      // and another scope oracle's answers are not this one's.
+      const shared =
+        backend === buildHandScopeOracle && !ASTRO_MODULE.test(path);
+      const digest = shared ? factsKeyFor(content) : null;
+      let facts = digest ? factsByDigest.get(digest) : undefined;
+      if (!facts) {
+        const result = sourceParser.scan(path, content);
+        facts = readModuleFacts(content, result, backend);
+        if (digest) rememberFacts(digest, facts);
+        if (readsContentModule(path, facts)) {
+          sourceParser.keep(path, content, result);
+        }
+      }
+      factsOf.set(path, facts);
+      return facts;
+    };
+    const reachable = reachableThemeModules(
+      normalizedRoute,
+      normalizedFiles,
+      filePaths,
+      factsFor,
+      profile,
+    );
+    if (reachable.unboundedDynamicImport || reachable.unparseable) {
+      taints.add(taintKey("content", null));
+      taints.add(taintKey("loader", null));
+      taints.add(taintKey("page", null));
+    }
+    for (const file of normalizedFiles) {
+      if (
+        file.path === normalizedRoute ||
+        !reachable.paths.has(file.path) ||
+        !profile.isFollowedModule(file.path)
+      ) {
+        continue;
+      }
+      if (file.path === profile.trustedContentModule) continue;
+      const facts = factsFor(file.path, file.content);
+      if (!facts.parsed) continue;
+      if (facts.changesPrototypes) taintEveryRoot();
+      const parsedModule = () => {
+        const result = parsedSourceFor(file.path, file.content);
+        return result.ok ? result.ast : null;
+      };
+      const other = readsContentModule(file.path, facts)
+        ? parsedModule()
+        : null;
+      if (other) {
+        const otherPartial = {
+          ast: other,
+          oracle: backend(other),
+          path: file.path,
+        };
+        const otherContent = contentImportBinding(
+          otherPartial,
+          filePaths,
+          profile,
+        );
+        const otherMorph = morphImportBinding(otherPartial, filePaths, profile);
+        if (otherContent.aliases > 1) taints.add(taintKey("content", null));
+        if (
+          otherContent.binding ||
+          (profile.scansMorphOnlyModules && otherMorph)
+        ) {
+          collectTaints(
+            {
+              ...otherPartial,
+              contentBinding: otherContent.binding,
+              morphBinding: otherMorph,
+              sectionHiddenBinding: null,
+              routeBinding: null,
+              loaderOrigin: false,
+              routePath: null,
+            },
+            taints,
+          );
+        }
+      }
+      const reachesLoaderData =
+        facts.importsLoaderDataApi ||
+        facts.importSources.some(
+          (source) =>
+            resolveThemeSourceImport(file.path, source, filePaths) ===
+            normalizedRoute,
+        );
+      if (reachesLoaderData) {
+        // Only this route's own loader data matters; a module that can reach
+        // router state can reach it.
+        const root =
+          file.path === "src/routes/__root.tsx" ? parsedModule() : null;
+        if (!root || rootReadsLoaderData(root)) {
+          taints.add(taintKey("loader", null));
+        }
       }
     }
   }

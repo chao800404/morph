@@ -102,6 +102,29 @@ export type ThemeRevisionBinaryFile = {
 export type ThemeRevisionFile = ThemeRevisionTextFile | ThemeRevisionBinaryFile;
 
 /**
+ * Unchanged UTF-8 file marker used by `listStorefrontThemeFiles` so identical
+ * published source text is not duplicated in the wire payload or Worker heap.
+ * The client hydrates this from the matching entry in `files` before caching.
+ */
+export type ThemeRevisionWorkspaceMatchFile = {
+  path: string;
+  mimeType: string;
+  isEntry: boolean;
+  encoding: "same-as-workspace";
+};
+
+export type ThemeListedPublishedRevisionFile =
+  | ThemeRevisionFile
+  | ThemeRevisionWorkspaceMatchFile;
+
+export type StorefrontThemeListedPublishedRevisionDTO = Omit<
+  StorefrontThemeRevisionDTO,
+  "snapshot"
+> & {
+  snapshot: ThemeListedPublishedRevisionFile[];
+};
+
+/**
  * D1-resident manifest for immutable source blobs stored in R2.
  *
  * `snapshot` remains on the revision DTO for the explicit legacy fallback

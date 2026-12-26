@@ -8,6 +8,7 @@ import type { RouteDocumentRollbackPlan } from "../route-document-moves";
 import type {
   StorefrontThemeBinaryFileDTO,
   StorefrontThemeFileDTO,
+  StorefrontThemeListedPublishedRevisionDTO,
   StorefrontThemeWorkspaceEntryDTO,
   ThemeSourceRevisionManifest,
   StorefrontThemeRevisionDTO,
@@ -447,6 +448,18 @@ export interface ThemeRevisionStore {
     storefrontId: string,
     themeId: string,
     /** Editor diff only. Binary references describe the seal, not blob availability. */
-    options?: { compareWith: ReadonlyMap<string, string> },
+    options: {
+      compareWith: ReadonlyMap<string, string>;
+      omitMatchingContent: true;
+    },
+  ): Promise<StorefrontThemeListedPublishedRevisionDTO | null>;
+  getLatestPublishedRevision(
+    storefrontId: string,
+    themeId: string,
+    /** Editor diff only. Binary references describe the seal, not blob availability. */
+    options?: {
+      compareWith: ReadonlyMap<string, string>;
+      omitMatchingContent?: false;
+    },
   ): Promise<StorefrontThemeRevisionDTO | null>;
 }

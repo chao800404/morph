@@ -680,6 +680,32 @@ describe("revisions of a workspace with binary files", () => {
     const edited = await compare("export default 2;");
     expect(edited?.snapshot).toEqual(same?.snapshot);
     expect(reads).toEqual([sha256(text)]);
+
+    // omitMatchingContent: unchanged text omits content on the wire, while
+    // modified text still returns the original published bytes from R2.
+    reads.length = 0;
+    const sameCompact = await store.getLatestPublishedRevision(STORE, THEME, {
+      compareWith: new Map([[path, text]]),
+      omitMatchingContent: true,
+    });
+    expect(sameCompact?.snapshot).toMatchObject([
+      { encoding: "binary", blobDigest: sha256(bytes) },
+      { path, encoding: "same-as-workspace", mimeType: "text/typescript", isEntry: false },
+    ]);
+    expect(
+      "content" in (sameCompact?.snapshot[1] ?? {}),
+    ).toBe(false);
+    expect(reads).toEqual([]);
+    const editedCompact = await store.getLatestPublishedRevision(STORE, THEME, {
+      compareWith: new Map([[path, "export default 2;"]]),
+      omitMatchingContent: true,
+    });
+    expect(editedCompact?.snapshot).toMatchObject([
+      { encoding: "binary", blobDigest: sha256(bytes) },
+      { path, content: text },
+    ]);
+    expect(reads).toEqual([sha256(text)]);
+
     reads.length = 0;
     await store.getLatestPublishedRevision(STORE, THEME);
     expect(reads).toContain(sha256(bytes));

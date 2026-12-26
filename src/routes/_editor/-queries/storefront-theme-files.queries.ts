@@ -8,6 +8,7 @@ import {
 } from "@/server/storefront/storefront-theme-files.serverFn";
 import { queryOptions } from "@tanstack/react-query";
 import { retryUnlessRefused } from "@/lib/query/retry-policy";
+import { hydrateThemeFileListPublishedRevision } from "@/lib/storefront/theme-file-tree";
 
 export const storefrontThemeFileQueries = {
   all: () => ["storefront-theme-files"] as const,
@@ -25,7 +26,7 @@ export const storefrontThemeFileQueries = {
           data: { storefrontId, themeId },
         });
         if (!result.success) throw new Error(result.message);
-        return result.data;
+        return hydrateThemeFileListPublishedRevision(result.data);
       },
       // A schema/configuration failure should reach the editor promptly instead
       // of keeping the Live Preview spinner alive through the default backoff.

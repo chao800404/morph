@@ -31,6 +31,11 @@ import {
   readAstroRoute,
   type AstroRouteReading,
 } from "../source-language/astro-route-bindings";
+import type { parseAstroTemplate } from "../source-language/astro-parser-client";
+import {
+  resolveThemeContentCapabilitiesFromFiles,
+  type ThemeContentCapabilityResolution,
+} from "../theme-content-capability-resolver";
 import {
   ASTRO_HIDE_GUARD_VERSION,
   ASTRO_HIDE_PREVIEW_PLAN_PATH,
@@ -199,11 +204,20 @@ export async function planAstroHideGuards(args: {
   const pages: AstroHidePagePlan[] = [];
   const guarded = new Map<string, string>();
   const refusals = new Map<string, ReadonlyMap<string, AstroHidePlanRefusal>>();
+  const templateCache = new Map<
+    string,
+    Awaited<ReturnType<typeof parseAstroTemplate>>
+  >();
+  let capabilitiesCache: ThemeContentCapabilityResolution | undefined;
+  const sharedCapabilities = () =>
+    (capabilitiesCache ??= resolveThemeContentCapabilitiesFromFiles(args.files));
   for (const page of astroHidePlanPages(args.files)) {
     const reading = await readAstroRoute({
       binding: args.binding,
       files: args.files,
       route: { path: page.path, sourcePath: page.sourcePath, dynamic: false },
+      templateCache,
+      sharedCapabilities,
     });
     if (!reading.ok) {
       if (reading.class === "temporarily-unconfirmable") {

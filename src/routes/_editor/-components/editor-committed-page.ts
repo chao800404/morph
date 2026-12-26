@@ -2,8 +2,13 @@ import {
   type StorefrontThemeBinaryFileDTO,
   type StorefrontThemeFileDTO,
   type StorefrontThemeFileTreeNode,
+  type StorefrontThemeListedPublishedRevisionDTO,
+  type StorefrontThemeRevisionDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
-import { buildFileTree } from "@/lib/storefront/theme-file-tree";
+import {
+  buildFileTree,
+  hydrateThemeFileListPublishedRevision,
+} from "@/lib/storefront/theme-file-tree";
 
 /** The part of the Theme file list a committed page changes. */
 export type ThemeFilesSnapshot = {
@@ -11,6 +16,10 @@ export type ThemeFilesSnapshot = {
   binaryFiles?: StorefrontThemeBinaryFileDTO[];
   tree: StorefrontThemeFileTreeNode[];
   sourceGeneration: number;
+  latestPublishedRevision?:
+    | StorefrontThemeListedPublishedRevisionDTO
+    | StorefrontThemeRevisionDTO
+    | null;
 };
 
 /**
@@ -116,8 +125,9 @@ export function mergeRefreshedThemeFiles<T extends ThemeFilesSnapshot>(
   incoming: T,
   committedGeneration = 0,
 ): T {
-  if (!current) return incoming;
-  if (incoming.sourceGeneration < committedGeneration) return current;
-  if (incoming.sourceGeneration < current.sourceGeneration) return current;
-  return incoming;
+  const hydrated = hydrateThemeFileListPublishedRevision(incoming) as T;
+  if (!current) return hydrated;
+  if (hydrated.sourceGeneration < committedGeneration) return current;
+  if (hydrated.sourceGeneration < current.sourceGeneration) return current;
+  return hydrated;
 }

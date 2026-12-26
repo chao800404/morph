@@ -20,8 +20,10 @@ import {
   isBinaryThemeFile,
   type StorefrontThemeBinaryFileDTO,
   type StorefrontThemeFileDTO,
+  type StorefrontThemeListedPublishedRevisionDTO,
   type StorefrontThemeRevisionDTO,
   type StorefrontThemeWorkspaceEntryDTO,
+  type ThemeListedPublishedRevisionFile,
   type ThemeSourceRevisionManifest,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-store";
@@ -1241,6 +1243,31 @@ export async function materializeR2SourceRevision(
 }
 
 /**
+ * Exact UTF-8 byte length without allocating an encoded `Uint8Array`.
+ */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      index + 1 < text.length &&
+      text.charCodeAt(index + 1) >= 0xdc00 &&
+      text.charCodeAt(index + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      index += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
  * For the editor's unpublished-change indicator only. Binary comparisons
  * use the recorded digest. Reuse current text only when it hashes to the
  * published bytes. Fetch the original for changed or deleted text, so undo
@@ -1251,9 +1278,24 @@ async function publishedComparison(
   manifest: ThemeSourceRevisionManifest,
   blobStore: ThemeSourceBlobStore,
   current: ReadonlyMap<string, string>,
-): Promise<StorefrontThemeRevisionDTO> {
+  omitMatchingContent: true,
+): Promise<StorefrontThemeListedPublishedRevisionDTO>;
+async function publishedComparison(
+  revision: StorefrontThemeRevisionDTO,
+  manifest: ThemeSourceRevisionManifest,
+  blobStore: ThemeSourceBlobStore,
+  current: ReadonlyMap<string, string>,
+  omitMatchingContent?: false,
+): Promise<StorefrontThemeRevisionDTO>;
+async function publishedComparison(
+  revision: StorefrontThemeRevisionDTO,
+  manifest: ThemeSourceRevisionManifest,
+  blobStore: ThemeSourceBlobStore,
+  current: ReadonlyMap<string, string>,
+  omitMatchingContent = false,
+): Promise<StorefrontThemeRevisionDTO | StorefrontThemeListedPublishedRevisionDTO> {
   validateManifest(manifest);
-  const files = new Map<string, StorefrontThemeRevisionDTO["snapshot"][number]>();
+  const files = new Map<string, ThemeListedPublishedRevisionFile>();
   const missing: typeof manifest.files[number][] = [];
   for (const file of manifest.files) {
     const { path, mimeType, isEntry, digest, sizeBytes } = file;
@@ -1262,9 +1304,17 @@ async function publishedComparison(
       continue;
     }
     const content = current.get(path);
-    if (content !== undefined && calculateThemeSourceSha256(content) === digest &&
-        new TextEncoder().encode(content).byteLength === sizeBytes) {
-      files.set(path, { path, mimeType, isEntry, content });
+    if (
+      content !== undefined &&
+      utf8ByteLength(content) === sizeBytes &&
+      calculateThemeSourceSha256(content) === digest
+    ) {
+      files.set(
+        path,
+        omitMatchingContent
+          ? { path, mimeType, isEntry, encoding: "same-as-workspace" }
+          : { path, mimeType, isEntry, content },
+      );
     } else {
       missing.push(file);
     }
@@ -1294,6 +1344,62 @@ export function createD1ThemeRevisionStore(
   options: D1ThemeRevisionStoreOptions = {},
 ): ThemeRevisionStore {
   const blobStore = options.blobStore;
+
+  async function getLatestPublishedRevision(
+    storefrontId: string,
+    themeId: string,
+    options: {
+      compareWith: ReadonlyMap<string, string>;
+      omitMatchingContent: true;
+    },
+  ): Promise<StorefrontThemeListedPublishedRevisionDTO | null>;
+  async function getLatestPublishedRevision(
+    storefrontId: string,
+    themeId: string,
+    options?: {
+      compareWith: ReadonlyMap<string, string>;
+      omitMatchingContent?: false;
+    },
+  ): Promise<StorefrontThemeRevisionDTO | null>;
+  async function getLatestPublishedRevision(
+    storefrontId: string,
+    themeId: string,
+    options?: {
+      compareWith: ReadonlyMap<string, string>;
+      omitMatchingContent?: boolean;
+    },
+  ): Promise<
+    StorefrontThemeRevisionDTO | StorefrontThemeListedPublishedRevisionDTO | null
+  > {
+    const revision = await storefrontThemeFileDal.getLatestPublishedRevision(
+      storefrontId,
+      themeId,
+    );
+    if (!revision?.sourceManifest) return revision;
+    if (!blobStore) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: This source revision references immutable R2 blobs, but the source blob storage binding is not configured.",
+      );
+    }
+    if (options) {
+      return options.omitMatchingContent
+        ? publishedComparison(
+            revision,
+            revision.sourceManifest,
+            blobStore,
+            options.compareWith,
+            true,
+          )
+        : publishedComparison(
+            revision,
+            revision.sourceManifest,
+            blobStore,
+            options.compareWith,
+            false,
+          );
+    }
+    return materializeR2SourceRevision(revision, blobStore);
+  }
 
   return {
     async createRevision(storefrontId, themeId, createOptions) {
@@ -1486,22 +1592,7 @@ export function createD1ThemeRevisionStore(
      * against an empty snapshot every file reads as newly added — which left
      * Publish enabled on a store where nothing had changed.
      */
-    async getLatestPublishedRevision(storefrontId, themeId, options) {
-      const revision = await storefrontThemeFileDal.getLatestPublishedRevision(
-        storefrontId,
-        themeId,
-      );
-      if (!revision?.sourceManifest) return revision;
-      if (!blobStore) {
-        throw new Error(
-          "R2_BUCKET_UNAVAILABLE: This source revision references immutable R2 blobs, but the source blob storage binding is not configured.",
-        );
-      }
-      if (options) {
-        return publishedComparison(revision, revision.sourceManifest, blobStore, options.compareWith);
-      }
-      return materializeR2SourceRevision(revision, blobStore);
-    },
+    getLatestPublishedRevision,
   };
 }
 
