@@ -28,11 +28,15 @@ export function classify(path: string) {
   if (unsafe(path) || (exclusion && exclusion !== "binary-directory"))
     return null;
   if (checkThemeBinaryPath(path).ok) return "binary";
+  // A repository ZIP may carry README screenshots outside the two asset
+  // roots. List them in the import review without inflating them as text.
+  if (/^(?:\.github\/.*|[^/]+)\.(?:png|jpe?g|gif|webp|avif|ico)$/i.test(path))
+    return null;
   // A src/ SVG is text, as sync and the editor carry it (themeTextFilePathSchema).
   // A compressed SVG is neither text nor a src/ binary: the plan lists it as skipped.
   if (
     path.startsWith("public/") ||
-    /^src\/.*\.(svgz|png|jpe?g|webp|gif|avif|woff2?)$/i.test(path)
+    /^src\/.*\.(svgz|ico|png|jpe?g|webp|gif|avif|woff2?)$/i.test(path)
   )
     return null;
   return "text";

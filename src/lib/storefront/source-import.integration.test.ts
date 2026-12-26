@@ -46,6 +46,10 @@ it("imports a zip atomically and leaves the previous revision readable", async (
       "base64",
     ),
   );
+  zip.file(
+    "site/src/favicon.ico",
+    await zip.file("site/src/a.png")!.async("uint8array"),
+  );
   const plan = await planImport(
     await zipEntries(await zip.generateAsync({ type: "arraybuffer" })),
   );
@@ -109,6 +113,7 @@ it("imports a zip atomically and leaves the previous revision readable", async (
     "migrations/001.sql",
     "public/robots.txt",
     "src/a.png",
+    "src/favicon.ico",
     "src/pages/index.astro",
   ]);
   expect(await read(1)).toEqual(["old.ts"]);

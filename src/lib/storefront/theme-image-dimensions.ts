@@ -9,7 +9,7 @@
  * not admitted at all.
  *
  * Covers the raster formats a Theme may keep under `src/`: PNG, JPEG, GIF,
- * WebP and AVIF. GIF is judged by its logical screen, which bounds what its
+ * WebP, ICO and AVIF. GIF is judged by its logical screen, which bounds what its
  * frames draw.
  */
 export type ImageDimensions = Readonly<{ width: number; height: number }>;
@@ -104,8 +104,56 @@ function avif(b: Uint8Array): ImageDimensions | null {
   return found;
 }
 
+// ICO entries use zero for 256px. Check the inner header as well as the
+// directory: a small directory entry must not conceal a much larger frame.
+function ico(b: Uint8Array): ImageDimensions | null {
+  if (b.length < 6) return null;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const u32 = (offset: number) => view.getUint32(offset, true);
+  const hasPngSignature = (offset: number) =>
+    offset + 8 <= b.length &&
+    u32(offset) === 0x474e5089 &&
+    u32(offset + 4) === 0x0a1a0a0d;
+  if (u32(0) !== 0x00010000) {
+    // As for public favicons, a standalone PNG may carry the .ico name.
+    return hasPngSignature(0) ? png(b) : null;
+  }
+  const count = u16le(b, 4);
+  const directoryEnd = 6 + 16 * count;
+  if (!count || directoryEnd > b.length) return null;
+  let largest: ImageDimensions | null = null;
+  for (let at = 6; at < directoryEnd; at += 16) {
+    const width = b[at] || 256;
+    const height = b[at + 1] || 256;
+    const size = u32(at + 8);
+    const start = u32(at + 12);
+    if (start < directoryEnd || size < 24 || start + size > b.length) return null;
+    if (hasPngSignature(start)) {
+      const frame = png(b.subarray(start, start + size));
+      if (frame?.width !== width || frame.height !== height) return null;
+    } else {
+      // Uncompressed Windows bitmap. The height includes its transparency mask.
+      const header = u32(start);
+      const bits = u16le(b, start + 14);
+      if (
+        size < 40 || ![40, 108, 124].includes(header) ||
+        u32(start + 4) !== width || u32(start + 8) !== height * 2 ||
+        u16le(b, start + 12) !== 1 || ![1, 4, 8, 16, 24, 32].includes(bits) ||
+        u32(start + 16) !== 0
+      ) return null;
+      const colors = u32(start + 32) || (bits <= 8 ? 2 ** bits : 0);
+      const stride = 4 * Math.ceil(width * bits / 32);
+      if (header + 4 * colors + stride * height > size) return null;
+    }
+    if (!largest || width * height > largest.width * largest.height)
+      largest = { width, height };
+  }
+  return largest;
+}
+
 const READERS: Readonly<Record<string, (b: Uint8Array) => ImageDimensions | null>> = {
   png,
+  ico,
   jpg: jpeg,
   jpeg,
   gif,

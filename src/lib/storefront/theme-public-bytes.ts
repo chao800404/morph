@@ -135,6 +135,12 @@ export function checkThemePublicBytes(
       : { ok: false, message: describeSvgRefusal(verdict) };
   }
   if (!themePublicBytesMatch(path, bytes)) {
+    if (/\.png$/i.test(path) && themePublicBytesMatch("image.jpg", bytes)) {
+      return {
+        ok: false,
+        message: "This file has a JPEG signature. Export it as PNG or rename it to .jpg and update its references.",
+      };
+    }
     if (themePublicDocumentMimeType(path) === "application/pdf") {
       return {
         ok: false,
