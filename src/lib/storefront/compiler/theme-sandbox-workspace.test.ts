@@ -993,3 +993,188 @@ export const Route = createFileRoute("/sdk")({ loader: () => read() });
     }
   }, 60_000);
 });
+
+describe("Start preview SSR preTransformRequests wiring and dep-scan allowance", () => {
+  const getViteConfig = (
+    overrides: Partial<Parameters<typeof planThemeSandboxWorkspace>[0]> = {},
+  ) => {
+    const plan = planThemeSandboxWorkspace({
+      files: STARTER_THEME_FILES,
+      entry: "src/routes/index.tsx",
+      buildId: "depscan-test",
+      approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+      mode: "preview-server",
+      previewRuntime: "start",
+      ...overrides,
+    });
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const file = plan.workspaceFiles.find(
+      (entry) => entry.path === "/workspace/vite.config.ts",
+    );
+    return file && "content" in file ? file.content : "";
+  };
+
+  it("wires morph-preview-ssr-pre-transform only for Start Live Preview, never builds or client-only previews", () => {
+    const startPreview = getViteConfig({
+      mode: "preview-server",
+      previewRuntime: "start",
+    });
+    expect(startPreview).toContain(
+      "const previewSsrPreTransformPlugin = isStartPreview",
+    );
+    expect(startPreview).toContain("morph-preview-ssr-pre-transform");
+    // Only pushed in the isStartPreview branch, never in build/client-only branches.
+    const startBranch = startPreview.slice(
+      startPreview.indexOf(": isStartPreview\n? ["),
+      startPreview.indexOf("    cloudflare({\n      viteEnvironment: { name: \"ssr\" },\n      inspectorPort: false,\n      persistState: false,"),
+    );
+    expect(startBranch).toContain("previewSsrPreTransformPlugin");
+    expect(
+      startPreview.split("previewSsrPreTransformPlugin").length - 1,
+    ).toBe(3); // decl + truthy check + spread inside isStartPreview
+
+    const buildConfig = getViteConfig({ mode: "build", previewRuntime: "start" });
+    expect(buildConfig).toContain("const previewSsrPreTransformPlugin = isStartPreview");
+    expect(buildConfig).toContain("const isStartPreview = false;");
+    const clientPreview = getViteConfig({
+      mode: "preview-server",
+      previewRuntime: "client",
+    });
+    expect(clientPreview).toContain("const isStartPreview = false;");
+  });
+
+  it("allows Vite 8 dep-scan only for canonical Start default entries when @tanstack/react-start is approved", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const nodePath = await import("node:path");
+    const tempBase = fs.realpathSync(
+      fs.mkdtempSync(nodePath.join(os.tmpdir(), "morph-depscan-")),
+    );
+    try {
+      const workspaceRoot = nodePath.join(tempBase, "workspace");
+      const toolchainRoot = nodePath.join(tempBase, "toolchain");
+      const defaultEntryDir = nodePath.join(
+        toolchainRoot,
+        "node_modules/@tanstack/react-start/dist/plugin/default-entry",
+      );
+      const otherPkgFile = nodePath.join(
+        toolchainRoot,
+        "node_modules/react/index.js",
+      );
+      fs.mkdirSync(defaultEntryDir, { recursive: true });
+      fs.mkdirSync(nodePath.dirname(otherPkgFile), { recursive: true });
+      fs.mkdirSync(workspaceRoot, { recursive: true });
+      for (const name of ["client.tsx", "server.ts", "start.ts"]) {
+        fs.writeFileSync(nodePath.join(defaultEntryDir, name), "export {};\n");
+      }
+      fs.writeFileSync(otherPkgFile, "export {};\n");
+      const symlinkEscape = nodePath.join(defaultEntryDir, "escape.ts");
+      fs.symlinkSync(otherPkgFile, symlinkEscape);
+
+      const loadEnforcer = (
+        overrides: Partial<Parameters<typeof planThemeSandboxWorkspace>[0]> = {},
+        command: "serve" | "build" = "serve",
+      ) => {
+        const config = getViteConfig({
+          hostWorkspaceRoot: workspaceRoot,
+          toolchainRoot,
+          ...overrides,
+        });
+        const approvedMatch = config.match(/const approvedSet = new Set\((\[.*?\])\);/s);
+        const startMatch = config.match(/const dependencyEnforcerPlugin = \{/);
+        const endMatch = config.match(/\n\/\/ A Vite Web Worker/);
+        if (!approvedMatch || !startMatch?.index || !endMatch?.index) {
+          throw new Error("Could not extract dependencyEnforcerPlugin from generated config");
+        }
+        const isStartPreview = overrides.previewRuntime !== "client" && overrides.mode !== "build";
+        const snippet = `
+          const approvedSet = new Set(${approvedMatch[1]});
+          const themeAliasDefinitions = [];
+          const morphSdkModuleNames = new Set();
+          const themeBaseUrlPlugin = null;
+          const isStartPreview = ${isStartPreview};
+          const isPreviewDevInfrastructure = () => false;
+          let viteCommand = ${JSON.stringify(command)};
+          ${config.slice(startMatch.index, endMatch.index)}
+          return dependencyEnforcerPlugin;
+        `;
+        return new Function("path", "fs", snippet)(nodePath, fs) as {
+          resolveId(
+            source: string,
+            importer: string,
+            options?: { scan?: boolean },
+          ): unknown;
+        };
+      };
+
+      const enforcer = loadEnforcer();
+      const indexHtml = nodePath.join(workspaceRoot, "index.html");
+      // Allowed during serve dep-scan with index.html default importer
+      for (const name of ["client.tsx", "server.ts", "start.ts"]) {
+        expect(
+          enforcer.resolveId(
+            nodePath.join(defaultEntryDir, name),
+            indexHtml,
+            { scan: true },
+          ),
+        ).toBeNull();
+      }
+      // Refused when scan flag is absent or false
+      expect(() =>
+        enforcer.resolveId(
+          nodePath.join(defaultEntryDir, "client.tsx"),
+          indexHtml,
+          { scan: false },
+        ),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      expect(() =>
+        enforcer.resolveId(
+          nodePath.join(defaultEntryDir, "client.tsx"),
+          indexHtml,
+        ),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      // Refused when importer is a Theme source file
+      expect(() =>
+        enforcer.resolveId(
+          nodePath.join(defaultEntryDir, "client.tsx"),
+          nodePath.join(workspaceRoot, "src/routes/index.tsx"),
+          { scan: true },
+        ),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      // Refused during build command
+      expect(() =>
+        loadEnforcer({}, "build").resolveId(
+          nodePath.join(defaultEntryDir, "client.tsx"),
+          indexHtml,
+          { scan: true },
+        ),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      // Refused when @tanstack/react-start is not approved
+      expect(() =>
+        loadEnforcer({
+          approvedDependencies: new Set(["react"]),
+        }).resolveId(
+          nodePath.join(defaultEntryDir, "client.tsx"),
+          indexHtml,
+          { scan: true },
+        ),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      // Refused for non-default-entry files, traversal, and symlink escape
+      expect(() =>
+        enforcer.resolveId(otherPkgFile, indexHtml, { scan: true }),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      expect(() =>
+        enforcer.resolveId(
+          `${defaultEntryDir}/../../../../react/index.js`,
+          indexHtml,
+          { scan: true },
+        ),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+      expect(() =>
+        enforcer.resolveId(symlinkEscape, indexHtml, { scan: true }),
+      ).toThrow("UNAPPROVED_DEPENDENCY_PATH");
+    } finally {
+      fs.rmSync(tempBase, { recursive: true, force: true });
+    }
+  });
+});

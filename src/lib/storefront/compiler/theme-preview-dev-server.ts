@@ -409,6 +409,51 @@ export function previewHttpHmrPluginSource(): string {
 }
 
 /**
+ * Source of the cache-gated SSR `preTransformRequests` plugin shared across
+ * all Live Preview config generators (managed Start, own-config Start, Astro).
+ *
+ * Enabling `environments.ssr.dev.preTransformRequests` speeds up warm restarts
+ * where Vite's pre-bundled dependency cache (`deps_ssr/_metadata.json` and
+ * `deps/_metadata.json`) is already present on disk or restored from R2, while
+ * keeping it off on cold cache misses where eager SSR pre-transform collides
+ * with Rolldown dep-bundling and inflates latency and memory. Explicit user
+ * settings (`server.preTransformRequests: false` or any defined
+ * `environments.ssr.dev.preTransformRequests`) and builds are left untouched.
+ *
+ * Requires `fs` (`node:fs`) and `path` (`node:path`) in scope in the caller.
+ */
+export function themePreviewSsrPreTransformPluginSource(
+  cacheDirExpr = '"node_modules/.vite"',
+): string {
+  return `(() => {
+  let serverPreTransformExplicitlyFalse = false;
+  let resolvedCacheDir = null;
+  return {
+    name: "morph-preview-ssr-pre-transform",
+    enforce: "post",
+    config(userConfig, env) {
+      if (env.command !== "serve") return;
+      serverPreTransformExplicitlyFalse =
+        userConfig?.server?.preTransformRequests === false;
+      const root = userConfig?.root ? path.resolve(userConfig.root) : process.cwd();
+      const configuredCacheDir = userConfig?.cacheDir ?? ${cacheDirExpr};
+      resolvedCacheDir = path.resolve(root, configuredCacheDir);
+    },
+    configEnvironment(name, environmentConfig, env) {
+      if (env.command !== "serve" || name !== "ssr") return;
+      if (serverPreTransformExplicitlyFalse) return;
+      if (environmentConfig?.dev?.preTransformRequests !== undefined) return;
+      if (!resolvedCacheDir) return;
+      const hasSsrMeta = fs.existsSync(path.join(resolvedCacheDir, "deps_ssr", "_metadata.json"));
+      const hasClientMeta = fs.existsSync(path.join(resolvedCacheDir, "deps", "_metadata.json"));
+      if (!hasSsrMeta || !hasClientMeta) return;
+      return { dev: { preTransformRequests: true } };
+    },
+  };
+})()`;
+}
+
+/**
  * Source of the SSR deleted-route HMR guard for Start Live Preview configs.
  *
  * When a flat fixed-page route (`<root>/src/routes/<slug>.tsx`) is deleted,

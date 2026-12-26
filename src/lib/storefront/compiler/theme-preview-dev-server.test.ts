@@ -30,6 +30,7 @@ import {
   THEME_PREVIEW_SERVER_HMR_PATH,
   themePreviewServerSourcePlugin,
   themePreviewServerSourcePluginSource,
+  themePreviewSsrPreTransformPluginSource,
   themePreviewContentWritePluginSource,
   themePreviewSsrRouteDeletePluginSource,
 } from "./theme-preview-dev-server";
@@ -818,6 +819,76 @@ describe("SSR deleted fixed-page route HMR guard", () => {
       expect(
         ctx.environment.moduleGraph.invalidateModule,
       ).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("cache-gated SSR preTransformRequests plugin", () => {
+  it("enables preTransformRequests only for serve + ssr when both dep-cache metadata files exist", () => {
+    const root = mkdtempSync(join(tmpdir(), "morph-pretransform-"));
+    try {
+      const cacheDir = join(root, ".vite");
+      mkdirSync(join(cacheDir, "deps_ssr"), { recursive: true });
+      mkdirSync(join(cacheDir, "deps"), { recursive: true });
+      const fsMod = createRequire(import.meta.url)("node:fs");
+      const pathMod = createRequire(import.meta.url)("node:path");
+      const makePlugin = (expr?: string) =>
+        new Function("fs", "path", `return ${themePreviewSsrPreTransformPluginSource(expr)};`)(
+          fsMod,
+          pathMod,
+        );
+
+      // Cold: neither metadata file exists
+      const cold = makePlugin(JSON.stringify(cacheDir));
+      cold.config({ root }, { command: "serve" });
+      expect(cold.configEnvironment("ssr", {}, { command: "serve" })).toBeUndefined();
+
+      // Partial: only deps_ssr exists
+      writeFileSync(join(cacheDir, "deps_ssr", "_metadata.json"), "{}");
+      const partialSsr = makePlugin(JSON.stringify(cacheDir));
+      partialSsr.config({ root }, { command: "serve" });
+      expect(partialSsr.configEnvironment("ssr", {}, { command: "serve" })).toBeUndefined();
+
+      // Partial: only deps exists
+      rmSync(join(cacheDir, "deps_ssr", "_metadata.json"));
+      writeFileSync(join(cacheDir, "deps", "_metadata.json"), "{}");
+      const partialClient = makePlugin(JSON.stringify(cacheDir));
+      partialClient.config({ root }, { command: "serve" });
+      expect(partialClient.configEnvironment("ssr", {}, { command: "serve" })).toBeUndefined();
+
+      // Warm: both metadata files exist
+      writeFileSync(join(cacheDir, "deps_ssr", "_metadata.json"), "{}");
+      const warm = makePlugin(JSON.stringify(cacheDir));
+      warm.config({ root }, { command: "serve" });
+      expect(warm.configEnvironment("ssr", { dev: { warmup: ["/a"] } }, { command: "serve" })).toEqual({
+        dev: { preTransformRequests: true },
+      });
+      // Non-ssr environments untouched
+      expect(warm.configEnvironment("client", {}, { command: "serve" })).toBeUndefined();
+      expect(warm.configEnvironment("astro", {}, { command: "serve" })).toBeUndefined();
+      // Build command untouched even with warm cache
+      const buildPlugin = makePlugin(JSON.stringify(cacheDir));
+      buildPlugin.config({ root }, { command: "build" });
+      expect(buildPlugin.configEnvironment("ssr", {}, { command: "build" })).toBeUndefined();
+      // Explicit environments.ssr.dev.preTransformRequests preserved (false or true)
+      expect(
+        warm.configEnvironment("ssr", { dev: { preTransformRequests: false } }, { command: "serve" }),
+      ).toBeUndefined();
+      expect(
+        warm.configEnvironment("ssr", { dev: { preTransformRequests: true } }, { command: "serve" }),
+      ).toBeUndefined();
+      // Explicit server.preTransformRequests: false preserved
+      const serverFalse = makePlugin(JSON.stringify(cacheDir));
+      serverFalse.config({ root, server: { preTransformRequests: false } }, { command: "serve" });
+      expect(serverFalse.configEnvironment("ssr", {}, { command: "serve" })).toBeUndefined();
+      // userConfig.cacheDir overrides fallback cacheDirExpr
+      const override = makePlugin(JSON.stringify(join(root, "empty-fallback")));
+      override.config({ root, cacheDir: ".vite" }, { command: "serve" });
+      expect(override.configEnvironment("ssr", {}, { command: "serve" })).toEqual({
+        dev: { preTransformRequests: true },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

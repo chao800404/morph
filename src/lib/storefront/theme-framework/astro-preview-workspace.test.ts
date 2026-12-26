@@ -222,6 +222,8 @@ describe("an Astro Live Preview workspace", () => {
       'const depsCacheDir = path.join(workspaceRoot, ".vite");',
     );
     expect(integration).toContain("cacheDir: depsCacheDir,");
+    expect(integration).toContain("morph-preview-ssr-pre-transform");
+    expect(integration).toContain("userConfig?.cacheDir ?? depsCacheDir");
   });
 
   it("is refused without exactly one Astro config, and for a build", () => {

@@ -24,6 +24,11 @@ describe("an Astro plan's Wrangler config", () => {
     expect(plan.workspaceFiles.map((file) => file.path)).toContain(
       ".morph/wrangler.json",
     );
+    expect(
+      plan.workspaceFiles.some((file) =>
+        file.content.includes("morph-preview-ssr-pre-transform"),
+      ),
+    ).toBe(false);
   });
 
   it("leaves the adapter's defaults when it has none", () => {

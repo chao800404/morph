@@ -39,6 +39,7 @@ import {
   themePreviewContentWritePluginSource,
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
+  themePreviewSsrPreTransformPluginSource,
   themePreviewSsrRouteDeletePluginSource,
 } from "./theme-preview-dev-server";
 import { GENERATED_SANDBOX_DEPENDENCY_VERSIONS } from "./theme-sandbox-dependencies.generated";
@@ -1091,6 +1092,9 @@ const isStartRuntimeBuild =
 // origin. The browser still applies the native Vite/React Refresh payload, so
 // component state survives source edits.
 const previewHttpHmrPlugin = isLivePreview ? ${previewHttpHmrPluginSource()} : null;
+const previewSsrPreTransformPlugin = isStartPreview
+  ? ${themePreviewSsrPreTransformPluginSource()}
+  : null;
 const previewSsrRouteDeletePlugin = ${
     mode === "preview-server" && startPreview
       ? themePreviewSsrRouteDeletePluginSource(hostWorkspaceRoot)
@@ -1122,7 +1126,7 @@ const dependencyEnforcerPlugin = {
   configResolved(config) {
 viteCommand = config.command;
   },
-  resolveId(source, importer) {
+  resolveId(source, importer, options) {
 if (viteCommand === "serve" && isPreviewDevInfrastructure(source)) {
   return null;
 }
@@ -1181,6 +1185,38 @@ if (
       path.resolve(source.split("?")[0]).replace(/\\\\/g, "/").startsWith(${JSON.stringify(`${toolchainRoot}/node_modules/`)})
     ) {
       return null;
+    }
+    // Vite 8's Rolldown dependency scanner resolves TanStack Start's default
+    // entries by absolute path with no importer (which Vite defaults to
+    // \`<root>/index.html\`, a file a Start preview refuses to have). Allow only
+    // those exact Start default entries during a dev-server dep scan when
+    // \`@tanstack/react-start\` is approved, verified by canonical realpath so
+    // symlinks or \`..\` segments cannot escape that directory.
+    if (
+      isStartPreview &&
+      viteCommand === "serve" &&
+      options?.scan === true &&
+      path.isAbsolute(source) &&
+      importer === ${hostPathLiteral("/index.html")} &&
+      approvedSet.has("@tanstack/react-start")
+    ) {
+      const startDefaultEntryDir = path.join(
+        ${JSON.stringify(toolchainRoot)},
+        "node_modules/@tanstack/react-start/dist/plugin/default-entry",
+      );
+      let canonicalEntryDir = null;
+      let canonicalCandidate = null;
+      try {
+        canonicalEntryDir = fs.realpathSync(startDefaultEntryDir).replace(/\\\\/g, "/") + "/";
+        canonicalCandidate = fs.realpathSync(path.resolve(source.split("?")[0])).replace(/\\\\/g, "/");
+      } catch {}
+      if (
+        canonicalEntryDir &&
+        canonicalCandidate &&
+        canonicalCandidate.startsWith(canonicalEntryDir)
+      ) {
+        return null;
+      }
     }
     throw new Error(
       'UNAPPROVED_DEPENDENCY_PATH: Direct filesystem imports from node_modules are forbidden in theme source files. Use approved bare module specifiers instead (attempted: "' + source + '").'
@@ -1339,6 +1375,7 @@ export default defineConfig({
     ...(previewSvgIsolationPlugin ? [previewSvgIsolationPlugin] : []),
     ...(previewContentPlugin ? [previewContentPlugin] : []),
     ...(previewHttpHmrPlugin ? [previewHttpHmrPlugin] : []),
+    ...(previewSsrPreTransformPlugin ? [previewSsrPreTransformPlugin] : []),
     ...(previewSsrRouteDeletePlugin ? [previewSsrRouteDeletePlugin] : []),
     ...(previewContentWritePlugin ? [previewContentWritePlugin] : []),
     ...(previewRouteEvidenceTokenPlugin ? [previewRouteEvidenceTokenPlugin] : []),
