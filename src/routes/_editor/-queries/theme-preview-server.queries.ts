@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
+import { PREVIEW_STARTER_INITIALIZING_ERROR } from "@/lib/storefront/editor/preview-serving";
 import { startThemePreviewServer } from "@/server/storefront/storefront-theme-preview-server.serverFn";
 
 /**
@@ -86,10 +87,44 @@ function reportPreviewServerTimings(
  */
 export const themePreviewServerQueries = {
   all: () => ["theme-preview-server"] as const,
-  forTheme: (storefrontId: string, themeId: string) =>
+  forTheme: (
+    storefrontId: string,
+    themeId: string,
+    options?: Readonly<{
+      waitForStarterInit?: () => Promise<
+        { success: boolean } | null | undefined
+      >;
+    }>,
+  ) =>
     queryOptions({
       queryKey: [...themePreviewServerQueries.all(), storefrontId, themeId],
       queryFn: async () => {
+        const waitForStarterInit = options?.waitForStarterInit;
+        if (waitForStarterInit) {
+          const initial = await startThemePreviewServer({
+            data: {
+              storefrontId,
+              themeId,
+              deferIfStarterUninitialized: true,
+            },
+          });
+          if (
+            !initial.success &&
+            initial.error === PREVIEW_STARTER_INITIALIZING_ERROR
+          ) {
+            const detail = await waitForStarterInit().catch(() => undefined);
+            if (!detail?.success) {
+              return initial;
+            }
+            const retried = await startThemePreviewServer({
+              data: { storefrontId, themeId },
+            });
+            reportPreviewServerTimings(retried);
+            return retried;
+          }
+          reportPreviewServerTimings(initial);
+          return initial;
+        }
         const result = await startThemePreviewServer({
           data: { storefrontId, themeId },
         });

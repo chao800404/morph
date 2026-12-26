@@ -111,6 +111,7 @@ export type ReadPreviewContentSuccess = Readonly<{
     theme: {
       framework: string | null;
       previewRuntime: "client" | "start" | null;
+      starterVersion?: unknown;
     };
     templates: Parameters<typeof createThemePreviewContentSnapshot>[0]["templates"];
   };

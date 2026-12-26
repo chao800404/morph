@@ -729,6 +729,69 @@ describe("the editor context of an Astro Theme", () => {
       );
     }
   });
+
+  it("never queries storefront_theme_files for Astro or when sourceFiles are supplied", async () => {
+    const prepareSpy = vi.spyOn(sqlite, "prepare");
+    try {
+      await storefrontThemeDal.findEditorContext(STOREFRONT, THEME);
+      const astroFileReads = prepareSpy.mock.calls.filter(([sql]) =>
+        String(sql).includes("storefront_theme_files"),
+      );
+      expect(astroFileReads).toHaveLength(0);
+
+      prepareSpy.mockClear();
+      sqlite.exec(
+        "UPDATE storefront_themes SET framework = 'tanstack-start' WHERE id = 'theme-a'",
+      );
+      await storefrontThemeDal.findEditorContext(STOREFRONT, THEME, {
+        sourceFiles: [],
+      });
+      const startReusedReads = prepareSpy.mock.calls.filter(([sql]) =>
+        String(sql).includes("storefront_theme_files"),
+      );
+      expect(startReusedReads).toHaveLength(0);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
+
+  it("batches template draft revisions and enforces templateId ownership", async () => {
+    const revA = "11111111-1111-4111-8111-111111111111";
+    const revWrong = "22222222-2222-4222-8222-222222222222";
+    const docA = JSON.stringify({
+      version: 1,
+      sections: [{ id: "h", type: "hero", enabled: true, props: { title: "Rev A" } }],
+    });
+    const docWrong = JSON.stringify({
+      version: 1,
+      sections: [{ id: "w", type: "hero", enabled: true, props: { title: "Wrong" } }],
+    });
+    sqlite.exec(`
+      INSERT INTO storefront_theme_template_revisions (id, template_id, version, document, created_at)
+      VALUES
+        ('${revA}', 'tpl-index', 3, '${docA}', 'now'),
+        ('${revWrong}', 'tpl-index', 9, '${docWrong}', 'now');
+      UPDATE storefront_theme_templates SET draft_revision_id = '${revA}' WHERE id = 'tpl-index';
+      UPDATE storefront_theme_templates SET draft_revision_id = '${revWrong}' WHERE id = 'tpl-about';
+    `);
+    const prepareSpy = vi.spyOn(sqlite, "prepare");
+    try {
+      const context = await storefrontThemeDal.findEditorContext(STOREFRONT, THEME);
+      const revQueries = prepareSpy.mock.calls.filter(([sql]) =>
+        String(sql).includes("storefront_theme_template_revisions"),
+      );
+      expect(revQueries).toHaveLength(1);
+      const indexTpl = context?.templates.find((t) => t.id === "tpl-index");
+      const aboutTpl = context?.templates.find((t) => t.id === "tpl-about");
+      expect((indexTpl as { version?: number } | undefined)?.version).toBe(3);
+      expect(indexTpl?.document.sections[0]?.props.title).toBe("Rev A");
+      // revWrong belongs to tpl-index, not tpl-about, so tpl-about keeps its base doc.
+      expect((aboutTpl as { version?: number } | undefined)?.version).toBe(1);
+      expect(aboutTpl?.document.sections).toEqual([]);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
 });
 
 describe("an Astro page's own Document (D7 create, C5) and the home template (N1)", () => {
