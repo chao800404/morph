@@ -126,6 +126,8 @@ describe("an own-config Start Theme while the native build is on (b)", () => {
     expect(text(plan, "/workspace/wrangler.json")).toBeUndefined();
     const wrapper = text(plan, `/workspace/${NATIVE_PREVIEW_CONFIG_PATH}`)!;
     expect(wrapper).toContain('import themeConfig from "../vite.config.ts";');
+    expect(wrapper).toContain("morph-preview-ssr-pre-transform");
+    expect(wrapper).toContain("userConfig?.cacheDir ?? depsCacheDir");
     expect(wrapper).not.toMatch(/tanstackStart\(|cloudflare\(\{/);
     for (const path of [
       NATIVE_PREVIEW_WRANGLER_PATH,

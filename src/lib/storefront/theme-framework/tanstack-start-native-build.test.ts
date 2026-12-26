@@ -652,5 +652,10 @@ describe("collectNativeStartArtifact", () => {
     for (const file of routeManifestWorkspaceFiles("build")) {
       expect(plan.workspaceFiles.some((f) => f.path === file.path)).toBe(true);
     }
+    expect(
+      plan.workspaceFiles.some((file) =>
+        file.content.includes("morph-preview-ssr-pre-transform"),
+      ),
+    ).toBe(false);
   });
 });

@@ -20,6 +20,7 @@ import {
   themePreviewContentWritePluginSource,
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
+  themePreviewSsrPreTransformPluginSource,
   themePreviewSsrRouteDeletePluginSource,
 } from "../compiler/theme-preview-dev-server";
 import {
@@ -419,6 +420,7 @@ const previewServerSourcePlugin = ${themePreviewServerSourcePluginSource()};
 const previewSvgIsolationPlugin = ${svgIsolationVitePluginSource()};
 const previewContentPlugin = ${themePreviewContentPluginSource()};
 const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
+const previewSsrPreTransformPlugin = ${themePreviewSsrPreTransformPluginSource("depsCacheDir")};
 const previewSsrRouteDeletePlugin = ${themePreviewSsrRouteDeletePluginSource(options.hostWorkspaceRoot)};
 const previewContentWritePlugin = ${themePreviewContentWritePluginSource(options.hostWorkspaceRoot, THEME_PREVIEW_CONTENT_FILE_PATHS)};
 const previewRouteEvidenceTokenPlugin = ${previewRouteEvidenceTokenPluginSource(options.hostWorkspaceRoot)};
@@ -456,6 +458,7 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
       previewSvgIsolationPlugin,
       previewContentPlugin,
       previewHttpHmrPlugin,
+      previewSsrPreTransformPlugin,
       previewSsrRouteDeletePlugin,
       previewContentWritePlugin,
       previewRouteEvidenceTokenPlugin,${options.siteD1 ? "\n      siteD1MigrationsPlugin," : ""}

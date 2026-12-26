@@ -24,6 +24,7 @@ import {
   previewHttpHmrPluginSource,
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
+  themePreviewSsrPreTransformPluginSource,
 } from "../compiler/theme-preview-dev-server";
 import {
   THEME_PREVIEW_START_CLIENT_PATH,
@@ -395,6 +396,7 @@ const siteD1MigrationsPlugin = ${siteD1MigrationsVitePluginSource("workspaceRoot
 const previewSvgIsolationPlugin = ${svgIsolationVitePluginSource()};
 const previewContentPlugin = ${themePreviewContentPluginSource()};
 const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
+const previewSsrPreTransformPlugin = ${themePreviewSsrPreTransformPluginSource("depsCacheDir")};
 // The platform's copy of the Morph SDK (.morph/sdk/), by its exact names.
 const morphSdkAliases = ${themeMorphSdkAliasesSource("workspaceRoot")};
 
@@ -539,6 +541,7 @@ export function morphAstroPreview() {
               previewSvgIsolationPlugin,
               previewContentPlugin,
               previewHttpHmrPlugin,
+              previewSsrPreTransformPlugin,
               i18nPrebundlePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
