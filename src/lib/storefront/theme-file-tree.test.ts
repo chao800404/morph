@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { StorefrontThemeFileDTO } from "./dto/storefront-theme-file.dto";
 import {
   buildFileTree,
+  hydrateThemeFileListPublishedRevision,
   patchSavedThemeFileInTreeData,
   updateFileTreeNode,
 } from "./theme-file-tree";
+import {
+  describeThemeSourceChanges,
+  publishedFileStates,
+} from "./editor/unpublished-changes";
 
 const baseFile: StorefrontThemeFileDTO = {
   id: "f1",
@@ -212,5 +217,81 @@ describe("patchSavedThemeFileInTreeData", () => {
     if (!idem.patched) throw new Error("expected patched=true");
     expect(idem.data.sourceGeneration).toBe(10);
     expect(idem.data.latestPublishedRevision).toBe(published);
+  });
+});
+
+describe("hydrateThemeFileListPublishedRevision", () => {
+  it("hydrates same-as-workspace entries from files, fails closed for missing paths, and stays intact across subsequent cache patches", () => {
+    const raw = {
+      files: [baseFile, siblingFile],
+      binaryFiles: [],
+      tree: buildFileTree([baseFile, siblingFile]),
+      sourceGeneration: 10,
+      latestPublishedRevision: {
+        id: "rev-1",
+        storefrontId: "s1",
+        themeId: "t1",
+        revisionNumber: 1,
+        message: null,
+        source: "publish" as const,
+        createdBy: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        snapshot: [
+          {
+            path: baseFile.path,
+            mimeType: baseFile.mimeType,
+            isEntry: false,
+            encoding: "same-as-workspace" as const,
+          },
+          {
+            path: "src/components/Missing.tsx",
+            mimeType: "text/typescript",
+            isEntry: false,
+            encoding: "same-as-workspace" as const,
+          },
+          {
+            path: siblingFile.path,
+            mimeType: siblingFile.mimeType,
+            isEntry: false,
+            content: "export const b = 1;",
+          },
+        ],
+      },
+    };
+
+    const hydrated = hydrateThemeFileListPublishedRevision(raw);
+    expect(hydrated.latestPublishedRevision?.snapshot).toEqual([
+      {
+        path: baseFile.path,
+        mimeType: baseFile.mimeType,
+        isEntry: false,
+        content: baseFile.content,
+      },
+      {
+        path: siblingFile.path,
+        mimeType: siblingFile.mimeType,
+        isEntry: false,
+        content: "export const b = 1;",
+      },
+    ]);
+
+    // Subsequent #699 incremental patch on baseFile must not mutate published snapshot.
+    const patched = patchSavedThemeFileInTreeData(hydrated, {
+      ...baseFile,
+      content: "export const a = 42;",
+      version: 2,
+      sourceGeneration: 11,
+    });
+    expect(patched.patched).toBe(true);
+    if (!patched.patched) throw new Error("expected patched=true");
+    const states = publishedFileStates(
+      patched.data.latestPublishedRevision?.snapshot,
+    );
+    expect(
+      describeThemeSourceChanges(
+        patched.data.files.map((f) => ({ path: f.path, content: f.content })),
+        states,
+      ),
+    ).toMatchObject({ changed: true, reason: "modified", path: baseFile.path });
   });
 });

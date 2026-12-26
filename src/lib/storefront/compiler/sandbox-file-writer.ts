@@ -283,12 +283,17 @@ export function sandboxPackedWriter(
   ): Promise<void> => {
     if (files.length === 0) return;
     if (files.length === 1) {
-      await session.writeFile(files[0]!.path, encodeBase64(files[0]!.bytes), {
+      const only = files[0]!;
+      files.length = 0;
+      let encoded: string | null = encodeBase64(only.bytes);
+      only.bytes = new Uint8Array(0);
+      await session.writeFile(only.path, encoded, {
         encoding: "base64",
       });
+      encoded = null;
       return;
     }
-    const packed = new Uint8Array(totalBytes);
+    let packed: Uint8Array | null = new Uint8Array(totalBytes);
     const described: SandboxPackedFile[] = [];
     let offset = 0;
     for (const file of files) {
@@ -300,9 +305,13 @@ export function sandboxPackedWriter(
         sha256: file.sha256 ?? sha256Hex(file.bytes),
       });
     }
+    files.length = 0;
     const pack = `${options.partsDirectory}/pack-${packs}`;
     packs += 1;
-    await session.writeFile(pack, encodeBase64(packed), { encoding: "base64" });
+    let encoded: string | null = encodeBase64(packed);
+    packed = null;
+    await session.writeFile(pack, encoded, { encoding: "base64" });
+    encoded = null;
     const unpacked = await session
       .exec(sandboxUnpackCommand(pack, described))
       .catch(async (error: unknown) => {

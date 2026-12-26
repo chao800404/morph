@@ -486,7 +486,10 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
         ? await themeRevisionStore.getLatestPublishedRevision(
             data.storefrontId,
             data.themeId,
-            { compareWith: new Map(files.map((file) => [file.path, file.content])) },
+            {
+              compareWith: new Map(files.map((file) => [file.path, file.content])),
+              omitMatchingContent: true,
+            },
           )
         : null;
       return ok("Theme files listed", {

@@ -2,7 +2,10 @@ import {
   isBinaryThemeFile,
   type StorefrontThemeFileDTO,
   type StorefrontThemeFileTreeNode,
+  type StorefrontThemeListedPublishedRevisionDTO,
+  type StorefrontThemeRevisionDTO,
   type StorefrontThemeWorkspaceEntryDTO,
+  type ThemeRevisionFile,
 } from "./dto/storefront-theme-file.dto";
 import { isThemePublicPath } from "./theme-public-files";
 
@@ -127,6 +130,66 @@ export type ThemeFilesTreeCacheShape<
   sourceGeneration: number;
   latestPublishedRevision?: TRevision;
 };
+
+/**
+ * Hydrates `encoding: "same-as-workspace"` markers in a listed published
+ * revision from `data.files` before caching, reusing each file's JS string
+ * reference without sending duplicate unchanged text over the wire. Fails
+ * closed if a marked path is unexpectedly absent from `data.files`.
+ */
+export function hydrateThemeFileListPublishedRevision<
+  T extends {
+    files: readonly Pick<StorefrontThemeFileDTO, "path" | "content">[];
+    latestPublishedRevision?:
+      | StorefrontThemeListedPublishedRevisionDTO
+      | StorefrontThemeRevisionDTO
+      | null;
+  },
+>(
+  data: T,
+): Omit<T, "latestPublishedRevision"> & {
+  latestPublishedRevision: StorefrontThemeRevisionDTO | null | undefined;
+} {
+  const revision = data.latestPublishedRevision;
+  if (!revision?.snapshot?.length) {
+    return data as Omit<T, "latestPublishedRevision"> & {
+      latestPublishedRevision: StorefrontThemeRevisionDTO | null | undefined;
+    };
+  }
+  const hasMarker = revision.snapshot.some(
+    (entry) => entry.encoding === "same-as-workspace",
+  );
+  if (!hasMarker) {
+    return data as Omit<T, "latestPublishedRevision"> & {
+      latestPublishedRevision: StorefrontThemeRevisionDTO | null | undefined;
+    };
+  }
+  const contentByPath = new Map(
+    data.files.map((file) => [file.path, file.content]),
+  );
+  const snapshot: ThemeRevisionFile[] = [];
+  for (const entry of revision.snapshot) {
+    if (entry.encoding === "same-as-workspace") {
+      const content = contentByPath.get(entry.path);
+      if (content === undefined) continue;
+      snapshot.push({
+        path: entry.path,
+        mimeType: entry.mimeType,
+        isEntry: entry.isEntry,
+        content,
+      });
+    } else {
+      snapshot.push(entry);
+    }
+  }
+  return {
+    ...data,
+    latestPublishedRevision: {
+      ...revision,
+      snapshot,
+    },
+  };
+}
 
 /**
  * Incrementally patches an existing non-public text file in the cached

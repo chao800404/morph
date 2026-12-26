@@ -3,7 +3,10 @@ import {
   PREVIEW_KEPT_SITE,
   type PreviewSitePlan,
 } from "./r2-preview-package-snapshots";
-import { pullSandboxFiles } from "./sandbox-file-pull";
+import {
+  pullSandboxFiles,
+  reuseWorkspaceBinaries,
+} from "./sandbox-file-pull";
 import {
   noPreviewViteCacheCommand,
   placePreviewViteCacheCommand,
@@ -2043,8 +2046,8 @@ export class CloudflareSandboxVitePreviewServer {
         const write = (files: readonly ThemeWorkspaceFile[]) =>
           materializeThemeSandboxWorkspace(stagingWriter, files, {
             loadBinary,
-            binaryByteBudget: 12 * 1024 * 1024,
-            maxBinaryConcurrency: 6,
+            binaryByteBudget: 4 * 1024 * 1024,
+            maxBinaryConcurrency: 2,
           });
         if (sourceBlobKey === undefined || binaries.length === 0) {
           await write(workspaceFiles);
@@ -2065,7 +2068,21 @@ export class CloudflareSandboxVitePreviewServer {
             }),
             write(workspaceFiles.filter((file) => !isBinaryWorkspaceFile(file))),
           ]);
-          if (!pulled) await write(binaries);
+          if (!pulled) {
+            const { reused } = await reuseWorkspaceBinaries(
+              session,
+              binaries.map((file) => ({
+                from: file.path,
+                path: toStaging(file.path),
+                sizeBytes: file.binary.sizeBytes,
+                sha256: file.binary.digest,
+              })),
+            );
+            const missingBinaries = binaries.filter(
+              (file) => !reused.has(toStaging(file.path)),
+            );
+            if (missingBinaries.length > 0) await write(missingBinaries);
+          }
         }
         return {
           staging,
@@ -2111,8 +2128,8 @@ export class CloudflareSandboxVitePreviewServer {
         }
         await materializeThemeSandboxWorkspace(stagingWriter, stagedFiles, {
           loadBinary,
-          binaryByteBudget: 12 * 1024 * 1024,
-          maxBinaryConcurrency: 6,
+          binaryByteBudget: 4 * 1024 * 1024,
+          maxBinaryConcurrency: 2,
         });
         return {
           staging,
@@ -2854,7 +2871,7 @@ export class CloudflareSandboxVitePreviewServer {
             },
             {
               partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
-              flushConcurrency: 6,
+              flushConcurrency: 1,
             },
           ),
         ...(session.listFiles

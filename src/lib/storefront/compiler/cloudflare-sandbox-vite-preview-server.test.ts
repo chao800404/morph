@@ -520,6 +520,71 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       );
     });
 
+    it("reuses matching /workspace binaries when no transfer opens and streams only missing ones", async () => {
+      const other = new Uint8Array([1, 2, 3, 4, 5]);
+      const otherDigest = createHash("sha256").update(other).digest("hex");
+      const twoBinaries = [
+        ...THEME,
+        { path: "public/hero.png", binary: { digest, sizeBytes: hero.byteLength } },
+        { path: "public/other.bin", binary: { digest: otherDigest, sizeBytes: other.byteLength } },
+      ] as never;
+      const harness = createSession("ready");
+      const base = sandboxPackAware(harness.session, { text: true });
+      const events: string[] = [];
+      const session = {
+        ...base,
+        openFileTransfer: async () => null,
+        sealFileTransfers: async () => void events.push("seal"),
+        exec: async (command: string) => {
+          const reuse = /^node \/tmp\/morph-reuse-\S+ (\S+)$/.exec(command);
+          if (!reuse) return base.exec(command);
+          const plan = JSON.parse(harness.written.get(reuse[1]!)!) as Array<{
+            from: string;
+            path: string;
+          }>;
+          const reused: string[] = [];
+          for (const item of plan) {
+            if (item.from === "/workspace/public/hero.png") {
+              harness.written.set(item.path, Buffer.from(hero).toString("base64"));
+              reused.push(item.path);
+            }
+          }
+          events.push(`reuse:${reused.length}/${plan.length}`);
+          return {
+            success: true,
+            exitCode: 0,
+            stdout: JSON.stringify({ reused }),
+            stderr: "",
+          };
+        },
+        startProcess: async (...args: Parameters<PreviewServerSession["startProcess"]>) => {
+          events.push("serve");
+          return base.startProcess(...args);
+        },
+      } as PreviewServerSession;
+      const loadBinary = vi.fn(async (ref: { digest: string }) => {
+        if (ref.digest === otherDigest) return other;
+        throw new Error(`unexpected loadBinary for ${ref.digest}`);
+      });
+      const result = await startWith(
+        harness,
+        { files: twoBinaries, loadBinary },
+        {
+          sandboxProvider: { getSandbox: async () => session },
+          sourceBlobKey: (key: string) => `theme-source/${key}`,
+        },
+      );
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(events).toEqual(["reuse:1/2", "seal", "serve"]);
+      expect(loadBinary).toHaveBeenCalledTimes(1);
+      expect(harness.written.get("/workspace/public/hero.png")).toBe(
+        Buffer.from(hero).toString("base64"),
+      );
+      expect(harness.written.get("/workspace/public/other.bin")).toBe(
+        Buffer.from(other).toString("base64"),
+      );
+    });
+
     it("starts no dev server when the transfers could not be closed", async () => {
       const harness = createSession("ready");
       const { events, options } = withTransfers(harness, "a".repeat(64));

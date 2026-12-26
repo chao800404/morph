@@ -1447,6 +1447,78 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       result = await syncPreviewFiles({
         files,
         readSaved: async (paths) => {
+          const buildRead = async (
+            workspaceEntries: readonly (Awaited<
+              ReturnType<typeof themeSourceStore.getWorkspaceSnapshot>
+            >[number])[],
+            savedFiles: ReadonlyMap<
+              string,
+              { version: number; content: string }
+            >,
+          ) => {
+            // Not part of the sync's source graph, but part of what
+            // the workspace holds: the route manifest's Host check needs
+            // to know of a binary file under the routes directory.
+            syncedBinaryPaths = workspaceEntries.flatMap((entry) =>
+              isBinaryThemeFile(entry) ? [entry.path] : [],
+            );
+            syncedConfig = await previewConfigIdentity(
+              workspaceEntries.flatMap((entry) =>
+                isBinaryThemeFile(entry)
+                  ? []
+                  : [{ path: entry.path, content: entry.content }],
+              ),
+              nativeStartBuildEnabled(
+                env as unknown as Record<string, unknown>,
+              ),
+            );
+            return {
+              files: savedFiles,
+              sourceFiles: workspaceEntries.flatMap((entry) =>
+                isBinaryThemeFile(entry)
+                  ? []
+                  : [
+                      {
+                        path: entry.path,
+                        content: entry.content,
+                        version: entry.version,
+                      },
+                    ],
+              ),
+            };
+          };
+          if (
+            typeof themeSourceStore.getWorkspaceSnapshotWithGeneration ===
+            "function"
+          ) {
+            const snapshot =
+              await themeSourceStore.getWorkspaceSnapshotWithGeneration(
+                storefrontId,
+                themeId,
+              );
+            if (!snapshot) {
+              return {
+                files: new Map<string, { version: number; content: string }>(),
+                sourceFiles: [],
+                generation: null,
+              };
+            }
+            const wanted = new Set(paths);
+            const savedFiles = new Map<
+              string,
+              { version: number; content: string }
+            >();
+            for (const entry of snapshot.entries) {
+              if (!isBinaryThemeFile(entry) && wanted.has(entry.path)) {
+                savedFiles.set(entry.path, {
+                  version: entry.version,
+                  content: entry.content,
+                });
+              }
+            }
+            const value = await buildRead(snapshot.entries, savedFiles);
+            return { ...value, generation: snapshot.sourceGeneration };
+          }
           const { value, generation } = await readAtSourceGeneration(
             () => themeSourceStore.getSourceGeneration(storefrontId, themeId),
             async () => {
@@ -1458,36 +1530,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
                 ),
                 themeSourceStore.getWorkspaceSnapshot(storefrontId, themeId),
               ]);
-              // Not part of the sync's source graph, but part of what
-              // the workspace holds: the route manifest's Host check needs
-              // to know of a binary file under the routes directory.
-              syncedBinaryPaths = workspaceEntries.flatMap((entry) =>
-                isBinaryThemeFile(entry) ? [entry.path] : [],
-              );
-              syncedConfig = await previewConfigIdentity(
-                workspaceEntries.flatMap((entry) =>
-                  isBinaryThemeFile(entry)
-                    ? []
-                    : [{ path: entry.path, content: entry.content }],
-                ),
-                nativeStartBuildEnabled(
-                  env as unknown as Record<string, unknown>,
-                ),
-              );
-              return {
-                files: savedFiles,
-                sourceFiles: workspaceEntries.flatMap((entry) =>
-                  isBinaryThemeFile(entry)
-                    ? []
-                    : [
-                        {
-                          path: entry.path,
-                          content: entry.content,
-                          version: entry.version,
-                        },
-                      ],
-                ),
-              };
+              return buildRead(workspaceEntries, savedFiles);
             },
           );
           return { ...value, generation };

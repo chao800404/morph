@@ -1,6 +1,14 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +17,8 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   pullSandboxFiles,
+  reuseWorkspaceBinaries,
+  SANDBOX_BINARY_REUSE_SCRIPT,
   SANDBOX_FILE_PULL_SCRIPT,
   type SandboxFilePullPlan,
 } from "./sandbox-file-pull";
@@ -440,5 +450,106 @@ describe("pullSandboxFiles", () => {
     const s = session();
     s.exec.mockRejectedValue(new Error("container gone"));
     await expect(pullSandboxFiles(s, wanted)).rejects.toThrow("container gone");
+  });
+});
+
+describe("reuseWorkspaceBinaries", () => {
+  it("reuses only regular files matching sizeBytes and sha256, and skips tampered/wrong-size/symlink/missing files", async () => {
+    const testRoot = mkdtempSync(path.join(tmpdir(), "morph-reuse-test-"));
+    try {
+      const goodBytes = Buffer.from("hello-binary-world");
+      const goodHash = sha256(goodBytes);
+      const badBytes = Buffer.from("tampered-bytes!!!!");
+      const goodFrom = path.join(testRoot, "ws/good.png");
+      const tamperedFrom = path.join(testRoot, "ws/tampered.png");
+      const wrongSizeFrom = path.join(testRoot, "ws/size.png");
+      const linkFrom = path.join(testRoot, "ws/link.png");
+      const missingFrom = path.join(testRoot, "ws/missing.png");
+      const goodTo = path.join(testRoot, "stage/good.png");
+      const tamperedTo = path.join(testRoot, "stage/tampered.png");
+      const wrongSizeTo = path.join(testRoot, "stage/size.png");
+      const linkTo = path.join(testRoot, "stage/link.png");
+      const missingTo = path.join(testRoot, "stage/missing.png");
+
+      mkdirSync(path.join(testRoot, "ws"), { recursive: true });
+      writeFileSync(goodFrom, goodBytes);
+      writeFileSync(tamperedFrom, badBytes);
+      writeFileSync(wrongSizeFrom, Buffer.from("short"));
+      symlinkSync(goodFrom, linkFrom);
+
+      const scriptPath = path.join(testRoot, "reuse.cjs");
+      const planPath = path.join(testRoot, "reuse.json");
+      const files = [
+        { from: goodFrom, path: goodTo, sizeBytes: goodBytes.length, sha256: goodHash },
+        { from: tamperedFrom, path: tamperedTo, sizeBytes: goodBytes.length, sha256: goodHash },
+        { from: wrongSizeFrom, path: wrongSizeTo, sizeBytes: goodBytes.length, sha256: goodHash },
+        { from: linkFrom, path: linkTo, sizeBytes: goodBytes.length, sha256: goodHash },
+        { from: missingFrom, path: missingTo, sizeBytes: goodBytes.length, sha256: goodHash },
+      ];
+      const written = new Map<string, string>();
+      const mockSession = {
+        writeFile: vi.fn(async (file: string, content: string) => {
+          written.set(file, content);
+          writeFileSync(file.endsWith(".cjs") ? scriptPath : planPath, content);
+        }),
+        exec: vi.fn(async () => {
+          const stdout = execFileSync(process.execPath, [scriptPath, planPath], {
+            encoding: "utf8",
+          });
+          return {
+            success: true,
+            exitCode: 0,
+            stdout,
+            stderr: "",
+          };
+        }),
+      };
+
+      const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+      try {
+        const result = await reuseWorkspaceBinaries(mockSession, files);
+        expect([...result.reused]).toEqual([goodTo]);
+        expect(written.get([...written.keys()][0]!)).toBe(
+          SANDBOX_BINARY_REUSE_SCRIPT,
+        );
+        expect(readFileSync(goodTo)).toEqual(goodBytes);
+        expect(existsSync(tamperedTo)).toBe(false);
+        expect(existsSync(wrongSizeTo)).toBe(false);
+        expect(existsSync(linkTo)).toBe(false);
+        expect(existsSync(missingTo)).toBe(false);
+      } finally {
+        info.mockRestore();
+      }
+    } finally {
+      rmSync(testRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed with empty reused set on exec failure", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const result = await reuseWorkspaceBinaries(
+        {
+          writeFile: vi.fn(async () => undefined),
+          exec: vi.fn(async () => ({
+            success: false,
+            exitCode: 1,
+            stdout: "",
+            stderr: "boom",
+          })),
+        },
+        [
+          {
+            from: "/workspace/public/a.png",
+            path: "/tmp/stage/public/a.png",
+            sizeBytes: 3,
+            sha256: "a".repeat(64),
+          },
+        ],
+      );
+      expect(result.reused.size).toBe(0);
+    } finally {
+      info.mockRestore();
+    }
   });
 });

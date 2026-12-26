@@ -158,6 +158,25 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
     expect(parsesOf(d3HeroFields())).toBe(1);
   });
 
+  it("skips scanning imported TS modules on a page with no content, morph, loader, or sectionHidden root", async () => {
+    const heavy = 'export const messages = { a: "hello" };\n';
+    const plainPage =
+      '---\nimport { messages } from "../lib/heavy";\n---\n<div>{messages.a}</div>\n';
+    vi.mocked(babel.parse).mockClear();
+    const result = await planAstroHideGuards({
+      binding: parser.bound,
+      files: files([
+        { path: "src/lib/heavy.ts", content: heavy },
+        { path: "src/pages/member.astro", content: plainPage },
+      ]),
+    });
+    if (!result.ok) throw new Error(result.detail);
+    const heavyParses = vi
+      .mocked(babel.parse)
+      .mock.calls.filter(([source]) => source === heavy).length;
+    expect(heavyParses).toBe(0);
+  });
+
   it("keeps no site on a page whose guard cannot be applied exactly", async () => {
     const aliased = INDEX_PAGE.replace(
       "const { title } = other;",

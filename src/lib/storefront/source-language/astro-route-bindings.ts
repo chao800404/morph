@@ -41,7 +41,10 @@ import {
   type AstroModuleReader,
 } from "../editor/astro-source-default";
 import { sourceSectionIdentity } from "../compiler/theme-route-sections";
-import { resolveThemeContentCapabilitiesFromFiles } from "../theme-content-capability-resolver";
+import {
+  resolveThemeContentCapabilitiesFromFiles,
+  type ThemeContentCapabilityResolution,
+} from "../theme-content-capability-resolver";
 import type { ThemeContentCapabilities } from "../theme-content-capabilities";
 import { ASTRO_BOUNDARY_RULE_VERSION } from "../theme-framework/astro-preview-locate";
 import {
@@ -167,6 +170,8 @@ export async function readAstroRoute(args: {
   binding: AstroParserBinding | null | undefined;
   files: readonly B1SourceFile[];
   route: B1AstroRoute;
+  templateCache?: Map<string, Awaited<ReturnType<typeof parseAstroTemplate>>>;
+  sharedCapabilities?: () => ThemeContentCapabilityResolution;
 }): Promise<AstroRouteReading | AstroBindingRefusal> {
   const routeFile = normalizeThemeSourcePath(args.route.sourcePath);
   if (args.route.dynamic) {
@@ -211,7 +216,11 @@ export async function readAstroRoute(args: {
   let routeTemplate: AstroParseTemplate | null = null;
   for (const path of reachableAstroModules(routeFile, contentByPath)) {
     const source = contentByPath.get(path)!;
-    const outcome = await parseAstroTemplate(args.binding, source);
+    let outcome = args.templateCache?.get(source);
+    if (!outcome) {
+      outcome = await parseAstroTemplate(args.binding, source);
+      args.templateCache?.set(source, outcome);
+    }
     if (outcome.status !== "confirmed") {
       return astroBindingRefusal(
         outcome.class,
@@ -242,6 +251,7 @@ export async function readAstroRoute(args: {
     files: args.files,
     route: args.route,
     projections,
+    sharedCapabilities: args.sharedCapabilities,
   });
   return {
     ok: true,
