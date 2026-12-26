@@ -570,52 +570,74 @@ function planThemeWorkspace(
   // every page.
   const textOf = (file: ThemeWorkspaceFile) =>
     isBinaryWorkspaceFile(file) ? "" : file.content;
-  const textFiles = requestedFiles.map((file) => ({
-    path: file.path,
-    content: textOf(file),
-  }));
-  const strip = mode === "build" ? prepareSourcesForBuild(textFiles) : null;
-  const strippedByPath = new Map(
-    (strip?.files ?? []).map((file) => [file.path, file.content]),
-  );
-  const sourceFiles: readonly ThemeWorkspaceFile[] = requestedFiles.map(
-    (file) =>
-      !isBinaryWorkspaceFile(file) && strippedByPath.has(file.path)
-        ? { path: file.path, content: strippedByPath.get(file.path)! }
-        : file,
-  );
+  const { bindings, hoist, strippedEditorMarkers, files } = (() => {
+    const textFiles = requestedFiles.map((file) => ({
+      path: file.path,
+      content: textOf(file),
+    }));
+    const strip = mode === "build" ? prepareSourcesForBuild(textFiles) : null;
+    const strippedByPath = new Map(
+      (strip?.files ?? []).map((file) => [file.path, file.content]),
+    );
+    const sourceFiles: readonly ThemeWorkspaceFile[] = requestedFiles.map(
+      (file) =>
+        !isBinaryWorkspaceFile(file) && strippedByPath.has(file.path)
+          ? { path: file.path, content: strippedByPath.get(file.path)! }
+          : file,
+    );
 
-  // The file-language passes, in the order they must run (identity first,
-  // then the lift; see prepareSourcesForLivePreview).
-  const livePreview =
-    mode === "preview-server"
-      ? prepareSourcesForLivePreview(
-          sourceFiles.map((file) => ({
-            path: file.path,
-            content: textOf(file),
-          })),
-        )
-      : null;
-  const bindings = livePreview?.bindings ?? null;
-  const boundFiles: readonly ThemeWorkspaceFile[] = sourceFiles.map(
-    (file, index) =>
-      !isBinaryWorkspaceFile(file) && bindings
-        ? { path: file.path, content: bindings.files[index]!.content }
-        : file,
-  );
+    // The file-language passes, in the order they must run (identity first,
+    // then the lift; see prepareSourcesForLivePreview).
+    const livePreview =
+      mode === "preview-server"
+        ? prepareSourcesForLivePreview(
+            sourceFiles.map((file) => ({
+              path: file.path,
+              content: textOf(file),
+            })),
+          )
+        : null;
+    const previewBindings = livePreview?.bindings ?? null;
+    const boundFiles: readonly ThemeWorkspaceFile[] = sourceFiles.map(
+      (file, index) =>
+        !isBinaryWorkspaceFile(file) && previewBindings
+          ? { path: file.path, content: previewBindings.files[index]!.content }
+          : file,
+    );
 
-  const hoist = livePreview?.hoist ?? null;
-  const hoistedByPath = new Map(
-    (hoist?.hoisted ?? []).map((path) => [
-      path,
-      hoist!.files.find((file) => file.path === path)!.content,
-    ]),
-  );
-  const files: readonly ThemeWorkspaceFile[] = boundFiles.map((file) =>
-    hoistedByPath.has(file.path)
-      ? { path: file.path, content: hoistedByPath.get(file.path)! }
-      : file,
-  );
+    const previewHoist = livePreview?.hoist ?? null;
+    const hoistedByPath = new Map(
+      (previewHoist?.hoisted ?? []).map((path) => [
+        path,
+        previewHoist!.files.find((file) => file.path === path)!.content,
+      ]),
+    );
+    const preparedFiles: readonly ThemeWorkspaceFile[] = boundFiles.map(
+      (file) =>
+        hoistedByPath.has(file.path)
+          ? { path: file.path, content: hoistedByPath.get(file.path)! }
+          : file,
+    );
+    return {
+      bindings: previewBindings
+        ? {
+            annotated: previewBindings.annotated,
+            hideGuarded: previewBindings.hideGuarded,
+            sections: previewBindings.sections,
+            skipped: previewBindings.skipped,
+            warnings: previewBindings.warnings,
+          }
+        : null,
+      hoist: previewHoist
+        ? {
+            hoisted: previewHoist.hoisted,
+            skipped: previewHoist.skipped,
+          }
+        : null,
+      strippedEditorMarkers: strip?.stripped ?? {},
+      files: preparedFiles,
+    };
+  })();
 
   // Where the plan's file paths live. Always the container vocabulary, because
   // a writer is what turns it into a real location.
@@ -1459,7 +1481,7 @@ sourcemap: false,
     hoistedContentFields: hoist?.hoisted ?? [],
     annotatedElements: bindings?.annotated ?? {},
     previewSections: bindings?.sections ?? {},
-    strippedEditorMarkers: strip?.stripped ?? {},
+    strippedEditorMarkers,
     previewWarnings: [
       ...nativeProjectFileWarnings(authoredFiles.map((file) => file.path)).map(
         (warning) => ({

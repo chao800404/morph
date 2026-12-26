@@ -170,7 +170,19 @@ export async function readAstroRoute(args: {
   binding: AstroParserBinding | null | undefined;
   files: readonly B1SourceFile[];
   route: B1AstroRoute;
-  templateCache?: Map<string, Awaited<ReturnType<typeof parseAstroTemplate>>>;
+  templateCache?: Readonly<{
+    get: (
+      source: string,
+    ) => Awaited<ReturnType<typeof parseAstroTemplate>> | undefined;
+    set: (
+      source: string,
+      value: Awaited<ReturnType<typeof parseAstroTemplate>>,
+    ) => unknown;
+  }>;
+  projectionCache?: Readonly<{
+    get: (source: string) => AstroProjection | undefined;
+    set: (source: string, value: AstroProjection) => unknown;
+  }>;
   sharedCapabilities?: () => ThemeContentCapabilityResolution;
 }): Promise<AstroRouteReading | AstroBindingRefusal> {
   const routeFile = normalizeThemeSourcePath(args.route.sourcePath);
@@ -216,10 +228,19 @@ export async function readAstroRoute(args: {
   let routeTemplate: AstroParseTemplate | null = null;
   for (const path of reachableAstroModules(routeFile, contentByPath)) {
     const source = contentByPath.get(path)!;
+    if (path !== routeFile) {
+      const cachedProjection = args.projectionCache?.get(source);
+      if (cachedProjection) {
+        projections.set(path, cachedProjection);
+        continue;
+      }
+    }
     let outcome = args.templateCache?.get(source);
     if (!outcome) {
       outcome = await parseAstroTemplate(args.binding, source);
-      args.templateCache?.set(source, outcome);
+      if (path === routeFile || !args.projectionCache) {
+        args.templateCache?.set(source, outcome);
+      }
     }
     if (outcome.status !== "confirmed") {
       return astroBindingRefusal(
@@ -238,6 +259,7 @@ export async function readAstroRoute(args: {
     }
     projections.set(path, projection);
     if (path === routeFile) routeTemplate = outcome.result;
+    else args.projectionCache?.set(source, projection);
   }
   const routeProjection = projections.get(routeFile);
   if (!routeTemplate || !routeProjection) {

@@ -352,6 +352,20 @@ export interface ThemeSourceStore {
     sourceGeneration: number;
     entries: StorefrontThemeWorkspaceEntryDTO[];
   } | null>;
+
+  /**
+   * UTF-8 source files (plus any binary paths under routes directories) paired
+   * with `sourceGeneration` in one consistent read; null when ownership or
+   * soft-delete checks fail.
+   */
+  getSourceFilesWithGeneration?(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{
+    sourceGeneration: number;
+    files: StorefrontThemeFileDTO[];
+    binaryRoutePaths: string[];
+  } | null>;
 }
 
 /**

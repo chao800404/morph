@@ -2679,6 +2679,107 @@ export const storefrontThemeFileDal = {
   },
 
   /**
+   * Returns only UTF-8 source files (plus any binary paths under routes
+   * directories for Host-collision checks) paired with `sourceGeneration` in
+   * one D1 `batch()` transaction, avoiding reading unrelated binary metadata
+   * rows during live-preview file syncs.
+   */
+  async getSourceFilesWithGeneration(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{
+    sourceGeneration: number;
+    files: StorefrontThemeFileDTO[];
+    binaryRoutePaths: string[];
+  } | null> {
+    const [themeResult, filesResult, binaryRoutesResult] =
+      await env.DATABASE.batch([
+        env.DATABASE.prepare(
+          `SELECT t.source_generation AS sourceGeneration
+           FROM storefront_themes t
+           JOIN storefronts s
+             ON s.id = t.storefront_id
+            AND s.deleted_at IS NULL
+           WHERE t.id = ?1 AND t.storefront_id = ?2 AND t.deleted_at IS NULL
+           LIMIT 1`,
+        ).bind(themeId, storefrontId),
+        env.DATABASE.prepare(
+          `SELECT f.id, f.storefront_id AS storefrontId, f.theme_id AS themeId,
+                  f.path, f.content, f.mime_type AS mimeType,
+                  f.is_entry AS isEntry, f.version,
+                  f.last_write_attempt_id AS lastWriteAttemptId,
+                  f.created_at AS createdAt, f.updated_at AS updatedAt
+           FROM storefront_theme_files f
+           JOIN storefront_themes t
+             ON t.id = f.theme_id
+            AND t.storefront_id = f.storefront_id
+            AND t.deleted_at IS NULL
+           JOIN storefronts s
+             ON s.id = t.storefront_id
+            AND s.deleted_at IS NULL
+           WHERE f.storefront_id = ?1 AND f.theme_id = ?2
+             AND f.deleted_at IS NULL
+             AND f.encoding = 'utf8'
+           ORDER BY f.path ASC`,
+        ).bind(storefrontId, themeId),
+        env.DATABASE.prepare(
+          `SELECT f.path
+           FROM storefront_theme_files f
+           JOIN storefront_themes t
+             ON t.id = f.theme_id
+            AND t.storefront_id = f.storefront_id
+            AND t.deleted_at IS NULL
+           JOIN storefronts s
+             ON s.id = t.storefront_id
+            AND s.deleted_at IS NULL
+           WHERE f.storefront_id = ?1 AND f.theme_id = ?2
+             AND f.deleted_at IS NULL
+             AND f.encoding = 'binary'
+             AND (f.path LIKE 'src/routes/%' OR f.path LIKE 'src/pages/%')
+           ORDER BY f.path ASC`,
+        ).bind(storefrontId, themeId),
+      ]);
+    const theme = (themeResult?.results ?? [])[0] as
+      { sourceGeneration: number | null } | undefined;
+    if (!theme || typeof theme.sourceGeneration !== "number") return null;
+    const rows = (filesResult?.results ?? []) as Array<{
+      id: string;
+      storefrontId: string;
+      themeId: string;
+      path: string;
+      content: string;
+      mimeType: string | null;
+      isEntry: number | boolean | null;
+      version: number | null;
+      lastWriteAttemptId?: string | null;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    const binaryRoutes = (binaryRoutesResult?.results ?? []) as Array<{
+      path: string;
+    }>;
+    return {
+      sourceGeneration: theme.sourceGeneration,
+      files: rows.map((row) => ({
+        id: row.id,
+        storefrontId: row.storefrontId,
+        themeId: row.themeId,
+        path: row.path,
+        content: row.content,
+        mimeType: row.mimeType ?? "text/plain",
+        isEntry: Boolean(row.isEntry),
+        version: row.version ?? 1,
+        ...(row.lastWriteAttemptId
+          ? { lastWriteAttemptId: row.lastWriteAttemptId }
+          : {}),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      })),
+      binaryRoutePaths: binaryRoutes.map((row) => row.path),
+    };
+  },
+
+  /**
    * One page of a theme's revision history, with the count the pager needs.
    *
    * Revisions grow without an upper bound — every save, AI edit, publish and

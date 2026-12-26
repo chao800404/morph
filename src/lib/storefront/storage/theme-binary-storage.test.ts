@@ -650,6 +650,50 @@ describe("revisions of a workspace with binary files", () => {
     ).toMatchObject({ digest: sha256(bytes), encoding: "binary" });
   });
 
+  it("reads only UTF-8 source files via listFiles when saveFile skips creating a revision, preserving sourceIndex and getSourceFilesWithGeneration", async () => {
+    seedSource();
+    const bytes = png(90);
+    await upload("public/images/hero.png", bytes);
+    const listEntriesSpy = vi.spyOn(
+      storefrontThemeFileDal,
+      "listWorkspaceEntries",
+    );
+    const listFilesSpy = vi.spyOn(storefrontThemeFileDal, "listFiles");
+
+    try {
+      const saved = await d1ThemeSourceStore.saveFile(
+        STORE,
+        THEME,
+        "src/routes/index.tsx",
+        "export default 2;",
+        "text/typescript",
+        {
+          expectedSourceGeneration: 2,
+          expectedFileId: "file-route",
+          expectedVersion: 1,
+          createRevision: false,
+        },
+      );
+      expect(saved.version).toBe(2);
+      expect(listEntriesSpy).not.toHaveBeenCalled();
+      expect(listFilesSpy).toHaveBeenCalledTimes(1);
+
+      const sourceSnap = await d1ThemeSourceStore.getSourceFilesWithGeneration?.(
+        STORE,
+        THEME,
+      );
+      expect(sourceSnap).not.toBeNull();
+      expect(sourceSnap?.sourceGeneration).toBe(3);
+      expect(sourceSnap?.files.map((file) => file.path)).toEqual([
+        "src/routes/index.tsx",
+      ]);
+      expect(sourceSnap?.binaryRoutePaths).toEqual([]);
+    } finally {
+      listEntriesSpy.mockRestore();
+      listFilesSpy.mockRestore();
+    }
+  });
+
   it("compares published media by digest and reads only changed text for the editor", async () => {
     seedSource();
     const bytes = png(40);

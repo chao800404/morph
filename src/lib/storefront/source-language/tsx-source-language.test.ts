@@ -201,5 +201,17 @@ export default function Teaser() { return <p>{${body}}</p>; }
       )!.content,
     );
   });
+
+  it("prepareSourcesForLivePreview does not populate astBySource on input or output files", () => {
+    const sourceFiles = saved(teaser(`"teaser"`));
+    const prepared = prepareSourcesForLivePreview(sourceFiles);
+
+    for (const file of [...sourceFiles, ...prepared.files]) {
+      expect(
+        hasCachedThemeSourceAst(file),
+        `AST remained cached on ${file.path}`,
+      ).toBe(false);
+    }
+  });
 });
 
