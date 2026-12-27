@@ -15,7 +15,6 @@ import { svgIsolationVitePluginSource } from "../theme-svg-isolation";
 import {
   PREVIEW_ADDRESS_PROBE_BODY,
   PREVIEW_ADDRESS_PROBE_PATH,
-  START_PREVIEW_ADDRESS_PROBE_PATH,
   START_PREVIEW_ID_HEADER,
 } from "../service/preview-address-probe";
 import { themePreviewRootPublicPluginSource } from "./theme-preview-root-public";
@@ -41,9 +40,7 @@ import {
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
   themePreviewSsrRouteDeletePluginSource,
-  themePreviewStartClientPreloadPluginSource,
 } from "./theme-preview-dev-server";
-import { previewBridgeModulePaths } from "./preview-bridge-preload";
 import { GENERATED_SANDBOX_DEPENDENCY_VERSIONS } from "./theme-sandbox-dependencies.generated";
 import { themePackageRoot } from "./theme-dependency-policy";
 import { themeWorkerBundleGuardPluginSource } from "./theme-worker-graph-guard";
@@ -846,7 +843,6 @@ function planThemeWorkspace(
           stampServedContent: false,
           preloadBridge: true,
           routeEvidence: true,
-          clientPreloadHeader: true,
           ...(own?.siteD1Migrations ? { siteD1Migrations: true } : {}),
         },
       ),
@@ -1113,17 +1109,6 @@ const previewContentWritePlugin = ${
 const previewRouteEvidenceTokenPlugin = ${
     startPreview ? previewRouteEvidenceTokenPluginSource(hostWorkspaceRoot) : "null"
   };
-const previewStartClientPreloadPlugin = ${
-    mode === "preview-server" && startPreview
-      ? themePreviewStartClientPreloadPluginSource({
-          probePath: START_PREVIEW_ADDRESS_PROBE_PATH,
-          excludedPaths: [
-            ...previewBridgeModulePaths(),
-            THEME_PREVIEW_START_CLIENT_PATH,
-          ],
-        })
-      : "null"
-  };
 
 // Vite's own HMR client and Refresh runtime, which only a dev server asks for.
 // Allowed while serving the Live Preview and refused during a build, so the
@@ -1357,7 +1342,6 @@ export default defineConfig({
     ...(previewSsrRouteDeletePlugin ? [previewSsrRouteDeletePlugin] : []),
     ...(previewContentWritePlugin ? [previewContentWritePlugin] : []),
     ...(previewRouteEvidenceTokenPlugin ? [previewRouteEvidenceTokenPlugin] : []),
-    ...(previewStartClientPreloadPlugin ? [previewStartClientPreloadPlugin] : []),
     cloudflare({
       viteEnvironment: { name: "ssr" },
       inspectorPort: false,
