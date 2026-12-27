@@ -963,7 +963,7 @@ describe("the resolution record plugin's identity", () => {
     expect({
       version: NATIVE_PROOF_VERSION,
       sha256: hash(nativeResolutionPluginSource()),
-    }).toEqual({ version: "np-2", sha256: PLUGIN_SHA256 });
+    }).toEqual({ version: "np-3", sha256: PLUGIN_SHA256 });
   });
 });
 
@@ -1063,6 +1063,7 @@ describe("a proof sealed under an earlier toolchain", () => {
     expect(NATIVE_PROOF_VERSION).not.toBe("np-1");
     expect(THEME_START_TOOLCHAIN.vite).not.toBe("7.3.5");
     expect(SEALED_NATIVE_PROOF_TUPLES["np-1"]).toEqual(["7.3.5"]);
+    expect(SEALED_NATIVE_PROOF_TUPLES["np-2"]).toEqual(["8.3.3", "8.3.8"]);
     // Today's tuple is a sealed one too: a release made now is rolled back
     // to later by the same list.
     expect(SEALED_NATIVE_PROOF_TUPLES[NATIVE_PROOF_VERSION]).toContain(
@@ -1299,4 +1300,4 @@ describe("the native production admission", () => {
 
 /** sha256 of `nativeResolutionPluginSource()`. */
 const PLUGIN_SHA256 =
-  "07212a1e55b7225a6b3f8d517bbbbeea8cbeb15e83a07e1a4cd7eed7764eab96";
+  "f8dea8a6b2a126f611ae20a59da41cf8e4208d4d17547d291ecefbb341b11aae";

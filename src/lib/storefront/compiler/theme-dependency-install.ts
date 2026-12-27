@@ -875,12 +875,36 @@ function planOwnPackages(
       `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of ${undeclared.map((name) => `"${name}"`).join(", ")}, so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
     );
   }
+  const alternate =
+    toolchain.framework === "tanstack-start" &&
+    toolchain.directDependencies["@tanstack/react-start"] === "1.170.0" &&
+    Object.entries(START_WORKERS_GRAPH).every(([name, version]) => {
+      const entry = record(packages["node_modules/" + name]);
+      const pkg = name.split("/node_modules/").at(-1)!;
+      return (
+        entry?.version === version &&
+        entry.resolved ===
+          REGISTRY_ORIGIN +
+            pkg +
+            "/-/" +
+            pkg.split("/").at(-1) +
+            "-" +
+            version +
+            ".tgz" &&
+        entry.name === undefined
+      );
+    });
   const pins = new Map(
     [...pinned.framework, ...pinned.tools].flatMap((name) => {
       const version = toolchain.directDependencies[name];
       return version ? [[name, version] as const] : [];
     }),
   );
+  if (alternate)
+    pins.set(
+      "@tanstack/start-server-core",
+      START_WORKERS_GRAPH["@tanstack/start-server-core"]!,
+    );
   const warnings: string[] = [];
   const pinnedNames: ReadonlySet<string> = new Set([
     ...pinned.framework,
@@ -894,7 +918,14 @@ function planOwnPackages(
     const name = lockedPackageIdentities(key, entry).find((identity) =>
       pins.has(identity),
     );
-    const certified = name ? pins.get(name) : undefined;
+    if (
+      alternate &&
+      key === "node_modules/@cloudflare/vite-plugin/node_modules/wrangler"
+    )
+      continue;
+    const certified = name
+      ? ((alternate ? START_WORKERS_GRAPH[name] : undefined) ?? pins.get(name))
+      : undefined;
     if (!name || certified === undefined) continue;
     const locked = typeof entry.version === "string" ? entry.version : "";
     // The copy the Theme builds on. An alias is never it, wherever it sits.
@@ -1345,3 +1376,14 @@ export function themeDependencyInstallIdentity(
     rootScripts: install.rootScripts,
   };
 }
+
+// Keep this npm layout atomic. The plugin has a private Wrangler CLI, and
+// Start's server must be on the fixed release even for this older client.
+const START_WORKERS_GRAPH: Readonly<Record<string, string>> = {
+  "@cloudflare/vite-plugin": "1.70.1",
+  "@cloudflare/vite-plugin/node_modules/wrangler": "4.164.0",
+  "@tanstack/react-start": "1.169.7",
+  "@tanstack/router-plugin": "1.169.0",
+  "@tanstack/start-server-core": "1.169.45",
+  wrangler: "4.166.0",
+};

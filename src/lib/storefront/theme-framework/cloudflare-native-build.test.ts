@@ -71,6 +71,7 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
     "ok",
   ],
   ["observability", { enabled: false }, "ok", "ok"],
+  ["observability", { logs: { enabled: true } }, "ok", "ok"],
   ["observability", {}, "ok", "ok"],
   ["cache", { enabled: true }, "ok", "ok"],
   ["cache", { enabled: false }, "ok", "ok"],
@@ -997,4 +998,32 @@ it("distinguishes generated Nitro Workers config from a verified Cloudflare Vite
     code: "NATIVE_WRANGLER_CONFIG",
     message: expect.stringMatching(/Nitro.*@cloudflare\/vite-plugin/),
   });
+});
+
+it("retains author history and isolates retired SQLite classes from new Workers", () => {
+  const create = { tag: "v1", new_sqlite_classes: ["Quota"] };
+  const drop = { tag: "v2", deleted_classes: ["Quota"] };
+  const plan = (migrations: unknown[]) =>
+    planNativeWranglerConfig(
+      new Map([
+        [
+          "wrangler.jsonc",
+          JSON.stringify({ compatibility_date: "2025-09-02", migrations }),
+        ],
+      ]),
+      { contract: "start-ssr" },
+    );
+  for (const migrations of [
+    [create],
+    [drop, create],
+    [create, { ...drop, tag: "v1" }],
+    [create, { ...drop, transferred_classes: [] }],
+    [create, { ...drop, deleted_classes: ["Other"] }],
+  ]) {
+    expect(plan(migrations).ok).toBe(false);
+  }
+  const result = plan([create, drop]);
+  if (!result.ok) throw Error(result.message);
+  expect(JSON.parse(result.file.content)).not.toHaveProperty("migrations");
+  expect(result.notices?.[0]?.code).toBe("NATIVE_RETIRED_MIGRATIONS");
 });

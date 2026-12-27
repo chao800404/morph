@@ -1316,3 +1316,30 @@ it("checks a native Start project's own ranges against its lock even when all na
   });
   expect(() => materialize(files, "tanstack-start")).not.toThrow();
 });
+
+it("accepts the tested Start 1.169 client and Cloudflare pair only as a complete graph", () => {
+  const files = (server: string) =>
+    editedStartPackages(({ packages }) => {
+      for (const [name, version] of Object.entries({
+        "@cloudflare/vite-plugin": "1.70.1",
+        "@cloudflare/vite-plugin/node_modules/wrangler": "4.164.0",
+        "@tanstack/react-start": "1.169.7",
+        "@tanstack/router-plugin": "1.169.0",
+        "@tanstack/start-server-core": server,
+        wrangler: "4.166.0",
+      })) {
+        const pkg = name.split("/node_modules/").at(-1)!;
+        packages["node_modules/" + name] = {
+          version,
+          integrity: "sha512-test",
+          resolved: `https://registry.npmjs.org/${pkg}/-/${pkg.split("/").at(-1)}-${version}.tgz`,
+        };
+      }
+    });
+  expect(plan(files("1.167.7"), START)).toMatchObject({
+    ok: true,
+    install: null,
+  });
+  const good = plan(files("1.169.45"), START);
+  if (!good.ok || !good.install) throw Error(JSON.stringify(good));
+});

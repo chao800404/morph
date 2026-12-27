@@ -1,3 +1,5 @@
+import { instrumentServiceWorker } from "./native-service-worker";
+import { startWorkersPreset } from "./start-workers-preset";
 import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { buildThemeRouteRegistry } from "../compiler/theme-route-registry";
 import {
@@ -171,7 +173,16 @@ export function planNativeStartBuild(
   const wrangler = planNativeWranglerConfig(byPath, { contract: "start-ssr" });
   if (!wrangler.ok) return wrangler;
 
-  const stripped = prepareSourcesForBuild(authoredFiles);
+  const preset = startWorkersPreset(byPath);
+  const stripped = prepareSourcesForBuild(
+    preset
+      ? authoredFiles.map((file) =>
+          file.path === preset.path
+            ? { ...file, content: preset.content }
+            : file,
+        )
+      : authoredFiles,
+  );
   // Morph's paths: whatever the project has there is replaced, never used.
   const morphOwned = new Set<string>([
     NATIVE_WRANGLER_CONFIG_PATH,
@@ -189,12 +200,22 @@ export function planNativeStartBuild(
   // records (native-start-proof.ts). A plan made only to see whether the
   // project can be built (the materializer's) has none and is not built.
   const nonce = options.nonce ?? "";
+  const allowedPackages = options.allowedPackages ?? nativeAllowedPackages();
+  for (const [index, file] of workspaceFiles.entries()) {
+    const content = instrumentServiceWorker(
+      file.path,
+      file.content,
+      nonce,
+      allowedPackages,
+    );
+    if (content !== file.content) workspaceFiles[index] = { ...file, content };
+  }
   workspaceFiles.push(wrangler.file);
   workspaceFiles.push({
     path: NATIVE_WRAPPER_CONFIG_PATH,
     content: nativeWrapperConfigSource({
       themeConfigPath: viteConfigs[0]!,
-      allowedPackages: options.allowedPackages ?? nativeAllowedPackages(),
+      allowedPackages,
       resolutionNonce: nonce,
     }),
   });

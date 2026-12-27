@@ -211,6 +211,12 @@ describe("themePublicBytesMatch", () => {
     expect(
       themePublicBytesMatch("public/a.avif", text("\0\0\0\x1cftypavif")),
     ).toBe(true);
+    expect(checkThemePublicPath("public/body.ttf")).toMatchObject({
+      mimeType: "font/ttf",
+    });
+    expect(themePublicBytesMatch("public/body.ttf", text("not a font"))).toBe(
+      false,
+    );
     expect(themePublicBytesMatch("public/a.woff2", text("wOF2...."))).toBe(
       true,
     );

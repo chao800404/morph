@@ -1,3 +1,4 @@
+import { beforePrecache } from "./native-service-worker";
 import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
 import { spaShellConflict, readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
@@ -83,7 +84,7 @@ import {
  * sentinel statement or `verifyNativeStartSdkProof` changes after a release
  * (native-start-proof.test.ts pins the plugin's hash).
  */
-export const NATIVE_PROOF_VERSION = "np-2";
+export const NATIVE_PROOF_VERSION = "np-3";
 
 /**
  * Every proof schema Morph has sealed into an artifact, with the Vite
@@ -107,6 +108,8 @@ export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
   // The react-start 1.170.0 toolchain (Vite 8, Rolldown): the plugin reads
   // a module's tree by parsing its code, since Rolldown keeps none.
   "np-2": ["8.3.3", "8.3.8"],
+  // Standalone browser worker builds with a verified precache manifest.
+  "np-3": ["8.3.3", "8.3.8"],
 };
 
 /**
@@ -561,6 +564,7 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
             isDynamicEntry: Boolean(output.isDynamicEntry),
             modules: (output.moduleIds || []).map(ref).filter(Boolean).sort(),
             sha256: createHash("sha256").update(output.code).digest("hex"),
+            ...(worker && output.isEntry && output.code.includes("self.__SW_MANIFEST") ? {precacheAt:output.code.indexOf("self.__SW_MANIFEST"),codeLength:output.code.length} : {}),
           });
         }
         chunks.sort((a, b) => (a.fileName < b.fileName ? -1 : 1));
@@ -654,6 +658,8 @@ type ResolutionRecord = {
 };
 
 type BundleChunk = {
+  precacheAt?: number;
+  codeLength?: number;
   fileName: string;
   isEntry: boolean;
   isDynamicEntry: boolean;
@@ -1390,6 +1396,7 @@ export async function verifyNativeStartSdkProof(args: {
       return refuse(`${bundle.path} names another output directory. Rebuild the Theme.`);
     }
     const proofBundle: ProofBundle = {
+      worker: record.worker,
       name,
       edges: record.edges,
       chunks: bundle.record.chunks,
@@ -1472,6 +1479,7 @@ export async function verifyNativeStartSdkProof(args: {
 
 /** One Rollup bundle's edges and chunks, proven on its own. */
 type ProofBundle = Readonly<{
+  worker: number;
   name: string;
   edges: readonly RecordedEdge[];
   chunks: readonly BundleChunk[];
@@ -1614,7 +1622,22 @@ async function proveBundle(args: {
           `the ${bundle.name} environment emitted ${chunk.fileName}, but the build did not write it. A Vite plugin changes the output after it is generated; remove it.`,
         );
       }
-      if (listed.sha256 !== chunk.sha256) {
+      const original =
+        listed.sha256 !== chunk.sha256 &&
+        args.artifactPrefix === "runtime/client" &&
+        bundle.worker > 0 &&
+        chunk.isEntry &&
+        chunk.precacheAt !== undefined
+          ? beforePrecache(
+              (await args.outputs.readText(file))!,
+              chunk.precacheAt,
+              chunk.codeLength,
+            )
+          : null;
+      if (
+        listed.sha256 !== chunk.sha256 &&
+        (!original || sha256(original) !== chunk.sha256)
+      ) {
         return refuse(
           `${chunk.fileName} in the ${bundle.name} output is not the code the bundler emitted. A Vite plugin rewrites the output after it is generated; remove it.`,
         );

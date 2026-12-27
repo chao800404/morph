@@ -1,3 +1,4 @@
+import { startWorkersPreset } from "./start-workers-preset";
 import { resolveThemeStartServerEntry } from "../compiler/theme-start-toolchain";
 import { callsCloudflarePlugin } from "./config-source";
 import {
@@ -236,8 +237,16 @@ export function planNativeWranglerConfig(
   const wranglerConfigs = WRANGLER_CONFIG_FILES.filter((path) =>
     byPath.has(path),
   );
-  const defaults =
+  const preset =
     options.contract === "start-ssr" && !wranglerConfigs.length
+      ? startWorkersPreset(byPath)
+      : null;
+  const defaults = preset
+    ? JSON.stringify({
+        ...preset.worker,
+        main: resolveThemeStartServerEntry([...byPath.keys()].map((path) => ({ path }))),
+      })
+    : options.contract === "start-ssr" && !wranglerConfigs.length
       ? startWorkerDefaults(byPath)
       : null;
   if (!defaults && wranglerConfigs.length !== 1) {
@@ -265,6 +274,7 @@ export function planNativeWranglerConfig(
     );
   }
   if (options.contract === "start-ssr") {
+    const retired = retiredClasses(wrangler);
     const refused = checkNativeWranglerConfig(wrangler, {
       shape: "author",
       file,
@@ -273,30 +283,34 @@ export function planNativeWranglerConfig(
     const copy = nativeWranglerBuildCopy(wrangler, byPath, file);
     if (!copy.ok) return copy;
     const site = declareNativeWranglerSiteBindings(wrangler, file);
+    const notices: NativeBuildWarning[] = site.ok
+      ? site.notices.map((notice) => ({ ...notice, path: file }))
+      : [];
+    if (retired)
+      notices.push({
+        code: "NATIVE_RETIRED_MIGRATIONS",
+        message:
+          "The original Worker deleted all SQLite classes in this migration history. Morph creates a separate Worker without replaying those migrations.",
+      });
+    if (preset)
+      notices.push({
+        code: "NATIVE_NITRO_WORKERS",
+        message:
+          "Morph uses the Cloudflare Vite plugin for this Nitro cloudflare-module target in the isolated workspace.",
+      });
+    else if (defaults)
+      notices.push({
+        code: "NATIVE_WRANGLER_DEFAULTS",
+        message:
+          "No Wrangler file was provided. Morph uses a binding-free Start Worker with nodejs_compat and compatibility date 2025-09-02.",
+      });
     return {
       ok: true,
       file: {
         path: NATIVE_WRANGLER_CONFIG_PATH,
         content: `${JSON.stringify(copy.config, null, 2)}\n`,
       },
-      ...(defaults
-        ? {
-            notices: [
-              {
-                code: "NATIVE_WRANGLER_DEFAULTS",
-                message:
-                  "No Wrangler file was provided. Morph uses a binding-free Start Worker with nodejs_compat and compatibility date 2025-09-02.",
-              },
-            ],
-          }
-        : site.ok && site.notices.length > 0
-          ? {
-              notices: site.notices.map((notice) => ({
-                ...notice,
-                path: file,
-              })),
-            }
-          : {}),
+      ...(notices.length ? { notices } : {}),
     };
   }
   const declaredBindings = unmappedBindings(wrangler);
@@ -793,6 +807,8 @@ export function checkNativeWranglerConfig(
         `Remove "${key}"`,
       );
     }
+    if (shape === "author" && key === "migrations" && retiredClasses(config))
+      continue;
     const rule = row[shape];
     const refused = checkKey(key, value, rule, options);
     if (refused) return refused;
@@ -1044,6 +1060,14 @@ function checkKeptKey(
     case "observability": {
       if (!isPlainObject(value)) return invalidType(file, key, "an object");
       for (const [field, inner] of Object.entries(value)) {
+        if (
+          field === "logs" &&
+          Object.keys(value).length === 1 &&
+          isPlainObject(inner) &&
+          Object.keys(inner).length === 1 &&
+          typeof inner.enabled === "boolean"
+        )
+          continue;
         if (field === "enabled") {
           if (typeof inner !== "boolean") {
             return invalidType(file, "observability.enabled", "true or false");
@@ -1431,7 +1455,10 @@ export function nativeWranglerBuildCopy(
       continue;
     }
     if (key === "observability") {
-      const enabled = (value as Record<string, unknown>).enabled;
+      const settings = value as Record<string, unknown>;
+      const enabled = isPlainObject(settings.logs)
+        ? settings.logs.enabled
+        : settings.enabled;
       copy.observability = enabled === undefined ? {} : { enabled };
       continue;
     }
@@ -1559,9 +1586,14 @@ export async function collectNativeCloudflareArtifact(
     serverConfigPath.lastIndexOf("/"),
   );
   const worker = JSON.parse(serverConfig) as {
+    upload_source_maps?: unknown;
     main?: unknown;
     assets?: { directory?: unknown };
   };
+  // Current Workers plugins emit this flag for Vite source maps. The
+  // deployer disables uploads and server maps are excluded below.
+  if (typeof worker.upload_source_maps === "boolean")
+    delete worker.upload_source_maps;
   const main =
     typeof worker.main === "string"
       ? normalizeRelative(`${serverDir}/${worker.main}`)
@@ -1621,4 +1653,40 @@ export async function collectNativeCloudflareArtifact(
     clientAssetsDirectory: CLIENT_PREFIX,
     sourceDirectories: { server: serverDir, client: clientDir },
   };
+}
+
+// Only one create/delete pair with no surviving class, binding, rename or
+// transfer can be omitted on a fresh Worker. Emitted migrations stay refused.
+function retiredClasses(config: Readonly<Record<string, unknown>>) {
+  const list = config.migrations;
+  if (
+    config.durable_objects !== undefined ||
+    !Array.isArray(list) ||
+    list.length !== 2
+  )
+    return false;
+  const [a, b] = list;
+  if (
+    !isPlainObject(a) ||
+    !isPlainObject(b) ||
+    Object.keys(a).length !== 2 ||
+    Object.keys(b).length !== 2
+  )
+    return false;
+  const created = a.new_sqlite_classes,
+    deleted = b.deleted_classes;
+  return (
+    typeof a.tag === "string" &&
+    typeof b.tag === "string" &&
+    a.tag.trim() !== "" &&
+    b.tag.trim() !== "" &&
+    a.tag !== b.tag &&
+    Array.isArray(created) &&
+    created.length === 1 &&
+    typeof created[0] === "string" &&
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(created[0]) &&
+    Array.isArray(deleted) &&
+    deleted.length === 1 &&
+    created[0] === deleted[0]
+  );
 }

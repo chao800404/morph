@@ -1,3 +1,4 @@
+import { startWorkersPreset } from "./start-workers-preset";
 import { InvalidThemeRoutesError } from "../theme-route-refusal";
 import {
   isBinaryWorkspaceFile,
@@ -379,6 +380,7 @@ function previewImportGuardSource(): string {
  * confirmations) must be treated as author-controlled by Core.
  */
 export function nativePreviewConfigSource(options: {
+  mdxReactProvider?: boolean;
   themeConfigPath: string;
   allowedPackages: readonly string[];
   fsAllow: readonly string[];
@@ -440,7 +442,18 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
     // the full Start Live Preview (theme-preview-start-runtime.ts).
     define: { __MORPH_START_LIVE_PREVIEW__: "true" },
   });
-  const ownServer = merged.server ?? {};
+${
+  options.mdxReactProvider && allowed.includes("@mdx-js/react")
+    ? `  // The MDX compiler introduces the provider after Vite scans imports.
+  // Late discovery can load a second React instance during hydration.
+  const deps = merged.optimizeDeps ?? {};
+  if (!deps.noDiscovery && !deps.disabled && !deps.exclude?.includes("@mdx-js/react") &&
+      !deps.include?.includes("@mdx-js/react")) {
+    merged.optimizeDeps = mergeConfig(deps, { include: ["@mdx-js/react"] });
+  }
+`
+    : ""
+}  const ownServer = merged.server ?? {};
   const { host: _host, port: _port, strictPort: _strictPort, fs: _fs, watch: _watch, hmr: _hmr, ...keptServer } = ownServer;
   const ownWorkerPlugins = own?.worker?.plugins;
   return {
@@ -567,9 +580,17 @@ export function planNativeStartPreviewWorkspace(
   const workspaceFiles: ThemeWorkspacePlanFile[] = [...base.workspaceFiles];
   const add = (relative: string, content: string) =>
     workspaceFiles.push({ path: at(relative), content });
-  // The project's own configuration, as written.
+  // Match the build adapter without stripping preview editor markers.
+  const preset = startWorkersPreset(
+    new Map(textFiles.map(({ path, content }) => [path, content])),
+  );
   for (const path of configPaths) {
-    add(path, authoredByPath.get(path)!.content);
+    add(
+      path,
+      preset?.path === path
+        ? preset.content
+        : authoredByPath.get(path)!.content,
+    );
   }
   const hostWorkspaceRoot = input.hostWorkspaceRoot ?? WORKSPACE_ROOT;
   const toolchainRoot = input.toolchainRoot ?? SANDBOX_TOOLCHAIN_ROOT;
@@ -580,6 +601,9 @@ export function planNativeStartPreviewWorkspace(
     NATIVE_PREVIEW_CONFIG_PATH,
     nativePreviewConfigSource({
       themeConfigPath: viteConfigPath,
+      mdxReactProvider: /\bproviderImportSource\s*:\s*["']@mdx-js\/react["']/.test(
+        authoredByPath.get(viteConfigPath)!.content,
+      ),
       allowedPackages,
       fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
       toolchainRoot,

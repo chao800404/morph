@@ -154,6 +154,7 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
     matches: (bytes) =>
       startsWith(bytes, [0x00, 0x00, 0x01, 0x00]) || PNG.matches(bytes),
   },
+  ttf: { mimeType: "font/ttf", matches: hasTrueTypeDirectory },
   woff: {
     mimeType: "font/woff",
     matches: (bytes) => startsWith(bytes, ascii("wOFF")),
@@ -362,7 +363,6 @@ export function checkThemeSourceAssetPath(
   if (!SOURCE_ASSET_EXTENSIONS.has(extension)) {
     return { ok: false, reason: "unsupported-source-format" };
   }
-  if (extension === "ttf") return { ok: true, mimeType: "font/ttf" };
   return { ok: true, mimeType: FORMATS[extension]!.mimeType };
 }
 
@@ -509,8 +509,6 @@ function hasTrueTypeDirectory(bytes: Uint8Array) {
  * judged by `checkThemePublicBytes`, which every write goes through.
  */
 export function themePublicBytesMatch(path: string, bytes: Uint8Array) {
-  if (isThemeSourceAssetPath(path) && extensionOf(path) === "ttf")
-    return hasTrueTypeDirectory(bytes);
   const format = FORMATS[extensionOf(path)];
   return format !== undefined && format.matches(bytes);
 }
@@ -594,7 +592,7 @@ export function describeThemePublicProblem(
     case "svg-not-allowed":
       return "SVG files are not supported yet; use PNG or WebP.";
     case "unsupported-format":
-      return `Only images (PNG, JPEG, WebP, GIF, AVIF, ICO${themePublicSvgGate() === "open" ? ", SVG" : ""}), fonts (WOFF, WOFF2), documents (PDF, MD), data text (TXT, XML, JSON, WEBMANIFEST), audio (MP3, WAV, OGG, M4A, AAC), 3D and WebAssembly assets (GLB, GLTF, BIN, KTX2, HDR, BASIS, WASM) and scripts in a folder (JS, MJS) are supported.`;
+      return `Only images (PNG, JPEG, WebP, GIF, AVIF, ICO${themePublicSvgGate() === "open" ? ", SVG" : ""}), fonts (WOFF, WOFF2, TTF), documents (PDF, MD), data text (TXT, XML, JSON, WEBMANIFEST), audio (MP3, WAV, OGG, M4A, AAC), 3D and WebAssembly assets (GLB, GLTF, BIN, KTX2, HDR, BASIS, WASM) and scripts in a folder (JS, MJS) are supported.`;
     case "file-too-large":
       return `Files are limited to ${THEME_PUBLIC_LIMITS.maxFileBytes / 1024 / 1024} MB.`;
     case "svg-too-large":
