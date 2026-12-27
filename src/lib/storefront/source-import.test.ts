@@ -339,3 +339,12 @@ it("rejects conflicting binary names and stops reading on import limits", async 
   ).rejects.toThrow("src/big.jpg");
   expect(next).not.toHaveBeenCalled();
 });
+
+it("skips repository demonstration media and preserves WebM audio outside public", async () => {
+  expect(classify("docs/media/demo.mp4")).toBeNull();
+  expect(classify("docs/reviews/report.png")).toBeNull();
+  expect(classify("docs/media/demo.md")).toBe("text");
+  expect(classify("public/content/intro.webm")).toBe("binary");
+  expect(classify("assets/audio/lesson/intro.webm")).toBe("binary");
+  expect(classify("assets/audio/.private/intro.webm")).toBeNull();
+});

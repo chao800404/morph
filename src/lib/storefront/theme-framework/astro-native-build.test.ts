@@ -35,6 +35,22 @@ describe("an Astro plan's Wrangler config", () => {
     );
   });
 
+  it.each([
+    ["wrangler.toml", 'pages_build_output_dir = "./dist"'],
+    ["wrangler.jsonc", '{ // Pages\n "pages_build_output_dir": "dist", }'],
+  ])("identifies Pages Functions before suggesting config migration for %s", (path, content) => {
+    const plan = planNativeAstroBuild([
+      ...withoutWrangler(),
+      { path, content },
+      { path: "functions/api/stats.ts", content: "export const onRequest = () => new Response();" },
+    ]);
+    expect(plan).toMatchObject({
+      ok: false,
+      code: "NATIVE_WRANGLER_CONFIG",
+      message: expect.stringContaining("Pages Functions"),
+    });
+  });
+
   it("refuses a wrangler.toml before the build, with or without another config", () => {
     for (const files of [withoutWrangler(), astroThemeFiles()]) {
       const plan = planNativeAstroBuild([

@@ -228,6 +228,36 @@ export function planNativeAstroBuild(
     authoredFiles.map((file) => [file.path, file.content]),
   );
 
+  // Pages deploys functions/ separately. A Worker artifact containing only
+  // the Astro output would silently lose these routes and their bindings.
+  if (
+    authoredFiles.some(({ path }) => /^functions\/.+\.[cm]?[jt]s$/.test(path)) &&
+    ROOT_WRANGLER_FILES.some((path) => {
+      const text = byPath.get(path);
+      if (!text) return false;
+      if (path === "wrangler.toml") {
+        // Only refine the diagnostic for an already unsupported TOML file.
+        return /^[ \t]*pages_build_output_dir[ \t]*=/m.test(text);
+      }
+      try {
+        const config = parseJsonc(text);
+        return (
+          config !== null &&
+          typeof config === "object" &&
+          "pages_build_output_dir" in config &&
+          typeof config.pages_build_output_dir === "string"
+        );
+      } catch {
+        return false; // Leave invalid configs to the existing Wrangler checks.
+      }
+    })
+  ) {
+    return refuseNativeBuild(
+      "NATIVE_WRANGLER_CONFIG",
+      "Cloudflare Pages Functions detected (pages_build_output_dir and functions/). Morph builds Workers and cannot deploy those routes or their bindings. Keep the Pages deployment until the routes and bindings have been migrated and verified. Converting the config format alone will not preserve them.",
+    );
+  }
+
   const configs = ASTRO_CONFIG_FILES.filter((path) => byPath.has(path));
   if (configs.length !== 1) {
     return refuseNativeBuild(

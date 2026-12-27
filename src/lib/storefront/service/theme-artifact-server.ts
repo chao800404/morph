@@ -42,6 +42,7 @@ const MIME_FALLBACKS: Record<string, string> = {
   ".gltf": "model/gltf+json",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
+  ".webm": "video/webm",
   ".ogg": "audio/ogg",
   ".m4a": "audio/mp4",
   ".aac": "audio/aac",

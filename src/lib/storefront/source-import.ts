@@ -28,6 +28,11 @@ export function classify(path: string) {
   if (unsafe(path) || (exclusion && exclusion !== "binary-directory"))
     return null;
   if (checkThemeBinaryPath(path).ok) return "binary";
+  // Repository documentation may include recordings and screenshots.
+  // Keep them visible in the skipped list, without decoding media as source.
+  if (/^docs\/(?:media|reviews)\/.*\.(?:mp4|webm|png|jpe?g|gif|webp|avif)$/i.test(path))
+    return null;
+  if (/^assets\/audio\/.*\.webm$/i.test(path)) return null;
   // A repository ZIP may carry README screenshots outside the two asset
   // roots. List them in the import review without inflating them as text.
   if (/^(?:\.github\/.*|[^/]+)\.(?:png|jpe?g|gif|webp|avif|ico)$/i.test(path))
@@ -45,6 +50,7 @@ export function classify(path: string) {
 /** Directories a Theme holds at its root; a zip of only one of them is not a wrapper. */
 const THEME_TOP_LEVEL_DIRECTORIES: ReadonlySet<string> = new Set([
   "src",
+  "assets",
   "public",
   "migrations",
 ]);

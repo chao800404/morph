@@ -184,6 +184,8 @@ function getMimeType(filePath: string): string {
       return "audio/mpeg";
     case ".wav":
       return "audio/wav";
+    case ".webm":
+      return "video/webm";
     case ".ogg":
       return "audio/ogg";
     case ".m4a":
