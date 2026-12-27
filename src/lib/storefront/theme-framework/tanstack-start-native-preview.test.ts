@@ -544,3 +544,98 @@ describe("an own-config Start Theme that declares the site's own resources", () 
     expect(wrangler).not.toHaveProperty("d1_databases");
   });
 });
+
+describe("Start client optimizeDeps in the native preview wrapper", () => {
+  it("keeps importGuard first, places morph-preview-start-optimize-deps after user plugins, and respects author exclude/noDiscovery", async () => {
+    const loadWith = async (viteConfig: string) => {
+      const own = planStartThemeWorkspace(
+        input(nativeOfficialThemeFiles({ viteConfig }), {
+          nativeStartBuild: true,
+        }),
+      );
+      if (!own.ok) throw new Error(own.errorMessage);
+      const root = mkdtempSync(join(tmpdir(), "native-preview-optdeps-"));
+      cleanup.push(root);
+      for (const file of own.workspaceFiles) {
+        if (isBinaryWorkspaceFile(file)) continue;
+        const full = join(root, file.path.slice("/workspace/".length));
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, file.content);
+      }
+      const toolchainModules = localThemeToolchainModules("tanstack-start");
+      symlinkSync(toolchainModules, join(root, "node_modules"));
+      writeFileSync(
+        join(root, "load-config.mjs"),
+        `import { loadConfigFromFile, resolveConfig } from "vite";
+const loaded = await loadConfigFromFile({ command: "serve", mode: "development" }, ${JSON.stringify(NATIVE_PREVIEW_CONFIG_PATH)}, process.cwd());
+const resolved = await resolveConfig(
+  { configFile: ${JSON.stringify(NATIVE_PREVIEW_CONFIG_PATH)}, mode: "development" },
+  "serve",
+);
+const opt = resolved.environments?.client?.optimizeDeps ?? resolved.optimizeDeps ?? {};
+console.log(JSON.stringify({
+  rawPlugins: loaded.config.plugins.map((p) => p?.name).filter(Boolean),
+  plugins: resolved.plugins.map((p) => p.name),
+  include: opt.include ?? [],
+  exclude: opt.exclude ?? [],
+  entries: opt.entries ?? [],
+  noDiscovery: opt.noDiscovery ?? false,
+}));
+`,
+      );
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [join(root, "load-config.mjs")],
+        { cwd: root, env: { PATH: process.env.PATH ?? "" }, timeout: 60_000 },
+      );
+      return JSON.parse(stdout.trim().split("\n").at(-1)!) as {
+        rawPlugins: string[];
+        plugins: string[];
+        include: string[];
+        exclude: string[];
+        entries: string[] | string;
+        noDiscovery: boolean;
+      };
+    };
+
+    const defaultLoaded = await loadWith(
+      `import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+export default { plugins: [tanstackStart()] };
+`,
+    );
+    expect(defaultLoaded.rawPlugins[0]).toBe("morph:native-preview-import-guard");
+    expect(defaultLoaded.rawPlugins.at(-1)).toBe("morph-preview-start-optimize-deps");
+    expect(defaultLoaded.plugins).toContain("morph-preview-start-optimize-deps");
+    expect(defaultLoaded.include).toContain("@tanstack/router-core");
+    expect(defaultLoaded.include).toContain("@tanstack/react-router");
+    expect(defaultLoaded.exclude).not.toContain("@tanstack/react-router");
+    expect(defaultLoaded.exclude).toContain("@tanstack/react-start");
+    expect(defaultLoaded.entries).toContain("src/routes/**/*.{ts,tsx}");
+
+    const excludedLoaded = await loadWith(
+      `import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+export default {
+  plugins: [tanstackStart()],
+  optimizeDeps: { exclude: ["@tanstack/react-router"] },
+};
+`,
+    );
+    expect(excludedLoaded.exclude).toContain("@tanstack/react-router");
+    expect(excludedLoaded.include).not.toContain("@tanstack/react-router");
+    expect(excludedLoaded.include).not.toContain(
+      "@tanstack/react-router/ssr/client",
+    );
+    expect(excludedLoaded.include).toContain("@tanstack/router-core");
+
+    const noDiscoveryLoaded = await loadWith(
+      `import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+export default {
+  plugins: [tanstackStart()],
+  optimizeDeps: { noDiscovery: true },
+};
+`,
+    );
+    expect(noDiscoveryLoaded.noDiscovery).toBe(true);
+    expect(noDiscoveryLoaded.include).not.toContain("@tanstack/router-core");
+  }, 120_000);
+});

@@ -21,6 +21,7 @@ import {
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
   themePreviewSsrRouteDeletePluginSource,
+  themePreviewStartOptimizeDepsPluginSource,
 } from "../compiler/theme-preview-dev-server";
 import {
   THEME_PREVIEW_CONTENT_FILE_PATHS,
@@ -434,6 +435,23 @@ const morphSdkAliases = ${themeMorphSdkAliasesSource("workspaceRoot")};
 
 export default async (env) => {
   const own = typeof themeConfig === "function" ? await themeConfig(env) : await themeConfig;
+  const authorOptDeps = own?.optimizeDeps;
+  const authorClientOptDeps = own?.environments?.client?.optimizeDeps;
+  const authorExclude = new Set([
+    ...(Array.isArray(authorOptDeps?.exclude) ? authorOptDeps.exclude : []),
+    ...(Array.isArray(authorClientOptDeps?.exclude) ? authorClientOptDeps.exclude : []),
+  ]);
+  const authorNoDiscovery =
+    authorOptDeps?.noDiscovery === true || authorClientOptDeps?.noDiscovery === true;
+  const authorHasEntries =
+    authorOptDeps?.entries !== undefined || authorClientOptDeps?.entries !== undefined;
+  const previewStartOptimizeDepsPlugin = ${themePreviewStartOptimizeDepsPluginSource({
+    toolchainRoot: options.toolchainRoot,
+    hostWorkspaceRootExpr: "workspaceRoot",
+    authorExcludeExpr: "authorExclude",
+    authorNoDiscoveryExpr: "authorNoDiscovery",
+    authorHasEntriesExpr: "authorHasEntries",
+  })};
 ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = mergeConfig(own ?? {}, {
     resolve: { alias: morphSdkAliases },
     // Starter 32's client loader lays unsaved edits over its read only in
@@ -460,6 +478,7 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
       previewContentWritePlugin,
       previewRouteEvidenceTokenPlugin,${options.siteD1 ? "\n      siteD1MigrationsPlugin," : ""}
       ...(merged.plugins ?? []),
+      previewStartOptimizeDepsPlugin,
     ],
     // Every Web Worker bundle as the build has it: the resolved-path guard
     // first, ahead of the project's own worker plugins.

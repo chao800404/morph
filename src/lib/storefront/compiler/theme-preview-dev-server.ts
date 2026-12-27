@@ -200,6 +200,234 @@ export const THEME_PREVIEW_DEP_OPTIMIZE_INCLUDES: readonly string[] = [
 ];
 
 /**
+ * Start Live Preview client `optimizeDeps` pre-bundling lists (Experiment 2c,
+ * with Experiment 2b preserved separately as the explicit fallback group).
+ *
+ * Unlike the legacy client-only preview, the full Start Live Preview runs
+ * Start's server in workerd and does NOT stub Start server APIs on the Rollup
+ * path. Even so, `@tanstack/react-start` and `@tanstack/start-client-core`
+ * import virtual modules (`#tanstack-start-entry`, `#tanstack-router-entry`)
+ * and stay excluded, while `ssr/server` entries reach `node:stream` and are
+ * never listed here. Only browser-safe modules without virtual-module imports
+ * are pre-bundled so the browser avoids ~90 unbundled `/@fs/` round trips.
+ */
+export const THEME_PREVIEW_START_CLIENT_OPTIMIZE_BASE_INCLUDES: readonly string[] =
+  [
+    "@tanstack/router-core",
+    "@tanstack/router-core/ssr/client",
+    "@tanstack/router-core/isServer",
+    "@tanstack/history",
+    "seroval",
+    "seroval-plugins/web",
+    "cookie-es",
+  ];
+
+export const THEME_PREVIEW_START_CLIENT_OPTIMIZE_ROUTER_INCLUDES: readonly string[] =
+  ["@tanstack/react-router", "@tanstack/react-router/ssr/client"];
+
+export const THEME_PREVIEW_START_CLIENT_OPTIMIZE_INCLUDES: readonly string[] = [
+  ...THEME_PREVIEW_START_CLIENT_OPTIMIZE_BASE_INCLUDES,
+  ...THEME_PREVIEW_START_CLIENT_OPTIMIZE_ROUTER_INCLUDES,
+];
+
+export const THEME_PREVIEW_START_CLIENT_OPTIMIZE_UNEXCLUDES: readonly string[] =
+  [
+    "@tanstack/router-core",
+    "@tanstack/history",
+    "seroval",
+    "seroval-plugins",
+    "cookie-es",
+    "@tanstack/react-router",
+  ];
+
+export type ThemePreviewStartOptimizeDepsPluginOptions = Readonly<{
+  toolchainRoot: string;
+  /** JS expression evaluating to the workspace root directory string. */
+  hostWorkspaceRootExpr: string;
+  /** Optional JS expression evaluating to a `Set<string>` of author excludes. */
+  authorExcludeExpr?: string;
+  /** Optional JS expression evaluating to a boolean for author `noDiscovery`. */
+  authorNoDiscoveryExpr?: string;
+  /** Optional JS expression evaluating to a boolean for author `entries`. */
+  authorHasEntriesExpr?: string;
+}>;
+
+/**
+ * Self-contained Vite plugin (`enforce: "post"`) that pre-bundles Start Live
+ * Preview's browser-safe client dependencies during `vite serve` only.
+ *
+ * - Never touches `build`, `ssr`, or non-`client` environments.
+ * - Respects author `noDiscovery: true`, explicit `exclude`, and explicit
+ *   `entries` (used by native Start previews).
+ * - Checks package existence and subpath exports before adding to `include`,
+ *   skipping missing packages without crashing.
+ * - Never removes `@tanstack/react-start`, `@tanstack/start-client-core`,
+ *   `@tanstack/react-start-client`, `@tanstack/start-fn-stubs`,
+ *   `@tanstack/react-router-devtools`, `@tanstack/start-static-server-functions`,
+ *   or `cloudflare:*` from `exclude`.
+ */
+export function themePreviewStartOptimizeDepsPluginSource(
+  options: ThemePreviewStartOptimizeDepsPluginOptions,
+): string {
+  const toolchainModules = `${options.toolchainRoot}/node_modules`;
+  const authorExcludeExpr = options.authorExcludeExpr ?? "new Set()";
+  const authorNoDiscoveryExpr = options.authorNoDiscoveryExpr ?? "false";
+  const authorHasEntriesExpr = options.authorHasEntriesExpr ?? "false";
+  return `(() => {
+  const candidateIncludes = ${JSON.stringify(THEME_PREVIEW_START_CLIENT_OPTIMIZE_INCLUDES)};
+  const candidateUnexcludes = ${JSON.stringify(THEME_PREVIEW_START_CLIENT_OPTIMIZE_UNEXCLUDES)};
+  const optDepsToolchainModules = ${JSON.stringify(toolchainModules)};
+  const optDepsWorkspaceRoot = ${options.hostWorkspaceRootExpr};
+  const optDepsAuthorExclude = ${authorExcludeExpr};
+  const optDepsAuthorNoDiscovery = ${authorNoDiscoveryExpr};
+  const optDepsAuthorHasEntries = ${authorHasEntriesExpr};
+
+  const basePackageOf = (specifier) => {
+    const parts = specifier.split("/");
+    return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+  };
+  const isExcludedByAuthor = (specifier) =>
+    optDepsAuthorExclude.has(specifier) || optDepsAuthorExclude.has(basePackageOf(specifier));
+
+  const pickExportTarget = (value) => {
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = pickExportTarget(item);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (value && typeof value === "object") {
+      for (const key of ["browser", "import", "module", "default"]) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) {
+          const found = pickExportTarget(value[key]);
+          if (found) return found;
+        }
+      }
+    }
+    return null;
+  };
+
+  const canResolveSpecifier = (specifier) => {
+    const basePkg = basePackageOf(specifier);
+    const subpath = specifier === basePkg ? "." : "." + specifier.slice(basePkg.length);
+    const roots = [
+      path.join(optDepsWorkspaceRoot, "node_modules", basePkg, "package.json"),
+      path.join(optDepsToolchainModules, basePkg, "package.json"),
+    ];
+    for (const pkgJsonPath of roots) {
+      if (!fs.existsSync(pkgJsonPath)) continue;
+      let pkg;
+      try {
+        pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+      } catch {
+        continue;
+      }
+      const pkgDir = path.dirname(pkgJsonPath);
+      const exp = pkg && pkg.exports;
+      if (exp !== undefined && exp !== null) {
+        if (typeof exp === "string" || (typeof exp === "object" && !Array.isArray(exp) && !Object.keys(exp).some((k) => k.startsWith(".")))) {
+          if (subpath === ".") {
+            const target = pickExportTarget(exp);
+            if (target && fs.existsSync(path.join(pkgDir, target.replace(/^\\.\\//, "")))) return true;
+          }
+          continue;
+        }
+        if (typeof exp === "object" && !Array.isArray(exp)) {
+          if (Object.prototype.hasOwnProperty.call(exp, subpath)) {
+            const target = pickExportTarget(exp[subpath]);
+            if (target && fs.existsSync(path.join(pkgDir, target.replace(/^\\.\\//, "")))) return true;
+            continue;
+          }
+          const wildcardKeys = Object.keys(exp)
+            .filter((k) => k.includes("*"))
+            .sort((a, b) => b.indexOf("*") - a.indexOf("*"));
+          for (const key of wildcardKeys) {
+            const starIdx = key.indexOf("*");
+            const prefix = key.slice(0, starIdx);
+            const suffix = key.slice(starIdx + 1);
+            if (
+              subpath.startsWith(prefix) &&
+              subpath.endsWith(suffix) &&
+              subpath.length >= prefix.length + suffix.length
+            ) {
+              const matched = subpath.slice(prefix.length, subpath.length - suffix.length);
+              const rawTarget = pickExportTarget(exp[key]);
+              if (rawTarget) {
+                const target = rawTarget.replace("*", matched).replace(/^\\.\\//, "");
+                if (fs.existsSync(path.join(pkgDir, target))) return true;
+              }
+            }
+          }
+          continue;
+        }
+      }
+      if (subpath === ".") {
+        const entry = typeof pkg.module === "string" ? pkg.module : typeof pkg.main === "string" ? pkg.main : "index.js";
+        if (fs.existsSync(path.join(pkgDir, entry.replace(/^\\.\\//, "")))) return true;
+      } else {
+        const rel = subpath.replace(/^\\.\\//, "");
+        if (
+          [rel, rel + ".js", rel + ".mjs", path.join(rel, "index.js"), path.join(rel, "index.mjs")].some((candidate) =>
+            fs.existsSync(path.join(pkgDir, candidate)),
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const allowedUnexcludes = candidateUnexcludes.filter((pkg) => !isExcludedByAuthor(pkg));
+  const allowedUnexcludeSet = new Set(allowedUnexcludes);
+
+  return {
+    name: "morph-preview-start-optimize-deps",
+    enforce: "post",
+    configEnvironment(name, envConfig, env) {
+      if (env.command !== "serve" || name !== "client") return;
+      if (optDepsAuthorNoDiscovery || envConfig?.optimizeDeps?.noDiscovery === true) return;
+      const resolvedIncludes = candidateIncludes.filter(
+        (spec) => !isExcludedByAuthor(spec) && canResolveSpecifier(spec),
+      );
+      const curExclude = Array.isArray(envConfig?.optimizeDeps?.exclude)
+        ? envConfig.optimizeDeps.exclude
+        : [];
+      const nextExclude = curExclude.filter((pkg) => !allowedUnexcludeSet.has(pkg));
+      const curInclude = Array.isArray(envConfig?.optimizeDeps?.include)
+        ? envConfig.optimizeDeps.include
+        : [];
+      const nextInclude = [...new Set([...curInclude, ...resolvedIncludes])];
+      const patch = {
+        exclude: nextExclude,
+        include: nextInclude,
+      };
+      if (!optDepsAuthorHasEntries && fs.existsSync(path.join(optDepsWorkspaceRoot, "src/routes"))) {
+        const curEntries = envConfig?.optimizeDeps?.entries;
+        const entryArr = Array.isArray(curEntries)
+          ? curEntries
+          : typeof curEntries === "string"
+            ? [curEntries]
+            : [];
+        patch.entries = [...new Set([...entryArr, "src/routes/**/*.{ts,tsx}"])];
+      }
+      return { optimizeDeps: patch };
+    },
+    configResolved(config) {
+      if (config.command !== "serve") return;
+      const clientOpt = config.environments?.client?.optimizeDeps;
+      if (!clientOpt || optDepsAuthorNoDiscovery || clientOpt.noDiscovery === true) return;
+      if (Array.isArray(clientOpt.exclude)) {
+        clientOpt.exclude = clientOpt.exclude.filter((pkg) => !allowedUnexcludeSet.has(pkg));
+      }
+    },
+  };
+})()`;
+}
+
+/**
  * Window event the preview's Vite client fires when a hot update could not be
  * applied — a module it fetched answered with an error, usually because it no
  * longer compiles.

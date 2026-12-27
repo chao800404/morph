@@ -32,6 +32,11 @@ import {
   themePreviewServerSourcePluginSource,
   themePreviewContentWritePluginSource,
   themePreviewSsrRouteDeletePluginSource,
+  THEME_PREVIEW_START_CLIENT_OPTIMIZE_BASE_INCLUDES,
+  THEME_PREVIEW_START_CLIENT_OPTIMIZE_INCLUDES,
+  THEME_PREVIEW_START_CLIENT_OPTIMIZE_ROUTER_INCLUDES,
+  THEME_PREVIEW_START_CLIENT_OPTIMIZE_UNEXCLUDES,
+  themePreviewStartOptimizeDepsPluginSource,
 } from "./theme-preview-dev-server";
 import { START_TOOLCHAIN } from "./sandbox-toolchain.test-support";
 import {
@@ -818,6 +823,244 @@ describe("SSR deleted fixed-page route HMR guard", () => {
       expect(
         ctx.environment.moduleGraph.invalidateModule,
       ).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("Start Live Preview client optimizeDeps plugin", () => {
+  it("keeps Experiment 2b and 2c groups clean and excludes Start virtual/server entries", () => {
+    expect(THEME_PREVIEW_START_CLIENT_OPTIMIZE_INCLUDES).toEqual([
+      ...THEME_PREVIEW_START_CLIENT_OPTIMIZE_BASE_INCLUDES,
+      ...THEME_PREVIEW_START_CLIENT_OPTIMIZE_ROUTER_INCLUDES,
+    ]);
+    for (const spec of THEME_PREVIEW_START_CLIENT_OPTIMIZE_INCLUDES) {
+      expect(spec).not.toMatch(/\/ssr\/server$/);
+      expect(spec).not.toMatch(/^@tanstack\/(react-)?start/);
+      expect(spec).not.toMatch(/^@tanstack\/start-/);
+      expect(spec).not.toMatch(/^cloudflare:/);
+    }
+    for (const pkg of THEME_PREVIEW_START_CLIENT_OPTIMIZE_UNEXCLUDES) {
+      expect(pkg).not.toMatch(/^@tanstack\/(react-)?start/);
+      expect(pkg).not.toMatch(/^@tanstack\/start-/);
+      expect(pkg).not.toMatch(/^cloudflare:/);
+    }
+  });
+
+  it("applies only to client serve, respects author excludes/noDiscovery, skips missing packages, and preserves Start excludes", () => {
+    const root = mkdtempSync(join(tmpdir(), "morph-start-optdeps-"));
+    const toolchain = mkdtempSync(join(tmpdir(), "morph-start-optdeps-tc-"));
+    try {
+      mkdirSync(join(root, "src/routes"), { recursive: true });
+      const writePkg = (
+        name: string,
+        pkgJson: Record<string, unknown>,
+        files: string[],
+      ) => {
+        const dir = join(toolchain, "node_modules", name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "package.json"), JSON.stringify(pkgJson));
+        for (const f of files) {
+          const full = join(dir, f);
+          mkdirSync(dirname(full), { recursive: true });
+          writeFileSync(full, "export {};\n");
+        }
+      };
+      // Present packages (including subpath exports & ESM-only), intentionally omit cookie-es.
+      writePkg(
+        "@tanstack/router-core",
+        {
+          name: "@tanstack/router-core",
+          exports: {
+            ".": { import: "./dist/index.js" },
+            "./ssr/client": { import: "./dist/ssr-client.js" },
+            "./isServer": { import: "./dist/is-server.js" },
+          },
+        },
+        ["dist/index.js", "dist/ssr-client.js", "dist/is-server.js"],
+      );
+      writePkg(
+        "@tanstack/history",
+        { name: "@tanstack/history", module: "./dist/index.js" },
+        ["dist/index.js"],
+      );
+      writePkg(
+        "seroval",
+        { name: "seroval", exports: { ".": "./dist/index.js" } },
+        ["dist/index.js"],
+      );
+      writePkg(
+        "seroval-plugins",
+        { name: "seroval-plugins", exports: { "./web": "./dist/web.js" } },
+        ["dist/web.js"],
+      );
+      writePkg(
+        "@tanstack/react-router",
+        {
+          name: "@tanstack/react-router",
+          exports: {
+            ".": { import: "./dist/index.js" },
+            "./ssr/client": { import: "./dist/ssr-client.js" },
+          },
+        },
+        ["dist/index.js", "dist/ssr-client.js"],
+      );
+
+      const fsMod = {
+        existsSync: (p: string) => {
+          try {
+            readFileSync(p);
+            return true;
+          } catch {
+            try {
+              const st = join(p, ".");
+              return st === join(root, "src/routes");
+            } catch {
+              return false;
+            }
+          }
+        },
+        readFileSync,
+      };
+      const pathMod = { join, dirname };
+      const buildPlugin = (opts?: {
+        authorExclude?: string[];
+        authorNoDiscovery?: boolean;
+        authorHasEntries?: boolean;
+      }) => {
+        const src = themePreviewStartOptimizeDepsPluginSource({
+          toolchainRoot: toolchain,
+          hostWorkspaceRootExpr: JSON.stringify(root),
+          authorExcludeExpr: `new Set(${JSON.stringify(opts?.authorExclude ?? [])})`,
+          authorNoDiscoveryExpr: JSON.stringify(opts?.authorNoDiscovery ?? false),
+          authorHasEntriesExpr: JSON.stringify(opts?.authorHasEntries ?? false),
+        });
+        return new Function("fs", "path", `return ${src};`)(fsMod, pathMod) as {
+          name: string;
+          enforce: string;
+          configEnvironment(
+            name: string,
+            envConfig: { optimizeDeps?: { exclude?: string[]; include?: string[]; entries?: string | string[]; noDiscovery?: boolean } },
+            env: { command: "serve" | "build" },
+          ): { optimizeDeps: { exclude: string[]; include: string[]; entries?: string[] } } | undefined;
+          configResolved(config: {
+            command: "serve" | "build";
+            environments?: { client?: { optimizeDeps?: { exclude?: string[]; noDiscovery?: boolean } } };
+          }): void;
+        };
+      };
+
+      const plugin = buildPlugin();
+      expect(plugin.name).toBe("morph-preview-start-optimize-deps");
+      expect(plugin.enforce).toBe("post");
+
+      // No-op on build and on SSR environment.
+      expect(plugin.configEnvironment("client", {}, { command: "build" })).toBeUndefined();
+      expect(plugin.configEnvironment("ssr", {}, { command: "serve" })).toBeUndefined();
+
+      // Active on client serve; skips missing cookie-es; preserves Start & cloudflare excludes.
+      const res = plugin.configEnvironment(
+        "client",
+        {
+          optimizeDeps: {
+            exclude: [
+              "cloudflare:workers",
+              "@tanstack/react-start",
+              "@tanstack/start-client-core",
+              "@tanstack/react-router",
+              "@tanstack/router-core",
+            ],
+            include: ["react"],
+            entries: ["src/router.tsx"],
+          },
+        },
+        { command: "serve" },
+      );
+      expect(res?.optimizeDeps.exclude).toEqual([
+        "cloudflare:workers",
+        "@tanstack/react-start",
+        "@tanstack/start-client-core",
+      ]);
+      expect(res?.optimizeDeps.include).toEqual(
+        expect.arrayContaining([
+          "react",
+          "@tanstack/router-core",
+          "@tanstack/router-core/ssr/client",
+          "@tanstack/router-core/isServer",
+          "@tanstack/history",
+          "seroval",
+          "seroval-plugins/web",
+          "@tanstack/react-router",
+          "@tanstack/react-router/ssr/client",
+        ]),
+      );
+      expect(res?.optimizeDeps.include).not.toContain("cookie-es");
+      expect(res?.optimizeDeps.entries).toEqual([
+        "src/router.tsx",
+        "src/routes/**/*.{ts,tsx}",
+      ]);
+
+      // configResolved removes re-added @tanstack/react-router on serve only, keeping Start excludes.
+      const resolvedServe = {
+        command: "serve" as const,
+        environments: {
+          client: {
+            optimizeDeps: {
+              exclude: [
+                "@tanstack/react-start",
+                "@tanstack/react-router",
+                "cloudflare:workers",
+              ],
+            },
+          },
+        },
+      };
+      plugin.configResolved(resolvedServe);
+      expect(resolvedServe.environments.client.optimizeDeps.exclude).toEqual([
+        "@tanstack/react-start",
+        "cloudflare:workers",
+      ]);
+
+      const resolvedBuild = {
+        command: "build" as const,
+        environments: {
+          client: { optimizeDeps: { exclude: ["@tanstack/react-router"] } },
+        },
+      };
+      plugin.configResolved(resolvedBuild);
+      expect(resolvedBuild.environments.client.optimizeDeps.exclude).toEqual([
+        "@tanstack/react-router",
+      ]);
+
+      // Respects author exclude, authorHasEntries, and authorNoDiscovery.
+      const authorExcluded = buildPlugin({
+        authorExclude: ["@tanstack/react-router"],
+        authorHasEntries: true,
+      });
+      const excludedRes = authorExcluded.configEnvironment(
+        "client",
+        { optimizeDeps: { exclude: ["@tanstack/react-router"] } },
+        { command: "serve" },
+      );
+      expect(excludedRes?.optimizeDeps.exclude).toContain("@tanstack/react-router");
+      expect(excludedRes?.optimizeDeps.include).not.toContain("@tanstack/react-router");
+      expect(excludedRes?.optimizeDeps.include).not.toContain("@tanstack/react-router/ssr/client");
+      expect(excludedRes?.optimizeDeps.entries).toBeUndefined();
+      const resolvedAuthorExcluded = {
+        command: "serve" as const,
+        environments: {
+          client: { optimizeDeps: { exclude: ["@tanstack/react-router"] } },
+        },
+      };
+      authorExcluded.configResolved(resolvedAuthorExcluded);
+      expect(resolvedAuthorExcluded.environments.client.optimizeDeps.exclude).toEqual([
+        "@tanstack/react-router",
+      ]);
+
+      const noDisc = buildPlugin({ authorNoDiscovery: true });
+      expect(noDisc.configEnvironment("client", {}, { command: "serve" })).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(toolchain, { recursive: true, force: true });
     }
   });
 });
