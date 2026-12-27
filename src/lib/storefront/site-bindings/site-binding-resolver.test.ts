@@ -384,7 +384,7 @@ describe("checkResolvedSiteBindingsAllowed (plan layer)", () => {
 });
 
 it("keeps Astro Wrangler resources separate across storefronts and reuses each store on rollback", async () => {
-  const { astroWranglerSiteBindings } = await import("../theme-framework/cloudflare-native-build");
+  const { astroWranglerSiteBindings } = await import("../theme-framework/astro-native-build");
   const declaration = astroWranglerSiteBindings([{
     path: "wrangler.json",
     content: JSON.stringify({
