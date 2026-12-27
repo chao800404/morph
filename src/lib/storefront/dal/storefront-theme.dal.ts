@@ -2334,178 +2334,216 @@ export const storefrontThemeDal = {
   async findEditorContext(
     storefrontId: string,
     themeId: string,
+    options?: Readonly<{
+      sourceFiles?: ReadonlyArray<Readonly<{ path: string; content: string }>>;
+    }>,
   ): Promise<StorefrontThemeEditorDTO | null> {
     const db = await getDb();
     const context = await readOwnedTheme(storefrontId, themeId);
 
     if (!context) return null;
 
-    const [activeRelease] = context.activeReleaseId
-      ? await db
+    const [activeReleaseRows, templateRows, themeSourceFiles] =
+      await Promise.all([
+        context.activeReleaseId
+          ? db
+              .select({
+                id: storefrontReleases.id,
+                metadata: storefrontReleases.metadata,
+                sourceRevisionId: storefrontReleases.sourceRevisionId,
+                themeBuildId: storefrontReleases.themeBuildId,
+                // Carried so the editor can tell whether this release's artifact
+                // still describes the current source. Publishing refuses to reuse
+                // a release built from older source, and without this the editor
+                // could not know that before asking.
+                sourceGeneration: storefrontThemeRevisions.sourceGeneration,
+                buildContentPublicationId:
+                  storefrontThemeBuilds.contentPublicationId,
+                buildContentDependency: storefrontThemeBuilds.contentDependency,
+                contentPublicationId: storefrontReleases.contentPublicationId,
+              })
+              .from(storefrontReleases)
+              .innerJoin(
+                storefrontThemeRevisions,
+                eq(
+                  storefrontReleases.sourceRevisionId,
+                  storefrontThemeRevisions.id,
+                ),
+              )
+              .leftJoin(
+                storefrontThemeBuilds,
+                eq(storefrontReleases.themeBuildId, storefrontThemeBuilds.id),
+              )
+              .where(
+                and(
+                  eq(storefrontReleases.id, context.activeReleaseId),
+                  eq(storefrontReleases.storefrontId, storefrontId),
+                  eq(storefrontReleases.themeId, themeId),
+                  eq(storefrontReleases.status, "available"),
+                  isNull(storefrontReleases.deletedAt),
+                ),
+              )
+              .limit(1)
+          : Promise.resolve([]),
+        db
           .select({
-            id: storefrontReleases.id,
-            metadata: storefrontReleases.metadata,
-            sourceRevisionId: storefrontReleases.sourceRevisionId,
-            themeBuildId: storefrontReleases.themeBuildId,
-            // Carried so the editor can tell whether this release's artifact
-            // still describes the current source. Publishing refuses to reuse
-            // a release built from older source, and without this the editor
-            // could not know that before asking.
-            sourceGeneration: storefrontThemeRevisions.sourceGeneration,
-            buildContentPublicationId:
-              storefrontThemeBuilds.contentPublicationId,
-            buildContentDependency: storefrontThemeBuilds.contentDependency,
-            contentPublicationId: storefrontReleases.contentPublicationId,
+            id: storefrontThemeTemplates.id,
+            type: storefrontThemeTemplates.type,
+            name: storefrontThemeTemplates.name,
+            routePath: storefrontThemeTemplates.routePath,
+            document: storefrontThemeTemplates.document,
+            draftRevisionId: storefrontThemeTemplates.draftRevisionId,
+            publishedRevisionId: storefrontThemeTemplates.publishedRevisionId,
+            draftGeneration: storefrontThemeTemplates.draftGeneration,
           })
-          .from(storefrontReleases)
-          .innerJoin(
-            storefrontThemeRevisions,
-            eq(
-              storefrontReleases.sourceRevisionId,
-              storefrontThemeRevisions.id,
-            ),
-          )
-          .leftJoin(
-            storefrontThemeBuilds,
-            eq(storefrontReleases.themeBuildId, storefrontThemeBuilds.id),
-          )
+          .from(storefrontThemeTemplates)
           .where(
             and(
-              eq(storefrontReleases.id, context.activeReleaseId),
-              eq(storefrontReleases.storefrontId, storefrontId),
-              eq(storefrontReleases.themeId, themeId),
-              eq(storefrontReleases.status, "available"),
-              isNull(storefrontReleases.deletedAt),
+              eq(storefrontThemeTemplates.themeId, themeId),
+              isNull(storefrontThemeTemplates.deletedAt),
             ),
           )
-          .limit(1)
-      : [];
+          .orderBy(
+            asc(storefrontThemeTemplates.type),
+            asc(storefrontThemeTemplates.name),
+          ),
+        // An Astro page's structure is read from its own binding view
+        // (`readRouteBindings`), never from Start's source reader.
+        context.themeFramework === "astro"
+          ? Promise.resolve([])
+          : options?.sourceFiles !== undefined
+            ? Promise.resolve(options.sourceFiles)
+            : listThemeSourceFiles(storefrontId, themeId),
+      ]);
+    const [activeRelease] = activeReleaseRows;
 
-    const templateRows = await db
-      .select({
-        id: storefrontThemeTemplates.id,
-        type: storefrontThemeTemplates.type,
-        name: storefrontThemeTemplates.name,
-        routePath: storefrontThemeTemplates.routePath,
-        document: storefrontThemeTemplates.document,
-        draftRevisionId: storefrontThemeTemplates.draftRevisionId,
-        publishedRevisionId: storefrontThemeTemplates.publishedRevisionId,
-        draftGeneration: storefrontThemeTemplates.draftGeneration,
-      })
-      .from(storefrontThemeTemplates)
-      .where(
-        and(
-          eq(storefrontThemeTemplates.themeId, themeId),
-          isNull(storefrontThemeTemplates.deletedAt),
+    const draftRevisionIds = [
+      ...new Set(
+        templateRows.flatMap((template) =>
+          template.draftRevisionId &&
+          revisionIdPattern.test(template.draftRevisionId)
+            ? [template.draftRevisionId]
+            : [],
         ),
-      )
-      .orderBy(
-        asc(storefrontThemeTemplates.type),
-        asc(storefrontThemeTemplates.name),
-      );
-
-    const themeSourceFiles = await listThemeSourceFiles(storefrontId, themeId);
+      ),
+    ];
+    const draftRevisionChunks: string[][] = [];
+    for (let i = 0; i < draftRevisionIds.length; i += 50) {
+      draftRevisionChunks.push(draftRevisionIds.slice(i, i + 50));
+    }
 
     // The revision the live release serves for each template, which is what
     // a publish compares the draft with (`publishTemplate`'s
     // `liveServesDraft`). The row's published revision is not it after a
     // rollback, which moves only the live pointer.
-    const liveRevisions = new Map(
+    const [liveRevisionItems, fetchedRevisionChunks] = await Promise.all([
       activeRelease?.contentPublicationId
-        ? (
-            await db
-              .select({
-                contentId: storefrontContentPublicationItems.contentId,
-                revisionId: storefrontContentPublicationItems.revisionId,
-              })
-              .from(storefrontContentPublicationItems)
-              .where(
-                and(
-                  eq(
-                    storefrontContentPublicationItems.publicationId,
-                    activeRelease.contentPublicationId,
-                  ),
-                  eq(storefrontContentPublicationItems.itemType, "template"),
-                  isNull(storefrontContentPublicationItems.deletedAt),
-                ),
-              )
-          ).map((item) => [item.contentId, item.revisionId] as const)
-        : [],
-    );
-
-    const templates = await Promise.all(
-      templateRows.map(async (template) => {
-        let document = template.document;
-        let version = 1;
-        if (
-          template.draftRevisionId &&
-          revisionIdPattern.test(template.draftRevisionId)
-        ) {
-          const [revision] = await db
+        ? db
             .select({
+              contentId: storefrontContentPublicationItems.contentId,
+              revisionId: storefrontContentPublicationItems.revisionId,
+            })
+            .from(storefrontContentPublicationItems)
+            .where(
+              and(
+                eq(
+                  storefrontContentPublicationItems.publicationId,
+                  activeRelease.contentPublicationId,
+                ),
+                eq(storefrontContentPublicationItems.itemType, "template"),
+                isNull(storefrontContentPublicationItems.deletedAt),
+              ),
+            )
+        : Promise.resolve([]),
+      Promise.all(
+        draftRevisionChunks.map((chunk) =>
+          db
+            .select({
+              id: storefrontThemeTemplateRevisions.id,
+              templateId: storefrontThemeTemplateRevisions.templateId,
               document: storefrontThemeTemplateRevisions.document,
               version: storefrontThemeTemplateRevisions.version,
             })
             .from(storefrontThemeTemplateRevisions)
-            .where(
-              and(
-                eq(
-                  storefrontThemeTemplateRevisions.id,
-                  template.draftRevisionId,
-                ),
-                eq(storefrontThemeTemplateRevisions.templateId, template.id),
-              ),
-            )
-            .limit(1);
-          if (revision) {
-            document = revision.document;
-            version = revision.version;
-          }
-        }
-        return {
-          id: template.id,
-          type: template.type as StorefrontThemeEditorDTO["templates"][number]["type"],
-          name: template.name,
-          routePath: template.routePath ?? null,
-          // Rows are given their identity here, in memory, and nothing is
-          // written. Repairing data as a side effect of reading it would write
-          // on every page load, race with whatever else is open, and give the
-          // author no generation to have been holding.
-          //
-          // Doing it at the one place documents are read is what makes the
-          // guarantee hard to lose: the editor renders rows that already have
-          // ids, and every mutator below builds its edit on a normalized base
-          // without having to remember to ask. The repair reaches the database
-          // when the author's first real edit is saved, in the same batch and
-          // for the same generation as the edit itself.
-          // Binding analysis is a view of source, not a content allowlist.
-          // Preview reads and every content writer share this stored base;
-          // filtering here would persist the projection on the next edit.
-          document: normalizeDocumentRowIds(
-            storefrontPageDocumentSchema.parse(
-              typeof document === "string" ? JSON.parse(document) : document,
-            ),
-            template.id,
-          ).value,
-          // An Astro page's structure is its binding view, read on its own
-          // (`readRouteBindings`): never the parser here, and never Start's
-          // reading of files that framework does not render.
-          routeStructure:
-            context.themeFramework === "astro"
-              ? SOURCE_ANALYSIS_ROUTE_STRUCTURE
-              : deriveTemplateRouteStructure({
-                  type: template.type,
-                  routePath: template.routePath,
-                  files: themeSourceFiles,
-                }),
-          draftRevisionId: template.draftRevisionId,
-          publishedRevisionId: template.publishedRevisionId,
-          liveRevisionId: liveRevisions.get(template.id) ?? null,
-          draftGeneration: template.draftGeneration ?? 1,
-          version,
-        };
-      }),
+            .where(inArray(storefrontThemeTemplateRevisions.id, chunk)),
+        ),
+      ),
+    ]);
+
+    const liveRevisions = new Map(
+      liveRevisionItems.map((item) => [item.contentId, item.revisionId] as const),
     );
+    const revisionsByTemplateAndId = new Map<
+      string,
+      { document: (typeof templateRows)[number]["document"]; version: number }
+    >();
+    for (const chunkRows of fetchedRevisionChunks) {
+      for (const rev of chunkRows) {
+        revisionsByTemplateAndId.set(`${rev.templateId}:${rev.id}`, {
+          document: rev.document,
+          version: rev.version,
+        });
+      }
+    }
+
+    const templates = templateRows.map((template) => {
+      let document = template.document;
+      let version = 1;
+      if (
+        template.draftRevisionId &&
+        revisionIdPattern.test(template.draftRevisionId)
+      ) {
+        const revision = revisionsByTemplateAndId.get(
+          `${template.id}:${template.draftRevisionId}`,
+        );
+        if (revision) {
+          document = revision.document;
+          version = revision.version;
+        }
+      }
+      return {
+        id: template.id,
+        type: template.type as StorefrontThemeEditorDTO["templates"][number]["type"],
+        name: template.name,
+        routePath: template.routePath ?? null,
+        // Rows are given their identity here, in memory, and nothing is
+        // written. Repairing data as a side effect of reading it would write
+        // on every page load, race with whatever else is open, and give the
+        // author no generation to have been holding.
+        //
+        // Doing it at the one place documents are read is what makes the
+        // guarantee hard to lose: the editor renders rows that already have
+        // ids, and every mutator below builds its edit on a normalized base
+        // without having to remember to ask. The repair reaches the database
+        // when the author's first real edit is saved, in the same batch and
+        // for the same generation as the edit itself.
+        // Binding analysis is a view of source, not a content allowlist.
+        // Preview reads and every content writer share this stored base;
+        // filtering here would persist the projection on the next edit.
+        document: normalizeDocumentRowIds(
+          storefrontPageDocumentSchema.parse(
+            typeof document === "string" ? JSON.parse(document) : document,
+          ),
+          template.id,
+        ).value,
+        // An Astro page's structure is its binding view, read on its own
+        // (`readRouteBindings`): never the parser here, and never Start's
+        // reading of files that framework does not render.
+        routeStructure:
+          context.themeFramework === "astro"
+            ? SOURCE_ANALYSIS_ROUTE_STRUCTURE
+            : deriveTemplateRouteStructure({
+                type: template.type,
+                routePath: template.routePath,
+                files: themeSourceFiles,
+              }),
+        draftRevisionId: template.draftRevisionId,
+        publishedRevisionId: template.publishedRevisionId,
+        liveRevisionId: liveRevisions.get(template.id) ?? null,
+        draftGeneration: template.draftGeneration ?? 1,
+        version,
+      };
+    });
 
     return {
       storefront: {

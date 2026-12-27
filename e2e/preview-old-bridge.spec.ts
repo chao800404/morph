@@ -606,9 +606,10 @@ test.describe("the editor on a preview page running an older bridge", () => {
         }
       });
       page.on("response", (response) => {
+        const bridgePath = bridgeModulePath(response.url());
         if (
-          bridgeModulePath(response.url()) ===
-          "src/morph/preview/preview-protocol.ts"
+          bridgePath === "src/morph/preview/preview-runtime.ts" ||
+          bridgePath === "src/morph/preview/preview-protocol.ts"
         ) {
           currentProtocolBodies.push(response.text().catch(() => null));
         }

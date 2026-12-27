@@ -645,4 +645,142 @@ describe("storefrontDal starter workspace provisioning", () => {
     expect(mocks.listFiles).not.toHaveBeenCalled();
     expect(mocks.saveFilesBatch).not.toHaveBeenCalled();
   });
+
+  describe("readEditorStarterContext", () => {
+    const workspace = (content: string) =>
+      starterThemeWorkspaceFiles().map((file, index) => ({
+        id: `file-${index}`,
+        path: file.path,
+        content: file.path === "src/morph/content.ts" ? content : file.content,
+        version: 3,
+      }));
+    function makeStoredDb(row: {
+      metadata?: Record<string, unknown> | null;
+      framework?: string | null;
+      previewRuntime?: string | null;
+    }) {
+      return {
+        select: vi.fn(() => {
+          const chain = {
+            from: vi.fn(() => chain),
+            where: vi.fn(() => chain),
+            limit: vi.fn(async () => [
+              {
+                metadata: row.metadata ?? null,
+                framework: row.framework ?? null,
+                previewRuntime: row.previewRuntime ?? "start",
+              },
+            ]),
+          };
+          return chain;
+        }),
+      };
+    }
+
+    it("skips file and catalog reads entirely on Astro themes", async () => {
+      mocks.getDb.mockResolvedValue(
+        makeStoredDb({ framework: "astro", previewRuntime: null }),
+      );
+      const res = await storefrontDal.readEditorStarterContext({
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        createdBy: "user-a",
+        allowProvision: true,
+      });
+      expect(res).toEqual({ starterUpgrade: null });
+      expect(mocks.listFiles).not.toHaveBeenCalled();
+      expect(mocks.initStarterTheme).not.toHaveBeenCalled();
+    });
+
+    it("reads source files once and returns them for reuse on initialized Start themes", async () => {
+      mocks.getDb.mockResolvedValue(
+        makeStoredDb({
+          metadata: { starterTemplateVersion: STOREFRONT_STARTER_TEMPLATE_VERSION },
+          framework: "tanstack-start",
+          previewRuntime: "start",
+        }),
+      );
+      const files = workspace(STARTER_THEME_CONTENT_MODULE_SOURCE);
+      mocks.listFiles.mockResolvedValue(files);
+
+      const res = await storefrontDal.readEditorStarterContext({
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        createdBy: "user-a",
+        allowProvision: true,
+      });
+      expect(mocks.listFiles).toHaveBeenCalledTimes(1);
+      expect(mocks.initStarterTheme).not.toHaveBeenCalled();
+      expect(res.sourceFiles).toBe(files);
+      expect(res.starterUpgrade?.versionState).toBe("current");
+    });
+
+    it("never provisions an empty uninitialized Starter when allowProvision is false", async () => {
+      mocks.getDb.mockResolvedValue(
+        makeStoredDb({
+          metadata: { starterTemplateVersion: 1 },
+          framework: null,
+          previewRuntime: "start",
+        }),
+      );
+      mocks.listFiles.mockResolvedValue([]);
+
+      const res = await storefrontDal.readEditorStarterContext({
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        createdBy: "user-a",
+        allowProvision: false,
+      });
+      expect(mocks.listFiles).toHaveBeenCalledTimes(1);
+      expect(mocks.initStarterTheme).not.toHaveBeenCalled();
+      expect(res.sourceFiles).toEqual([]);
+    });
+
+    it("provisions an empty uninitialized Starter when allowProvision is true and returns fresh files", async () => {
+      const rowState: {
+        metadata: Record<string, unknown> | null;
+        framework: string | null;
+        previewRuntime: string | null;
+      } = {
+        metadata: { starterTemplateVersion: 1 },
+        framework: null,
+        previewRuntime: "start",
+      };
+      const db = {
+        select: vi.fn(() => {
+          const chain = {
+            from: vi.fn(() => chain),
+            where: vi.fn(() => chain),
+            limit: vi.fn(async () => [{ ...rowState }]),
+          };
+          return chain;
+        }),
+      };
+      mocks.getDb.mockResolvedValue(db);
+      const created = workspace(STARTER_THEME_CONTENT_MODULE_SOURCE);
+      mocks.listFiles.mockResolvedValueOnce([]);
+      mocks.listFiles.mockResolvedValueOnce(created);
+      const ensureSpy = vi
+        .spyOn(storefrontDal, "ensureStoredStarterPreview")
+        .mockImplementationOnce(async () => {
+          rowState.metadata = {
+            starterTemplateVersion: STOREFRONT_STARTER_TEMPLATE_VERSION,
+          };
+          return true;
+        });
+      try {
+        const res = await storefrontDal.readEditorStarterContext({
+          storefrontId: "storefront-a",
+          themeId: "theme-a",
+          createdBy: "user-a",
+          allowProvision: true,
+        });
+        expect(ensureSpy).toHaveBeenCalledTimes(1);
+        expect(res.sourceFiles).toBe(created);
+        expect(res.starterUpgrade?.versionState).toBe("current");
+      } finally {
+        ensureSpy.mockRestore();
+      }
+    });
+  });
 });
