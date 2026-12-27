@@ -887,6 +887,24 @@ function startHydration() {
   return tsr.hydrated === true ? "hydrated" : "pending";
 }
 
+// An ssr: false or ssr: "data-only" route hydrates the root shell with its
+// child match still at status === "pending" (and before StartClient starts
+// router.load(), router.state.status is still "idle"). Wait for that initial
+// client route load to settle before loading the bridge so the editor cannot
+// navigate the frame away before the client-rendered route paints. Full-SSR
+// routes and held deferred <Await> routes hydrate with status === "idle" and
+// every match already settled, so this adds no wait to them.
+function routerInitialRoutePending() {
+  const router = window.__TSR_ROUTER__;
+  const state = router && router.state;
+  if (!state || typeof state !== "object") return false;
+  if (state.status === "pending" || state.isLoading === true) return true;
+  return (
+    Array.isArray(state.matches) &&
+    state.matches.some((match) => match && match.status === "pending")
+  );
+}
+
 async function whenHydrated() {
   const started = performance.now();
   let timedOut = false;
@@ -896,7 +914,8 @@ async function whenHydrated() {
     // Start and React have both hydrated the shell.
     (document.readyState !== "complete" && startHydration() !== "hydrated") ||
     !documentHydrated() ||
-    startHydration() === "pending"
+    startHydration() === "pending" ||
+    routerInitialRoutePending()
   ) {
     if (performance.now() - started > HYDRATION_WAIT_LIMIT_MS) {
       timedOut = true;
