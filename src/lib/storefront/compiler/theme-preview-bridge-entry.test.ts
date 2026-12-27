@@ -155,7 +155,8 @@ describe("the protocol copied in beside it", () => {
     for (const source of [...BRIDGE.matchAll(/from "\.\/preview\/([^"]+)"/g)]) {
       expect(copied).toContain(source[1]);
     }
-    expect(copied.size).toBeGreaterThanOrEqual(5);
+    expect(copied.size).toBe(1);
+    expect(copied).toContain("preview-runtime");
   });
 
   it("has nothing left pointing back at Morph", () => {
@@ -196,7 +197,8 @@ describe("reporting how tall the preview is", () => {
     // Waiting for the height to hold still, waiting for fonts and images,
     // resolving the root per measurement: none of it is obvious, and a second
     // implementation would get a different one of them wrong.
-    expect(BRIDGE).toContain('from "./preview/preview-height-reporter"');
+    expect(BRIDGE).toContain('from "./preview/preview-runtime"');
+    expect(BRIDGE).toContain("startPreviewHeightReporter");
   });
 });
 
@@ -561,7 +563,7 @@ describe("reversing a style change in the real React preview", () => {
 describe("showing what is selected and what is under the pointer", () => {
   it("draws with the same controller the compatibility renderer uses", () => {
     expect(BRIDGE).toContain("createPreviewSelectionOverlays()");
-    expect(BRIDGE).toContain('from "./preview/preview-selection-overlays"');
+    expect(BRIDGE).toContain('from "./preview/preview-runtime"');
   });
 
   it("redraws only when the pointer reaches a different element", () => {
@@ -587,7 +589,7 @@ describe("showing what is selected and what is under the pointer", () => {
 describe("editing text in the page it is rendered on", () => {
   it("uses the same editor the compatibility renderer does", () => {
     expect(BRIDGE).toContain("createInlineTextEditor({");
-    expect(BRIDGE).toContain('from "./preview/inline-text-editor"');
+    expect(BRIDGE).toContain('from "./preview/preview-runtime"');
   });
 
   it("opens on a double click, before the click handler takes the event", () => {
@@ -811,7 +813,7 @@ describe("editing text in the page it is rendered on", () => {
 
 describe("dragging something into a new position", () => {
   it("decides what a drop means with the rule the editor shares", () => {
-    expect(BRIDGE).toContain('from "./preview/preview-reorder-identity"');
+    expect(BRIDGE).toContain('from "./preview/preview-runtime"');
     expect(BRIDGE).toContain("reorderCommitFor(held, target.identity)");
   });
 
@@ -2156,7 +2158,7 @@ describe("the document id a preview page's messages carry (C5, A1)", () => {
     [key: string]: unknown;
   };
   const protocol = GENERATED_PREVIEW_BRIDGE_SOURCES.find(
-    (module) => module.path === "src/morph/preview/preview-protocol.ts",
+    (module) => module.path === "src/morph/preview/preview-runtime.ts",
   )!.content;
   const ast = parse(protocol, { sourceType: "module", plugins: ["typescript"] })
     .program as unknown as Node & { body: Node[] };
@@ -2237,9 +2239,9 @@ describe("the document id a preview page's messages carry (C5, A1)", () => {
   });
 
   it("comes from one module instance per page: the bridge and the content module import the same copy", () => {
-    expect(BRIDGE).toContain('from "./preview/preview-protocol"');
+    expect(BRIDGE).toContain('from "./preview/preview-runtime"');
     expect(themePreviewContentModuleSource()).toContain(
-      'from "./preview/preview-protocol"',
+      'from "./preview/preview-runtime"',
     );
     expect(BRIDGE).not.toContain("previewDocument");
   });
@@ -2377,9 +2379,9 @@ describe("a field outside every section (the page stand-in)", () => {
 
   it("travels with the copied resolution, never a second one", () => {
     const dom = GENERATED_PREVIEW_BRIDGE_SOURCES.find(
-      (module) => module.path === "src/morph/preview/preview-dom.ts",
+      (module) => module.path === "src/morph/preview/preview-runtime.ts",
     );
-    expect(dom?.content).toContain("export function resolvePageStandIn(");
+    expect(dom?.content).toContain("function resolvePageStandIn(");
   });
 
   it("rebinds a replaced stand-in by identity after the route has no section root", () => {
@@ -2394,10 +2396,10 @@ describe("a field outside every section (the page stand-in)", () => {
     expect(restore).toContain("target.sectionId === appliedRoutePath");
 
     const dom = GENERATED_PREVIEW_BRIDGE_SOURCES.find(
-      (module) => module.path === "src/morph/preview/preview-dom.ts",
+      (module) => module.path === "src/morph/preview/preview-runtime.ts",
     );
     expect(dom?.content).toContain(
-      "export function findPreviewSelectionRestoreElement(",
+      "function findPreviewSelectionRestoreElement(",
     );
   });
 });

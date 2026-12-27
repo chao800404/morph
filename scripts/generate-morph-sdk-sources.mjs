@@ -28,9 +28,13 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileIfChanged } from "./write-if-changed.mjs";
+
+const require = createRequire(import.meta.url);
+const esbuild = createRequire(require.resolve("vite"))("esbuild");
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE = "packages/morph-sdk";
@@ -83,6 +87,83 @@ if (unresolved.length > 0) {
   );
 }
 
+// Bundle `src/index.ts` into one self-contained browser/server module so a
+// client page fetches 1 SDK request instead of 7 across 3 serial hops.
+const indexBuild = await esbuild.build({
+  entryPoints: [join(ROOT, PACKAGE, "src/index.ts")],
+  bundle: true,
+  write: false,
+  metafile: true,
+  format: "esm",
+  target: "es2022",
+  minify: false,
+  keepNames: true,
+  treeShaking: true,
+  legalComments: "none",
+});
+const indexMeta = Object.values(indexBuild.metafile.outputs)[0];
+if (!indexMeta || indexMeta.imports.length > 0) {
+  throw new Error(
+    `generate-morph-sdk-sources: bundled src/index.ts must have zero external imports, found: ${JSON.stringify(indexMeta?.imports ?? [])}`,
+  );
+}
+
+// Bundle `src/client.ts` (used server-side by start/index.ts & astro/index.ts)
+// while keeping `MorphError` externalized to `./index` so `instanceof MorphError`
+// shares the exact same class singleton across `@morph/sdk`, `/start`, and `/astro`.
+const clientBuild = await esbuild.build({
+  entryPoints: [join(ROOT, PACKAGE, "src/client.ts")],
+  bundle: true,
+  write: false,
+  metafile: true,
+  format: "esm",
+  target: "es2022",
+  minify: false,
+  keepNames: true,
+  treeShaking: true,
+  legalComments: "none",
+  plugins: [
+    {
+      name: "morph-sdk-share-errors-singleton",
+      setup(build) {
+        build.onResolve({ filter: /^\.\/errors(?:\.ts)?$/ }, () => ({
+          path: "./index",
+          external: true,
+        }));
+      },
+    },
+  ],
+});
+const clientMeta = Object.values(clientBuild.metafile.outputs)[0];
+const clientImports = (clientMeta?.imports ?? []).map((entry) => entry.path);
+if (clientImports.some((specifier) => specifier !== "./index")) {
+  throw new Error(
+    `generate-morph-sdk-sources: bundled src/client.ts may import only "./index", found: ${JSON.stringify(clientImports)}`,
+  );
+}
+
+const byRawPath = new Map(files.map((file) => [file.path, file.content]));
+const outputFiles = [
+  {
+    path: `${WORKSPACE_ROOT}/astro/index.ts`,
+    content: byRawPath.get(`${WORKSPACE_ROOT}/astro/index.ts`),
+  },
+  {
+    path: `${WORKSPACE_ROOT}/src/client.ts`,
+    content: clientBuild.outputFiles[0].text,
+  },
+  {
+    path: `${WORKSPACE_ROOT}/src/index.ts`,
+    content: indexBuild.outputFiles[0].text,
+  },
+  {
+    path: `${WORKSPACE_ROOT}/start/index.ts`,
+    content: byRawPath.get(`${WORKSPACE_ROOT}/start/index.ts`),
+  },
+].sort((left, right) =>
+  left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+);
+
 /**
  * SHA-256 (hex) of the UTF-8 JSON of `[[path, content], ...]` in the order
  * above. Any change to a copied file's bytes, name, or the set of files
@@ -90,7 +171,7 @@ if (unresolved.length > 0) {
  */
 const sourceHash = createHash("sha256")
   .update(
-    JSON.stringify(files.map((file) => [file.path, file.content])),
+    JSON.stringify(outputFiles.map((file) => [file.path, file.content])),
     "utf8",
   )
   .digest("hex");
@@ -103,7 +184,7 @@ const output = `/* eslint-disable */
 // prettier-ignore
 export const MORPH_SDK_SOURCE_HASH = ${JSON.stringify(sourceHash)};
 // prettier-ignore
-export const GENERATED_MORPH_SDK_SOURCES: ReadonlyArray<{ path: string; content: string }> = ${JSON.stringify(files, null, 2)};
+export const GENERATED_MORPH_SDK_SOURCES: ReadonlyArray<{ path: string; content: string }> = ${JSON.stringify(outputFiles, null, 2)};
 `;
 
 if (check) {
@@ -125,6 +206,6 @@ if (check) {
 } else {
   const written = writeFileIfChanged(OUT, output);
   console.log(
-    `Copied ${files.length} Morph SDK modules into the Theme workspace source set${written ? "" : " (unchanged)"}; MORPH_SDK_SOURCE_HASH ${sourceHash}.`,
+    `Bundled ${files.length} Morph SDK modules into ${outputFiles.length} files${written ? "" : " (unchanged)"}; MORPH_SDK_SOURCE_HASH ${sourceHash}.`,
   );
 }

@@ -20,7 +20,10 @@ describe("the bridge's ready", () => {
   });
 
   it("is built from the preview copy of the bootstrap module", () => {
-    const paths = GENERATED_PREVIEW_BRIDGE_SOURCES.map((file) => file.path);
-    expect(paths).toContain("src/morph/preview/preview-channel-bootstrap.ts");
+    const runtime = GENERATED_PREVIEW_BRIDGE_SOURCES.find(
+      (file) => file.path === "src/morph/preview/preview-runtime.ts",
+    );
+    expect(runtime).toBeDefined();
+    expect(runtime!.content).toContain("function takeBootstrapNonce(");
   });
 });

@@ -43,9 +43,7 @@ export function themePreviewBridgeEntrySource(): string {
   previewServedContentFromEntries,
   PREVIEW_SERVED_WRITES_TIMING,
   previewServedWritesFromEntries,
-} from "./preview/preview-protocol";
-import { takeBootstrapNonce } from "./preview/preview-channel-bootstrap";
-import {
+  takeBootstrapNonce,
   astroBasisAckVerdict,
   previewBoundaryNonce,
   collectPreviewEditableNodes,
@@ -62,28 +60,20 @@ import {
   selectionKindOf,
   selectionMetadata,
   selectionStyleSnapshot,
-} from "./preview/preview-dom";
-import { appliedStyleRules } from "./preview/preview-style-rules";
-import { startPreviewHeightReporter } from "./preview/preview-height-reporter";
-import { startViewportFrame } from "./preview/preview-viewport-frame";
-import {
+  appliedStyleRules,
+  startPreviewHeightReporter,
+  startViewportFrame,
   createPreviewSelectionOverlays,
   isPreviewEditorUiMutation,
-} from "./preview/preview-selection-overlays";
-import {
   createSelectionStylePreview,
   selectionStylePreviewNeedsOverlayUpdate,
-} from "./preview/selection-style-preview";
-import { createInlineTextEditor } from "./preview/inline-text-editor";
-import {
+  createInlineTextEditor,
   getFieldPathValue,
   setFieldPathValue,
-} from "./preview/selection-taxonomy";
-import {
   isCompatibleReorderTarget,
   reorderCommitFor,
   reorderIdentity,
-} from "./preview/preview-reorder-identity";
+} from "./preview/preview-runtime";
 import {
   previewSlotContent,
   previewSlotHidden,
