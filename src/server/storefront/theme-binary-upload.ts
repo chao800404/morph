@@ -220,6 +220,7 @@ const stageBatchBodySchema = z.object({
   themeId: z.string().min(1).max(128),
   sessionId: z.string().min(1).max(64),
   batchId: z.string().min(1).max(32),
+  expectedSourceGeneration: z.number().int().nonnegative().optional(),
   items: z
     .array(
       z.union([
@@ -322,6 +323,9 @@ async function stageBatchRequest(
       sessionId: parsed.data.sessionId,
       batchId: parsed.data.batchId,
       createdBy: userId,
+      ...(parsed.data.expectedSourceGeneration !== undefined
+        ? { expectedSourceGeneration: parsed.data.expectedSourceGeneration }
+        : {}),
       items,
     });
     return json({ success: true, data: staged }, 200);

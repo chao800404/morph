@@ -8,6 +8,7 @@ import {
   commitImport,
   stagedImportCommitSchema,
   commitStagedImport,
+  importSessionStatusSchema,
 } from "@/lib/storefront/service/source-import";
 
 export const importThemeSource = createServerFn({ method: "POST" })
@@ -80,5 +81,25 @@ export const importStagedThemeSource = createServerFn({ method: "POST" })
       return fail(
         "Could not commit staged import. Check the staged batches and workspace version again",
       );
+    }
+  });
+
+export const checkStagedImportCommitStatus = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(importSessionStatusSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data }) => {
+    if (!data.success) return fail("The import session check is invalid");
+    if (!themeSourceStore.checkImportSessionStatus) {
+      return fail("Import session status checks are not available on this server");
+    }
+    try {
+      const status = await themeSourceStore.checkImportSessionStatus(data.data);
+      return ok("Import status checked", status);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.startsWith("THEME_NOT_FOUND")) {
+        return fail("The theme was not found");
+      }
+      return fail("Could not verify whether the import finished");
     }
   });

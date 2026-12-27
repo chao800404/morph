@@ -914,3 +914,155 @@ it("supports server-verified staged batch receipts with SHA-256 deduplication, z
     blobDigest: bigDigest,
   });
 }, 90000);
+
+it("rejects tampered receipts, mismatched generations, concurrent double commits, and supports checkImportSessionStatus + oversized streamed refs", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { d1ThemeSourceStore: store } = await import("./storage/d1-theme-storage");
+
+  await db.d1
+    .prepare(
+      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('s7','ch7','Store','active','now','now')",
+    )
+    .run();
+  await db.d1
+    .prepare(
+      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('t7','s7','Theme','draft',1,'astro','now','now')",
+    )
+    .run();
+
+  const sessionId = randomUUID();
+  const largeText = new TextEncoder().encode(
+    JSON.stringify({ huge: "q".repeat(3 * 1024 * 1024) }),
+  );
+  const streamedText = await store.stageTextBlobFile!({
+    path: "src/data/huge.json",
+    bytes: largeText,
+    skipExistenceCheck: true,
+  });
+
+  const b0 = await store.stageImportBatch!({
+    storefrontId: "s7",
+    themeId: "t7",
+    sessionId,
+    batchId: "b-0",
+    createdBy: "actor-a",
+    expectedSourceGeneration: 1,
+    items: [
+      { kind: "utf8", path: "package.json", content: '{"name":"s7","type":"module"}' },
+      { kind: "utf8", path: "astro.config.mjs", content: "export default { /* s7 */ };\n" },
+      { kind: "utf8-blob", path: "src/data/huge.json", digest: streamedText.digest },
+    ],
+  });
+  expect(b0.receiptDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(b0.verifiedFromR2).toBe(1);
+
+  // Before commit: status is not-committed.
+  expect(
+    await store.checkImportSessionStatus!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      expectedSourceGeneration: 1,
+    }),
+  ).toEqual({ status: "not-committed", sourceGeneration: 1 });
+
+  // Wrong pinned receipt digest fails closed.
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      batchIds: ["b-0"],
+      batchDigests: { "b-0": "0".repeat(64) },
+      expectedSourceGeneration: 1,
+      createdBy: "actor-a",
+    }),
+  ).rejects.toThrow(/IMPORT_RECEIPT_TAMPERED/);
+
+  // Wrong expectedSourceGeneration fails closed against receipt's generation.
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      batchIds: ["b-0"],
+      batchDigests: { "b-0": b0.receiptDigest },
+      expectedSourceGeneration: 99,
+      createdBy: "actor-a",
+    }),
+  ).rejects.toThrow(/IMPORT_RECEIPT_MISMATCH/);
+
+  // Tamper R2 receipt content directly while keeping key -> IMPORT_RECEIPT_TAMPERED.
+  const rawReceipt = await db.r2!.get(b0.receiptKey);
+  const parsedReceipt = JSON.parse(await rawReceipt!.text());
+  parsedReceipt.entries[0].content = '{"name":"evil","type":"module"}';
+  await db.r2!.put(b0.receiptKey, JSON.stringify(parsedReceipt), {
+    customMetadata: rawReceipt!.customMetadata,
+  });
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      batchIds: ["b-0"],
+      batchDigests: { "b-0": b0.receiptDigest },
+      expectedSourceGeneration: 1,
+      createdBy: "actor-a",
+    }),
+  ).rejects.toThrow(/IMPORT_RECEIPT_TAMPERED/);
+
+  // Re-stage clean receipt, then race two concurrent commits: 1 fulfilled, 1 rejected.
+  const cleanB0 = await store.stageImportBatch!({
+    storefrontId: "s7",
+    themeId: "t7",
+    sessionId,
+    batchId: "b-0",
+    createdBy: "actor-a",
+    expectedSourceGeneration: 1,
+    items: [
+      { kind: "utf8", path: "package.json", content: '{"name":"s7","type":"module"}' },
+      { kind: "utf8", path: "astro.config.mjs", content: "export default { /* s7 */ };\n" },
+      { kind: "utf8-blob", path: "src/data/huge.json", digest: streamedText.digest },
+    ],
+  });
+  const race = await Promise.allSettled([
+    store.commitStagedImportSession!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      batchIds: ["b-0"],
+      batchDigests: { "b-0": cleanB0.receiptDigest },
+      expectedSourceGeneration: 1,
+      createdBy: "actor-a",
+    }),
+    store.commitStagedImportSession!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      batchIds: ["b-0"],
+      batchDigests: { "b-0": cleanB0.receiptDigest },
+      expectedSourceGeneration: 1,
+      createdBy: "actor-a",
+    }),
+  ]);
+  expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  expect(race.filter((r) => r.status === "rejected")).toHaveLength(1);
+
+  // After commit: status is committed; a different session at gen 1 reports superseded.
+  expect(
+    await store.checkImportSessionStatus!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId,
+      expectedSourceGeneration: 1,
+    }),
+  ).toMatchObject({ status: "committed", sourceGeneration: 2, revisionNumber: 1 });
+  expect(
+    await store.checkImportSessionStatus!({
+      storefrontId: "s7",
+      themeId: "t7",
+      sessionId: randomUUID(),
+      expectedSourceGeneration: 1,
+    }),
+  ).toEqual({ status: "superseded", sourceGeneration: 2 });
+}, 90000);

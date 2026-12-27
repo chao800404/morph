@@ -7,8 +7,10 @@ import {
 } from "../source-import";
 import {
   assertValidUtf8BytesNoNull,
+  formatImportSessionRevisionMessage,
   readVerifiedImportSessionReceipts,
   stageVerifiedImportBatch,
+  validateImportSessionId,
 } from "./theme-source-import-staging";
 import {
   detectTextBlobMimeType,
@@ -1261,6 +1263,8 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       themeId: args.themeId,
       sessionId: args.sessionId,
       batchIds: args.batchIds,
+      batchDigests: args.batchDigests,
+      expectedSourceGeneration: args.expectedSourceGeneration,
       actorUserId: args.createdBy,
       nowMs: args.nowMs,
     });
@@ -1399,7 +1403,10 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         expectedSourceGeneration: args.expectedSourceGeneration,
         createdBy: args.createdBy,
         createRevision: true,
-        revisionMessage: args.revisionMessage ?? "Import site source",
+        revisionMessage: formatImportSessionRevisionMessage(
+          args.sessionId,
+          args.revisionMessage,
+        ),
         sourceManifest: merged.sourceManifest,
         sourceIndex,
         sourceImport: true,
@@ -1411,6 +1418,44 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       receiptCount: merged.receiptCount,
       merged,
     };
+  },
+  async checkImportSessionStatus(args) {
+    const sessionId = validateImportSessionId(args.sessionId);
+    const currentGen = await storefrontThemeFileDal.getSourceGeneration(
+      args.storefrontId,
+      args.themeId,
+    );
+    if (currentGen === null) {
+      throw new Error("THEME_NOT_FOUND: Theme does not belong to storefront.");
+    }
+    const { results } = await env.DATABASE.prepare(
+      `SELECT revision_number AS revisionNumber, message, source_generation AS sourceGeneration
+       FROM storefront_theme_revisions
+       WHERE storefront_id = ?1 AND theme_id = ?2 AND deleted_at IS NULL
+       ORDER BY revision_number DESC
+       LIMIT 10`,
+    )
+      .bind(args.storefrontId, args.themeId)
+      .all<{
+        revisionNumber: number;
+        message: string;
+        sourceGeneration: number | null;
+      }>();
+    const marker = `[session:${sessionId}]`;
+    const matched = (results ?? []).find(
+      (row) => typeof row.message === "string" && row.message.includes(marker),
+    );
+    if (matched) {
+      return {
+        status: "committed" as const,
+        sourceGeneration: currentGen,
+        revisionNumber: matched.revisionNumber,
+      };
+    }
+    if (currentGen === args.expectedSourceGeneration) {
+      return { status: "not-committed" as const, sourceGeneration: currentGen };
+    }
+    return { status: "superseded" as const, sourceGeneration: currentGen };
   },
   async missingBinaryDigests(digests) {
     if (!runtimeThemeSourceBlobStore) {

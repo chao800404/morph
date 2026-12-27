@@ -62,11 +62,6 @@ const THEME_TOP_LEVEL_DIRECTORIES: ReadonlySet<string> = new Set([
 
 type Entry = { path: string; read: () => Promise<Uint8Array> };
 export type ImportEntry = Entry;
-/**
- * @internal Test/benchmark helper input shape for folder-like `FileList` items.
- * Morph's product UI currently exposes only ZIP import (`EditorSourceImport`
- * accepts `.zip` only); no product folder-import entrypoint exists.
- */
 export type FolderImportFile = {
   webkitRelativePath?: string;
   name: string;
@@ -210,6 +205,7 @@ export const MAX_IMPORT_TEXT_FILES = 2000;
 export const MAX_IMPORT_INLINE_TEXT_FILES = MAX_IMPORT_TEXT_FILES;
 
 /** Option A defaults: normal sites stay 100% inline with zero extra R2 traffic. */
+export const IMPORT_MAX_LARGE_SITE_FILES = 10_000;
 export const IMPORT_INLINE_SINGLE_TEXT_BYTES = textLimits.maxFileBytes; // 1 MiB
 export const IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES = 6 * 1024 * 1024; // 6 MiB JSON-serialized inline text budget
 export const IMPORT_MAX_REQUEST_BODY_BYTES = 7.5 * 1024 * 1024; // 7.5 MiB hard guard under 8 MiB ceiling
@@ -609,15 +605,16 @@ export function validateImport(
   const totalTextLimit = largeSite
     ? IMPORT_MAX_TOTAL_TEXT_BYTES
     : textLimits.maxSaveBodyBytes;
-  const maxTextFiles = largeSite ? limits.maxFiles : MAX_IMPORT_TEXT_FILES;
+  const maxTotalFiles = largeSite ? IMPORT_MAX_LARGE_SITE_FILES : limits.maxFiles;
+  const maxTextFiles = largeSite ? IMPORT_MAX_LARGE_SITE_FILES : MAX_IMPORT_TEXT_FILES;
 
   if (!files.length) throw new SourceImportRefusal("No files to import");
-  if (files.length > limits.maxFiles)
+  if (files.length > maxTotalFiles)
     throw fileCountTooLargeRefusal(
       "all",
       files.length,
-      limits.maxFiles,
-      files[limits.maxFiles]!.path,
+      maxTotalFiles,
+      files[maxTotalFiles]!.path,
       files.map((f) => f.path),
     );
   const seen = new Set<string>();
@@ -647,6 +644,19 @@ export function validateImport(
       binaries.push(f);
       binary += f.size;
       binaryFiles += 1;
+      if (binaryFiles > limits.maxFiles) {
+        const binaryPaths: string[] = [];
+        for (const item of files) {
+          if (classify(item.path) === "binary") binaryPaths.push(item.path);
+        }
+        throw fileCountTooLargeRefusal(
+          "all",
+          binaryPaths.length,
+          limits.maxFiles,
+          f.path,
+          binaryPaths,
+        );
+      }
       trackLargest(largestBinaries, f);
       if (binary > limits.maxTotalBytes) {
         let total = binary;
@@ -808,7 +818,8 @@ export async function reviewImport(
   const totalTextLimit = largeSite
     ? IMPORT_MAX_TOTAL_TEXT_BYTES
     : textLimits.maxSaveBodyBytes;
-  const maxTextFiles = largeSite ? limits.maxFiles : MAX_IMPORT_TEXT_FILES;
+  const maxTotalFiles = largeSite ? IMPORT_MAX_LARGE_SITE_FILES : limits.maxFiles;
+  const maxTextFiles = largeSite ? IMPORT_MAX_LARGE_SITE_FILES : MAX_IMPORT_TEXT_FILES;
   const hasExplicitExclusions = Boolean(
     options?.excludePaths?.size || options?.excludePrefixes?.length,
   );
@@ -894,12 +905,12 @@ export async function reviewImport(
       });
       continue;
     }
-    if (count + 1 > limits.maxFiles) {
+    if (count + 1 > maxTotalFiles) {
       const allPaths = collectUniquePaths("all");
       throw fileCountTooLargeRefusal(
         "all",
         allPaths.length,
-        limits.maxFiles,
+        maxTotalFiles,
         path,
         allPaths,
       );
@@ -951,6 +962,18 @@ export async function reviewImport(
           path,
           size,
           limits.maxFileBytes,
+        );
+      }
+      if (binaryCount + 1 > limits.maxFiles) {
+        const binaryPaths = collectUniquePaths("all").filter(
+          (candidate) => classify(candidate) === "binary",
+        );
+        throw fileCountTooLargeRefusal(
+          "all",
+          binaryPaths.length,
+          limits.maxFiles,
+          path,
+          binaryPaths,
         );
       }
       binaryBytes += size;
@@ -1201,11 +1224,6 @@ function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
       .resume();
   });
 }
-/**
- * @internal Test/benchmark helper for folder-like `FileList` inputs.
- * Morph's product UI currently exposes only ZIP import (`EditorSourceImport`
- * accepts `.zip` only); this helper has no product caller.
- */
 export function folderEntries(
   files: Iterable<FolderImportFile>,
 ): ImportEntry[] {

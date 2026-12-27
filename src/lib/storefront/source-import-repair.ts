@@ -68,7 +68,8 @@ export function safeImportFix(
   };
 }
 
-const JS_TS_PATH = /\.[cm]?[jt]sx?$/i;
+// Exclude `.jsx`/`.tsx` because JSX string attributes do not unescape `\u0000`.
+const JS_TS_PATH = /\.[cm]?[jt]s$/i;
 
 /** 1-based line numbers containing at least one literal NUL byte. */
 export function findNullByteLines(text: string): number[] {
@@ -87,12 +88,15 @@ export function findNullByteLines(text: string): number[] {
   return lines;
 }
 
-const REGEX_PREV_KEYWORDS = new Set([
+// Strict keyword list that proves a following `/` starts a regex or `` ` ``
+// starts an untagged template literal. Contextual identifiers (`async`, `of`,
+// `from`, `get`, `set`) are intentionally omitted so analysis fails closed.
+const UNTAGGED_PREV_KEYWORDS = new Set([
   "return",
   "case",
   "throw",
   "in",
-  "of",
+  "instanceof",
   "typeof",
   "void",
   "delete",
@@ -105,28 +109,58 @@ const REGEX_PREV_KEYWORDS = new Set([
   "default",
 ]);
 
-function prevAllowsRegex(text: string, slashIndex: number): boolean {
-  let i = slashIndex - 1;
-  while (i >= 0 && /\s/.test(text[i]!)) i -= 1;
-  if (i < 0) return true;
-  const ch = text[i]!;
-  if ("([\{,;:!&|?+-*%^~<>=".includes(ch)) return true;
-  if (/[A-Za-z0-9_$]/.test(ch)) {
-    let start = i;
-    while (start > 0 && /[A-Za-z0-9_$]/.test(text[start - 1]!)) start -= 1;
-    return REGEX_PREV_KEYWORDS.has(text.slice(start, i + 1));
-  }
+type CodeToken = { kind: "punct" | "ident" | "other"; value: string };
+
+const UNTAGGED_TEMPLATE_PUNCT = new Set([
+  "(",
+  "[",
+  "{",
+  ",",
+  ";",
+  ":",
+  "=",
+  "?",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "&",
+  "|",
+  "^",
+  "!",
+  "~",
+  "<",
+  ">",
+  "=>",
+  "...",
+]);
+
+function prevProvesUntaggedTemplate(tok: CodeToken | null): boolean {
+  if (tok === null) return true;
+  if (tok.kind === "punct") return UNTAGGED_TEMPLATE_PUNCT.has(tok.value);
+  if (tok.kind === "ident") return UNTAGGED_PREV_KEYWORDS.has(tok.value);
+  return false;
+}
+
+function prevAllowsRegex(tok: CodeToken | null): boolean {
+  if (tok === null) return true;
+  if (tok.kind === "punct") return UNTAGGED_TEMPLATE_PUNCT.has(tok.value);
+  if (tok.kind === "ident") return UNTAGGED_PREV_KEYWORDS.has(tok.value);
   return false;
 }
 
 /**
- * Offers an opt-in repair for JS/TS files whose literal `\0` bytes all lie
- * strictly inside single-quoted, double-quoted, or template string literals.
+ * Offers an opt-in repair for JS/TS files (`.js`/`.mjs`/`.cjs`/`.ts`/`.mts`/`.cts`)
+ * whose literal `\0` bytes all lie strictly inside single-quoted strings,
+ * double-quoted strings, or provably untagged template literals.
  * Replacing those raw bytes with `\u0000` preserves exact runtime behavior
  * while keeping server-side NUL rejection intact.
  *
- * Returns `undefined` if any `\0` appears outside a string/template literal,
- * after an odd backslash escape, or if lexing hits an unterminated literal.
+ * Returns `undefined` for `.jsx`/`.tsx`, directive prologues, tagged templates
+ * (including any template where the preceding token cannot prove it is
+ * untagged), `\0` outside literals, after an odd backslash escape, or if
+ * lexing hits an unterminated literal.
  */
 export function safeTextImportFix(
   path: string,
@@ -144,7 +178,10 @@ export function safeTextImportFix(
     | "regex"
     | "regex-class";
   let mode: Mode = "code";
-  const templateBraceDepths: number[] = [];
+  let lastCodeToken: CodeToken | null = null;
+  let currentLiteralStartPrev: CodeToken | null = null;
+  let currentLiteralHasNull = false;
+  const templateStack: Array<{ braceDepth: number; tagged: boolean }> = [];
   const replacePositions: number[] = [];
 
   for (let i = 0; i < content.length; i += 1) {
@@ -153,6 +190,7 @@ export function safeTextImportFix(
 
     if (mode === "code") {
       if (ch === "\0") return undefined;
+      if (/\s/.test(ch)) continue;
       if (ch === "/" && next === "/") {
         mode = "line-comment";
         i += 1;
@@ -160,27 +198,58 @@ export function safeTextImportFix(
         mode = "block-comment";
         i += 1;
       } else if (ch === "'") {
+        currentLiteralStartPrev = lastCodeToken;
+        currentLiteralHasNull = false;
         mode = "single";
       } else if (ch === '"') {
+        currentLiteralStartPrev = lastCodeToken;
+        currentLiteralHasNull = false;
         mode = "double";
       } else if (ch === "`") {
+        templateStack.push({
+          braceDepth: 0,
+          tagged: !prevProvesUntaggedTemplate(lastCodeToken),
+        });
         mode = "template";
       } else if (ch === "{") {
-        if (templateBraceDepths.length > 0) {
-          templateBraceDepths[templateBraceDepths.length - 1]! += 1;
+        if (templateStack.length > 0) {
+          templateStack[templateStack.length - 1]!.braceDepth += 1;
         }
+        lastCodeToken = { kind: "punct", value: "{" };
       } else if (ch === "}") {
-        if (templateBraceDepths.length > 0) {
-          const top = templateBraceDepths.length - 1;
-          if (templateBraceDepths[top] === 0) {
-            templateBraceDepths.pop();
+        if (templateStack.length > 0) {
+          const top = templateStack.length - 1;
+          if (templateStack[top]!.braceDepth === 0) {
             mode = "template";
-          } else {
-            templateBraceDepths[top]! -= 1;
+            continue;
           }
+          templateStack[top]!.braceDepth -= 1;
         }
-      } else if (ch === "/" && prevAllowsRegex(content, i)) {
+        lastCodeToken = { kind: "punct", value: "}" };
+      } else if (ch === "/" && prevAllowsRegex(lastCodeToken)) {
         mode = "regex";
+      } else if (ch === "=" && next === ">") {
+        lastCodeToken = { kind: "punct", value: "=>" };
+        i += 1;
+      } else if (ch === "." && next === "." && content[i + 2] === ".") {
+        lastCodeToken = { kind: "punct", value: "..." };
+        i += 2;
+      } else if (/[A-Za-z_$]/.test(ch)) {
+        let end = i + 1;
+        while (end < content.length && /[A-Za-z0-9_$]/.test(content[end]!)) {
+          end += 1;
+        }
+        lastCodeToken = { kind: "ident", value: content.slice(i, end) };
+        i = end - 1;
+      } else if (/[0-9]/.test(ch)) {
+        let end = i + 1;
+        while (end < content.length && /[0-9A-Za-z_.]/.test(content[end]!)) {
+          end += 1;
+        }
+        lastCodeToken = { kind: "other", value: "number" };
+        i = end - 1;
+      } else {
+        lastCodeToken = { kind: "punct", value: ch };
       }
       continue;
     }
@@ -206,6 +275,12 @@ export function safeTextImportFix(
       } else if (ch === "[") {
         mode = "regex-class";
       } else if (ch === "/") {
+        let flagsEnd = i + 1;
+        while (flagsEnd < content.length && /[A-Za-z]/.test(content[flagsEnd]!)) {
+          flagsEnd += 1;
+        }
+        i = flagsEnd - 1;
+        lastCodeToken = { kind: "other", value: "regex" };
         mode = "code";
       } else if (ch === "\n") {
         return undefined;
@@ -232,18 +307,46 @@ export function safeTextImportFix(
       continue;
     }
     if (ch === "\0") {
+      if (
+        mode === "template" &&
+        templateStack[templateStack.length - 1]!.tagged
+      ) {
+        return undefined;
+      }
+      currentLiteralHasNull = true;
       replacePositions.push(i);
       continue;
     }
-    if (mode === "single" && ch === "'") {
-      mode = "code";
-    } else if (mode === "double" && ch === '"') {
+    if (
+      (mode === "single" && ch === "'") ||
+      (mode === "double" && ch === '"')
+    ) {
+      // Fail closed on bare string statements that could act as directive prologues.
+      if (currentLiteralHasNull) {
+        const atStatementStart =
+          currentLiteralStartPrev === null ||
+          (currentLiteralStartPrev.kind === "punct" &&
+            (currentLiteralStartPrev.value === ";" ||
+              currentLiteralStartPrev.value === "{"));
+        if (atStatementStart) {
+          let look = i + 1;
+          while (look < content.length && (content[look] === " " || content[look] === "\t" || content[look] === "\r")) {
+            look += 1;
+          }
+          if (look >= content.length || content[look] === ";" || content[look] === "\n") {
+            return undefined;
+          }
+        }
+      }
+      lastCodeToken = { kind: "other", value: "string" };
       mode = "code";
     } else if (mode === "template") {
       if (ch === "`") {
+        templateStack.pop();
+        lastCodeToken = { kind: "other", value: "`" };
         mode = "code";
       } else if (ch === "$" && next === "{") {
-        templateBraceDepths.push(0);
+        lastCodeToken = null;
         mode = "code";
         i += 1;
       }
@@ -251,7 +354,7 @@ export function safeTextImportFix(
   }
 
   if (mode !== "code" && mode !== "line-comment") return undefined;
-  if (templateBraceDepths.length > 0 || replacePositions.length === 0) {
+  if (templateStack.length > 0 || replacePositions.length === 0) {
     return undefined;
   }
 

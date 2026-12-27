@@ -17,6 +17,13 @@ import {
   zipEntries,
 } from "./source-import";
 import { safeTextImportFix } from "./source-import-repair";
+import {
+  chooseImportTransportMode,
+  D1_SAFE_MANIFEST_MAX_BYTES,
+  estimateSerializedSourceManifestBytes,
+  packStagedImportBatches,
+  STAGED_IMPORT_SINGLE_FILE_THRESHOLD_BYTES,
+} from "./source-import-client-plan";
 import { commitImport } from "./service/source-import";
 import { THEME_PUBLIC_LIMITS } from "./theme-public-files";
 import { THEME_SYNC_LIMITS } from "./local-dev/theme-sync/sync-protocol";
@@ -875,4 +882,112 @@ it("offers opt-in NUL-to-\\u0000 repair only when every NUL byte lies inside JS/
   const repairedReady = await withExcluded.repair();
   if ("issues" in repairedReady) throw Error("expected repaired import");
   expect(repairedReady.files.map((f) => f.path)).toEqual(["src/lib/keys.ts"]);
+});
+
+it("refuses NUL repair for tagged templates, ambiguous template prefixes, JSX/TSX files, and directive prologues", () => {
+  // Tagged templates must never be rewritten (raw strings observe backslashes).
+  expect(safeTextImportFix("src/lib/t.ts", "const x = String.raw`a\0b`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = sql`SELECT '\0'`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = tag /* comment */ `a\0b`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = fn()`a\0b`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = obj[0]`a\0b`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = (fn)`a\0b`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = obj.tag`a\0b`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "const x = async`a\0b`;")).toBeUndefined();
+  // TSX/JSX attributes do not unescape \u0000.
+  expect(safeTextImportFix("src/c.tsx", 'export const C = () => <div title="a\0b" />;')).toBeUndefined();
+  expect(safeTextImportFix("src/c.jsx", 'export const C = () => <div title="a\0b" />;')).toBeUndefined();
+  // Bare statement strings could act as directive prologues.
+  expect(safeTextImportFix("src/d.ts", '"a\0b";')).toBeUndefined();
+  // Nested untagged template inside tagged template expression stays refused when outer tagged template has NUL,
+  // while plain untagged template after =, return, :, (, etc. is accepted.
+  expect(safeTextImportFix("src/lib/t.ts", "const x = tag`${`ok`}\0`;")).toBeUndefined();
+  expect(safeTextImportFix("src/lib/t.ts", "export function k(a: string) { return `${a}\0b`; }")).toBeDefined();
+});
+
+it("chooses small-site vs staged-batch transport, streams >2.8 MiB files, packs <=250/4.25 MiB, and predicts manifest bytes", () => {
+  const mkFiles = (count: number, size = 10) =>
+    Array.from({ length: count }, (_, i) => ({
+      path: `src/f-${String(i).padStart(4, "0")}.ts`,
+      size,
+      content: "x".repeat(size),
+    }));
+
+  expect(chooseImportTransportMode({ files: mkFiles(499) }).mode).toBe("small-site");
+  expect(chooseImportTransportMode({ files: mkFiles(500) }).mode).toBe("small-site");
+  expect(chooseImportTransportMode({ files: mkFiles(501) }).mode).toBe("staged-batch");
+
+  // Few large files also trigger staged-batch even when count <= 500.
+  const largeOne = STAGED_IMPORT_SINGLE_FILE_THRESHOLD_BYTES + 1024;
+  expect(
+    chooseImportTransportMode({
+      files: [
+        { path: "public/a.bin", size: largeOne, read: async () => new Uint8Array() },
+        { path: "package.json", size: 10, content: "{}" },
+      ],
+    }).mode,
+  ).toBe("staged-batch");
+
+  // Exact manifest byte estimate matches serialized v1 schema.
+  const sample = [
+    { path: "src/pages/index.tsx", size: 12, content: "export {};\n" },
+    { path: "public/a.png", size: 100 },
+    { path: "src/data/big.json", size: 1_200_000 },
+  ];
+  const est = estimateSerializedSourceManifestBytes(sample, new Set(["src/data/big.json"]));
+  const exact = utf8EncodedByteLength(
+    JSON.stringify({
+      version: 1,
+      algorithm: "sha256",
+      files: [
+        { path: "public/a.png", digest: "0".repeat(64), sizeBytes: 100, mimeType: "image/png", isEntry: false, encoding: "binary" },
+        { path: "src/data/big.json", digest: "0".repeat(64), sizeBytes: 1_200_000, mimeType: "application/json", isEntry: false, encoding: "utf8-blob" },
+        { path: "src/pages/index.tsx", digest: "0".repeat(64), sizeBytes: 12, mimeType: "text/typescript", isEntry: true },
+      ],
+    }),
+  );
+  expect(est).toBe(exact);
+
+  // 10k realistic paths predict > 1.9 MB before any upload.
+  const longFiles = Array.from({ length: 10_000 }, (_, i) => ({
+    path: `src/data/items/item-${String(i).padStart(4, "0")}.json`,
+    size: 500,
+    read: async () => new Uint8Array(),
+  }));
+  const longDecision = chooseImportTransportMode({
+    files: longFiles,
+    textStoragePlan: {
+      inlinePaths: new Set(),
+      textBlobPaths: new Set(longFiles.map((f) => f.path)),
+      inlineJsonBytes: 0,
+      estimatedRequestBodyBytes: 0,
+    },
+  });
+  expect(longDecision.manifestExceedsLimit).toBe(true);
+  expect(longDecision.estimatedManifestBytes).toBeGreaterThan(D1_SAFE_MANIFEST_MAX_BYTES);
+
+  // Packer enforces 250-item cap and 25 MiB streamed-verify cap (lone 25 MiB gets own batch).
+  const envArgs = {
+    storefrontId: "s",
+    themeId: "t",
+    sessionId: "00000000-0000-4000-8000-000000000001",
+    expectedSourceGeneration: 1,
+  };
+  const many = packStagedImportBatches(
+    Array.from({ length: 501 }, (_, i) => ({
+      wire: { kind: "utf8" as const, path: `src/f-${i}.ts`, content: "a" },
+    })),
+    envArgs,
+  );
+  expect(many.map((b) => b.items.length)).toEqual([250, 250, 1]);
+
+  const bigStreams = packStagedImportBatches(
+    [
+      { wire: { kind: "binary", path: "public/a.png", digest: "a".repeat(64) }, streamedBytes: 20 * 1024 * 1024 },
+      { wire: { kind: "binary", path: "public/b.png", digest: "b".repeat(64) }, streamedBytes: 20 * 1024 * 1024 },
+      { wire: { kind: "binary", path: "public/c.png", digest: "c".repeat(64) }, streamedBytes: 25 * 1024 * 1024 },
+    ],
+    envArgs,
+  );
+  expect(bigStreams.map((b) => b.items.length)).toEqual([1, 1, 1]);
 });

@@ -354,6 +354,7 @@ export interface ThemeSourceStore {
     sessionId: string;
     batchId: string;
     createdBy: string;
+    expectedSourceGeneration?: number;
     items: readonly StageImportBatchItem[];
   }): Promise<StagedImportBatchResult>;
 
@@ -366,6 +367,7 @@ export interface ThemeSourceStore {
     themeId: string;
     sessionId: string;
     batchIds: readonly string[];
+    batchDigests?: Readonly<Record<string, string>>;
     expectedSourceGeneration: number;
     createdBy: string;
     revisionMessage?: string;
@@ -376,6 +378,21 @@ export interface ThemeSourceStore {
     receiptCount: number;
     merged: MergedStagedImportSession;
   }>;
+
+  /**
+   * Checks whether an import session already committed when the HTTP commit
+   * response was lost, so the client never blindly resends an import.
+   */
+  checkImportSessionStatus?(args: {
+    storefrontId: string;
+    themeId: string;
+    sessionId: string;
+    expectedSourceGeneration: number;
+  }): Promise<
+    | { status: "committed"; sourceGeneration: number; revisionNumber: number }
+    | { status: "not-committed"; sourceGeneration: number }
+    | { status: "superseded"; sourceGeneration: number }
+  >;
 
   /**
    * Which of these digests have no bytes stored, so a client uploads only

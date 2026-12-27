@@ -15,9 +15,15 @@ import type { ThemeBinaryCommitRequest } from "../storage/theme-binary-commit";
 import type { ThemeTextBlobCommitRequest } from "../storage/theme-text-blob-commit";
 import { isBinaryThemeFile } from "../dto/storefront-theme-file.dto";
 import { THEME_SYNC_LIMITS } from "../local-dev/theme-sync/sync-protocol";
+import { formatImportSessionRevisionMessage } from "../storage/theme-source-import-staging";
+
+const sessionIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
 export const importSchema = listThemeFilesInputSchema.extend({
   expectedSourceGeneration: z.number().int().nonnegative(),
+  sessionId: sessionIdSchema.optional(),
   files: z.array(
     z.union([
       z.object({ path: z.string(), content: z.string() }),
@@ -42,7 +48,8 @@ export async function commitImport(
   input: z.infer<typeof importSchema>,
   createdBy: string,
 ) {
-  const { storefrontId, themeId, files, expectedSourceGeneration } = input;
+  const { storefrontId, themeId, files, expectedSourceGeneration, sessionId } =
+    input;
   const hasTextBlobs = files.some(
     (f) => "encoding" in f && f.encoding === "utf8-blob",
   );
@@ -122,7 +129,9 @@ export async function commitImport(
     expectedSourceGeneration,
     createdBy,
     createRevision: true,
-    revisionMessage: "Import site source",
+    revisionMessage: sessionId
+      ? formatImportSessionRevisionMessage(sessionId, "Import site source")
+      : "Import site source",
     workspaceSnapshot: snapshot.entries,
     sourceImport: true,
   });
@@ -131,10 +140,19 @@ export async function commitImport(
 
 export const stagedImportCommitSchema = listThemeFilesInputSchema.extend({
   expectedSourceGeneration: z.number().int().nonnegative(),
-  sessionId: z
-    .string()
-    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+  sessionId: sessionIdSchema,
   batchIds: z.array(z.string().regex(/^[a-z0-9_-]{1,32}$/)).min(1).max(200),
+  batchDigests: z
+    .record(
+      z.string().regex(/^[a-z0-9_-]{1,32}$/),
+      z.string().regex(/^[a-f0-9]{64}$/),
+    )
+    .optional(),
+});
+
+export const importSessionStatusSchema = listThemeFilesInputSchema.extend({
+  expectedSourceGeneration: z.number().int().nonnegative(),
+  sessionId: sessionIdSchema,
 });
 
 export async function commitStagedImport(
@@ -147,6 +165,7 @@ export async function commitStagedImport(
     themeId: input.themeId,
     sessionId: input.sessionId,
     batchIds: input.batchIds,
+    batchDigests: input.batchDigests,
     expectedSourceGeneration: input.expectedSourceGeneration,
     createdBy,
     revisionMessage: "Import site source",
