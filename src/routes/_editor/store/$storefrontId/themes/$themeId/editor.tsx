@@ -36,11 +36,6 @@ export const Route = createFileRoute(
   // VisualEditorPending immediately, then run the ordered reads in the browser.
   ssr: false,
   loader: async ({ context, params, cause }) => {
-    // Its container takes longest to come up, so it does not wait for the
-    // reads below. Not for a preload, nor when an open editor loads again.
-    if (cause === "enter") {
-      void wakeThemePreviewServer({ data: params }).catch(() => undefined);
-    }
     const detailQuery = storefrontThemeQueries.detail(
       params.storefrontId,
       params.themeId,
@@ -50,16 +45,34 @@ export const Route = createFileRoute(
       params.themeId,
     );
 
-    // Context may provision missing catalog routes with OCC. Source must be
-    // read after that write, never raced against it or hydrated from old cache.
-    const detail = await context.queryClient.ensureQueryData(detailQuery);
-    // The preview reads the source itself, so once provisioning has settled
-    // it starts beside the reads left here; the editor joins the same query.
-    if (cause === "enter" && detail?.success) {
+    // Its container takes longest to come up, so it does not wait for the
+    // reads below. Not for a preload, nor when an open editor loads again.
+    if (cause === "enter") {
+      void wakeThemePreviewServer({ data: params }).catch(() => undefined);
+    }
+
+    // Context may initialise an empty Starter workspace with OCC. The file
+    // tree must still be read after that settles.
+    const detailPromise = context.queryClient.ensureQueryData(detailQuery);
+
+    // Already-initialized Themes (every Astro Theme and every Start Theme
+    // that already has files) start their Live Preview in parallel with
+    // `detailQuery` instead of waiting for its round-trip. An empty
+    // uninitialized Starter returns `PREVIEW_STARTER_INITIALIZING` without
+    // touching a container and retries once after `detailPromise` settles.
+    if (cause === "enter") {
       void context.queryClient.prefetchQuery(
-        themePreviewServerQueries.forTheme(params.storefrontId, params.themeId),
+        themePreviewServerQueries.forTheme(
+          params.storefrontId,
+          params.themeId,
+          {
+            waitForStarterInit: () => detailPromise,
+          },
+        ),
       );
     }
+
+    const detail = await detailPromise;
     await context.queryClient.fetchQuery(filesQuery).catch(() => undefined);
     return detail;
   },

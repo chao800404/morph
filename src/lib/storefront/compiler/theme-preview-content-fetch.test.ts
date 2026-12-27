@@ -26,7 +26,7 @@ type PreviewWindow = {
 function previewFrame(snapshot: unknown) {
   let source = themePreviewContentModuleSource();
   const imports = [
-    /import \{[^}]*\} from "\.\/preview\/preview-protocol";\n/,
+    /import \{[^}]*\} from "\.\/preview\/preview-runtime";\n/,
     /import initialSnapshot from "\.\/preview-content-snapshot";\n/,
   ];
   for (const pattern of imports) {

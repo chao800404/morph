@@ -20,6 +20,9 @@ export type PreviewBridgeIdentity = Readonly<{
   capabilities: readonly PreviewCapability[];
 }>;
 
+/** Returned before touching a container when a parallel preview start meets an empty uninitialized Starter. */
+export const PREVIEW_STARTER_INITIALIZING_ERROR = "PREVIEW_STARTER_INITIALIZING";
+
 /**
  * What a transport reports serving after a start: the bridge of the plan it
  * materialized, and the server instance that bridge is bound to.

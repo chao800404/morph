@@ -169,7 +169,7 @@ export const ASTRO_PREVIEW_DEV_SERVER = {
 
 /** Source of the client module every Astro Live Preview page loads. */
 export function astroPreviewClientSource(locateNonce: string | null = null): string {
-  return `import { documentPreviewRuntimeChannel } from "/src/morph/preview/preview-protocol.ts";
+  return `import { documentPreviewRuntimeChannel } from "/src/morph/preview/preview-runtime.ts";
 ${
     locateNonce
       ? `

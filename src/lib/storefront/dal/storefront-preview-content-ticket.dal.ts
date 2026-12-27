@@ -175,6 +175,7 @@ export const storefrontPreviewContentTicketDal = {
       id: string;
       framework: string | null;
       previewRuntime: "client" | "start" | null;
+      starterVersion: unknown;
     };
     templates: Array<{
       id: string;
@@ -191,7 +192,8 @@ export const storefrontPreviewContentTicketDal = {
   } | null> {
     const batchResults = (await env.DATABASE.batch([
       env.DATABASE.prepare(
-        `SELECT t.id, t.framework, t.preview_runtime AS previewRuntime
+        `SELECT t.id, t.framework, t.preview_runtime AS previewRuntime,
+                t.metadata AS metadata
          FROM storefront_themes t
          JOIN storefronts s
            ON s.id = t.storefront_id
@@ -233,9 +235,26 @@ export const storefrontPreviewContentTicketDal = {
           id: string;
           framework: string | null;
           previewRuntime: "client" | "start" | null;
+          metadata?: unknown;
         }
       | undefined;
     if (!themeRow) return null;
+
+    let starterVersion: unknown;
+    const rawMetadata = themeRow.metadata;
+    if (typeof rawMetadata === "string") {
+      try {
+        const parsed = JSON.parse(rawMetadata) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object") {
+          starterVersion = parsed.starterTemplateVersion;
+        }
+      } catch {
+        starterVersion = undefined;
+      }
+    } else if (rawMetadata && typeof rawMetadata === "object") {
+      starterVersion = (rawMetadata as Record<string, unknown>)
+        .starterTemplateVersion;
+    }
 
     const templateRows = (templatesResult?.results ?? []) as Array<{
       id: string;
@@ -297,6 +316,7 @@ export const storefrontPreviewContentTicketDal = {
         id: themeRow.id,
         framework: themeRow.framework ?? null,
         previewRuntime: themeRow.previewRuntime ?? null,
+        starterVersion,
       },
       templates,
       pages,

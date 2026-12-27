@@ -908,3 +908,154 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
     ]);
   });
 });
+
+describe("themePreviewStartClientSource while an initial client route is still pending", () => {
+  function start(options: {
+    state?: Record<string, unknown>;
+    tsr?: Record<string, unknown>;
+    readyState?: string;
+    now?: () => number;
+  }) {
+    const loadBridge = vi.fn(async () => {});
+    const timers: Array<() => void> = [];
+    const lines: string[] = [];
+    const router: Record<string, unknown> = {
+      invalidate: async () => {},
+      ...(options.state ? { state: options.state } : {}),
+    };
+    const browser: Record<string, unknown> = {
+      __TSR_ROUTER__: router,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      ...(options.tsr ? { $_TSR: options.tsr } : {}),
+    };
+    const execution = runInNewContext(
+      `(async () => { ${themePreviewStartClientSource()
+        .replace(/^import .*;\n/, "")
+        .replace('import("/src/morph/preview-content.ts")', "contentPromise")
+        .replace('import("/src/morph/preview-bridge.ts")', "loadBridge()")} })()`,
+      {
+        window: browser,
+        document: {
+          readyState: options.readyState ?? "complete",
+          body: hydratedBody(),
+        },
+        performance: { now: options.now ?? (() => 0) },
+        setTimeout: (callback: () => void) => {
+          timers.push(callback);
+          return timers.length;
+        },
+        clearTimeout: () => {},
+        requestAnimationFrame: (callback: () => void) => callback(),
+        console: { info: (line: string) => lines.push(line) },
+        documentPreviewIdentity: () => "0123456789abcdef0123456789abcdef",
+        documentPreviewRuntimeChannel: () => ({}),
+        parseEditorToPreviewWindowEvent: () => null,
+        contentPromise: Promise.resolve({ updatePreviewContent: () => {} }),
+        loadBridge,
+      },
+    ) as Promise<void>;
+    const settle = async () => {
+      for (let turn = 0; turn < 50; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        const timer = timers.shift();
+        if (!timer) break;
+        timer();
+      }
+      await execution;
+    };
+    return { router, loadBridge, timers, lines, settle };
+  }
+
+  it("waits while a child match is pending (even with status=idle) or while status=pending/isLoading=true", async () => {
+    const state: Record<string, unknown> = {
+      status: "idle",
+      isLoading: false,
+      matches: [
+        { routeId: "__root__", status: "success" },
+        { routeId: "/route-delta-csr", status: "pending" },
+      ],
+    };
+    const client = start({ state, tsr: { buffer: [], hydrated: true } });
+    for (let turn = 0; turn < 2; turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(client.timers.length, "still polling while match is pending").toBe(1);
+      client.timers.shift()!();
+    }
+    expect(client.loadBridge).not.toHaveBeenCalled();
+
+    // Router starts loading: status="pending", isLoading=true
+    state.status = "pending";
+    state.isLoading = true;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.timers.length, "still polling while router is loading").toBe(1);
+    client.timers.shift()!();
+    expect(client.loadBridge).not.toHaveBeenCalled();
+
+    // Even if matches settle before status returns to idle, keep waiting.
+    state.matches = [
+      { routeId: "__root__", status: "success" },
+      { routeId: "/route-delta-csr", status: "success" },
+    ];
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.timers.length, "still polling while status=pending").toBe(1);
+    client.timers.shift()!();
+    expect(client.loadBridge).not.toHaveBeenCalled();
+
+    // Only isLoading=true remains.
+    state.status = "idle";
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.timers.length, "still polling while isLoading=true").toBe(1);
+    client.timers.shift()!();
+    expect(client.loadBridge).not.toHaveBeenCalled();
+
+    // Router settles completely.
+    state.isLoading = false;
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toMatch(
+      /^\[preview-frame\] frame hydration waited router=yes react=yes tsr=hydrated /,
+    );
+  });
+
+  it("does not wait on a held deferred <Await> stream when router state is idle and matches settled", async () => {
+    const client = start({
+      readyState: "loading",
+      tsr: { buffer: [], hydrated: true },
+      state: {
+        status: "idle",
+        isLoading: false,
+        matches: [
+          { routeId: "__root__", status: "success" },
+          { routeId: "/rm-defer", status: "success" },
+        ],
+      },
+    });
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toMatch(
+      /^\[preview-frame\] frame hydration waited router=yes react=yes tsr=hydrated readyState=loading /,
+    );
+  });
+
+  it("gives up after HYDRATION_WAIT_LIMIT_MS when a match stays pending", async () => {
+    let clock = 0;
+    const client = start({
+      tsr: { buffer: [], hydrated: true },
+      state: {
+        status: "idle",
+        isLoading: false,
+        matches: [{ routeId: "/stuck-csr", status: "pending" }],
+      },
+      now: () => clock,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.loadBridge).not.toHaveBeenCalled();
+    clock = 30_001;
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toMatch(
+      /^\[preview-frame\] frame hydration timed-out router=yes react=yes tsr=hydrated readyState=complete waitedMs=30001 /,
+    );
+  });
+});

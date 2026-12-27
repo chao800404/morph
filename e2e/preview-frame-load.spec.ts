@@ -192,7 +192,7 @@ test.describe("a Live Preview frame that is slow to load", () => {
  * soon as the page reports it — well inside the watchdog's window — and, when
  * the interruption does not end, giving up after that one reconnect.
  */
-const INTERRUPTED_MODULE = "/src/morph/preview/preview-sizing-css.ts";
+const INTERRUPTED_MODULE = "/src/morph/preview/preview-runtime.ts";
 
 function interruptedModule() {
   return {
