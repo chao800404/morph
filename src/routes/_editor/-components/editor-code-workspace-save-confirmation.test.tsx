@@ -784,6 +784,27 @@ function setupLostWrites(files: StorefrontThemeFileDTO[] = [heroFile]) {
 }
 
 describe("a lost Code save, confirmed later", () => {
+  it("does not treat a queued shortcut as confirmation of a later lost autosave", async () => {
+    const t = setupLostWrites();
+    const draft = BASELINE + "\n// offline";
+    t.edit(draft);
+    await advance(700);
+    expect(t.sent()).toEqual([draft]);
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await advance(0);
+    await t.calls[0]!.lose({ landed: false });
+    await advance(2_000);
+    expect(t.sent()).toEqual([draft]);
+    expect(serverFile(HERO)?.unconfirmedContent).toBe(draft);
+    expect(t.editor().value).toBe(draft);
+
+    await t.save();
+    expect(t.sent()).toEqual([draft, draft]);
+    await expect(t.calls[1]!.confirmEarlierWrite()).resolves.toBe("not-landed");
+    await t.calls[1]!.succeed();
+    expect(t.serverWrites).toEqual([draft]);
+  });
+
   it("keeps an undo when a reload finds the lost write landed", async () => {
     const t = setupLostWrites();
     t.edit(`${BASELINE}\n`);
