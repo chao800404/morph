@@ -1,13 +1,18 @@
 import { expect, it, vi } from "vitest";
+import JSZip from "jszip";
 import {
   checkImportFramework,
   classify,
+  folderEntries,
   MAX_IMPORT_TEXT_FILES,
   planImport,
+  reviewImport,
   validateImport,
+  zipEntries,
 } from "./source-import";
 import { commitImport } from "./service/source-import";
 import { THEME_PUBLIC_LIMITS } from "./theme-public-files";
+import { THEME_SYNC_LIMITS } from "./local-dev/theme-sync/sync-protocol";
 import {
   collectSiteMigrationFiles,
   DEFAULT_SITE_MIGRATIONS_DIR,
@@ -347,4 +352,263 @@ it("skips repository demonstration media and preserves WebM audio outside public
   expect(classify("public/content/intro.webm")).toBe("binary");
   expect(classify("assets/audio/lesson/intro.webm")).toBe("binary");
   expect(classify("assets/audio/.private/intro.webm")).toBeNull();
+});
+
+const folderFile = (relPath: string, bytes: Uint8Array) => ({
+  webkitRelativePath: relPath,
+  name: relPath.split("/").pop() ?? relPath,
+  arrayBuffer: async () => new Uint8Array(bytes).buffer,
+});
+
+it("reports single text file > 1 MiB with actual size, limit, and path without reading later entries", async () => {
+  const oversizedBytes = new Uint8Array(THEME_SYNC_LIMITS.maxFileBytes + 262_144); // 1.25 MiB
+  oversizedBytes.fill(97);
+  const laterRead = vi.fn(async () => new Uint8Array([97]));
+  let err: unknown;
+  try {
+    await reviewImport([
+      file("site/src/data/en.json", oversizedBytes),
+      { path: "site/src/later.ts", read: laterRead },
+    ]);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(Error);
+  const msg = (err as Error).message;
+  expect(msg).toMatch(/Single text file exceeds/i);
+  expect(msg).toContain("src/data/en.json");
+  expect(msg).toContain("1.25 MiB (1,310,720 bytes)");
+  expect(msg).toContain("1.00 MiB (1,048,576 bytes)");
+  expect(msg).not.toMatch(/Total text size/i);
+  expect(laterRead).not.toHaveBeenCalled();
+
+  // Also check folderEntries and validateImport.
+  await expect(
+    reviewImport(folderEntries([folderFile("site\\src\\data\\en.json", oversizedBytes)])),
+  ).rejects.toThrow(/Single text file exceeds.*1\.00 MiB \(1,048,576 bytes\).*src\/data\/en\.json.*1\.25 MiB \(1,310,720 bytes\)/s);
+
+  expect(() =>
+    validateImport([{ path: "src/data/en.json", size: oversizedBytes.length }]),
+  ).toThrow(/Single text file exceeds.*1\.00 MiB \(1,048,576 bytes\).*src\/data\/en\.json.*1\.25 MiB \(1,310,720 bytes\)/s);
+});
+
+it("distinguishes cumulative text > 8 MiB from single-file size in ZIP, folder, and commitImport", async () => {
+  const chunkSize = 905 * 1024;
+  const smallCrossingSize = 80 * 1024;
+  const chunkBytes = new Uint8Array(chunkSize).fill(97);
+  const liveBytes = new Uint8Array(smallCrossingSize).fill(98);
+  const expectedTotal = 9 * chunkSize + smallCrossingSize;
+
+  // 1. Entry[] direct check + single-pass read stop invariant
+  const laterRead = vi.fn(async () => new Uint8Array([99]));
+  const entries = [
+    ...Array.from({ length: 9 }, (_, i) =>
+      file(`site/docs/chunk-${String(i).padStart(2, "0")}.json`, chunkBytes),
+    ),
+    file("site/docs/reviews/live.json", liveBytes),
+    { path: "site/src/later.ts", read: laterRead },
+  ];
+  let entryMsg = "";
+  try {
+    await reviewImport(entries);
+  } catch (e) {
+    entryMsg = (e as Error).message;
+  }
+  expect(entryMsg).toMatch(/Total text size exceeds/i);
+  expect(entryMsg).not.toMatch(/The text file is too large/i);
+  expect(entryMsg).not.toMatch(/Single text file/i);
+  expect(entryMsg).toContain("8.00 MiB (8,388,608 bytes)");
+  expect(entryMsg).toContain("docs/reviews/live.json");
+  expect(entryMsg).toContain("80.0 KiB (81,920 bytes)");
+  expect(entryMsg).toContain("docs/chunk-00.json");
+  expect(entryMsg).toContain("905.0 KiB (926,720 bytes)");
+  expect(laterRead).not.toHaveBeenCalled();
+
+  // 2. Real ZIP archive via zipEntries
+  const zip = new JSZip();
+  for (let i = 0; i < 9; i += 1) {
+    zip.file(`site/docs/chunk-${String(i).padStart(2, "0")}.json`, chunkBytes);
+  }
+  zip.file("site/docs/reviews/live.json", liveBytes);
+  const archive = await zip.generateAsync({ type: "arraybuffer" });
+  await expect(reviewImport(await zipEntries(archive))).rejects.toThrow(
+    /Total text size exceeds.*8\.00 MiB \(8,388,608 bytes\).*docs\/reviews\/live\.json.*docs\/chunk-00\.json/s,
+  );
+
+  // 3. Folder import via folderEntries
+  const folderList = [
+    ...Array.from({ length: 9 }, (_, i) =>
+      folderFile(`site/docs/chunk-${String(i).padStart(2, "0")}.json`, chunkBytes),
+    ),
+    folderFile("site/docs/reviews/live.json", liveBytes),
+  ];
+  await expect(reviewImport(folderEntries(folderList))).rejects.toThrow(
+    /Total text size exceeds.*8\.00 MiB \(8,388,608 bytes\).*docs\/reviews\/live\.json.*docs\/chunk-00\.json/s,
+  );
+
+  // 4. Server commitImport stays atomic (never calls saveFilesBatch) and reports exact total
+  const saveFilesBatch = vi.fn();
+  const store = {
+    saveFilesBatch,
+    getWorkspaceSnapshotWithGeneration: async () => ({
+      sourceGeneration: 1,
+      entries: [],
+    }),
+  };
+  let commitMsg = "";
+  try {
+    await commitImport(
+      store,
+      {
+        storefrontId: "s",
+        themeId: "t",
+        expectedSourceGeneration: 1,
+        files: [
+          ...Array.from({ length: 9 }, (_, i) => ({
+            path: `docs/chunk-${String(i).padStart(2, "0")}.json`,
+            content: "a".repeat(chunkSize),
+          })),
+          { path: "docs/reviews/live.json", content: "b".repeat(smallCrossingSize) },
+        ],
+      },
+      "actor",
+    );
+  } catch (e) {
+    commitMsg = (e as Error).message;
+  }
+  expect(commitMsg).toMatch(/Total text size exceeds/i);
+  expect(commitMsg).toContain(expectedTotal.toLocaleString("en-US"));
+  expect(commitMsg).toContain("docs/reviews/live.json");
+  expect(commitMsg).toContain("docs/chunk-00.json");
+  expect(saveFilesBatch).not.toHaveBeenCalled();
+});
+
+it("reports exact importable file counts > 5,000, stops reading, and ignores duplicate paths when counting", async () => {
+  const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  // 5,000 unique importable files (3,000 binary + 2,000 text) + 2 duplicates must NOT trigger the 5,000-file count error.
+  const dupEntries = [
+    ...Array.from({ length: 3000 }, (_, i) =>
+      file(`public/img/a-${i}.png`, pngHeader),
+    ),
+    ...Array.from({ length: 2000 }, (_, i) => file(`src/f-${i}.ts`)),
+    file("src/f-0.ts"),
+    file("src/f-1.ts"),
+  ];
+  const dupReview = await reviewImport(dupEntries);
+  expect("issues" in dupReview).toBe(true);
+  if ("issues" in dupReview) {
+    expect(dupReview.issues.map((i) => i.path)).toContain("src/f-0.ts");
+    expect(dupReview.issues.map((i) => i.path)).toContain("src/f-1.ts");
+  }
+
+  // 5,005 unique importable files + 1 skipped file must report 5,005 (not 5,006), limit 5,000, and top dir.
+  const readSpy = vi.fn(async () => new Uint8Array([65]));
+  const tooMany = [
+    file("dist/ignored.js"),
+    ...Array.from({ length: 3000 }, (_, i) =>
+      file(`public/img/a-${i}.png`, pngHeader),
+    ),
+    ...Array.from({ length: 2005 }, (_, i) =>
+      i < 2000
+        ? file(`src/gen/f-${i}.ts`)
+        : { path: `src/gen/f-${i}.ts`, read: readSpy },
+    ),
+  ];
+  let countMsg = "";
+  try {
+    await reviewImport(tooMany);
+  } catch (e) {
+    countMsg = (e as Error).message;
+  }
+  expect(countMsg).toMatch(/Too many files/i);
+  expect(countMsg).toContain("5,005");
+  expect(countMsg).toContain("5,000");
+  expect(countMsg).toContain("src/gen/f-2000.ts");
+  expect(countMsg).toContain("public/img");
+  expect(readSpy).not.toHaveBeenCalled();
+
+  expect(() =>
+    validateImport([
+      ...Array.from({ length: 3005 }, (_, i) => ({
+        path: `public/img/p-${i}.png`,
+        size: 1,
+      })),
+      ...Array.from({ length: 2000 }, (_, i) => ({
+        path: `src/a/f-${i}.ts`,
+        size: 1,
+      })),
+    ]),
+  ).toThrow(/5,005.*5,000.*src\/a\/f-1995\.ts.*public\/img/s);
+});
+
+it("reports exact text file count > 2,000 without reading the 2,001st text file", async () => {
+  const extraRead = vi.fn(async () => new Uint8Array([65]));
+  const entries = [
+    file("public/logo.png", new Uint8Array([137, 80, 78, 71])),
+    file("dist/ignored.js"),
+    ...Array.from({ length: MAX_IMPORT_TEXT_FILES }, (_, i) =>
+      file(`docs/notes/n-${i}.md`),
+    ),
+    ...Array.from({ length: 5 }, (_, i) => ({
+      path: `docs/notes/extra-${i}.md`,
+      read: extraRead,
+    })),
+  ];
+  let msg = "";
+  try {
+    await reviewImport(entries);
+  } catch (e) {
+    msg = (e as Error).message;
+  }
+  expect(msg).toMatch(/Too many text files/i);
+  expect(msg).toContain("2,005");
+  expect(msg).toContain("2,000");
+  expect(msg).toContain("docs/notes/extra-0.md");
+  expect(msg).toContain("docs/notes");
+  expect(extraRead).not.toHaveBeenCalled();
+
+  expect(() =>
+    validateImport(
+      Array.from({ length: MAX_IMPORT_TEXT_FILES + 5 }, (_, i) => ({
+        path: `docs/notes/n-${i}.md`,
+        size: 1,
+      })),
+    ),
+  ).toThrow(/Too many text files.*2,005.*2,000.*docs\/notes\/n-2000\.md.*docs\/notes/s);
+});
+
+it("distinguishes single binary file > 25 MiB from total binary size > 1 GiB", async () => {
+  const singleBytes = new Uint8Array(THEME_PUBLIC_LIMITS.maxFileBytes + 1024);
+  const laterRead = vi.fn(async () => new Uint8Array([1]));
+  let singleMsg = "";
+  try {
+    await reviewImport([
+      file("public/huge.bin", singleBytes),
+      { path: "public/later.bin", read: laterRead },
+    ]);
+  } catch (e) {
+    singleMsg = (e as Error).message;
+  }
+  expect(singleMsg).toMatch(/Single binary file exceeds/i);
+  expect(singleMsg).toContain("public/huge.bin");
+  expect(singleMsg).toContain("25.00 MiB (26,214,400 bytes)");
+  expect(laterRead).not.toHaveBeenCalled();
+
+  // validateImport: single file > 25 MiB AND cumulative > 1 GiB
+  expect(() =>
+    validateImport([
+      { path: "public/huge.bin", size: THEME_PUBLIC_LIMITS.maxFileBytes + 1 },
+    ]),
+  ).toThrow(/Single binary file exceeds.*25\.00 MiB \(26,214,400 bytes\).*public\/huge\.bin/s);
+
+  const chunk = 20 * 1024 * 1024;
+  expect(() =>
+    validateImport([
+      ...Array.from({ length: 52 }, (_, i) => ({
+        path: `public/v-${String(i).padStart(2, "0")}.png`,
+        size: chunk,
+      })),
+      { path: "public/tiny-cross.png", size: 1024 },
+    ]),
+  ).toThrow(/Total binary size exceeds.*1\.00 GiB \(1,073,741,824 bytes\).*public\/v-51\.png.*public\/v-00\.png/s);
 });

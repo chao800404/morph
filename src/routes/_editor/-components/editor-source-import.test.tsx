@@ -148,3 +148,23 @@ it("reviews all issues and requires a separate replacement after safe repair", a
   expect(replace.hasAttribute("disabled")).toBe(false);
   expect(mocks.commit).not.toHaveBeenCalled();
 });
+
+it("displays the cumulative text limit refusal instead of blaming the crossing file as oversized", async () => {
+  const zip = new JSZip();
+  const chunk = "a".repeat(905 * 1024);
+  for (let i = 0; i < 9; i += 1) {
+    zip.file(`root/docs/chunk-${String(i).padStart(2, "0")}.json`, chunk);
+  }
+  zip.file("root/docs/reviews/live.json", "b".repeat(80 * 1024));
+  const bytes = await zip.generateAsync({ type: "arraybuffer" });
+  render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
+  fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
+    target: { files: [{ arrayBuffer: async () => bytes }] },
+  });
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/Total text size exceeds/i);
+  expect(alert.textContent).toContain("8.00 MiB (8,388,608 bytes)");
+  expect(alert.textContent).toContain("docs/reviews/live.json");
+  expect(alert.textContent).toContain("docs/chunk-00.json");
+});
