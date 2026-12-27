@@ -625,6 +625,7 @@ describe.each<Mode>(["shell", "workspace"])(
  * lost write, and nothing the author did after it.
  */
 type LostWriteCall = {
+  refuseEarlier: () => Promise<void>;
   path: string;
   content: string;
   /** No answer: the shell records the write as unconfirmed and fails it. */
@@ -660,6 +661,13 @@ function setupLostWrites(files: StorefrontThemeFileDTO[] = [heroFile]) {
         calls.push({
           path,
           content,
+          refuseEarlier: async () => {
+            await act(async () => {
+              useThemeWorkspaceStore.getState().markRefusedEarlier(path, scope);
+              reject(new Error("An earlier save was refused"));
+              await vi.advanceTimersByTimeAsync(0);
+            });
+          },
           lose: async ({ landed }) => {
             if (landed) land(path, content);
             await act(async () => {
@@ -784,6 +792,26 @@ function setupLostWrites(files: StorefrontThemeFileDTO[] = [heroFile]) {
 }
 
 describe("a lost Code save, confirmed later", () => {
+  it("holds a queued shortcut when an autosave is refused after sign-in verification", async () => {
+    const t = setupLostWrites();
+    const draft = BASELINE + "\n// earlier";
+    t.edit(draft);
+    await advance(700);
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await advance(0);
+    await t.calls[0]!.refuseEarlier();
+    await advance(3_000);
+    expect(t.sent()).toEqual([draft]);
+    expect(serverFile(HERO)?.refusedEarlier).toBe(true);
+    expect(t.editor().value).toBe(draft);
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await advance(0);
+    expect(t.sent()).toEqual([draft, draft]);
+    await t.calls[1]!.succeed();
+    expect(t.serverWrites).toEqual([draft]);
+  });
+
   it("does not treat a queued shortcut as confirmation of a later lost autosave", async () => {
     const t = setupLostWrites();
     const draft = BASELINE + "\n// offline";

@@ -4009,7 +4009,8 @@ const EditorCodeWorkspaceContent = forwardRef<
 
       if (source === "manual") clearAutoSaveTimer(path);
 
-      const unconfirmedAtStart = readFileState(path)?.unconfirmedContent;
+      const fileAtStart = readFileState(path);
+      const unconfirmedAtStart = fileAtStart?.unconfirmedContent;
       const originalContent = getCurrentEditorContent(path);
       if (!inFlightWriteRef.current && isConfirmed(path, originalContent)) {
         return "already-confirmed";
@@ -4089,10 +4090,15 @@ const EditorCodeWorkspaceContent = forwardRef<
           writeKey = buildWriteKey(path, content);
         }
 
-        // A shortcut queued before the network failure cannot acknowledge it.
-        // Formatting and waiting for a previous write can both yield here.
-        const unconfirmedNow = readFileState(path)?.unconfirmedContent;
-        if (unconfirmedNow !== undefined && unconfirmedNow !== unconfirmedAtStart) {
+        // Formatting or waiting on another write can outlive its failure.
+        // A shortcut queued before that failure cannot acknowledge it.
+        const fileNow = readFileState(path);
+        const unconfirmedNow = fileNow?.unconfirmedContent;
+        if (
+          (unconfirmedNow !== undefined && unconfirmedNow !== unconfirmedAtStart) ||
+          (fileNow?.refusedEarlier && !fileAtStart?.refusedEarlier) ||
+          (fileNow?.sourceConflict && !fileAtStart?.sourceConflict)
+        ) {
           return "held";
         }
         if (isConfirmed(path, content)) return "already-confirmed";
