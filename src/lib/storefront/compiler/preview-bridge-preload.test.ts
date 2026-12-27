@@ -49,7 +49,7 @@ describe("the modules a preview page fetches for its bridge", () => {
     const named = new Set(previewBridgeModulePaths());
     expect(named.size).toBe(previewBridgeModulePaths().length);
     const needed = reachable(THEME_PREVIEW_BRIDGE_PATH);
-    expect(needed.size).toBeGreaterThan(10);
+    expect(needed.size).toBe(4);
     for (const path of needed) expect([...named]).toContain(path);
     for (const path of named) expect([...sources.keys()]).toContain(path);
   });

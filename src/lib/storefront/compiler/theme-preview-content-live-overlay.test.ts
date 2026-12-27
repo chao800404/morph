@@ -23,7 +23,7 @@ type Content = { slots: Record<string, Record<string, unknown>>; hiddenSlots: st
 function previewPage(snapshot: unknown, pathname = "/") {
   let source = themePreviewContentModuleSource();
   for (const pattern of [
-    /import \{[^}]*\} from "\.\/preview\/preview-protocol";\n/,
+    /import \{[^}]*\} from "\.\/preview\/preview-runtime";\n/,
     /import initialSnapshot from "\.\/preview-content-snapshot";\n/,
   ]) {
     if (!pattern.test(source)) throw new Error(`the module no longer has ${pattern}`);

@@ -16,11 +16,16 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { writeFileIfChanged } from "./write-if-changed.mjs";
 import { join } from "node:path";
 
+const require = createRequire(import.meta.url);
+const esbuild = createRequire(require.resolve("vite"))("esbuild");
+
 const ROOT = process.cwd();
 const EDITOR = "src/lib/storefront/editor";
+const RUNTIME_OUT_PATH = "src/morph/preview/preview-runtime.ts";
 
 /**
  * Modules the bridge needs from outside the editor directory.
@@ -145,6 +150,145 @@ if (unresolved.length > 0) {
   );
 }
 
+// Bundle the 18 validated modules into ONE self-contained browser ESM module so
+// every Live Preview framework fetches 1 runtime file instead of 18.
+const fileByName = new Map(
+  MODULES.map((name, index) => [name, files[index].content]),
+);
+const BARREL_EXPORTS = `
+export {
+  postPreviewToEditorMessage,
+  documentPreviewRuntimeChannel,
+  parseEditorToPreviewWindowEvent,
+  documentPreviewIdentity,
+  acceptedEditorCapabilities,
+  PREVIEW_CAPABILITIES,
+  PREVIEW_SERVED_INSTANCE_TIMING,
+  previewServedInstanceFromEntries,
+  PREVIEW_SERVED_CONTENT_TIMING,
+  previewServedContentFromEntries,
+  PREVIEW_SERVED_WRITES_TIMING,
+  previewServedWritesFromEntries,
+} from "./preview-protocol";
+export { takeBootstrapNonce } from "./preview-channel-bootstrap";
+export {
+  astroBasisAckVerdict,
+  previewBoundaryNonce,
+  collectPreviewEditableNodes,
+  createSelectionFieldRefusalLog,
+  PREVIEW_SOURCE_SECTION_PREFIX,
+  previewSectionSelector,
+  previewSourceIdentityReport,
+  selectionFieldRefusal,
+  resolvePageStandIn,
+  findPreviewSelectionRestoreElement,
+  resolvePreviewSelectionRestoreElement,
+  resolveSelectable,
+  selectionForEditor,
+  selectionKindOf,
+  selectionMetadata,
+  selectionStyleSnapshot,
+} from "./preview-dom";
+export { appliedStyleRules } from "./preview-style-rules";
+export { startPreviewHeightReporter } from "./preview-height-reporter";
+export { startViewportFrame } from "./preview-viewport-frame";
+export {
+  createPreviewSelectionOverlays,
+  isPreviewEditorUiMutation,
+} from "./preview-selection-overlays";
+export {
+  createSelectionStylePreview,
+  selectionStylePreviewNeedsOverlayUpdate,
+} from "./selection-style-preview";
+export { createInlineTextEditor } from "./inline-text-editor";
+export {
+  getFieldPathValue,
+  setFieldPathValue,
+} from "./selection-taxonomy";
+export {
+  isCompatibleReorderTarget,
+  reorderCommitFor,
+  reorderIdentity,
+} from "./preview-reorder-identity";
+`;
+
+const VIRTUAL_NS = "morph-preview-bridge";
+const buildResult = await esbuild.build({
+  stdin: {
+    contents: BARREL_EXPORTS,
+    resolveDir: ROOT,
+    sourcefile: "__preview-runtime-barrel.ts",
+    loader: "ts",
+  },
+  bundle: true,
+  write: false,
+  metafile: true,
+  format: "esm",
+  target: "es2022",
+  platform: "browser",
+  minify: false,
+  keepNames: true,
+  treeShaking: true,
+  legalComments: "none",
+  plugins: [
+    {
+      name: "morph-preview-bridge-in-memory",
+      setup(build) {
+        build.onResolve({ filter: /.*/ }, (args) => {
+          if (args.kind === "entry-point") return null;
+          if (!args.path.startsWith("./")) {
+            return {
+              errors: [
+                {
+                  text: `generate-preview-bridge-sources: unexpected non-local import "${args.path}" from "${args.importer}"`,
+                },
+              ],
+            };
+          }
+          const name = args.path.replace(/^\.\//, "").replace(/\.ts$/, "");
+          if (!fileByName.has(name)) {
+            return {
+              errors: [
+                {
+                  text: `generate-preview-bridge-sources: unresolved local import "${args.path}" from "${args.importer}"`,
+                },
+              ],
+            };
+          }
+          return { path: name, namespace: VIRTUAL_NS };
+        });
+        build.onLoad({ filter: /.*/, namespace: VIRTUAL_NS }, (args) => {
+          const contents = fileByName.get(args.path);
+          if (contents === undefined) {
+            return {
+              errors: [
+                {
+                  text: `generate-preview-bridge-sources: missing virtual module "${args.path}"`,
+                },
+              ],
+            };
+          }
+          return { contents, loader: "ts" };
+        });
+      },
+    },
+  ],
+});
+
+const outputEntry = Object.values(buildResult.metafile.outputs)[0];
+if (!outputEntry || outputEntry.imports.length > 0) {
+  throw new Error(
+    `generate-preview-bridge-sources: bundled preview runtime must have zero external imports, found: ${JSON.stringify(outputEntry?.imports ?? [])}`,
+  );
+}
+const bundledRuntime = `${buildResult.outputFiles[0].text.trimEnd()}\nexport type PreviewCapability = (typeof PREVIEW_CAPABILITIES)[number];\n`;
+if (/\b(process\.|require\()/.test(bundledRuntime) || /["']node:/.test(bundledRuntime)) {
+  throw new Error(
+    "generate-preview-bridge-sources: bundled preview runtime contains forbidden Node/CommonJS references.",
+  );
+}
+const outputFiles = [{ path: RUNTIME_OUT_PATH, content: bundledRuntime }];
+
 /**
  * SHA-256 (hex) of the UTF-8 JSON of `[[path, content], ...]` over the copied
  * modules (as written into a Theme workspace) and the entry inputs above,
@@ -152,7 +296,7 @@ if (unresolved.length > 0) {
  * covered file's bytes, name, or the set of files changes it.
  */
 const hashed = [
-  ...files,
+  ...outputFiles,
   ...ENTRY_INPUTS.map((path) => ({
     path,
     content: readFileSync(join(ROOT, path), "utf8"),
@@ -174,7 +318,7 @@ const output = `/* eslint-disable */
 // prettier-ignore
 export const PREVIEW_BRIDGE_SOURCE_HASH = ${JSON.stringify(sourceHash)};
 // prettier-ignore
-export const GENERATED_PREVIEW_BRIDGE_SOURCES: ReadonlyArray<{ path: string; content: string }> = ${JSON.stringify(files, null, 2)};
+export const GENERATED_PREVIEW_BRIDGE_SOURCES: ReadonlyArray<{ path: string; content: string }> = ${JSON.stringify(outputFiles, null, 2)};
 `;
 
 if (check) {
@@ -196,6 +340,6 @@ if (check) {
 } else {
   const written = writeFileIfChanged(OUT, output);
   console.log(
-    `Copied ${files.length} preview bridge modules into the Theme workspace source set${written ? "" : " (unchanged)"}; PREVIEW_BRIDGE_SOURCE_HASH ${sourceHash}.`,
+    `Bundled ${files.length} preview bridge modules into ${outputFiles.length} file (${bundledRuntime.length} bytes)${written ? "" : " (unchanged)"}; PREVIEW_BRIDGE_SOURCE_HASH ${sourceHash}.`,
   );
 }

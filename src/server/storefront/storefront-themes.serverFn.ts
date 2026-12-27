@@ -121,25 +121,29 @@ export const getStorefrontThemeEditor = createServerFn({ method: "POST" })
       const editorOrigin = request
         ? new URL(request.url).origin
         : process.env.PUBLIC_URL || "http://localhost:3000";
-      if (!isUntrustedFetchSiteRequest(request)) {
-        await storefrontDal.ensureStoredStarterPreview({
-          storefrontId: data.storefrontId,
-          themeId: data.themeId,
-          createdBy: authContext.user.id,
-        });
-      }
       // The product catalog is no longer installed or updated here: like a
       // Starter upgrade, it waits for its author's review.
-      const [context, starterUpgrade] = await Promise.all([
-        storefrontThemeDal.findEditorContext(data.storefrontId, data.themeId),
-        storefrontDal.readStarterUpgradeStatus({
-          storefrontId: data.storefrontId,
-          themeId: data.themeId,
-        }),
-      ]);
+      const starterState = await storefrontDal.readEditorStarterContext({
+        storefrontId: data.storefrontId,
+        themeId: data.themeId,
+        createdBy: authContext.user.id,
+        allowProvision: !isUntrustedFetchSiteRequest(request),
+      });
+      const context =
+        starterState.sourceFiles !== undefined
+          ? await storefrontThemeDal.findEditorContext(
+              data.storefrontId,
+              data.themeId,
+              { sourceFiles: starterState.sourceFiles },
+            )
+          : await storefrontThemeDal.findEditorContext(
+              data.storefrontId,
+              data.themeId,
+            );
       if (!context) {
         return fail("Storefront theme not found", { error: "NOT_FOUND" });
       }
+      const starterUpgrade = starterState.starterUpgrade;
       // Where this author's preview will be framed, so its frame can sign in
       // while the preview starts (early-preview-sign-in.ts).
       const previewOrigin = expectedPreviewAccessOrigin(

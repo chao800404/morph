@@ -10,7 +10,10 @@ import {
   INVALID_THEME_ROUTES,
   themeRoutesPreviewMessage,
 } from "@/lib/storefront/theme-route-refusal";
-import { parsePreviewServing } from "@/lib/storefront/editor/preview-serving";
+import {
+  parsePreviewServing,
+  PREVIEW_STARTER_INITIALIZING_ERROR,
+} from "@/lib/storefront/editor/preview-serving";
 import { POSSIBLE_SAVE_SOURCES } from "@/lib/storefront/editor/source-saved-elsewhere";
 import {
   parsePreviewServedInstance,
@@ -33,6 +36,7 @@ import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
 import { isBinaryThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
+import { isEmptyStarterAwaitingProvision } from "@/lib/storefront/dal/storefront.dal";
 import { storefrontThemeDal } from "@/lib/storefront/dal/storefront-theme.dal";
 import { themeSourceStore } from "@/lib/storefront/storage/theme-storage.server";
 import {
@@ -147,6 +151,10 @@ const themePreviewServerInputSchema = z.object({
   themeId: idSchema("storefront theme"),
 });
 
+const startThemePreviewServerInputSchema = themePreviewServerInputSchema.extend({
+  deferIfStarterUninitialized: z.boolean().optional(),
+});
+
 const touchThemePreviewServerInputSchema = themePreviewServerInputSchema.extend(
   {
     /**
@@ -177,7 +185,9 @@ async function computePreviewWorkspaceFingerprint(parts: readonly string[]) {
 }
 
 export const startThemePreviewServer = createServerFn({ method: "POST" })
-  .validator((data: unknown) => parseInput(themePreviewServerInputSchema, data))
+  .validator((data: unknown) =>
+    parseInput(startThemePreviewServerInputSchema, data),
+  )
   .middleware([commerceAdminMiddleware])
   .handler(async ({ data: input, context }) => {
     if (!input.success) return input;
@@ -329,6 +339,19 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       }),
     );
     if (entries.length === 0) {
+      if (
+        input.data.deferIfStarterUninitialized &&
+        isEmptyStarterAwaitingProvision({
+          framework: editorContext.theme.framework,
+          previewRuntime: editorContext.theme.previewRuntime,
+          starterVersion: editorContext.theme.starterVersion,
+        })
+      ) {
+        return fail(
+          "Initial Starter files are still being prepared before starting Live Preview.",
+          { error: PREVIEW_STARTER_INITIALIZING_ERROR },
+        );
+      }
       return fail("This theme has no files to preview.", {
         error: "THEME_EMPTY",
       });

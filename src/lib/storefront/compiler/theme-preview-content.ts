@@ -385,7 +385,7 @@ export function themePreviewContentModuleSource(): string {
   parseEditorToPreviewWindowEvent,
   postPreviewToEditorMessage,
   documentPreviewRuntimeChannel,
-} from "./preview/preview-protocol";
+} from "./preview/preview-runtime";
 import initialSnapshot from "./preview-content-snapshot";
 
 // A page keeps the snapshot it loaded with: the author's live edits are applied

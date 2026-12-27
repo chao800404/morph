@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   ensureStoredStarterPreview: vi.fn(async () => {}),
   findEditorContext: vi.fn(async () => null),
   readStarterUpgradeStatus: vi.fn(async () => null),
+  readEditorStarterContext: vi.fn(async () => ({ starterUpgrade: null })),
   listAvailable: vi.fn(async () => []),
   getStoreSettings: vi.fn(async () => ({
     store: { id: "default", name: "Test", default_currency_code: "USD" },
@@ -55,6 +56,7 @@ vi.mock("@/lib/storefront/dal/storefront.dal", () => ({
   storefrontDal: {
     ensureStoredStarterPreview: state.ensureStoredStarterPreview,
     readStarterUpgradeStatus: state.readStarterUpgradeStatus,
+    readEditorStarterContext: state.readEditorStarterContext,
   },
 }));
 
@@ -100,7 +102,7 @@ describe("CMS SSR read loaders skip lazy setup writes on same-site and cross-sit
     expect(state.reconcileManagedVariants).toHaveBeenCalledOnce();
   });
 
-  it("getStorefrontThemeEditor skips ensureStoredStarterPreview on same-site and cross-site, and runs it on same-origin", async () => {
+  it("getStorefrontThemeEditor passes allowProvision=false on same-site and cross-site, and true on same-origin", async () => {
     const { getStorefrontThemeEditor } = await import(
       "./storefront/storefront-themes.serverFn"
     );
@@ -114,16 +116,26 @@ describe("CMS SSR read loaders skip lazy setup writes on same-site and cross-sit
     };
 
     for (const site of ["same-site", "cross-site"]) {
-      state.ensureStoredStarterPreview.mockClear();
+      state.readEditorStarterContext.mockClear();
       state.request = makeReq("/store/sf_1/themes/th_1/editor", site);
       await run(arg);
-      expect(state.ensureStoredStarterPreview, site).not.toHaveBeenCalled();
+      expect(state.readEditorStarterContext, site).toHaveBeenCalledWith({
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        createdBy: "u_1",
+        allowProvision: false,
+      });
     }
 
-    state.ensureStoredStarterPreview.mockClear();
+    state.readEditorStarterContext.mockClear();
     state.request = makeReq("/store/sf_1/themes/th_1/editor", "same-origin");
     await run(arg);
-    expect(state.ensureStoredStarterPreview).toHaveBeenCalledOnce();
+    expect(state.readEditorStarterContext).toHaveBeenCalledWith({
+      storefrontId: "sf_1",
+      themeId: "th_1",
+      createdBy: "u_1",
+      allowProvision: true,
+    });
   });
 
   it("getStoreCurrencySettings and listAvailableCurrencies pass skipInit=true on same-site and cross-site", async () => {
