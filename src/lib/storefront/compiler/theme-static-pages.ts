@@ -1,6 +1,6 @@
 import { assertNoPlatformRoutes } from "../storefront-path";
 import { spaShellConflict, validSpaRoutes } from "./theme-static-page-reader";
-import { independentPublicHtml, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
+import { independentPublicHtml, nativeOfflineShell, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import {
   astroNonCollectionDynamicTemplates,
@@ -61,7 +61,8 @@ function collectThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPag
     if (buildInput.compilerId !== NATIVE_START_COMPILER_ID) return [];
     const spa = nativeStartSpa(buildInput.files);
     const paths = spa?.paths ?? nativeStartPages(buildInput.files);
-    if (!spa && !paths.length) return [];
+    const offline = spa ? null : nativeOfflineShell(buildInput.files);
+    if (!spa && !offline && !paths.length) return [];
     if (
       !snapshot.publicationId ||
       snapshot.storefrontId !== buildInput.storefrontId ||
@@ -73,6 +74,14 @@ function collectThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPag
       );
     }
     const routes = THEME_FRAMEWORK_ROUTES[framework](buildInput.files);
+    if (offline) {
+      const destinations = routes.routes.filter(route =>
+        (route.path.replace(/\/+$/, "") || "/").toLowerCase() === offline.path.toLowerCase());
+      if (destinations.length !== 1 || destinations[0]?.path !== offline.path ||
+          !isStaticPageRoute(destinations[0])) {
+        throw new Error("SPA_HTML_CONFLICT: No unique fixed offline page.");
+      }
+    }
     const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
     const hashes = new Map<string, string>();
     const publicPaths = new Set(
@@ -117,11 +126,11 @@ function collectThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPag
         continue;
       const source = nativeHtmlSource.get(file.path);
       const conflictUrl = urlForHtmlArtifact(file.path);
-      if (spa && file.path === spa.artifactPath) {
+      if (file.path === (spa ?? offline)?.artifactPath) {
         const url = file.path.slice(PRERENDER_CLIENT_DIRECTORY.length);
         const conflict = spaShellConflict(
           file.path,
-          [...pathSet],
+          [...pathSet].filter(path => path !== offline?.path.toLowerCase()),
           args.files.map((item) => item.path),
         );
         if (conflict) throw new Error(conflict);
@@ -137,7 +146,7 @@ function collectThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPag
             `SPA_HTML_CONFLICT: ${file.path} conflicts at URL ${url}`,
           );
         }
-        const spaRoutes = routes.routes
+        const spaRoutes = offline ? [] : routes.routes
           .filter(isStaticPageRoute)
           .map((route) => route.path.replace(/\/+$/, "") || "/")
           .filter((route) => !paths.includes(route))
@@ -189,7 +198,8 @@ function collectThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPag
         );
       }
     }
-    if (spa && !shell) throw new Error(`INCOMPLETE_SPA_ARTIFACT: Missing ${spa.artifactPath}`);
+    const requiredShell = spa ?? offline;
+    if (requiredShell && !shell) throw new Error(`INCOMPLETE_SPA_ARTIFACT: Missing ${requiredShell.artifactPath}`);
     const pages = [...paths].sort().map((path) => {
       if (
         !routes.valid ||
