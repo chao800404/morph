@@ -15,6 +15,7 @@ import {
 import {
   checkThemeBinaryPath,
   checkThemePublicFiles,
+  isPagesPublicConfigPath,
   THEME_PUBLIC_LIMITS as limits,
 } from "./theme-public-files";
 import { checkThemePublicBytes } from "./theme-public-bytes";
@@ -42,6 +43,8 @@ export function classify(path: string) {
   // roots. List them in the import review without inflating them as text.
   if (/^(?:\.github\/.*|[^/]+)\.(?:png|jpe?g|gif|webp|avif|ico)$/i.test(path))
     return null;
+  // Allow Cloudflare Pages routing/header/redirect configs as bounded UTF-8 text.
+  if (isPagesPublicConfigPath(path)) return "text";
   // A src/ SVG is text, as sync and the editor carry it (themeTextFilePathSchema).
   // A compressed SVG is neither text nor a src/ binary: the plan lists it as skipped.
   if (

@@ -1,5 +1,6 @@
 import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
+import { composeStaticHeadersFile } from "../theme-framework/pages-routing-config";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "../theme-framework/theme-toolchains";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import { sandboxPackedWriter } from "@/lib/storefront/compiler/sandbox-file-writer";
@@ -32,6 +33,7 @@ import type {
   SiteSecretValue,
 } from "../site-bindings/site-secret-source";
 import { SITE_BINDING_NAME } from "../site-bindings/site-binding-admission";
+import { MORPH_ACCESS_GATED_BY_CORE_VAR } from "../pages-access-guard";
 
 const DEPLOY_ROOT = "/workspace/deploy";
 const SERVER_DIR = `${DEPLOY_ROOT}/server`;
@@ -236,6 +238,9 @@ function siteBindingsConfig(
       case "kv":
         add("kv_namespaces", { binding: binding.name, id: binding.namespaceId });
         break;
+      case "analytics_engine":
+        add("analytics_engine_datasets", { binding: binding.name, dataset: binding.dataset });
+        break;
       case "send_email":
         add("send_email", {
           name: binding.name,
@@ -349,13 +354,23 @@ export function wranglerDeployConfig(
             ...(buildMatch
               ? { [THEME_BUILD_ID_VAR]: buildMatch.themeBuildId }
               : {}),
+            ...(plan.accessGatedByCore
+              ? { [MORPH_ACCESS_GATED_BY_CORE_VAR]: "1" }
+              : {}),
           },
           keep_vars: false,
           observability: { enabled: plan.native.observabilityEnabled },
         }
-      : buildMatch
+      : buildMatch || plan.accessGatedByCore
         ? {
-            vars: { [THEME_BUILD_ID_VAR]: buildMatch.themeBuildId },
+            vars: {
+              ...(buildMatch
+                ? { [THEME_BUILD_ID_VAR]: buildMatch.themeBuildId }
+                : {}),
+              ...(plan.accessGatedByCore
+                ? { [MORPH_ACCESS_GATED_BY_CORE_VAR]: "1" }
+                : {}),
+            },
             keep_vars: false,
           }
         : {}),
@@ -710,11 +725,20 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       await writer.flush();
 
       // Static assets can be answered before the Worker runs, so headers the
-      // Worker sets never reach them; the platform's `_headers` does.
+      // Worker sets never reach them; the composed `_headers` keeps platform
+      // SVG/MD/PDF isolation rules last so they always win.
       await sandbox.writeFile(
         `${CLIENT_DIR}/_headers`,
-        svgIsolationHeadersFile(),
+        request.plan.staticHeaders
+          ? composeStaticHeadersFile(request.plan.staticHeaders)
+          : svgIsolationHeadersFile(),
       );
+      if (request.plan.staticRedirects) {
+        await sandbox.writeFile(
+          `${CLIENT_DIR}/_redirects`,
+          request.plan.staticRedirects,
+        );
+      }
 
       if (buildMatch) {
         await sandbox.writeFile(

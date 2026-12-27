@@ -311,6 +311,9 @@ export async function startLocalBuildPreviewWorker(
     await writeStoredFiles(clientDir, artifact.assets);
     await writeFiles(clientDir, [
       { path: "_headers", bytes: artifact.headersFile },
+      ...(artifact.redirectsFile
+        ? [{ path: "_redirects", bytes: artifact.redirectsFile }]
+        : []),
     ]);
     if (artifact.siteD1Migrations) {
       await writeStoredFiles(serverDir, artifact.siteD1Migrations.files);

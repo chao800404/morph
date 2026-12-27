@@ -271,6 +271,20 @@ export const THEME_PUBLIC_RESERVED_URL_PREFIXES: readonly string[] = [
 ];
 
 /**
+ * Cloudflare Pages routing/header/redirect text config files accepted under
+ * `public/` through the text-source pipeline (never binary upload).
+ */
+export const PAGES_PUBLIC_CONFIG_PATHS: ReadonlySet<string> = new Set([
+  "public/_headers",
+  "public/_redirects",
+  "public/_routes.json",
+]);
+
+export function isPagesPublicConfigPath(path: string): boolean {
+  return PAGES_PUBLIC_CONFIG_PATHS.has(path);
+}
+
+/**
  * Files that mean something to the static asset host or the browser rather
  * than being served as themselves.
  */

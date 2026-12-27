@@ -1,4 +1,13 @@
 import { workerFirst } from "../../theme-framework/worker-first";
+import {
+  applyStaticAssetHeaders,
+  matchStaticRedirect,
+  parseStaticHeadersFile,
+  parseStaticRedirectsFile,
+  type StaticHeaderRule,
+  type StaticRedirectRule,
+} from "../../theme-framework/pages-routing-config";
+import { isolateSvgResponse } from "../../theme-svg-isolation";
 import { mediaRange } from "../media-range";
 import { conditionalPreviewResponse } from "../preview-revalidation";
 import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
@@ -71,16 +80,18 @@ type StaticFile = Readonly<{
  * a list of thousands of files again for each picture on a page.
  */
 const KEPT_BUILDS = 4;
-const kept = new WeakMap<
-  R2BucketLike,
-  Map<string, ReadonlyMap<string, StaticFile>>
->();
+type CachedStaticBuild = Readonly<{
+  files: ReadonlyMap<string, StaticFile>;
+  headerRules: readonly StaticHeaderRule[];
+  redirectRules: readonly StaticRedirectRule[];
+}>;
+const kept = new WeakMap<R2BucketLike, Map<string, CachedStaticBuild>>();
 
 async function staticFiles(args: {
   buildId: string;
   readBuild(buildId: string): Promise<BuildPreviewBuildRecord | null>;
   r2Bucket: R2BucketLike;
-}): Promise<ReadonlyMap<string, StaticFile> | null> {
+}): Promise<CachedStaticBuild | null> {
   let builds = kept.get(args.r2Bucket);
   if (!builds) kept.set(args.r2Bucket, (builds = new Map()));
   const known = builds.get(args.buildId);
@@ -109,11 +120,22 @@ async function staticFiles(args: {
       contentType: asset.contentType,
     });
   }
+  const parsedHeaders = planned.plan.staticHeaders
+    ? parseStaticHeadersFile(planned.plan.staticHeaders)
+    : null;
+  const parsedRedirects = planned.plan.staticRedirects
+    ? parseStaticRedirectsFile(planned.plan.staticRedirects)
+    : null;
+  const cached: CachedStaticBuild = {
+    files,
+    headerRules: parsedHeaders?.ok ? parsedHeaders.value : [],
+    redirectRules: parsedRedirects?.ok ? parsedRedirects.value : [],
+  };
   if (builds.size >= KEPT_BUILDS) {
     builds.delete(builds.keys().next().value!);
   }
-  builds.set(args.buildId, files);
-  return files;
+  builds.set(args.buildId, cached);
+  return cached;
 }
 
 export type BuildPreviewStaticFile =
@@ -135,7 +157,7 @@ export async function openBuildPreviewStaticFile(args: {
 }): Promise<BuildPreviewStaticFile> {
   const { r2Bucket } = args;
   if (!r2Bucket) return { ok: false, reason: "ARTIFACT_UNREADABLE" };
-  const file = (await staticFiles({ ...args, r2Bucket }))?.get(args.path);
+  const file = (await staticFiles({ ...args, r2Bucket }))?.files.get(args.path);
   if (!file) return { ok: false, reason: "NOT_IN_BUILD" };
   const opened = await openStoredArtifact(r2Bucket, file.key, file);
   if (opened.ok) return { ok: true, body: opened.body };
@@ -160,10 +182,44 @@ export async function answerBuildPreviewStatic(args: {
   if (!r2Bucket || (request.method !== "GET" && request.method !== "HEAD")) {
     return null;
   }
-  const files = await staticFiles({ ...args, r2Bucket });
-  if (!files) return null;
+  const cached = await staticFiles({ ...args, r2Bucket });
+  if (!cached) return null;
+  const { files, headerRules, redirectRules } = cached;
+  const applyHeaders = (res: Response, pathname: string) =>
+    headerRules.length > 0
+      ? applyStaticAssetHeaders(headerRules, pathname, res, isolateSvgResponse)
+      : isolateSvgResponse(res);
   const found = staticAssetFor((path) => files.has(path), url.pathname);
-  if (!found) return null;
+  if (!found) {
+    const matchedRedirect =
+      redirectRules.length > 0 ? matchStaticRedirect(redirectRules, url.pathname) : null;
+    if (matchedRedirect && matchedRedirect.status !== 200 && matchedRedirect.status !== 404) {
+      return new Response(null, {
+        status: matchedRedirect.status,
+        headers: { location: matchedRedirect.location },
+      });
+    }
+    if (matchedRedirect?.status === 404) {
+      const target = files.get(matchedRedirect.location);
+      if (target) {
+        const opened = await openStoredArtifact(r2Bucket, target.key, target);
+        if (opened.ok) {
+          return applyHeaders(
+            new Response(request.method === "HEAD" ? null : (opened.body as BodyInit), {
+              status: 404,
+              headers: { "content-type": target.contentType },
+            }),
+            url.pathname,
+          );
+        }
+      }
+      return new Response("Not found.", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+    return null;
+  }
   if ("redirect" in found) {
     return new Response(null, {
       status: 307,
@@ -173,13 +229,16 @@ export async function answerBuildPreviewStatic(args: {
   const file = files.get(found.file)!;
   const opened = await openStoredArtifact(r2Bucket, file.key, file);
   if (!opened.ok) return null;
-  const response = new Response(opened.body as BodyInit, {
-    headers: {
-      "content-type": file.contentType,
-      etag: `"${file.sha256}"`,
-      "cache-control": "public, max-age=0, must-revalidate",
-    },
-  });
+  const response = applyHeaders(
+    new Response(opened.body as BodyInit, {
+      headers: {
+        "content-type": file.contentType,
+        etag: `"${file.sha256}"`,
+        "cache-control": "public, max-age=0, must-revalidate",
+      },
+    }),
+    url.pathname,
+  );
   return mediaRange(
     request,
     conditionalPreviewResponse(request, response),

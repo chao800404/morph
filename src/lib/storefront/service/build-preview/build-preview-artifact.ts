@@ -8,6 +8,7 @@ import {
 } from "../../compiler/stored-artifact-object";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
 import { svgIsolationHeadersFile } from "../../theme-svg-isolation";
+import { composeStaticHeadersFile } from "../../theme-framework/pages-routing-config";
 import {
   SITE_D1_MIGRATIONS_ARTIFACT_DIR,
   buildPreviewWorkerConfig,
@@ -96,6 +97,8 @@ export type BuildPreviewArtifact = Readonly<{
   assets: readonly BuildPreviewArtifactFile[];
   /** The platform `_headers` a deployment writes beside the assets. */
   headersFile: string;
+  /** Optional validated `_redirects` written beside the assets. */
+  redirectsFile?: string;
   /** The site's declared bindings, each emulated locally by the preview. */
   siteBindings: SiteBindingDeclaration;
   /**
@@ -363,7 +366,12 @@ export async function readBuildPreviewArtifact(args: {
       ),
       modules,
       assets,
-      headersFile: svgIsolationHeadersFile(),
+      headersFile: planned.plan.staticHeaders
+        ? composeStaticHeadersFile(planned.plan.staticHeaders)
+        : svgIsolationHeadersFile(),
+      ...(planned.plan.staticRedirects
+        ? { redirectsFile: planned.plan.staticRedirects }
+        : {}),
       siteBindings,
       siteD1Migrations:
         target && migrationFiles.length > 0

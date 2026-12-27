@@ -63,7 +63,6 @@ const BINDING_KEYS = [
   "services",
   "vectorize",
   "hyperdrive",
-  "analytics_engine_datasets",
   "ai",
   "browser",
   "workflows",
@@ -84,6 +83,8 @@ export type NativeThemeBuildPlan =
       /** Environment the build runs with. */
       env: Readonly<Record<string, string>>;
       command: readonly string[];
+      /** Optional post-build official Wrangler Pages Functions compile step. */
+      pagesFunctionsCompile?: Readonly<{ args: readonly string[] }>;
       /** Non-blocking notices for the author, reported with the build. */
       warnings?: readonly NativeBuildWarning[];
     }>
@@ -205,6 +206,136 @@ function startWorkerDefaults(
     compatibility_date: "2025-09-02",
     compatibility_flags: ["nodejs_compat"],
   });
+}
+
+const DEPLOY_ENV_IDENTITY_KEYS = new Set(["name", "workers_dev", "routes", "route"]);
+
+function canonicalReducedBindings(
+  config: Readonly<Record<string, unknown>>,
+  file: string,
+): { ok: true; hasAny: boolean; bindings: DeclaredSiteBinding[]; signature: string } | NativeBuildRefusal {
+  const bindings: DeclaredSiteBinding[] = [];
+  let hasAny = false;
+  for (const [key, value] of Object.entries(config)) {
+    if (!isWranglerSiteBindingKey(key) || value === undefined) continue;
+    hasAny = true;
+    if (!Array.isArray(value)) {
+      return refuseNativeBuild(
+        "SITE_BINDING_INVALID",
+        `${file} sets ${key} to something that is not a list. Fix "${key}" in ${file}.`,
+      );
+    }
+    for (const [index, entry] of value.entries()) {
+      const admitted = admitWranglerEntry(key, index, entry, file);
+      if ("ok" in admitted) return refuseNativeBuild(admitted.code, admitted.message.slice(admitted.code.length + 2));
+      if (admitted.kind !== "binding") {
+        return refuseNativeBuild(
+          "SITE_BINDING_INVALID",
+          `${file} declares ${key}[${index}] in a shape Morph has not checked.`,
+        );
+      }
+      bindings.push(admitted.binding);
+    }
+  }
+  const sorted = [...bindings].sort((a, b) =>
+    `${a.type}:${a.name}`.localeCompare(`${b.type}:${b.name}`),
+  );
+  return { ok: true, hasAny, bindings: sorted, signature: JSON.stringify(sorted) };
+}
+
+/**
+ * Strips named `env.*` blocks when they differ ONLY in deployment identity
+ * (`name`, `workers_dev`, `routes`, `route`) and/or resource IDs/names/datasets
+ * for identical reduced site bindings (e.g. Atlas's `env.preview` and
+ * `env.production` carrying different D1 UUIDs for the same `PLAYBACK_DB`).
+ * Fails closed with `NATIVE_WRANGLER_ENVIRONMENTS` on any divergence.
+ */
+export function normalizeWranglerEnvironments(
+  wrangler: Readonly<Record<string, unknown>>,
+  file: string,
+):
+  | Readonly<{ ok: true; config: Record<string, unknown>; notices: readonly NativeBuildWarning[] }>
+  | NativeBuildRefusal {
+  if (wrangler.env === undefined) {
+    return { ok: true, config: { ...wrangler }, notices: [] };
+  }
+  if (!isPlainObject(wrangler.env)) {
+    return refuseNativeBuild(
+      "NATIVE_WRANGLER_ENVIRONMENTS",
+      `${file} sets env to something other than an object.`,
+    );
+  }
+  const topBindings = canonicalReducedBindings(wrangler, file);
+  if (!topBindings.ok) return topBindings;
+
+  let expectedSignature = topBindings.hasAny ? topBindings.signature : null;
+  let promotedBindings: DeclaredSiteBinding[] | null = null;
+  for (const [envName, entry] of Object.entries(wrangler.env)) {
+    if (!isPlainObject(entry)) {
+      return refuseNativeBuild(
+        "NATIVE_WRANGLER_ENVIRONMENTS",
+        `${file} env.${envName} must be an object.`,
+      );
+    }
+    for (const key of Object.keys(entry)) {
+      if (!DEPLOY_ENV_IDENTITY_KEYS.has(key) && !isWranglerSiteBindingKey(key)) {
+        return refuseNativeBuild(
+          "NATIVE_WRANGLER_ENVIRONMENTS",
+          `${file} env.${envName}.${key} differs outside deployment identity and site bindings. Move the settings to the top level and remove "env".`,
+        );
+      }
+    }
+    const envBindings = canonicalReducedBindings(entry, `${file} (env.${envName})`);
+    if (!envBindings.ok) return envBindings;
+    if (!envBindings.hasAny) continue;
+    if (expectedSignature === null) {
+      expectedSignature = envBindings.signature;
+      promotedBindings = envBindings.bindings;
+    } else if (envBindings.signature !== expectedSignature) {
+      return refuseNativeBuild(
+        "NATIVE_WRANGLER_ENVIRONMENTS",
+        `${file} env.${envName} declares different binding names, types, or options than the other environments. Keep bindings identical across environments so Morph can map them cleanly.`,
+      );
+    }
+  }
+
+  const next: Record<string, unknown> = { ...wrangler };
+  delete next.env;
+  if (!topBindings.hasAny && promotedBindings) {
+    for (const binding of promotedBindings) {
+      const key = (Object.entries(WRANGLER_SITE_BINDING_KEYS).find(([, type]) => type === binding.type)?.[0]) as
+        | keyof typeof WRANGLER_SITE_BINDING_KEYS
+        | undefined;
+      if (!key) continue;
+      const list = (Array.isArray(next[key]) ? [...(next[key] as unknown[])] : []);
+      if (binding.type === "d1") {
+        list.push({ binding: binding.name, ...(binding.migrationsDir ? { migrations_dir: binding.migrationsDir } : {}) });
+      } else if (binding.type === "r2" || binding.type === "kv" || binding.type === "analytics_engine") {
+        list.push({ binding: binding.name });
+      } else if (binding.type === "send_email") {
+        list.push({
+          name: binding.name,
+          allowed_sender_addresses: [...binding.allowedSenderAddresses],
+          ...(binding.destinationAddress ? { destination_address: binding.destinationAddress } : {}),
+        });
+      } else if (binding.type === "ratelimit") {
+        list.push({ name: binding.name, simple: { limit: binding.limit, period: binding.period } });
+      }
+      next[key] = list;
+    }
+  }
+  return {
+    ok: true,
+    config: next,
+    notices: [
+      {
+        code: "NATIVE_IGNORED_DEPLOY_ENV",
+        message:
+          "Morph uses its own Worker name, domains, and isolated site resources. Named environment targets and resource identifiers are not applied.",
+        path: file,
+      },
+    ],
+  };
 }
 
 /**

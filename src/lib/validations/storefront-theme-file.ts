@@ -40,8 +40,14 @@ export const safeThemeFilePathSchema = z
  * them. The prefix is spelled here rather than imported: that module builds
  * on `safeThemeFilePathSchema` above.
  */
+const PAGES_PUBLIC_TEXT_CONFIG_PATHS = new Set([
+  "public/_headers",
+  "public/_redirects",
+  "public/_routes.json",
+]);
+
 export const themeTextFilePathSchema = safeThemeFilePathSchema.refine(
-  (p) => !p.startsWith("public/"),
+  (p) => !p.startsWith("public/") || PAGES_PUBLIC_TEXT_CONFIG_PATHS.has(p),
   "Files in public/ are uploaded, not written as text",
 );
 

@@ -12,6 +12,8 @@ import {
 } from "../compiler/stored-artifact-object";
 import type { SiteSecretSourceFactory, SiteSecretValue } from "../site-bindings/site-secret-source";
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
+import { MORPH_ACCESS_GATED_BY_CORE_VAR } from "../pages-access-guard";
+import { composeStaticHeadersFile } from "../theme-framework/pages-routing-config";
 import {
   isValidDirectUploadAssetHash,
   sha256DerivedAssetHasher,
@@ -63,6 +65,7 @@ export type DirectUploadWorkerBinding =
   | { type: "d1"; name: string; database_id: string }
   | { type: "r2_bucket"; name: string; bucket_name: string }
   | { type: "kv_namespace"; name: string; namespace_id: string }
+  | { type: "analytics_engine"; name: string; dataset: string }
   | {
       type: "send_email";
       name: string;
@@ -83,6 +86,7 @@ export type DirectUploadActualBinding = Readonly<{
   database_id?: string;
   bucket_name?: string;
   namespace_id?: string;
+  dataset?: string;
   text?: string;
   json?: unknown;
   allowed_sender_addresses?: readonly string[];
@@ -103,6 +107,7 @@ export type DirectUploadWorkerMetadata = Readonly<{
     jwt?: string;
     config: {
       _headers: string;
+      _redirects?: string;
       run_worker_first?: true | string[];
     };
   };
@@ -510,6 +515,13 @@ export function buildDirectUploadWorkerMetadata(
       text: options.buildMatch.themeBuildId,
     });
   }
+  if (plan.accessGatedByCore) {
+    bindings.push({
+      type: "plain_text",
+      name: MORPH_ACCESS_GATED_BY_CORE_VAR,
+      text: "1",
+    });
+  }
 
   if (plan.assetsBinding) {
     bindings.push({ type: "assets", name: plan.assetsBinding });
@@ -536,6 +548,13 @@ export function buildDirectUploadWorkerMetadata(
           type: "kv_namespace",
           name: binding.name,
           namespace_id: binding.namespaceId,
+        });
+        break;
+      case "analytics_engine":
+        bindings.push({
+          type: "analytics_engine",
+          name: binding.name,
+          dataset: binding.dataset,
         });
         break;
       case "send_email":
@@ -588,7 +607,10 @@ export function buildDirectUploadWorkerMetadata(
           assets: {
             ...(options.assetsJwt ? { jwt: options.assetsJwt } : {}),
             config: {
-              _headers: svgIsolationHeadersFile(),
+              _headers: plan.staticHeaders
+                ? composeStaticHeadersFile(plan.staticHeaders)
+                : svgIsolationHeadersFile(),
+              ...(plan.staticRedirects ? { _redirects: plan.staticRedirects } : {}),
               ...(options.buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
             },
           },
@@ -670,6 +692,12 @@ export function verifyCandidateVersionBindings(
       case "kv_namespace": {
         if (actual.namespace_id !== expected.namespace_id) {
           mismatched.push(`${key}:namespace_id`);
+        }
+        break;
+      }
+      case "analytics_engine": {
+        if (actual.dataset !== expected.dataset) {
+          mismatched.push(`${key}:dataset`);
         }
         break;
       }

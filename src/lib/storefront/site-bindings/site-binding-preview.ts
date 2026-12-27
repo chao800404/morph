@@ -38,6 +38,7 @@ export const SITE_BINDING_WRANGLER_KEYS = [
   "d1_databases",
   "kv_namespaces",
   "r2_buckets",
+  "analytics_engine_datasets",
   "send_email",
   "ratelimits",
 ] as const;
@@ -122,6 +123,7 @@ export function parseSiteBindingDeclaration(
       }
       case "r2":
       case "kv":
+      case "analytics_engine":
         parsed.push({ name, type: kind });
         break;
       case "send_email": {
@@ -227,6 +229,7 @@ export function previewLocalBindingsWranglerConfig(
     d1_databases: [],
     kv_namespaces: [],
     r2_buckets: [],
+    analytics_engine_datasets: [],
     send_email: [],
     ratelimits: [],
   };
@@ -247,6 +250,9 @@ export function previewLocalBindingsWranglerConfig(
         break;
       case "r2":
         config.r2_buckets.push({ binding: binding.name, bucket_name: localName(binding.name) });
+        break;
+      case "analytics_engine":
+        config.analytics_engine_datasets.push({ binding: binding.name, dataset: localName(binding.name) });
         break;
       case "send_email":
         config.send_email.push({

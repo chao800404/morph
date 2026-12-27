@@ -382,7 +382,7 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "analytics_engine_datasets",
     [{ binding: "AE" }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    "ok",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   [

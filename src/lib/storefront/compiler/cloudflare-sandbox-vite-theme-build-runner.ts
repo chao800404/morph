@@ -79,6 +79,7 @@ import {
 } from "../theme-framework";
 import {
   shortToolchainId,
+  SANDBOX_PLATFORM_WRANGLER_BIN,
   themeToolchainById,
   unregisteredToolchainRefusal,
   type ThemeToolchain,
@@ -1623,7 +1624,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const compileStart = Date.now();
-    const built = await sandbox.exec(commandLine, {
+    let built = await sandbox.exec(commandLine, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
       timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
@@ -1642,6 +1643,27 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           .join(" "),
       },
     });
+    if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {
+      addLog("info", "Compiling Cloudflare Pages Functions with platform Wrangler in Sandbox.");
+      const wranglerArgs = plan.pagesFunctionsCompile.args
+        .map((arg) => `'${arg.replace(/'/g, "'\\''")}'`)
+        .join(" ");
+      const pagesCmd = `mkdir -p .morph && ${SANDBOX_PLATFORM_WRANGLER_BIN} ${wranglerArgs}`;
+      const pagesBuilt = await sandbox.exec(pagesCmd, {
+        cwd: root,
+        timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
+        timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
+        env: {
+          CI: "true",
+          WRANGLER_SEND_METRICS: "false",
+          WRANGLER_HIDE_BANNER: "true",
+        },
+      });
+      if (pagesBuilt.stdout) addLog("info", pagesBuilt.stdout);
+      if (!(pagesBuilt.success ?? pagesBuilt.exitCode === 0)) {
+        built = pagesBuilt;
+      }
+    }
     const unreadFiles = publicFilesMarked
       ? await readUnreadFiles(sandbox, root)
       : new Set<string>();

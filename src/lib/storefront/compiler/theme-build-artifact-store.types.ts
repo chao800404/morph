@@ -5,6 +5,7 @@ import type {
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import type { NativeBuildProof } from "../theme-framework/native-start-proof";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
+import type { PagesProtectedRoute } from "../pages-access-guard";
 import type {
   OpenedStoredArtifact,
   StoredArtifactExpectation,
@@ -64,6 +65,12 @@ export type CanonicalThemeBuildManifest = {
     kind: "static" | "cloudflare-worker";
     workerEntry?: string;
     runWorkerFirst?: string[];
+    /** Validated authored static `_headers` text, composed with platform isolation last. */
+    staticHeaders?: string;
+    /** Validated authored static `_redirects` text (including `/* /404.html 404`). */
+    staticRedirects?: string;
+    /** Fail-closed Pages Functions routes requiring Access or staff auth. */
+    protectedRoutes?: readonly PagesProtectedRoute[];
     clientAssetsDirectory?: string;
     previewEntry?: string;
     /**

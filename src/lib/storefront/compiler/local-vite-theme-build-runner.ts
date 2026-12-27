@@ -1445,6 +1445,32 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           maxBuffer: 16 * 1024 * 1024,
         },
       );
+      if (plan.pagesFunctionsCompile) {
+        await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });
+        const wranglerEntry = path.join(
+          path.resolve(process.cwd(), "node_modules/wrangler/bin/wrangler.js"),
+        );
+        addLog("info", "Compiling Cloudflare Pages Functions with official Wrangler.");
+        await promisify(execFile)(
+          process.execPath,
+          [wranglerEntry, ...plan.pagesFunctionsCompile.args],
+          {
+            cwd: tempDir,
+            env: {
+              PATH: process.env.PATH,
+              HOME: tempDir,
+              CI: "true",
+              WRANGLER_SEND_METRICS: "false",
+              WRANGLER_HIDE_BANNER: "true",
+              ...(process.platform === "win32"
+                ? { SystemRoot: process.env.SystemRoot }
+                : {}),
+            },
+            timeout: Math.max(1, this.maxDurationMs - (Date.now() - startTime)),
+            maxBuffer: 16 * 1024 * 1024,
+          },
+        );
+      }
     } catch (error) {
       const detail = error as {
         stdout?: string;
