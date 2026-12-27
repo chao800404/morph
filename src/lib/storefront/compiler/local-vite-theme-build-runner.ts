@@ -531,16 +531,17 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         }
       }
 
-      // Binary files, one at a time: read, checked, written, released, so a
-      // build never holds more than one file's bytes. The containment rule
-      // is the one source is held to.
+      // Binary and large UTF-8 text-blob files, one at a time: read, checked,
+      // written, released, so a build never holds more than one file's bytes.
       const binaryFiles = input.binaryFiles ?? [];
-      if (binaryFiles.length > 0 && !input.readBinaryFile) {
+      const textBlobFiles = input.textBlobFiles ?? [];
+      const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
+      if (blobBackedFiles.length > 0 && !input.readBinaryFile) {
         throw new Error(
-          "BINARY_LOADER_MISSING: The build holds binary files but nothing can read their bytes.",
+          "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.",
         );
       }
-      for (const file of binaryFiles) {
+      for (const file of blobBackedFiles) {
         const refusal = refuseThemeWorkspacePath(file.path);
         if (refusal) throw new Error(refusal);
         const fullPath = path.resolve(tempDir, file.path);
@@ -1539,12 +1540,17 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     maxBytes: number;
   } {
     const binaryFiles = input.binaryFiles ?? [];
+    const textBlobFiles = input.textBlobFiles ?? [];
     return {
       maxFiles:
-        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+        this.maxSourceFiles +
+        binaryFiles.length +
+        textBlobFiles.length +
+        2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        textBlobFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
         this.maxOutputSizeBytes,
     };
   }

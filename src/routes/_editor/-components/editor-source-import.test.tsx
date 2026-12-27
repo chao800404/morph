@@ -149,7 +149,33 @@ it("reviews all issues and requires a separate replacement after safe repair", a
   expect(mocks.commit).not.toHaveBeenCalled();
 });
 
-it("displays the cumulative text limit refusal instead of blaming the crossing file as oversized", async () => {
+it("spills large text sets into utf8-blob via stage-text and keeps directory exclusion strictly opt-in", async () => {
+  const held = new Set<string>();
+  const ops: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      const parsed = new URL(url, "http://cms.test");
+      const op = parsed.searchParams.get("op")!;
+      ops.push(op);
+      if (op === "missing") {
+        const { digests } = JSON.parse(init.body as string) as {
+          digests: string[];
+        };
+        return Response.json({
+          data: { missing: digests.filter((d) => !held.has(d)) },
+        });
+      }
+      const buf = new Uint8Array(init.body as ArrayBuffer | Uint8Array);
+      const digest = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", buf)),
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join("");
+      held.add(digest);
+      return Response.json({ data: { digest } });
+    }),
+  );
+  mocks.commit.mockClear();
   const zip = new JSZip();
   const chunk = "a".repeat(905 * 1024);
   for (let i = 0; i < 9; i += 1) {
@@ -162,9 +188,80 @@ it("displays the cumulative text limit refusal instead of blaming the crossing f
   fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
     target: { files: [{ arrayBuffer: async () => bytes }] },
   });
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toMatch(/Total text size exceeds/i);
-  expect(alert.textContent).toContain("8.00 MiB (8,388,608 bytes)");
-  expect(alert.textContent).toContain("docs/reviews/live.json");
-  expect(alert.textContent).toContain("docs/chunk-00.json");
+  await screen.findByText(/Large-site storage:/i);
+  await screen.findByText("Import 10 files, 8,422,400 bytes");
+  // Nothing excluded by default.
+  const checkbox = screen.getByLabelText("Exclude docs/reviews/") as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  fireEvent.click(checkbox);
+  await screen.findByText(/Excluded by you 1 file/i);
+  fireEvent.click(screen.getByRole("button", { name: "Replace the workspace" }));
+  await screen.findByText("The workspace changed");
+  expect(ops[0]).toBe("missing");
+  expect(ops.slice(1).every((op) => op === "stage-text")).toBe(true);
+  expect(mocks.commit).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      files: expect.arrayContaining([
+        expect.objectContaining({
+          encoding: "utf8-blob",
+          digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+        }),
+      ]),
+    }),
+  });
+  vi.unstubAllGlobals();
+});
+
+it("keeps the import plan after an interrupted upload so retry resumes via op=missing", async () => {
+  const held = new Set<string>();
+  const ops: string[] = [];
+  let failOnce = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      const op = new URL(url, "http://cms.test").searchParams.get("op")!;
+      ops.push(op);
+      if (op === "missing") {
+        const { digests } = JSON.parse(init.body as string) as {
+          digests: string[];
+        };
+        return Response.json({
+          data: { missing: digests.filter((d) => !held.has(d)) },
+        });
+      }
+      if (failOnce) {
+        failOnce = false;
+        return Response.json({ error: "network" }, { status: 500 });
+      }
+      const buf = new Uint8Array(init.body as ArrayBuffer | Uint8Array);
+      const digest = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", buf)),
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join("");
+      held.add(digest);
+      return Response.json({ data: { digest } });
+    }),
+  );
+  mocks.commit.mockClear();
+  const zip = new JSZip();
+  zip.file("root/src/data/big.json", "x".repeat(1024 * 1024 + 10));
+  const bytes = await zip.generateAsync({ type: "arraybuffer" });
+  render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
+  fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
+    target: { files: [{ arrayBuffer: async () => bytes }] },
+  });
+  await screen.findByText(/Large-site storage:/i);
+  fireEvent.click(screen.getByRole("button", { name: "Replace the workspace" }));
+  await screen.findByText(/Upload failed/i);
+  // Plan stays open so retry does not require re-selecting the ZIP.
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: "Replace the workspace",
+    }).disabled,
+  ).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Replace the workspace" }));
+  await screen.findByText("The workspace changed");
+  expect(ops).toEqual(["missing", "stage-text", "missing", "stage-text"]);
+  vi.unstubAllGlobals();
 });

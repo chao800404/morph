@@ -19,10 +19,10 @@ export type ThemeRollbackFile =
  */
 export function rollbackFileOf(
   entry:
-    | Readonly<{ path: string; encoding: "binary"; blobDigest: string }>
+    | Readonly<{ path: string; encoding: "binary" | "utf8-blob"; blobDigest: string }>
     | Readonly<{ path: string; encoding?: "utf8"; content: string }>,
 ): ThemeRollbackFile {
-  return entry.encoding === "binary"
+  return "blobDigest" in entry
     ? { path: entry.path, digest: entry.blobDigest }
     : { path: entry.path, content: entry.content };
 }

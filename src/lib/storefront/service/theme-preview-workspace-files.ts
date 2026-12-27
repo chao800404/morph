@@ -1,5 +1,5 @@
 import {
-  isBinaryThemeFile,
+  isBlobBackedThemeFile,
   type StorefrontThemeWorkspaceEntryDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import type {
@@ -32,7 +32,7 @@ export function themePreviewWorkspaceInput(
 ): ThemePreviewWorkspaceInput {
   return {
     files: entries.map((entry): ThemeWorkspaceFile =>
-      isBinaryThemeFile(entry)
+      isBlobBackedThemeFile(entry)
         ? {
             path: entry.path,
             binary: { digest: entry.blobDigest, sizeBytes: entry.sizeBytes },
@@ -40,7 +40,7 @@ export function themePreviewWorkspaceInput(
         : { path: entry.path, content: entry.content },
     ),
     entry:
-      entries.find((entry) => !isBinaryThemeFile(entry) && entry.isEntry)
+      entries.find((entry) => !isBlobBackedThemeFile(entry) && entry.isEntry)
         ?.path ?? null,
     fileVersions: Object.fromEntries(
       entries.map((entry) => [entry.path, entry.version]),

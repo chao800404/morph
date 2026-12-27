@@ -124,6 +124,19 @@ export function serializeCompilerInput(
             })),
         }
       : {}),
+    // Externalized UTF-8 text blobs, hashed by digest only when present so
+    // revisions without them keep their exact previous inputHash.
+    ...(input.textBlobFiles && input.textBlobFiles.length > 0
+      ? {
+          textBlobFiles: [...input.textBlobFiles]
+            .sort((a, b) => a.path.localeCompare(b.path))
+            .map((file) => ({
+              path: file.path,
+              digest: file.digest,
+              sizeBytes: file.sizeBytes,
+            })),
+        }
+      : {}),
     // The identity of the Theme's own installed packages
     // (theme-dependency-install.ts), and only when it installs any: a Theme
     // linked to the toolchain hashes exactly as it did before installs

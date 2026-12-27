@@ -78,8 +78,11 @@ import {
 import { createServerFn } from "@tanstack/react-start";
 import {
   isBinaryThemeFile,
+  isBlobBackedThemeFile,
+  isUtf8BlobThemeFile,
   type StorefrontThemeBinaryFileDTO,
   type StorefrontThemeFileDTO,
+  type StorefrontThemeUtf8BlobFileDTO,
   type StorefrontThemeWorkspaceEntryDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import type { WarmPageAddPreviewSyncResult } from "./storefront-theme-preview-sync.server";
@@ -430,7 +433,7 @@ async function readSourceFilesWithGeneration(
   if (!snapshot) return null;
   const files: StorefrontThemeFileDTO[] = [];
   for (const entry of snapshot.entries) {
-    if (!isBinaryThemeFile(entry)) files.push(entry);
+    if (!isBlobBackedThemeFile(entry)) files.push(entry);
   }
   return { sourceGeneration: snapshot.sourceGeneration, files };
 }
@@ -478,8 +481,10 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
       // and binary files come as metadata, never bytes.
       const files: StorefrontThemeFileDTO[] = [];
       const binaryFiles: StorefrontThemeBinaryFileDTO[] = [];
+      const textBlobFiles: StorefrontThemeUtf8BlobFileDTO[] = [];
       for (const entry of entries) {
         if (isBinaryThemeFile(entry)) binaryFiles.push(entry);
+        else if (isUtf8BlobThemeFile(entry)) textBlobFiles.push(entry);
         else files.push(entry);
       }
       const latestPublishedRevision = snapshot
@@ -488,6 +493,9 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
             data.themeId,
             {
               compareWith: new Map(files.map((file) => [file.path, file.content])),
+              compareBlobDigests: new Map(
+                textBlobFiles.map((file) => [file.path, file.blobDigest]),
+              ),
               omitMatchingContent: true,
             },
           )
@@ -495,6 +503,7 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
       return ok("Theme files listed", {
         files,
         binaryFiles,
+        textBlobFiles,
         tree: buildFileTree(entries),
         sourceGeneration: sourceGeneration ?? 1,
         latestPublishedRevision,
@@ -706,7 +715,7 @@ export const applyThemeManifestMigrationServerFn = createServerFn({
           data.storefrontId,
           data.themeId,
         )
-      ).filter(isBinaryThemeFile);
+      ).filter(isBlobBackedThemeFile);
       const sourceManifest =
         await themeSourceStore.prepareSourceRevisionManifest([
           ...readyPlan.sourceFilesBefore,
@@ -1069,9 +1078,44 @@ export const getStorefrontThemeFile = createServerFn({ method: "POST" })
         data.themeId,
         data.path,
       );
-      return file
-        ? ok("Theme file loaded", file)
-        : fail("File not found", { error: "NOT_FOUND" });
+      if (file) return ok("Theme file loaded", file);
+      const textBlob = await themeSourceStore.getTextBlobFileByPath?.(
+        data.storefrontId,
+        data.themeId,
+        data.path,
+      );
+      if (textBlob) {
+        const MAX_EDITOR_TEXT_BLOB_READ_BYTES = 10 * 1024 * 1024;
+        if (textBlob.sizeBytes > MAX_EDITOR_TEXT_BLOB_READ_BYTES) {
+          return fail(
+            "Text data file is too large to open inline in the editor.",
+            { error: "GET_FAILED" },
+          );
+        }
+        const bytes = await themeSourceStore.readBinaryFile(textBlob.blobDigest);
+        if (bytes.byteLength !== textBlob.sizeBytes) {
+          return fail("Text data file size does not match its metadata.", {
+            error: "GET_FAILED",
+          });
+        }
+        const content = new TextDecoder("utf-8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(bytes);
+        return ok("Theme file loaded", {
+          id: textBlob.id,
+          storefrontId: textBlob.storefrontId,
+          themeId: textBlob.themeId,
+          path: textBlob.path,
+          content,
+          mimeType: textBlob.mimeType,
+          isEntry: textBlob.isEntry,
+          version: textBlob.version,
+          createdAt: textBlob.createdAt,
+          updatedAt: textBlob.updatedAt,
+        });
+      }
+      return fail("File not found", { error: "NOT_FOUND" });
     } catch (error) {
       return failure(
         "Get theme file error",
@@ -1568,7 +1612,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     }
     const listFilesMs = Date.now() - listStartedAt;
     const files = entries.filter(
-      (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+      (entry): entry is StorefrontThemeFileDTO => !isBlobBackedThemeFile(entry),
     );
     const registryStartedAt = Date.now();
     const plan = planNewThemePage({
@@ -1806,7 +1850,7 @@ export const syncAddedPagePreview = createServerFn({ method: "POST" })
     if (currentGeneration !== sourceGeneration) return fallback("superseded");
     if (
       !entries.some(
-        (entry) => !isBinaryThemeFile(entry) && entry.path === sourcePath,
+        (entry) => !isBlobBackedThemeFile(entry) && entry.path === sourcePath,
       )
     ) {
       return fallback("page-missing");
@@ -1874,7 +1918,7 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
     );
     const listFilesMs = Date.now() - listStartedAt;
     const files = entries.filter(
-      (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+      (entry): entry is StorefrontThemeFileDTO => !isBlobBackedThemeFile(entry),
     );
     const registryStartedAt = Date.now();
     const plan = planThemePageDeletion({

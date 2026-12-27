@@ -186,7 +186,366 @@ export function refuseLegacyManifestReplace(paths: Iterable<string>) {
  */
 export const MAX_IMPORT_TEXT_FILES = 2000;
 
-export function validateImport(files: Sized[]) {
+/** Option A defaults: normal sites stay 100% inline with zero extra R2 traffic. */
+export const IMPORT_INLINE_SINGLE_TEXT_BYTES = textLimits.maxFileBytes; // 1 MiB
+export const IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES = 6 * 1024 * 1024; // 6 MiB JSON-serialized inline text budget
+export const IMPORT_MAX_REQUEST_BODY_BYTES = 7.5 * 1024 * 1024; // 7.5 MiB hard guard under 8 MiB ceiling
+export const IMPORT_MAX_TEXT_BLOB_FILE_BYTES = 25 * 1024 * 1024; // 25 MiB per externalized UTF-8 data file
+export const IMPORT_MAX_TOTAL_TEXT_BYTES = 256 * 1024 * 1024; // 256 MiB total text across inline + utf8-blob
+
+export function utf8EncodedByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Extra bytes added by `JSON.stringify` escaping inside a valid UTF-8 string
+ * (excluding surrounding quotes), with zero allocations.
+ */
+function jsonStringExtraEscapeBytes(text: string): number {
+  let extra = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code !== 34 && code !== 92) continue;
+    if (
+      code === 34 || // "
+      code === 92 || // \
+      code === 8 || // \b
+      code === 9 || // \t
+      code === 10 || // \n
+      code === 12 || // \f
+      code === 13 // \r
+    ) {
+      extra += 1;
+    } else if (code < 0x20) {
+      // \u00XX is 6 ASCII bytes vs 1 raw byte.
+      extra += 5;
+    }
+  }
+  return extra;
+}
+
+/** Matches only characters JSON.stringify expands by more than 2x (\0 is already refused). */
+const JSON_SIX_BYTE_CONTROL_CHAR = /[\x01-\x07\x0b\x0e-\x1f]/;
+
+/** Exact UTF-8 byte length of `JSON.stringify({ path, content }) + ","`. */
+function jsonInlineEntryBytes(
+  pathUtf8: number,
+  pathEscape: number,
+  content: string,
+): number {
+  // {"path":"","content":""}, => 25 ASCII framing bytes.
+  return (
+    25 +
+    pathUtf8 +
+    pathEscape +
+    utf8EncodedByteLength(content) +
+    jsonStringExtraEscapeBytes(content)
+  );
+}
+
+/** Files kept inline first so AST/routes/toolchain/deps never lose fast access. */
+export function isCoreEditableSourcePath(path: string): boolean {
+  return (
+    /\.(tsx|jsx|astro|ts|js|mjs|mts|cjs|cts|css)$/i.test(path) ||
+    /^(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig.*\.json|wrangler\.(?:toml|json|jsonc)|cloudflare\.config\.ts|astro\.config\.[cm]?[jt]s|vite\.config\.[cm]?[jt]s)$/i.test(
+      path,
+    ) ||
+    /^migrations\/.+\.sql$/i.test(path) ||
+    /^src\/(?:router|routes|pages|components|layouts)\//i.test(path) ||
+    /^functions\//i.test(path)
+  );
+}
+
+/** Config/lockfile inputs read synchronously by toolchain selection & build planning. */
+export function isBuildCriticalTextPath(path: string): boolean {
+  return /^(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig.*\.json|wrangler\.(?:toml|json|jsonc)|cloudflare\.config\.ts|astro\.config\.[cm]?[jt]s|vite\.config\.[cm]?[jt]s|morph\.theme\.json)$/i.test(
+    path,
+  );
+}
+
+export type TextStoragePlan = Readonly<{
+  inlinePaths: ReadonlySet<string>;
+  textBlobPaths: ReadonlySet<string>;
+  inlineJsonBytes: number;
+  estimatedRequestBodyBytes: number;
+}>;
+
+/**
+ * Splits reviewed text files between inline D1 `utf8` and R2 `utf8-blob`
+ * pointers using actual JSON-serialized byte length (including escaping, paths,
+ * metadata, and digest entries for binary/blob files).
+ *
+ * Normal sites (`<= 1 MiB` per file and `<= 4 MiB` raw text total with small
+ * metadata overhead) stay 100% inline with zero extra R2 reads or writes.
+ */
+export function planTextStorageSplit(
+  textFiles: readonly Readonly<{ path: string; size: number; content?: string }>[],
+  otherDigestEntries: readonly string[] = [],
+): TextStoragePlan {
+  let rawSum = 0;
+  let maxSingle = 0;
+  for (const file of textFiles) {
+    rawSum += file.size;
+    if (file.size > maxSingle) maxSingle = file.size;
+  }
+  // Rough envelope + per-digest metadata byte estimate without JSON.stringify.
+  const baseEnvelopeBytes = 512;
+  let digestMetaBytes = 0;
+  for (const p of otherDigestEntries) {
+    digestMetaBytes += utf8EncodedByteLength(p) + jsonStringExtraEscapeBytes(p) + 130;
+  }
+
+  // Fast path: normal sites stay 100% inline without sorting or spillover.
+  if (
+    maxSingle <= IMPORT_INLINE_SINGLE_TEXT_BYTES &&
+    rawSum <= 4 * 1024 * 1024 &&
+    baseEnvelopeBytes + digestMetaBytes + rawSum <= IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES
+  ) {
+    // Guaranteed safe even under worst-case 6x control-char JSON escaping, OR
+    // under 2x escaping when no 6x control characters exist in any file/path.
+    const guaranteedUnder6x =
+      6 * rawSum + textFiles.length * 256 + digestMetaBytes + baseEnvelopeBytes <=
+      IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES;
+    let guaranteedUnder2x = false;
+    if (
+      !guaranteedUnder6x &&
+      2 * rawSum + textFiles.length * 128 + digestMetaBytes + baseEnvelopeBytes <=
+        IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES
+    ) {
+      guaranteedUnder2x = true;
+      for (const file of textFiles) {
+        if (
+          JSON_SIX_BYTE_CONTROL_CHAR.test(file.path) ||
+          (file.content !== undefined &&
+            JSON_SIX_BYTE_CONTROL_CHAR.test(file.content))
+        ) {
+          guaranteedUnder2x = false;
+          break;
+        }
+      }
+    }
+    if (guaranteedUnder6x || guaranteedUnder2x) {
+      const inlinePaths = new Set<string>();
+      let pathSum = 0;
+      for (const file of textFiles) {
+        inlinePaths.add(file.path);
+        pathSum += file.path.length;
+      }
+      const approxInlineJsonBytes = rawSum + pathSum + textFiles.length * 32;
+      return {
+        inlinePaths,
+        textBlobPaths: new Set<string>(),
+        inlineJsonBytes: approxInlineJsonBytes,
+        estimatedRequestBodyBytes:
+          baseEnvelopeBytes + digestMetaBytes + approxInlineJsonBytes,
+      };
+    }
+
+    let exactInlineJsonBytes = 0;
+    const inlinePaths = new Set<string>();
+    for (const file of textFiles) {
+      inlinePaths.add(file.path);
+      const pathUtf8 = utf8EncodedByteLength(file.path);
+      const pathEscape = jsonStringExtraEscapeBytes(file.path);
+      exactInlineJsonBytes +=
+        file.content !== undefined
+          ? jsonInlineEntryBytes(pathUtf8, pathEscape, file.content)
+          : 25 + pathUtf8 + pathEscape + file.size + 8;
+    }
+    const estBody = baseEnvelopeBytes + digestMetaBytes + exactInlineJsonBytes;
+    if (
+      exactInlineJsonBytes <= IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES &&
+      estBody <= IMPORT_MAX_REQUEST_BODY_BYTES
+    ) {
+      return {
+        inlinePaths,
+        textBlobPaths: new Set<string>(),
+        inlineJsonBytes: exactInlineJsonBytes,
+        estimatedRequestBodyBytes: estBody,
+      };
+    }
+  }
+
+  const ordered = [...textFiles].sort((a, b) => {
+    const aCrit = isBuildCriticalTextPath(a.path) ? 0 : isCoreEditableSourcePath(a.path) ? 1 : 2;
+    const bCrit = isBuildCriticalTextPath(b.path) ? 0 : isCoreEditableSourcePath(b.path) ? 1 : 2;
+    if (aCrit !== bCrit) return aCrit - bCrit;
+    return a.size - b.size || a.path.localeCompare(b.path);
+  });
+
+  // Reserve worst-case digest metadata budget for potential spilled text blobs
+  // before deciding how many inline entries fit in the 7.5 MiB body ceiling.
+  let maxSpillMetaBytes = 0;
+  for (const file of ordered) {
+    maxSpillMetaBytes +=
+      utf8EncodedByteLength(file.path) + jsonStringExtraEscapeBytes(file.path) + 150;
+  }
+
+  const inlinePaths = new Set<string>();
+  const textBlobPaths = new Set<string>();
+  let inlineJsonBytes = 0;
+  let actualSpillMetaBytes = 0;
+
+  for (const file of ordered) {
+    const pathUtf8 = utf8EncodedByteLength(file.path);
+    const pathEscape = jsonStringExtraEscapeBytes(file.path);
+    const entryMetaBytes = pathUtf8 + pathEscape + 150;
+    if (file.size > IMPORT_INLINE_SINGLE_TEXT_BYTES || file.content === undefined) {
+      textBlobPaths.add(file.path);
+      actualSpillMetaBytes += entryMetaBytes;
+      continue;
+    }
+    const entryJsonBytes = jsonInlineEntryBytes(
+      pathUtf8,
+      pathEscape,
+      file.content,
+    );
+    const nextInline = inlineJsonBytes + entryJsonBytes;
+    const remainingBudgetCheck =
+      baseEnvelopeBytes +
+      digestMetaBytes +
+      nextInline +
+      maxSpillMetaBytes;
+    if (
+      nextInline <= IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES &&
+      remainingBudgetCheck <= IMPORT_MAX_REQUEST_BODY_BYTES
+    ) {
+      inlinePaths.add(file.path);
+      inlineJsonBytes = nextInline;
+    } else {
+      textBlobPaths.add(file.path);
+      actualSpillMetaBytes += entryMetaBytes;
+    }
+  }
+
+  return {
+    inlinePaths,
+    textBlobPaths,
+    inlineJsonBytes,
+    estimatedRequestBodyBytes:
+      baseEnvelopeBytes + digestMetaBytes + inlineJsonBytes + actualSpillMetaBytes,
+  };
+}
+
+export type ReviewImportOptions = Readonly<{
+  /**
+   * Default `"inline-only"` keeps legacy GAP-12 refusal limits (1 MiB single,
+   * 8 MiB cumulative, 2,000 text files). `"large-site"` enables Option A
+   * R2 `utf8-blob` spillover up to 25 MiB/file, 256 MiB total text, and
+   * 5,000 total files.
+   */
+  mode?: "inline-only" | "large-site";
+  /** Explicit author opt-out exact normalized paths (Option B, never silent). */
+  excludePaths?: ReadonlySet<string>;
+  /** Explicit author opt-out directory prefixes (e.g. `"docs/reviews/"`). */
+  excludePrefixes?: readonly string[];
+}>;
+
+export type ImportDirectorySummary = Readonly<{
+  prefix: string;
+  fileCount: number;
+  textCount: number;
+  binaryCount: number;
+  totalBytes: number;
+  textBytes: number;
+  binaryBytes: number;
+}>;
+
+export function isExplicitlyExcluded(
+  normalizedPath: string,
+  options?: Pick<ReviewImportOptions, "excludePaths" | "excludePrefixes">,
+): boolean {
+  if (!options) return false;
+  if (options.excludePaths?.has(normalizedPath)) return true;
+  if (options.excludePrefixes?.length) {
+    for (const raw of options.excludePrefixes) {
+      const prefix = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!prefix) continue;
+      if (prefix.endsWith("/")) {
+        if (normalizedPath.startsWith(prefix)) return true;
+      } else if (
+        normalizedPath === prefix ||
+        normalizedPath.startsWith(prefix + "/")
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function summarizeImportDirectoryBreakdown(
+  files: readonly Readonly<{ path: string; size: number; kind?: "text" | "binary" }>[],
+): ImportDirectorySummary[] {
+  const map = new Map<
+    string,
+    { fileCount: number; textCount: number; binaryCount: number; totalBytes: number; textBytes: number; binaryBytes: number }
+  >();
+  for (const file of files) {
+    const kind = file.kind ?? classify(file.path);
+    if (!kind) continue;
+    const parts = file.path.split("/");
+    const prefix =
+      parts.length > 2
+        ? `${parts[0]}/${parts[1]}/`
+        : parts.length === 2
+          ? `${parts[0]}/`
+          : "(root)";
+    const cur = map.get(prefix) ?? {
+      fileCount: 0,
+      textCount: 0,
+      binaryCount: 0,
+      totalBytes: 0,
+      textBytes: 0,
+      binaryBytes: 0,
+    };
+    cur.fileCount += 1;
+    cur.totalBytes += file.size;
+    if (kind === "binary") {
+      cur.binaryCount += 1;
+      cur.binaryBytes += file.size;
+    } else {
+      cur.textCount += 1;
+      cur.textBytes += file.size;
+    }
+    map.set(prefix, cur);
+  }
+  return [...map.entries()]
+    .map(([prefix, v]) => ({ prefix, ...v }))
+    .sort((a, b) => b.totalBytes - a.totalBytes || a.prefix.localeCompare(b.prefix));
+}
+
+export function validateImport(
+  files: Sized[],
+  options?: Pick<ReviewImportOptions, "mode">,
+) {
+  const largeSite = options?.mode === "large-site";
+  const singleTextLimit = largeSite
+    ? IMPORT_MAX_TEXT_BLOB_FILE_BYTES
+    : textLimits.maxFileBytes;
+  const totalTextLimit = largeSite
+    ? IMPORT_MAX_TOTAL_TEXT_BYTES
+    : textLimits.maxSaveBodyBytes;
+  const maxTextFiles = largeSite ? limits.maxFiles : MAX_IMPORT_TEXT_FILES;
+
   if (!files.length) throw new SourceImportRefusal("No files to import");
   if (files.length > limits.maxFiles)
     throw fileCountTooLargeRefusal(
@@ -248,7 +607,7 @@ export function validateImport(files: Sized[]) {
       }
     } else {
       textFiles += 1;
-      if (textFiles > MAX_IMPORT_TEXT_FILES) {
+      if (textFiles > maxTextFiles) {
         const textPaths: string[] = [];
         for (const item of files) {
           if (classify(item.path) === "text") textPaths.push(item.path);
@@ -256,22 +615,22 @@ export function validateImport(files: Sized[]) {
         throw fileCountTooLargeRefusal(
           "text",
           textPaths.length,
-          MAX_IMPORT_TEXT_FILES,
+          maxTextFiles,
           f.path,
           textPaths,
         );
       }
-      // D1 stores source inline. Bound each row before the complete text payload.
-      if (f.size > textLimits.maxFileBytes)
+      // D1 stores inline source; large-site mode allows R2 utf8-blob up to 25 MiB/file.
+      if (f.size > singleTextLimit)
         throw singleFileTooLargeRefusal(
           "text",
           f.path,
           f.size,
-          textLimits.maxFileBytes,
+          singleTextLimit,
         );
       text += f.size;
       trackLargest(largestTexts, f);
-      if (text > textLimits.maxSaveBodyBytes) {
+      if (text > totalTextLimit) {
         let total = text;
         let count = textFiles;
         const largest = [...largestTexts];
@@ -285,7 +644,7 @@ export function validateImport(files: Sized[]) {
         throw totalSizeTooLargeRefusal(
           "text",
           total,
-          textLimits.maxSaveBodyBytes,
+          totalTextLimit,
           count,
           f.path,
           f.size,
@@ -304,18 +663,26 @@ export function validateImport(files: Sized[]) {
 }
 
 export type ImportIssue = { path: string; message: string; fix?: string };
-export type ReadyImport = { files: Planned[]; skipped: string[] };
+export type ReadyImport = {
+  files: Planned[];
+  skipped: string[];
+  excluded?: Sized[];
+  directoryBreakdown?: ImportDirectorySummary[];
+  textStoragePlan?: TextStoragePlan;
+};
 export type ImportProblems = {
   issues: ImportIssue[];
   skipped: string[];
+  excluded?: Sized[];
   repair: () => Promise<ReadyImport | ImportProblems>;
 };
 
 export async function planImport(
   entries: Entry[],
   progress?: (message: string) => void,
+  options?: ReviewImportOptions,
 ): Promise<ReadyImport> {
-  const review = await reviewImport(entries, progress);
+  const review = await reviewImport(entries, progress, options);
   if ("issues" in review)
     throw new SourceImportRefusal(
       review.issues.map((i) => i.path + " " + i.message).join("\n"),
@@ -340,6 +707,20 @@ function storedBinary(path: string, bytes: Uint8Array, total: number): Planned {
   }
   return { path, size: bytes.length, read: async () => bytes };
 }
+function storedTextBlob(path: string, bytes: Uint8Array, total: number): Planned {
+  if (
+    total > 32 * 1024 * 1024 &&
+    typeof Blob.prototype.arrayBuffer === "function"
+  ) {
+    const blob = new Blob([
+      bytes.buffer instanceof ArrayBuffer
+        ? (bytes as Uint8Array<ArrayBuffer>)
+        : new Uint8Array(bytes),
+    ]);
+    return { path, size: blob.size, read: blobReader(blob) };
+  }
+  return { path, size: bytes.length, read: async () => bytes };
+}
 function blobReader(blob: Blob) {
   return async () => new Uint8Array(await blob.arrayBuffer());
 }
@@ -347,9 +728,24 @@ function blobReader(blob: Blob) {
 export async function reviewImport(
   entries: Entry[],
   progress?: (message: string) => void,
+  options?: ReviewImportOptions,
 ): Promise<ReadyImport | ImportProblems> {
+  const largeSite = options?.mode === "large-site";
+  const singleTextLimit = largeSite
+    ? IMPORT_MAX_TEXT_BLOB_FILE_BYTES
+    : textLimits.maxFileBytes;
+  const totalTextLimit = largeSite
+    ? IMPORT_MAX_TOTAL_TEXT_BYTES
+    : textLimits.maxSaveBodyBytes;
+  const maxTextFiles = largeSite ? limits.maxFiles : MAX_IMPORT_TEXT_FILES;
+  const hasExplicitExclusions = Boolean(
+    options?.excludePaths?.size || options?.excludePrefixes?.length,
+  );
   const skipped: string[] = [];
+  const excludedItems: Sized[] = [];
   const files: Planned[] = [];
+  const textEntriesForPlan: Array<{ path: string; size: number; content?: string }> = [];
+  const otherPathsForPlan: string[] = [];
   const roots = new Set(
     entries
       .filter((e) => !e.path.startsWith("__MACOSX/") && e.path !== ".DS_Store")
@@ -394,6 +790,8 @@ export async function reviewImport(
       const candidatePath = normalizeEntryPath(candidate.path);
       const candidateKind = classify(candidatePath);
       if (!candidateKind) continue;
+      if (hasExplicitExclusions && isExplicitlyExcluded(candidatePath, options))
+        continue;
       if (filterKind === "text" && candidateKind !== "text") continue;
       const candidateKey =
         candidateKind === "binary"
@@ -410,6 +808,11 @@ export async function reviewImport(
     const kind = classify(path);
     if (!kind) {
       skipped.push(entry.path);
+      continue;
+    }
+    if (hasExplicitExclusions && isExplicitlyExcluded(path, options)) {
+      const bytes = await entry.read();
+      excludedItems.push({ path, size: bytes.length });
       continue;
     }
     const key = kind === "binary" ? path.toLowerCase() : path;
@@ -430,12 +833,12 @@ export async function reviewImport(
         allPaths,
       );
     }
-    if (kind === "text" && textCount + 1 > MAX_IMPORT_TEXT_FILES) {
+    if (kind === "text" && textCount + 1 > maxTextFiles) {
       const textPaths = collectUniquePaths("text");
       throw fileCountTooLargeRefusal(
         "text",
         textPaths.length,
-        MAX_IMPORT_TEXT_FILES,
+        maxTextFiles,
         path,
         textPaths,
       );
@@ -478,22 +881,23 @@ export async function reviewImport(
         continue;
       }
       files[count - 1] = storedBinary(path, bytes, binaryBytes);
+      if (largeSite) otherPathsForPlan.push(path);
     } else {
       textCount += 1;
-      if (size > textLimits.maxFileBytes)
+      if (size > singleTextLimit)
         throw singleFileTooLargeRefusal(
           "text",
           path,
           size,
-          textLimits.maxFileBytes,
+          singleTextLimit,
         );
       textBytes += size;
       trackLargest(largestTexts, { path, size });
-      if (textBytes > textLimits.maxSaveBodyBytes)
+      if (textBytes > totalTextLimit)
         throw totalSizeTooLargeRefusal(
           "text",
           textBytes,
-          textLimits.maxSaveBodyBytes,
+          totalTextLimit,
           textCount,
           path,
           size,
@@ -506,7 +910,15 @@ export async function reviewImport(
           ignoreBOM: true,
         }).decode(bytes);
         if (content.includes("\0")) throw new SourceImportRefusal();
-        files[count - 1] = { path, size, content };
+        // In large-site mode, files > 1 MiB stay as byte readers so large JSON
+        // blobs need not stay duplicated as UTF-16 strings on the JS heap.
+        if (largeSite && size > IMPORT_INLINE_SINGLE_TEXT_BYTES) {
+          files[count - 1] = storedTextBlob(path, bytes, textBytes);
+          textEntriesForPlan.push({ path, size });
+        } else {
+          files[count - 1] = { path, size, content };
+          if (largeSite) textEntriesForPlan.push({ path, size, content });
+        }
       } catch {
         issues.push({
           path,
@@ -520,8 +932,42 @@ export async function reviewImport(
     throw new SourceImportRefusal(
       "No files to import; skipped " + skipped.length + " files",
     );
-  if (!issues.length) return { files, skipped };
-  const ready = { files, skipped };
+  const buildReady = (): ReadyImport => {
+    const ready: ReadyImport = {
+      files,
+      skipped,
+      ...(hasExplicitExclusions ? { excluded: excludedItems } : {}),
+    };
+    if (largeSite) {
+      const storagePlan = planTextStorageSplit(
+        textEntriesForPlan,
+        otherPathsForPlan,
+      );
+      ready.textStoragePlan = storagePlan;
+      if (storagePlan.textBlobPaths.size > 0 || hasExplicitExclusions) {
+        const textPathSet = new Set<string>();
+        for (const t of textEntriesForPlan) textPathSet.add(t.path);
+        const breakdownItems: Array<{
+          path: string;
+          size: number;
+          kind: "text" | "binary";
+        }> = [];
+        for (const f of files) {
+          if (!f) continue;
+          breakdownItems.push({
+            path: f.path,
+            size: f.size,
+            kind: textPathSet.has(f.path) ? "text" : "binary",
+          });
+        }
+        ready.directoryBreakdown =
+          summarizeImportDirectoryBreakdown(breakdownItems);
+      }
+    }
+    return ready;
+  };
+  if (!issues.length) return buildReady();
+  const ready = buildReady();
   async function repair(): Promise<ImportProblems | ReadyImport> {
     const remaining = issues.filter((i) => !i.fix);
     for (const { issue, index, size, action } of repairs) {
@@ -553,12 +999,18 @@ export async function reviewImport(
     const blocked: ImportProblems = {
       issues: remaining,
       skipped,
+      ...(hasExplicitExclusions ? { excluded: excludedItems } : {}),
       repair: async () => blocked,
     };
     return blocked;
   }
   let result: Promise<ReadyImport | ImportProblems> | undefined;
-  return { issues, skipped, repair: () => (result ??= repair()) };
+  return {
+    issues,
+    skipped,
+    ...(hasExplicitExclusions ? { excluded: excludedItems } : {}),
+    repair: () => (result ??= repair()),
+  };
 }
 
 // JSZip exposes internalStream in its public API but omits it on JSZipObject's TS declaration.

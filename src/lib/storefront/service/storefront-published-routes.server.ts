@@ -38,7 +38,7 @@ export async function readPublishedPagePaths(
   const pages = publishedPagePaths(
     framework,
     revision.snapshot.flatMap((file) =>
-      file.encoding === "binary"
+      file.encoding === "binary" || file.encoding === "utf8-blob"
         ? []
         : [{ path: file.path, content: file.content }],
     ),
@@ -89,7 +89,7 @@ export async function syncStorefrontMappedRouteStates(args: {
       const check = findRemovedMappedRoutes(
         framework,
         revision.snapshot.flatMap((file) =>
-          file.encoding === "binary"
+          file.encoding === "binary" || file.encoding === "utf8-blob"
             ? []
             : [{ path: file.path, content: file.content }],
         ),

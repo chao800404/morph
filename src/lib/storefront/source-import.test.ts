@@ -4,9 +4,14 @@ import {
   checkImportFramework,
   classify,
   folderEntries,
+  IMPORT_INLINE_SINGLE_TEXT_BYTES,
+  IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES,
+  IMPORT_MAX_TEXT_BLOB_FILE_BYTES,
   MAX_IMPORT_TEXT_FILES,
   planImport,
+  planTextStorageSplit,
   reviewImport,
+  utf8EncodedByteLength,
   validateImport,
   zipEntries,
 } from "./source-import";
@@ -668,4 +673,107 @@ it("distinguishes single binary file > 25 MiB from total binary size > 1 GiB", a
   expect(binaryFullMsg).not.toContain("stopped early");
   expect(binaryFullMsg).not.toContain("scanned across");
   expect(binaryFullMsg).toContain("Largest binary files:");
+});
+
+it("splits large sites with 1 MiB / 6 MiB JSON-serialized budget while keeping core code and normal sites inline", async () => {
+  // Normal site stays 100% inline (0 utf8-blob files).
+  const normal = planTextStorageSplit([
+    { path: "src/pages/index.astro", size: 2000, content: "a".repeat(2000) },
+    { path: "src/data/site.json", size: 5000, content: "b".repeat(5000) },
+  ]);
+  expect(normal.textBlobPaths.size).toBe(0);
+  expect(normal.inlinePaths.size).toBe(2);
+
+  // JSON escaping pushes raw bytes under 6 MiB over 6 MiB serialized JSON budget -> spills data file first, core stays inline.
+  const escapedChunk = '"'.repeat(1_000_000); // 1 MB raw, ~2 MB JSON-escaped!
+  const escaped = planTextStorageSplit([
+    { path: "package.json", size: 100, content: "{}" },
+    { path: "src/pages/index.astro", size: 1000, content: "x".repeat(1000) },
+    { path: "docs/reviews/a.json", size: 1_000_000, content: escapedChunk },
+    { path: "docs/reviews/b.json", size: 1_000_000, content: escapedChunk },
+    { path: "docs/reviews/c.json", size: 1_000_000, content: escapedChunk },
+    { path: "docs/reviews/d.json", size: 1_000_000, content: escapedChunk },
+  ]);
+  expect(escaped.inlinePaths.has("package.json")).toBe(true);
+  expect(escaped.inlinePaths.has("src/pages/index.astro")).toBe(true);
+  expect(escaped.textBlobPaths.size).toBeGreaterThan(0);
+  expect(escaped.inlineJsonBytes).toBeLessThanOrEqual(
+    IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES,
+  );
+
+  // Large-site reviewImport keeps > 1 MiB necessary data files as byte readers (never silently excluded),
+  // provides directory breakdown, and excludes only explicitly requested prefixes.
+  const bigData = new Uint8Array(IMPORT_INLINE_SINGLE_TEXT_BYTES + 200_000).fill(97);
+  const reviewAll = await reviewImport(
+    [
+      file("src/pages/index.astro", new TextEncoder().encode("<div/>")),
+      file("src/data/i18n/en.json", bigData),
+      file("docs/reviews/note.json", new TextEncoder().encode("{}")),
+    ],
+    undefined,
+    { mode: "large-site" },
+  );
+  if ("issues" in reviewAll) throw Error("expected ready import");
+  expect(reviewAll.files.map((f) => f.path)).toEqual([
+    "src/pages/index.astro",
+    "src/data/i18n/en.json",
+    "docs/reviews/note.json",
+  ]);
+  expect(reviewAll.excluded).toBeUndefined();
+  expect(reviewAll.textStoragePlan?.textBlobPaths.has("src/data/i18n/en.json")).toBe(true);
+  expect(reviewAll.textStoragePlan?.inlinePaths.has("src/pages/index.astro")).toBe(true);
+  expect(reviewAll.directoryBreakdown?.some((d) => d.prefix === "docs/reviews/")).toBe(true);
+  const enEntry = reviewAll.files.find((f) => f.path === "src/data/i18n/en.json")!;
+  expect("read" in enEntry).toBe(true);
+
+  const reviewOptOut = await reviewImport(
+    [
+      file("src/pages/index.astro", new TextEncoder().encode("<div/>")),
+      file("src/data/i18n/en.json", bigData),
+      file("docs/reviews/note.json", new TextEncoder().encode("{}")),
+    ],
+    undefined,
+    { mode: "large-site", excludePrefixes: ["docs/reviews/"] },
+  );
+  if ("issues" in reviewOptOut) throw Error("expected ready import");
+  expect(reviewOptOut.files.map((f) => f.path)).toEqual([
+    "src/pages/index.astro",
+    "src/data/i18n/en.json",
+  ]);
+  expect(reviewOptOut.excluded?.map((f) => f.path)).toEqual(["docs/reviews/note.json"]);
+
+  // Single text file > 25 MiB still refused in large-site mode.
+  await expect(
+    reviewImport(
+      [
+        {
+          path: "src/data/huge.json",
+          read: async () =>
+            ({ length: IMPORT_MAX_TEXT_BLOB_FILE_BYTES + 1 }) as unknown as Uint8Array,
+        },
+      ],
+      undefined,
+      { mode: "large-site" },
+    ),
+  ).rejects.toThrow("src/data/huge.json");
+});
+
+it("computes exact JSON-serialized byte length for quotes, backslashes, control chars, and Unicode without JSON.stringify", () => {
+  const pathA = 'src/data/a"b\\c\n中.json';
+  const pathB = 'src/data/b\t\r🚀.json';
+  // Each file stays under the 1 MiB single-file limit while 6 * rawSum exceeds 6 MiB, hitting the exact counter branch.
+  const unit = 'quote" slash\\ tab\t nl\n cr\r ctrl\u0001\u001f CJK中文 emoji🚀';
+  const contentA = unit.repeat(10_000);
+  const contentB = unit.repeat(10_000);
+  const plan = planTextStorageSplit([
+    { path: pathA, size: utf8EncodedByteLength(contentA), content: contentA },
+    { path: pathB, size: utf8EncodedByteLength(contentB), content: contentB },
+  ]);
+  const expected =
+    utf8EncodedByteLength(JSON.stringify({ path: pathA, content: contentA })) +
+    1 +
+    utf8EncodedByteLength(JSON.stringify({ path: pathB, content: contentB })) +
+    1;
+  expect(plan.textBlobPaths.size).toBe(0);
+  expect(plan.inlineJsonBytes).toBe(expected);
 });

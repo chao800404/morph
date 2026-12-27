@@ -1,5 +1,6 @@
 import {
   isBinaryThemeFile,
+  isUtf8BlobThemeFile,
   type StorefrontThemeWorkspaceEntryDTO,
   type ThemeSourceRevisionManifest,
   type ThemeSourceRevisionManifestFile,
@@ -86,6 +87,18 @@ export async function persistThemeSourceRevisionBlobs(
         mimeType: file.mimeType,
         isEntry: file.isEntry,
         encoding: "binary",
+      });
+      continue;
+    }
+    if (isUtf8BlobThemeFile(file)) {
+      // Already validated & stored immutably in R2 during staging.
+      manifestFiles.push({
+        path: file.path,
+        digest: file.blobDigest,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType,
+        isEntry: file.isEntry,
+        encoding: "utf8-blob",
       });
       continue;
     }

@@ -79,6 +79,18 @@ export type ThemeBuildBinaryFile = {
   mimeType: string;
 };
 
+/**
+ * A large non-`public/` UTF-8 text file stored in the immutable R2 blob store
+ * by reference; the runner streams it into the build workspace by digest.
+ */
+export type ThemeBuildTextBlobFile = {
+  path: string;
+  /** SHA-256 of the UTF-8 bytes; their address in the blob store. */
+  digest: string;
+  sizeBytes: number;
+  mimeType: string;
+};
+
 export type StorefrontThemeBuildInput = {
   buildId: string;
   storefrontId: string;
@@ -88,6 +100,8 @@ export type StorefrontThemeBuildInput = {
   files: ThemeCompilerFile[];
   /** Absent or empty for a revision with no binary files. */
   binaryFiles?: ThemeBuildBinaryFile[];
+  /** Absent or empty for a revision with no externalized UTF-8 text blobs. */
+  textBlobFiles?: ThemeBuildTextBlobFile[];
   entry: string;
   inputHash: string;
   compilerId: string;

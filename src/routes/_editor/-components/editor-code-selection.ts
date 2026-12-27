@@ -1,5 +1,5 @@
 import {
-  isBinaryThemeFile,
+  isBlobBackedThemeFile,
   type StorefrontThemeFileDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { parseThemeSourceLocation } from "@/lib/storefront/compiler/theme-source-location-plugin";
@@ -80,7 +80,7 @@ export function resolveSourceLocatedTarget(input: {
   const located = parseThemeSourceLocation(selection.sourceLocation);
   if (!located) return null;
   const file = themeFiles.find((entry) => entry.path === located.filePath);
-  if (!file || isBinaryThemeFile(file)) return null;
+  if (!file || isBlobBackedThemeFile(file)) return null;
   if (!/\.(astro|[jt]sx?)$/.test(file.path)) return null;
   if (selection.sourceVersion) {
     if (astroPreviewSourceHash(file.content) !== selection.sourceVersion) {

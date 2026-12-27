@@ -29,6 +29,11 @@ export const importThemeSource = createServerFn({ method: "POST" })
         );
       if (message.startsWith("THEME_PUBLIC_FILE_REFUSED"))
         return fail("The file was refused: " + message);
+      if (
+        message.startsWith("THEME_TEXT_BLOB_REFUSED") ||
+        message.startsWith("TEXT_BLOB_NOT_STAGED")
+      )
+        return fail("The text data file was refused: " + message);
       return fail(
         "Could not import. Check the files and the workspace version again",
       );

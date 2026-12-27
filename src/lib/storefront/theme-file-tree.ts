@@ -1,5 +1,5 @@
 import {
-  isBinaryThemeFile,
+  isBlobBackedThemeFile,
   type StorefrontThemeFileDTO,
   type StorefrontThemeFileTreeNode,
   type StorefrontThemeListedPublishedRevisionDTO,
@@ -38,12 +38,12 @@ export function buildFileTree(
         isDirectory: !isFile,
         mimeType: isFile ? file.mimeType : undefined,
         size: isFile
-          ? isBinaryThemeFile(file)
+          ? isBlobBackedThemeFile(file)
             ? file.sizeBytes
             : file.content.length
           : undefined,
-        ...(isFile && isBinaryThemeFile(file)
-          ? { encoding: "binary" as const }
+        ...(isFile && isBlobBackedThemeFile(file)
+          ? { encoding: file.encoding }
           : {}),
         children: isFile ? undefined : [],
       };

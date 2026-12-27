@@ -694,9 +694,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
 
-    // Binary files: the same containment, and something to read them with.
+    // Binary and large UTF-8 text-blob files: the same containment, and something to read them with.
     const binaryFiles = input.binaryFiles ?? [];
-    for (const file of binaryFiles) {
+    const textBlobFiles = input.textBlobFiles ?? [];
+    const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
+    for (const file of blobBackedFiles) {
       const refusal = refuseThemeWorkspacePath(file.path);
       if (refusal) {
         addLog("error", refusal);
@@ -713,9 +715,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
     const readBinaryFile = input.readBinaryFile;
-    if (binaryFiles.length > 0 && !readBinaryFile) {
+    if (blobBackedFiles.length > 0 && !readBinaryFile) {
       const msg =
-        "BINARY_LOADER_MISSING: The build holds binary files but nothing can read their bytes.";
+        "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.";
       addLog("error", msg);
       return {
         success: false,
@@ -850,7 +852,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const dependencyStart = Date.now();
       const binaries = readBuildBinaries(
         sandboxSession,
-        binaryFiles,
+        blobBackedFiles,
         this.sourceBlobKey,
       );
       if (dependencyInstall) {
@@ -1010,7 +1012,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const prepared = themeFramework(input.framework).planWorkspace({
         files: [
           ...input.files,
-          ...binaryFiles.map((file) => ({
+          ...blobBackedFiles.map((file) => ({
             path: file.path,
             binary: { digest: file.digest, sizeBytes: file.sizeBytes },
           })),
@@ -1556,6 +1558,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           path: `${root}/${file.path}`,
           binary: { digest: file.digest, sizeBytes: file.sizeBytes },
         })),
+        ...(input.textBlobFiles ?? []).map((file) => ({
+          path: `${root}/${file.path}`,
+          binary: { digest: file.digest, sizeBytes: file.sizeBytes },
+        })),
       ],
       context.binaries,
       loadBinary,
@@ -1697,10 +1703,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // at a time, and the artifact's files are read when they are stored.
     const budget = {
       maxFiles:
-        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+        this.maxSourceFiles +
+        binaryFiles.length +
+        (input.textBlobFiles?.length ?? 0) +
+        2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        (input.textBlobFiles ?? []).reduce((sum, file) => sum + file.sizeBytes, 0) +
         this.maxOutputSizeBytes,
     };
     let readListed: ((relative: string) => Promise<Uint8Array>) | null = null;

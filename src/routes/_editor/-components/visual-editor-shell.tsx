@@ -27289,6 +27289,7 @@ export function VisualEditorShell({
             files={effectiveThemeFiles}
             tree={themeTree}
             binaryFiles={themeFilesQuery.data?.binaryFiles}
+            textBlobFiles={themeFilesQuery.data?.textBlobFiles}
             initialActiveFilePath={activeCodeFilePath}
             jumpLocation={jumpLocation}
             onResolveConflict={handleResolveConflict}

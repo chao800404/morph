@@ -38,7 +38,7 @@ export function publishedFileStates(
   for (const item of snapshot) {
     states.set(
       item.path,
-      item.encoding === "binary"
+      item.encoding === "binary" || item.encoding === "utf8-blob"
         ? { kind: "binary", digest: item.blobDigest }
         : { kind: "text", content: item.content },
     );

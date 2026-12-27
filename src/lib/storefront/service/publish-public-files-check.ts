@@ -36,26 +36,32 @@ export type PublishPublicFilesDeps = Readonly<{
   getRevision(revisionId: string): Promise<StorefrontThemeRevisionDTO | null>;
   /** The blob's bytes; throws when the store has none. */
   readBlob(digest: string): Promise<Uint8Array>;
+  /** Optional lightweight existence check for non-public `utf8-blob` files. */
+  hasBlob?: (digest: string) => Promise<boolean>;
 }>;
 
 type RevisionPublicEntry = Readonly<{
   path: string;
-  encoding: "binary" | "text";
+  encoding: "binary" | "text" | "utf8-blob";
   digest: string;
   sizeBytes: number;
 }>;
 
-function publicEntriesOf(
+function revisionEntriesOf(
   revision: StorefrontThemeRevisionDTO,
 ): RevisionPublicEntry[] {
   const fromManifest = revision.sourceManifest?.files.map((file) => ({
     path: file.path,
     encoding:
-      file.encoding === "binary" ? ("binary" as const) : ("text" as const),
+      file.encoding === "binary"
+        ? ("binary" as const)
+        : file.encoding === "utf8-blob"
+          ? ("utf8-blob" as const)
+          : ("text" as const),
     digest: file.digest,
     sizeBytes: file.sizeBytes,
   }));
-  const entries =
+  return (
     fromManifest ??
     revision.snapshot.map((file) =>
       file.encoding === "binary"
@@ -65,14 +71,27 @@ function publicEntriesOf(
             digest: file.blobDigest,
             sizeBytes: file.sizeBytes,
           }
-        : {
-            path: file.path,
-            encoding: "text" as const,
-            digest: "",
-            sizeBytes: file.content.length,
-          },
-    );
-  return entries.filter(
+        : file.encoding === "utf8-blob"
+          ? {
+              path: file.path,
+              encoding: "utf8-blob" as const,
+              digest: file.blobDigest,
+              sizeBytes: file.sizeBytes,
+            }
+          : {
+              path: file.path,
+              encoding: "text" as const,
+              digest: "",
+              sizeBytes: file.content.length,
+            },
+    )
+  );
+}
+
+function publicEntriesOf(
+  revision: StorefrontThemeRevisionDTO,
+): RevisionPublicEntry[] {
+  return revisionEntriesOf(revision).filter(
     (entry) =>
       isThemePublicPath(entry.path) ||
       // Binary files kept with the source: their path is re-checked against
@@ -80,6 +99,52 @@ function publicEntriesOf(
       // re-read (see above). Source text under src/ is not this check's.
       (entry.encoding === "binary" && isThemeSourceAssetPath(entry.path)),
   );
+}
+
+async function findMissingRevisionTextBlobsForRevision(
+  deps: Pick<PublishPublicFilesDeps, "readBlob" | "hasBlob">,
+  revision: StorefrontThemeRevisionDTO,
+): Promise<string[]> {
+  const checked = new Map<string, boolean>();
+  const problems: string[] = [];
+  for (const entry of revisionEntriesOf(revision)) {
+    if (entry.encoding !== "utf8-blob") continue;
+    let present = checked.get(entry.digest);
+    if (present === undefined) {
+      try {
+        if (deps.hasBlob) {
+          present = await deps.hasBlob(entry.digest);
+        } else {
+          const bytes = await deps.readBlob(entry.digest);
+          present = calculateThemeSourceSha256(bytes) === entry.digest;
+        }
+      } catch {
+        present = false;
+      }
+      checked.set(entry.digest, present);
+    }
+    if (!present) {
+      problems.push(
+        `${entry.path}: Missing or corrupt utf8-blob (${entry.digest}).`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * Checks that every `utf8-blob` file referenced by a revision still exists in
+ * immutable blob storage (checking each unique digest at most once).
+ */
+export async function findMissingRevisionTextBlobs(
+  deps: Pick<PublishPublicFilesDeps, "getRevision" | "readBlob" | "hasBlob">,
+  revisionId: string,
+): Promise<string[]> {
+  const revision = await deps.getRevision(revisionId);
+  if (!revision) {
+    return [`Source revision ${revisionId} was not found.`];
+  }
+  return findMissingRevisionTextBlobsForRevision(deps, revision);
 }
 
 /** Every problem with the revision's public/ files, one line each. */
@@ -96,7 +161,7 @@ export async function findPublishPublicFileProblems(
   }
   const problems: string[] = [];
   for (const entry of publicEntriesOf(revision)) {
-    if (entry.encoding === "text") {
+    if (entry.encoding === "text" || entry.encoding === "utf8-blob") {
       problems.push(
         `${entry.path}: Files in public/ are uploaded, not written as text.`,
       );
@@ -158,8 +223,27 @@ export async function assertPublishPublicFiles(
   deps: PublishPublicFilesDeps,
   revisionId: string,
 ): Promise<void> {
-  const problems = await findPublishPublicFileProblems(deps, revisionId);
+  const revision = await deps.getRevision(revisionId);
+  const singleRevisionDeps: PublishPublicFilesDeps = {
+    ...deps,
+    getRevision: async () => revision,
+  };
+  const problems = await findPublishPublicFileProblems(
+    singleRevisionDeps,
+    revisionId,
+  );
   if (problems.length > 0) {
     throw new Error(`PUBLISH_PUBLIC_FILE_REFUSED: ${problems.join(" ")}`);
+  }
+  if (revision) {
+    const missingTextBlobs = await findMissingRevisionTextBlobsForRevision(
+      deps,
+      revision,
+    );
+    if (missingTextBlobs.length > 0) {
+      throw new Error(
+        `PUBLISH_TEXT_BLOB_MISSING: ${missingTextBlobs.join(" ")}`,
+      );
+    }
   }
 }

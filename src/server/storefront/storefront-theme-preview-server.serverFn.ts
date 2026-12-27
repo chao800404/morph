@@ -34,7 +34,7 @@ import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import { idSchema } from "@/lib/validations/commerce";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
-import { isBinaryThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import { isBlobBackedThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
 import { isEmptyStarterAwaitingProvision } from "@/lib/storefront/dal/storefront.dal";
 import { storefrontThemeDal } from "@/lib/storefront/dal/storefront-theme.dal";
@@ -410,7 +410,7 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       framework.ok && framework.framework.id === "astro"
         ? await (async () => {
             const files = entries.flatMap((file) =>
-              isBinaryThemeFile(file)
+              isBlobBackedThemeFile(file)
                 ? []
                 : [{ path: file.path, content: file.content }],
             );
@@ -1483,11 +1483,11 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             // the workspace holds: the route manifest's Host check needs
             // to know of a binary file under the routes directory.
             syncedBinaryPaths = workspaceEntries.flatMap((entry) =>
-              isBinaryThemeFile(entry) ? [entry.path] : [],
+              isBlobBackedThemeFile(entry) ? [entry.path] : [],
             );
             syncedConfig = await previewConfigIdentity(
               workspaceEntries.flatMap((entry) =>
-                isBinaryThemeFile(entry)
+                isBlobBackedThemeFile(entry)
                   ? []
                   : [{ path: entry.path, content: entry.content }],
               ),
@@ -1498,7 +1498,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             return {
               files: savedFiles,
               sourceFiles: workspaceEntries.flatMap((entry) =>
-                isBinaryThemeFile(entry)
+                isBlobBackedThemeFile(entry)
                   ? []
                   : [
                       {
@@ -1580,7 +1580,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
               { version: number; content: string }
             >();
             for (const entry of snapshot.entries) {
-              if (!isBinaryThemeFile(entry) && wanted.has(entry.path)) {
+              if (!isBlobBackedThemeFile(entry) && wanted.has(entry.path)) {
                 savedFiles.set(entry.path, {
                   version: entry.version,
                   content: entry.content,

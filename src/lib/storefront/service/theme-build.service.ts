@@ -68,7 +68,10 @@ function collectionsDeclarationSourceOf(revision: {
   const file = revision.snapshot.find(
     (candidate) => candidate.path === COLLECTIONS_DECLARATION_PATH,
   );
-  return file && file.encoding !== "binary" && typeof file.content === "string"
+  return file &&
+    file.encoding !== "binary" &&
+    file.encoding !== "utf8-blob" &&
+    typeof file.content === "string"
     ? file.content
     : null;
 }
@@ -357,7 +360,9 @@ export class ThemeBuildService {
             });
             const anyContent = buildTakesAnyContent(
               revision.snapshot.flatMap((file) =>
-                file.encoding === "binary" ? [] : [{ path: file.path, content: file.content }],
+                file.encoding === "binary" || file.encoding === "utf8-blob"
+                  ? []
+                  : [{ path: file.path, content: file.content }],
               ),
               candidate,
             );

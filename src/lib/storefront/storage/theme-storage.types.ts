@@ -4,11 +4,17 @@ import type {
   ThemeBinaryCommitRequest,
   ThemeBinaryFileWritten,
 } from "./theme-binary-commit";
+import type {
+  StagedThemeTextBlob,
+  ThemeTextBlobCommitRequest,
+  ThemeTextBlobFileWritten,
+} from "./theme-text-blob-commit";
 import type { RouteDocumentRollbackPlan } from "../route-document-moves";
 import type {
   StorefrontThemeBinaryFileDTO,
   StorefrontThemeFileDTO,
   StorefrontThemeListedPublishedRevisionDTO,
+  StorefrontThemeUtf8BlobFileDTO,
   StorefrontThemeWorkspaceEntryDTO,
   ThemeSourceRevisionManifest,
   StorefrontThemeRevisionDTO,
@@ -122,6 +128,11 @@ export type SaveThemeSourceFilesBatchOptions = {
    * `planThemeBinaryCommit`.
    */
   binaryFiles?: ReadonlyArray<ThemeBinaryCommitRequest>;
+  /**
+   * Large non-`public/` UTF-8 text files staged in R2 (`op=stage-text`),
+   * committed atomically as `encoding = 'utf8-blob'` pointer rows.
+   */
+  textBlobs?: ReadonlyArray<ThemeTextBlobCommitRequest>;
   createRevision?: boolean;
   revisionMessage?: string;
   createdBy?: string;
@@ -226,6 +237,13 @@ export interface ThemeSourceStore {
     path: string,
   ): Promise<StorefrontThemeBinaryFileDTO | null>;
 
+  /** A `utf8-blob` file's reference by path; null for inline/binary or none. */
+  getTextBlobFileByPath?(
+    storefrontId: string,
+    themeId: string,
+    path: string,
+  ): Promise<StorefrontThemeUtf8BlobFileDTO | null>;
+
   saveFile(
     storefrontId: string,
     themeId: string,
@@ -245,6 +263,8 @@ export interface ThemeSourceStore {
       sourceGeneration?: number;
       /** What a `binaryFiles` commit wrote, by path. */
       binaryFiles?: ThemeBinaryFileWritten[];
+      /** What a `textBlobs` commit wrote, by path. */
+      textBlobs?: ThemeTextBlobFileWritten[];
     }
   >;
 
@@ -307,6 +327,15 @@ export interface ThemeSourceStore {
     path: string;
     bytes: Uint8Array;
   }): Promise<StagedThemeBinary>;
+
+  /**
+   * Validates and stages one large non-`public/` UTF-8 text file in R2 under
+   * its SHA-256 digest (`op=stage-text`). Does not mutate D1.
+   */
+  stageTextBlobFile?(file: {
+    path: string;
+    bytes: Uint8Array;
+  }): Promise<StagedThemeTextBlob>;
 
   /**
    * Which of these digests have no bytes stored, so a client uploads only
@@ -464,6 +493,7 @@ export interface ThemeRevisionStore {
     /** Editor diff only. Binary references describe the seal, not blob availability. */
     options: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent: true;
     },
   ): Promise<StorefrontThemeListedPublishedRevisionDTO | null>;
@@ -473,6 +503,7 @@ export interface ThemeRevisionStore {
     /** Editor diff only. Binary references describe the seal, not blob availability. */
     options?: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent?: false;
     },
   ): Promise<StorefrontThemeRevisionDTO | null>;

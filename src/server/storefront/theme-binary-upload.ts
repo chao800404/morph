@@ -13,8 +13,10 @@ import {
   commitThemeBinaries,
   findMissingThemeBinaries,
   stageThemeBinary,
+  stageThemeTextBlob,
   type ThemeBinaryBulkResult,
 } from "@/server/storefront/theme-binary-bulk";
+import { IMPORT_MAX_TEXT_BLOB_FILE_BYTES } from "@/lib/storefront/source-import";
 import { hasAnyRole } from "@/server/middleware/auth.middleware";
 
 /**
@@ -51,6 +53,7 @@ export type ThemeBinaryUploadDeps = Readonly<{
   saveBinaryFile: ThemeSourceStore["saveBinaryFile"];
   /** The bulk upload's two steps; absent, `?op=` is refused. */
   stageBinaryFile?: ThemeSourceStore["stageBinaryFile"];
+  stageTextBlobFile?: ThemeSourceStore["stageTextBlobFile"];
   saveFilesBatch?: ThemeSourceStore["saveFilesBatch"];
   missingBinaryDigests?: ThemeSourceStore["missingBinaryDigests"];
 }>;
@@ -164,6 +167,38 @@ async function stageRequest(
   );
 }
 
+/** `?op=stage-text`: one large non-public UTF-8 text file staged in R2. */
+async function stageTextRequest(
+  request: Request,
+  deps: Required<Pick<ThemeSourceStore, "stageTextBlobFile">>,
+): Promise<Response> {
+  if (mediaType(request) !== "application/octet-stream") {
+    return refuse(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "Send the file's bytes as application/octet-stream.",
+    );
+  }
+  const path = new URL(request.url).searchParams.get("path");
+  if (!path || path.length > 512) {
+    return refuse(400, "INVALID_INPUT", "Name the file's path.");
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBoundedBody(request, IMPORT_MAX_TEXT_BLOB_FILE_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      return refuse(
+        413,
+        "FILE_TOO_LARGE",
+        `A text blob file may be at most ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} bytes.`,
+      );
+    }
+    throw error;
+  }
+  return bulkResponse(await stageThemeTextBlob(deps, { path, bytes }));
+}
+
 /** `?op=missing`: which digests still need their bytes, as JSON. */
 async function missingRequest(
   request: Request,
@@ -253,6 +288,11 @@ export async function handleThemeBinaryUpload(
   if (op !== null) {
     if ((op === "stage" || op === "stage-import") && deps.stageBinaryFile) {
       return stageRequest(request, { stageBinaryFile: deps.stageBinaryFile });
+    }
+    if (op === "stage-text" && deps.stageTextBlobFile) {
+      return stageTextRequest(request, {
+        stageTextBlobFile: deps.stageTextBlobFile,
+      });
     }
     if (op === "missing" && deps.missingBinaryDigests) {
       return missingRequest(request, {
