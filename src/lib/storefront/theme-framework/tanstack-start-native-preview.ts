@@ -445,11 +445,17 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
 ${
   options.mdxReactProvider && allowed.includes("@mdx-js/react")
     ? `  // The MDX compiler introduces the provider after Vite scans imports.
-  // Late discovery can load a second React instance during hydration.
-  const deps = merged.optimizeDeps ?? {};
-  if (!deps.noDiscovery && !deps.disabled && !deps.exclude?.includes("@mdx-js/react") &&
-      !deps.include?.includes("@mdx-js/react")) {
-    merged.optimizeDeps = mergeConfig(deps, { include: ["@mdx-js/react"] });
+  // Late discovery can reload the Worker mid-render or split React at hydration.
+  const provider = { include: ["@mdx-js/react"] };
+  const enabled = (deps) => !deps?.noDiscovery && !deps?.disabled &&
+    !deps?.exclude?.includes("@mdx-js/react");
+  const needsProvider = (deps) => enabled(deps) && !deps?.include?.includes("@mdx-js/react");
+  const serverDeps = merged.environments?.ssr?.optimizeDeps;
+  if (enabled(merged.optimizeDeps) && enabled(merged.ssr?.optimizeDeps) && needsProvider(serverDeps)) {
+    merged.environments = mergeConfig(merged.environments ?? {}, { ssr: { optimizeDeps: provider } });
+  }
+  if (needsProvider(merged.optimizeDeps) && enabled(merged.environments?.client?.optimizeDeps)) {
+    merged.optimizeDeps = mergeConfig(merged.optimizeDeps ?? {}, provider);
   }
 `
     : ""

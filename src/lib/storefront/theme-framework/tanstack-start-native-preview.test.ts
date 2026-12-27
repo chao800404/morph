@@ -556,4 +556,5 @@ it("discovers an installed MDX provider before the first client request", () => 
   ), "/workspace/" + NATIVE_PREVIEW_CONFIG_PATH);
   expect(wrapper([])).not.toContain('include: ["@mdx-js/react"]');
   expect(wrapper(["@mdx-js/react"])).toContain('include: ["@mdx-js/react"]');
+  expect(wrapper(["@mdx-js/react"])).toContain("merged.environments?.ssr?.optimizeDeps");
 });
