@@ -1075,7 +1075,7 @@ describe("Start client preload warmup plugin", () => {
 
   it("re-warms automatically after mid-warmup invalidation and resets flag after idle invalidation", async () => {
     const entryTransformId = "virtual:tanstack-start-dev-client-entry";
-    let releaseFirst: (() => void) | null = null;
+    let releaseFirst: () => void = () => {};
     let callCount = 0;
     const watchers = new Map<string, Array<(filePath?: string) => void>>();
     let middleware: Handler | null = null;
@@ -1128,7 +1128,7 @@ describe("Start client preload warmup plugin", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(callCount).toBe(1);
     watchers.get("change")?.forEach((cb) => cb("/workspace/src/routeTree.gen.ts"));
-    releaseFirst?.();
+    releaseFirst();
     await new Promise((r) => setTimeout(r, 120));
 
     const afterMid = emit("/", { accept: "text/html" });
@@ -1157,7 +1157,7 @@ describe("Start client preload warmup plugin", () => {
   it("waits for waitForRequestsIdle before transforming and skips discovered deps still processing", async () => {
     const entryTransformId = "virtual:tanstack-start-dev-client-entry";
     let idleResolved = false;
-    let releaseIdle: (() => void) | null = null;
+    let releaseIdle: () => void = () => {};
     const idlePromise = new Promise<void>((resolve) => {
       releaseIdle = () => {
         idleResolved = true;
@@ -1228,7 +1228,7 @@ describe("Start client preload warmup plugin", () => {
     emit("/_morph/preview-health").finish();
     await new Promise((r) => setTimeout(r, 30));
     expect(transformCalledBeforeIdle).toBe(false);
-    releaseIdle?.();
+    releaseIdle();
     await new Promise((r) => setTimeout(r, 80));
 
     const html = emit("/", { accept: "text/html" });

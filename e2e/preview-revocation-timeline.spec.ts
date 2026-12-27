@@ -628,7 +628,11 @@ async function documentInFrame(
       const url = performance
         .getEntriesByType("resource")
         .map((entry) => entry.name)
-        .find((name) => name.includes("/morph/preview/preview-protocol"));
+        .find(
+          (name) =>
+            name.includes("/morph/preview/preview-runtime") ||
+            name.includes("/morph/preview/preview-protocol"),
+        );
       if (!url) return null;
       const protocol = (await import(/* @vite-ignore */ url)) as {
         documentPreviewIdentity?: () => string;
