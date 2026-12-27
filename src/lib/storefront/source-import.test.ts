@@ -415,6 +415,9 @@ it("distinguishes cumulative text > 8 MiB from single-file size in ZIP, folder, 
     entryMsg = (e as Error).message;
   }
   expect(entryMsg).toMatch(/Total text size exceeds/i);
+  expect(entryMsg).toContain("(stopped early)");
+  expect(entryMsg).toContain("scanned across 10 text files so far");
+  expect(entryMsg).toContain("Largest scanned text files so far:");
   expect(entryMsg).not.toMatch(/The text file is too large/i);
   expect(entryMsg).not.toMatch(/Single text file/i);
   expect(entryMsg).toContain("8.00 MiB (8,388,608 bytes)");
@@ -432,7 +435,7 @@ it("distinguishes cumulative text > 8 MiB from single-file size in ZIP, folder, 
   zip.file("site/docs/reviews/live.json", liveBytes);
   const archive = await zip.generateAsync({ type: "arraybuffer" });
   await expect(reviewImport(await zipEntries(archive))).rejects.toThrow(
-    /Total text size exceeds.*8\.00 MiB \(8,388,608 bytes\).*docs\/reviews\/live\.json.*docs\/chunk-00\.json/s,
+    /Total text size exceeds.*8\.00 MiB \(8,388,608 bytes\) limit \(stopped early\): .*scanned across .* so far.*docs\/reviews\/live\.json.*Largest scanned text files so far:.*docs\/chunk-00\.json/s,
   );
 
   // 3. Folder import via folderEntries
@@ -443,7 +446,7 @@ it("distinguishes cumulative text > 8 MiB from single-file size in ZIP, folder, 
     folderFile("site/docs/reviews/live.json", liveBytes),
   ];
   await expect(reviewImport(folderEntries(folderList))).rejects.toThrow(
-    /Total text size exceeds.*8\.00 MiB \(8,388,608 bytes\).*docs\/reviews\/live\.json.*docs\/chunk-00\.json/s,
+    /Total text size exceeds.*8\.00 MiB \(8,388,608 bytes\) limit \(stopped early\): .*scanned across .* so far.*docs\/reviews\/live\.json.*Largest scanned text files so far:.*docs\/chunk-00\.json/s,
   );
 
   // 4. Server commitImport stays atomic (never calls saveFilesBatch) and reports exact total
@@ -477,10 +480,32 @@ it("distinguishes cumulative text > 8 MiB from single-file size in ZIP, folder, 
     commitMsg = (e as Error).message;
   }
   expect(commitMsg).toMatch(/Total text size exceeds/i);
+  expect(commitMsg).not.toContain("stopped early");
+  expect(commitMsg).not.toContain("scanned across");
+  expect(commitMsg).toContain("Largest text files:");
   expect(commitMsg).toContain(expectedTotal.toLocaleString("en-US"));
   expect(commitMsg).toContain("docs/reviews/live.json");
   expect(commitMsg).toContain("docs/chunk-00.json");
   expect(saveFilesBatch).not.toHaveBeenCalled();
+
+  // validateImport full-set check must NOT carry partial-scan phrasing
+  let fullMsg = "";
+  try {
+    validateImport([
+      ...Array.from({ length: 9 }, (_, i) => ({
+        path: `docs/chunk-${String(i).padStart(2, "0")}.json`,
+        size: chunkSize,
+      })),
+      { path: "docs/reviews/live.json", size: smallCrossingSize },
+    ]);
+  } catch (e) {
+    fullMsg = (e as Error).message;
+  }
+  expect(fullMsg).toMatch(/Total text size exceeds/i);
+  expect(fullMsg).not.toContain("stopped early");
+  expect(fullMsg).not.toContain("scanned across");
+  expect(fullMsg).toContain("Largest text files:");
+  expect(fullMsg).toContain(expectedTotal.toLocaleString("en-US"));
 });
 
 it("reports exact importable file counts > 5,000, stops reading, and ignores duplicate paths when counting", async () => {
@@ -602,13 +627,45 @@ it("distinguishes single binary file > 25 MiB from total binary size > 1 GiB", a
   ).toThrow(/Single binary file exceeds.*25\.00 MiB \(26,214,400 bytes\).*public\/huge\.bin/s);
 
   const chunk = 20 * 1024 * 1024;
-  expect(() =>
+  // reviewImport early-stop check without allocating 1 GiB of memory: only .length is read before refusing.
+  const laterBinaryRead = vi.fn(async () => new Uint8Array([1]));
+  let binaryPartialMsg = "";
+  try {
+    await reviewImport([
+      ...Array.from({ length: 52 }, (_, i) => ({
+        path: `public/v-${String(i).padStart(2, "0")}.png`,
+        read: async () => ({ length: chunk }) as unknown as Uint8Array,
+      })),
+      { path: "public/later.png", read: laterBinaryRead },
+    ]);
+  } catch (e) {
+    binaryPartialMsg = (e as Error).message;
+  }
+  expect(binaryPartialMsg).toMatch(/Total binary size exceeds/i);
+  expect(binaryPartialMsg).toContain("(stopped early)");
+  expect(binaryPartialMsg).toContain("scanned across 52 binary files so far");
+  expect(binaryPartialMsg).toContain("Largest scanned binary files so far:");
+  expect(binaryPartialMsg).toContain("public/v-51.png");
+  expect(binaryPartialMsg).toContain("public/v-00.png");
+  expect(laterBinaryRead).not.toHaveBeenCalled();
+
+  let binaryFullMsg = "";
+  try {
     validateImport([
       ...Array.from({ length: 52 }, (_, i) => ({
         path: `public/v-${String(i).padStart(2, "0")}.png`,
         size: chunk,
       })),
       { path: "public/tiny-cross.png", size: 1024 },
-    ]),
-  ).toThrow(/Total binary size exceeds.*1\.00 GiB \(1,073,741,824 bytes\).*public\/v-51\.png.*public\/v-00\.png/s);
+    ]);
+  } catch (e) {
+    binaryFullMsg = (e as Error).message;
+  }
+  expect(binaryFullMsg).toMatch(/Total binary size exceeds/i);
+  expect(binaryFullMsg).toContain("1.00 GiB (1,073,741,824 bytes)");
+  expect(binaryFullMsg).toContain("public/v-51.png");
+  expect(binaryFullMsg).toContain("public/v-00.png");
+  expect(binaryFullMsg).not.toContain("stopped early");
+  expect(binaryFullMsg).not.toContain("scanned across");
+  expect(binaryFullMsg).toContain("Largest binary files:");
 });

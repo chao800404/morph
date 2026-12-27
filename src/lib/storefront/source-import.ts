@@ -57,6 +57,11 @@ const THEME_TOP_LEVEL_DIRECTORIES: ReadonlySet<string> = new Set([
 
 type Entry = { path: string; read: () => Promise<Uint8Array> };
 export type ImportEntry = Entry;
+/**
+ * @internal Test/benchmark helper input shape for folder-like `FileList` items.
+ * Morph's product UI currently exposes only ZIP import (`EditorSourceImport`
+ * accepts `.zip` only); no product folder-import entrypoint exists.
+ */
 export type FolderImportFile = {
   webkitRelativePath?: string;
   name: string;
@@ -127,13 +132,17 @@ function totalSizeTooLargeRefusal(
   largest: readonly Sized[],
   partialScan: boolean,
 ): SourceImportRefusal {
-  const scanned = partialScan ? "at least " : "";
   const fileUnit = fileCount === 1 ? "file" : "files";
   const topList = largest
     .map((f) => `${f.path} (${formatSizeWithBytes(f.size)})`)
     .join(", ");
+  if (partialScan) {
+    return new SourceImportRefusal(
+      `Total ${kind} size exceeds the ${formatSizeWithBytes(limitBytes)} limit (stopped early): ${formatSizeWithBytes(totalBytes)} scanned across ${fileCount.toLocaleString("en-US")} ${kind} ${fileUnit} so far (crossed at ${crossingPath}, ${formatSizeWithBytes(crossingSize)}). Largest scanned ${kind} files so far: ${topList}`,
+    );
+  }
   return new SourceImportRefusal(
-    `Total ${kind} size exceeds the ${formatSizeWithBytes(limitBytes)} limit: ${scanned}${formatSizeWithBytes(totalBytes)} across ${fileCount.toLocaleString("en-US")} ${kind} ${fileUnit} (crossed at ${crossingPath}, ${formatSizeWithBytes(crossingSize)}). Largest ${kind} files${partialScan ? " seen so far" : ""}: ${topList}`,
+    `Total ${kind} size exceeds the ${formatSizeWithBytes(limitBytes)} limit: ${formatSizeWithBytes(totalBytes)} across ${fileCount.toLocaleString("en-US")} ${kind} ${fileUnit} (crossed at ${crossingPath}, ${formatSizeWithBytes(crossingSize)}). Largest ${kind} files: ${topList}`,
   );
 }
 
@@ -596,6 +605,11 @@ function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
       .resume();
   });
 }
+/**
+ * @internal Test/benchmark helper for folder-like `FileList` inputs.
+ * Morph's product UI currently exposes only ZIP import (`EditorSourceImport`
+ * accepts `.zip` only); this helper has no product caller.
+ */
 export function folderEntries(
   files: Iterable<FolderImportFile>,
 ): ImportEntry[] {
