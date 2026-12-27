@@ -29,6 +29,7 @@ import type {
   StarterUpgradeStatusDTO,
   StarterVersionState,
 } from "../dto/storefront-theme.dto";
+import type { StorefrontThemeFileDTO } from "../dto/storefront-theme-file.dto";
 import { storefrontPreferencesSchema } from "@/lib/validations/storefront";
 import {
   createDefaultStorefrontHomeDocument,
@@ -881,17 +882,38 @@ async function ensureStarterThemeWorkspace(
   return { filesSaved: true };
 }
 
-async function readStoredStarterVersion(
-  db: StorefrontDb,
-  storefrontId: string,
-  themeId: string,
-): Promise<{
+export type StoredStarterVersion = {
   found: boolean;
   version: unknown;
   framework: string | null;
   /** The runtime the Theme records, or null when it records none. */
   previewRuntime: ThemePreviewRuntime | null;
-}> {
+};
+
+/**
+ * Single source of truth deciding whether an empty Theme is an uninitialized
+ * Starter awaiting `ensureStoredStarterPreview` on editor open.
+ */
+export function isEmptyStarterAwaitingProvision(input: {
+  framework: string | null | undefined;
+  previewRuntime: ThemePreviewRuntime | null | undefined;
+  starterVersion: unknown;
+}): boolean {
+  return (
+    starterVersionState(input.starterVersion) === "available" &&
+    !starterUpgradeUnavailableReason(input.framework ?? null) &&
+    starterStartPreviewRequirement(
+      starterPlanFilesRequiringStartPreview(starterThemeWorkspaceFiles()),
+      input.previewRuntime ?? null,
+    ).satisfied
+  );
+}
+
+async function readStoredStarterVersion(
+  db: StorefrontDb,
+  storefrontId: string,
+  themeId: string,
+): Promise<StoredStarterVersion> {
   const [theme] = await db
     .select({
       metadata: storefrontThemes.metadata,
@@ -1231,6 +1253,75 @@ export const storefrontDal = {
       storedVersion: typeof stored.version === "number" ? stored.version : null,
       currentVersion: STOREFRONT_STARTER_TEMPLATE_VERSION,
       catalogPending: catalog.changes.length > 0 ? catalog.kind : null,
+    };
+  },
+  /**
+   * Combined editor-open Starter check: skips file and catalog reads entirely
+   * on non-Start Themes, reads Start source files once, optionally initializes
+   * an empty Starter workspace when allowed, and returns those source files so
+   * `findEditorContext` can reuse them without querying D1 a second time.
+   */
+  async readEditorStarterContext(data: {
+    storefrontId: string;
+    themeId: string;
+    createdBy: string;
+    allowProvision: boolean;
+  }): Promise<{
+    starterUpgrade: StarterUpgradeStatusDTO | null;
+    sourceFiles?: readonly StorefrontThemeFileDTO[];
+  }> {
+    const db = await getDb();
+    let stored = await readStoredStarterVersion(
+      db,
+      data.storefrontId,
+      data.themeId,
+    );
+    if (!stored.found) return { starterUpgrade: null };
+    if (
+      stored.framework !== null &&
+      stored.framework !== UNRECORDED_THEME_FRAMEWORK
+    ) {
+      return { starterUpgrade: null };
+    }
+    let [files, hasProducts] = await Promise.all([
+      themeSourceStore.listFiles(data.storefrontId, data.themeId),
+      themeChannelHasProducts(data.storefrontId, data.themeId),
+    ]);
+    if (
+      data.allowProvision &&
+      !isCurrentRequestUntrustedFetchSite() &&
+      files.length === 0 &&
+      isEmptyStarterAwaitingProvision({
+        framework: stored.framework,
+        previewRuntime: stored.previewRuntime,
+        starterVersion: stored.version,
+      })
+    ) {
+      const provisioned = await storefrontDal.ensureStoredStarterPreview({
+        storefrontId: data.storefrontId,
+        themeId: data.themeId,
+        createdBy: data.createdBy,
+      });
+      if (provisioned) {
+        [stored, files] = await Promise.all([
+          readStoredStarterVersion(db, data.storefrontId, data.themeId),
+          themeSourceStore.listFiles(data.storefrontId, data.themeId),
+        ]);
+      }
+    }
+    const catalog = reviewThemeCatalog(files, {
+      hasProducts,
+      framework: stored.framework,
+    });
+    return {
+      starterUpgrade: {
+        versionState: starterVersionState(stored.version),
+        storedVersion:
+          typeof stored.version === "number" ? stored.version : null,
+        currentVersion: STOREFRONT_STARTER_TEMPLATE_VERSION,
+        catalogPending: catalog.changes.length > 0 ? catalog.kind : null,
+      },
+      sourceFiles: files,
     };
   },
   /**
