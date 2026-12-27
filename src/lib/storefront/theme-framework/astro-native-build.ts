@@ -33,7 +33,7 @@ import {
   NATIVE_WRANGLER_CONFIG_PATH,
   collectNativeCloudflareArtifact,
   declareNativeWranglerSiteBindings,
-  astroWranglerSiteBindings,
+  checkedWranglerResources,
   isIgnoredNativeProjectFile,
   nativeProjectFileWarnings,
   planNativeWranglerConfig,
@@ -797,4 +797,24 @@ async function refuseBuildMachineryInArtifact(
       );
     }
   }
+}
+
+export function astroWranglerSiteBindings(
+  files: readonly Readonly<{ path: string; content?: unknown }>[],
+) {
+  const configs = files.filter(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
+  if (!configs.length) return null;
+  const file = configs[0]!;
+  if (configs.length !== 1 || typeof file.content !== "string")
+    throw new Error("NATIVE_WRANGLER_CONFIG: Provide one readable Wrangler configuration.");
+  let config: unknown;
+  try {
+    config = parseJsonc(file.content);
+  } catch {
+    throw new Error(`NATIVE_WRANGLER_CONFIG: Cannot read ${file.path}.`);
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`NATIVE_WRANGLER_CONFIG: Invalid ${file.path}.`);
+  const result = checkedWranglerResources(config as Record<string, unknown>, file.path);
+  if (result && !result.ok) throw new Error(result.message);
+  return result?.declaration ?? null;
 }

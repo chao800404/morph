@@ -313,7 +313,7 @@ export function planNativeWranglerConfig(
       ...(notices.length ? { notices } : {}),
     };
   }
-  const resources = astroWranglerResources(wrangler, file);
+  const resources = checkedWranglerResources(wrangler, file);
   if (resources && !resources.ok) return resources;
   if (resources) {
     // Astro 14 must keep its adapter entry point. Strip deployment inputs
@@ -1704,7 +1704,7 @@ function retiredClasses(config: Readonly<Record<string, unknown>>) {
 
 /** Only explicit, top-level Wrangler resources enter the site's declaration.
  * A config with no resources keeps the original Astro adapter contract. */
-function astroWranglerResources(
+export function checkedWranglerResources(
   config: Record<string, unknown>,
   file: string,
 ): SiteBindingAdmission | null {
@@ -1718,24 +1718,4 @@ function astroWranglerResources(
   const error = checkNativeWranglerConfig(config, { shape: "author", file });
   if (error) return error;
   return declareNativeWranglerSiteBindings(config, file);
-}
-
-export function astroWranglerSiteBindings(
-  files: readonly Readonly<{ path: string; content?: unknown }>[],
-) {
-  const configs = files.filter(f => WRANGLER_CONFIG_FILES.some(path => path === f.path));
-  if (!configs.length) return null;
-  const file = configs[0]!;
-  if (configs.length !== 1 || typeof file.content !== "string")
-    throw new Error("NATIVE_WRANGLER_CONFIG: Provide one readable Wrangler configuration.");
-  let config: unknown;
-  try {
-    config = parseJsonc(file.content);
-  } catch {
-    throw new Error(`NATIVE_WRANGLER_CONFIG: Cannot read ${file.path}.`);
-  }
-  if (!isPlainObject(config)) throw new Error(`NATIVE_WRANGLER_CONFIG: Invalid ${file.path}.`);
-  const result = astroWranglerResources(config, file.path);
-  if (result && !result.ok) throw new Error(result.message);
-  return result?.declaration ?? null;
 }

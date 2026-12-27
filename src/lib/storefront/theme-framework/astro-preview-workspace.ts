@@ -49,7 +49,7 @@ import {
   nativeLocalSettingsFileKind,
   nativeProjectFileWarnings,
 } from "./cloudflare-native-build";
-import { nativeAstroAllowedPackages } from "./astro-native-build";
+import { astroWranglerSiteBindings, nativeAstroAllowedPackages } from "./astro-native-build";
 import {
   configDeclaresOptions,
   configDeclaresViteProxy,
@@ -82,7 +82,6 @@ import {
   astroRouteManifestHookSource,
   astroRouteManifestWorkspaceFiles,
 } from "./route-manifest-container";
-import { astroWranglerSiteBindings } from "./cloudflare-native-build";
 import { buildPreviewWorkerConfig, previewD1MigrationsTarget } from "../site-bindings/site-binding-preview";
 import { normalizeSiteMigrationsDir } from "../site-bindings/site-d1-migration-files";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
