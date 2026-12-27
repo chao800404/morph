@@ -306,7 +306,7 @@ export function wranglerDeployConfig(
     assets: {
       directory: "../client",
       ...(plan.assetsBinding ? { binding: plan.assetsBinding } : {}),
-      ...(buildMatch ? { run_worker_first: true } : {}),
+      ...(buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
     },
     // Written only for a build that caches its pages, so every other config is
     // the one it was before, byte for byte. `wrangler deploy` turns the cache

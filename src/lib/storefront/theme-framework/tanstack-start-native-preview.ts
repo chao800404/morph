@@ -225,8 +225,7 @@ function serverEntryFromCopy(
 /**
  * The preview's Wrangler config: the build's checked copy, its name the
  * preview's, its `main` Morph's preview Worker. The dev server serves the
- * client itself; of `assets` only the binding a Worker reads them through
- * carries over.
+ * client itself. Keep the assets binding and checked Worker-first routes.
  */
 function previewWranglerSource(
   buildCopy: Readonly<Record<string, unknown>>,
@@ -258,7 +257,9 @@ function previewWranglerSource(
         .replace(/[^a-z0-9-]/g, "-")
         .slice(0, 63),
       main: `../${THEME_PREVIEW_START_WORKER_PATH}`,
-      ...(typeof binding === "string" ? { assets: { binding } } : {}),
+      ...(assets?.run_worker_first || typeof binding === "string"
+        ? { assets: { binding, run_worker_first: assets?.run_worker_first } }
+        : {}),
       ...local,
     },
     null,

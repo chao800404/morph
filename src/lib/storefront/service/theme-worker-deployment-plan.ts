@@ -95,6 +95,7 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
    * reaches the Worker's own assets only, nothing of the platform's.
    */
   assetsBinding?: string;
+  runWorkerFirst?: string[];
   /**
    * What the Wrangler key contract keeps from a native Start build's Worker
    * config (cloudflare-native-build.ts), present only for an artifact whose
@@ -363,6 +364,7 @@ export function planThemeWorkerDeployment(args: {
   if (contract) {
     const refused = checkNativeWranglerConfig(args.workerConfig, {
       shape: "emitted",
+      allowWorkerFirst: true,
       file: NATIVE_EMITTED_WORKER_CONFIG_LABEL,
     });
     if (refused) return fail("INVALID_WORKER_CONFIG", refused.message);
@@ -481,6 +483,13 @@ export function planThemeWorkerDeployment(args: {
   }
 
   const assetsConfig = args.workerConfig.assets;
+  const runWorkerFirst = runtime?.runWorkerFirst;
+  if (contract && JSON.stringify(runWorkerFirst) !== JSON.stringify(
+    isRecord(assetsConfig) ? assetsConfig.run_worker_first : undefined
+  )) return fail("INVALID_WORKER_CONFIG", "Worker-first routes differ from the sealed manifest.");
+  if (!contract && runWorkerFirst !== undefined) {
+    return fail("INVALID_WORKER_CONFIG", "Unexpected Worker-first routes.");
+  }
   const assetsBinding = isRecord(assetsConfig)
     ? assetsConfig.binding
     : undefined;
@@ -612,6 +621,7 @@ export function planThemeWorkerDeployment(args: {
             ],
           }
         : {}),
+      ...(runWorkerFirst ? { runWorkerFirst } : {}),
       ...(assetsBinding ? { assetsBinding } : {}),
       ...(contract ? { native: nativeSettings(args.workerConfig) } : {}),
       ...(site ? { site } : {}),

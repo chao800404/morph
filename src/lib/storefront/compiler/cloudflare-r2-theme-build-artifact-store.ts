@@ -1,3 +1,4 @@
+import { isWorkerFirstList } from "../theme-framework/worker-first";
 import { artifactStorageKey } from "./artifact-storage-key.mjs";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
@@ -662,8 +663,13 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     const withStaticPages = staticPages.length > 0
       ? { ...runtime, staticPages, ...(publicHtml?.length ? { publicHtml } : {}) }
       : runtime;
+    const runWorkerFirst = runtimeMetadata?.runWorkerFirst;
+    if (runWorkerFirst !== undefined && (
+      buildInput.compilerId !== NATIVE_START_COMPILER_ID ||
+      runtime.kind !== "cloudflare-worker" || !isWorkerFirstList(runWorkerFirst)
+    )) throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: invalid Worker-first routes.");
     const canonicalRuntime = withNativeProof(
-      withStaticPages,
+      runWorkerFirst ? { ...withStaticPages, runWorkerFirst } : withStaticPages,
       runtimeMetadata?.nativeProof,
       buildInput.compilerId,
       new Set(validatedFiles.map((file) => file.relPath)),

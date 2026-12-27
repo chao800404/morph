@@ -224,6 +224,7 @@ describe("a request on a Build Preview host", () => {
         files: {
           "runtime/client/index.html": page,
           "runtime/client/about/index.html": page,
+          "runtime/client/intro.webm": "0123456789",
         },
       });
     const withBuild = () => {
@@ -231,6 +232,23 @@ describe("a request on a Build Preview host", () => {
       const made = setup({ build: fixture.build });
       return { ...made, deps: { ...made.deps, r2Bucket: fixture.r2Bucket } };
     };
+
+    it("serves verified media ranges after capability and cache checks", async () => {
+      const { deps, server } = withBuild();
+      const get = (headers: Record<string, string>) =>
+        handleBuildPreviewRequest(request("/intro.webm", { headers }), deps);
+      const response = await get({ range: "bytes=2-5" });
+      expect(response?.status).toBe(206);
+      expect(response?.headers.get("content-range")).toBe("bytes 2-5/10");
+      expect(await response?.text()).toBe("2345");
+      const cached = await get({
+        range: "bytes=2-5", "if-none-match": response!.headers.get("etag")!,
+      });
+      expect(cached?.status).toBe(304);
+      expect(cached?.headers.has("content-range")).toBe(false);
+      expect(server.fetch).not.toHaveBeenCalled();
+      expect(server.start).not.toHaveBeenCalled();
+    });
 
     it("is answered from storage, without an instance", async () => {
       const { deps, server } = withBuild();

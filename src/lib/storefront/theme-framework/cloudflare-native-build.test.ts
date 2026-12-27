@@ -1027,3 +1027,23 @@ it("retains author history and isolates retired SQLite classes from new Workers"
   expect(JSON.parse(result.file.content)).not.toHaveProperty("migrations");
   expect(result.notices?.[0]?.code).toBe("NATIVE_RETIRED_MIGRATIONS");
 });
+
+it("ignores deployment-only environments with a notice, never their resources", () => {
+  const production = { name: "my-worker", workers_dev: true,
+    routes: [{ pattern: "example.org/*", zone_name: "example.org" }] };
+  const withEnv = (extra: Record<string, unknown>) => ({
+    "wrangler.jsonc": JSON.stringify({ compatibility_date: "2026-05-25",
+      assets: {binding: "ASSETS", run_worker_first: ["/content/*"]},
+      env: {production: {...production,...extra}},
+    }),
+  });
+  expect(plan(withEnv({}))).toMatchObject({ok:true, notices:expect.arrayContaining([
+    expect.objectContaining({code:"NATIVE_IGNORED_DEPLOY_ENV"}),
+  ])});
+  const copy=copyOf(withEnv({}));
+  expect(copy).not.toHaveProperty("env");
+  expect(copy.assets).toEqual({binding:"ASSETS",run_worker_first:["/content/*"]});
+  for (const extra of [{vars:{A:"1"}},{kv_namespaces:[{binding:"A"}]},{main:"other.ts"},{account_id:"x"}]) {
+    expect(plan(withEnv(extra))).toMatchObject({ok:false,code:"NATIVE_WRANGLER_ENVIRONMENTS"});
+  }
+});

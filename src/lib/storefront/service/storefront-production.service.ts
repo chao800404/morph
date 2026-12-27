@@ -1,3 +1,4 @@
+import { workerFirst } from "../theme-framework/worker-first";
 import { protectedPath } from "../staff-paths";
 import {
   isReservedMappedRoutePath,
@@ -771,7 +772,15 @@ export class StorefrontProductionService {
       });
     }
 
-    if (request.method === "GET" || request.method === "HEAD") {
+    const beforeAssets = workerFirst(resolved.manifest.runtime?.runWorkerFirst, url.pathname);
+    if (beforeAssets) {
+      try {
+        sanitizeArtifactPath(url.pathname);
+      } catch {
+        return errorResponse(400, "Invalid asset path.");
+      }
+    }
+    if (!beforeAssets && (request.method === "GET" || request.method === "HEAD")) {
       const page = await this.tryServeStaticPage(request, url, resolved);
       if (page) return page;
       const asset = await this.tryServeClientAsset(request, url, resolved);

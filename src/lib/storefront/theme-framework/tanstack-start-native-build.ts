@@ -394,6 +394,7 @@ export async function collectNativeStartArtifact(
   }
   const refused = checkNativeWranglerConfig(worker, {
     shape: "emitted",
+    allowWorkerFirst: true,
     file: NATIVE_EMITTED_WORKER_CONFIG_LABEL,
   });
   if (refused) throw new Error(refused.message);
@@ -449,11 +450,18 @@ export async function collectNativeStartArtifact(
       publicDir: sdk.publicDir,
     }),
   };
+  const runWorkerFirst = (worker as { assets?: { run_worker_first?: string[] } }).assets?.run_worker_first;
+  const author = files.find(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
+  const declared = author ? (parseJsonc(author.content) as { assets?: { run_worker_first?: unknown } } | null)?.assets?.run_worker_first : undefined;
+  if (JSON.stringify(runWorkerFirst) !== JSON.stringify(declared)) {
+    throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: emitted assets.run_worker_first differs from the source.");
+  }
   const siteBindings = nativeStartSiteBindings(files);
   return {
     ...artifact,
     metadata: {
       nativeProof,
+      ...(runWorkerFirst ? { runWorkerFirst } : {}),
       ...(siteBindings ? { siteBindings } : {}),
     },
   };

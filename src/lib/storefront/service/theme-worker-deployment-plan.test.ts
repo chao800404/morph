@@ -1313,6 +1313,24 @@ describe("the Wrangler key contract's admission boundary", () => {
   describe("a native Start artifact", () => {
     const fixture = fixtures["start-native-guide"]!;
 
+    it("keeps Worker-first routes in both targets and refuses drift", () => {
+      const routes = ["/content/*"];
+      const config = JSON.parse(fixture.config);
+      config.assets = { ...config.assets, run_worker_first: routes };
+      for (const target of TARGETS) {
+        expect(planFor(fixture, target, config).success).toBe(false);
+        const m = fixtureManifest(fixture);
+        const result = planThemeWorkerDeployment({
+          target, storefrontId: "sf_fixture", workerConfig: config,
+          manifest: { ...m, runtime: { ...m.runtime!, runWorkerFirst: routes } },
+        });
+        if (!result.success) throw new Error(result.message);
+        expect(wranglerDeployConfig(result.plan)).toMatchObject({
+          assets: { run_worker_first: routes },
+        });
+      }
+    });
+
     it("deploys the author's vars and observability.enabled, and nothing else of the build's config", () => {
       expect(fixture.compilerId).toBe(NATIVE_START_COMPILER_ID);
       for (const target of TARGETS) {

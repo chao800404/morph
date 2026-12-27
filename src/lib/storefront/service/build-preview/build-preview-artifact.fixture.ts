@@ -115,7 +115,7 @@ export function fixtureBuild(
     totalSizeBytes: 0,
     files: [...objects.entries()].map(([key, content]) => ({
       path: key.slice(prefix.length + 1),
-      contentType: key.endsWith(".js")
+      contentType: key.endsWith(".webm") ? "video/webm" : key.endsWith(".js")
         ? "application/javascript"
         : "text/plain",
       sizeBytes: content.length,

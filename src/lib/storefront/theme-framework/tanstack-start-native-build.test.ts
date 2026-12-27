@@ -711,3 +711,18 @@ it("projects a literal Nitro Workers preset into the checked workspace only", ()
     compatibility_flags: ["nodejs_compat"],
   });
 });
+
+it("seals only the source's Worker-first routes, never a build override", async () => {
+  const assets = { binding: "ASSETS", run_worker_first: ["/content/*"] };
+  const outputs = officialOutputs({
+    "dist/server/wrangler.json": JSON.stringify({
+      main: "index.js",
+      compatibility_date: "2025-09-02",
+      assets: { ...assets, directory: "../client" },
+    }),
+  });
+  const files = [{ path: "wrangler.jsonc", content: JSON.stringify({ assets }) }];
+  const accepted = await collectNativeStartArtifact(outputs, NONCE, files);
+  expect(accepted.metadata?.runWorkerFirst).toEqual(["/content/*"]);
+  await expect(collectNativeStartArtifact(outputs, NONCE, [])).rejects.toThrow("NATIVE_WRANGLER_ASSET_ROUTING");
+});

@@ -1,3 +1,4 @@
+import { mediaRange } from "./media-range";
 import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import {
   isSvgContentType,
@@ -545,7 +546,11 @@ export async function serveThemeArtifact(
     await discardStoredArtifactBody(body);
     return {
       success: true,
-      response: new Response(null, { status: 200, headers }),
+      response: mediaRange(
+        request,
+        new Response(null, { status: 200, headers }),
+        manifestFile.sizeBytes,
+      ),
     };
   }
 
@@ -556,6 +561,10 @@ export async function serveThemeArtifact(
 
   return {
     success: true,
-    response: new Response(body as BodyInit | null, { status: 200, headers }),
+    response: mediaRange(
+      request,
+      new Response(body as BodyInit | null, { status: 200, headers }),
+      manifestFile.sizeBytes,
+    ),
   };
 }

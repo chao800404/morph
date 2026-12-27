@@ -1,3 +1,6 @@
+import { workerFirst } from "../../theme-framework/worker-first";
+import { mediaRange } from "../media-range";
+import { conditionalPreviewResponse } from "../preview-revalidation";
 import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
@@ -92,6 +95,7 @@ async function staticFiles(args: {
   );
   const files = new Map<string, StaticFile>();
   for (const asset of planned.plan.assets) {
+    if (workerFirst(planned.plan.runWorkerFirst, asset.servedPath)) continue;
     const file = recorded.get(asset.artifactPath);
     if (!file || typeof file.sha256 !== "string") continue;
     files.set(asset.servedPath, {
@@ -169,11 +173,16 @@ export async function answerBuildPreviewStatic(args: {
   const file = files.get(found.file)!;
   const opened = await openStoredArtifact(r2Bucket, file.key, file);
   if (!opened.ok) return null;
-  return new Response(opened.body as BodyInit, {
+  const response = new Response(opened.body as BodyInit, {
     headers: {
       "content-type": file.contentType,
       etag: `"${file.sha256}"`,
       "cache-control": "public, max-age=0, must-revalidate",
     },
   });
+  return mediaRange(
+    request,
+    conditionalPreviewResponse(request, response),
+    file.sizeBytes,
+  );
 }

@@ -1,3 +1,4 @@
+import { isWorkerFirstList } from "./worker-first";
 import { startWorkersPreset } from "./start-workers-preset";
 import { resolveThemeStartServerEntry } from "../compiler/theme-start-toolchain";
 import { callsCloudflarePlugin } from "./config-source";
@@ -274,9 +275,17 @@ export function planNativeWranglerConfig(
     );
   }
   if (options.contract === "start-ssr") {
+    // Only deployment identities can vary. Never pick an environment or
+    // silently discard bindings, code, variables or runtime options.
+    const deploymentOnly = isPlainObject(wrangler.env) &&
+      Object.values(wrangler.env).every((entry) => isPlainObject(entry) &&
+        Object.keys(entry).every((key) =>
+          ["name", "workers_dev", "routes", "route"].includes(key)));
+    if (deploymentOnly) delete wrangler.env;
     const retired = retiredClasses(wrangler);
     const refused = checkNativeWranglerConfig(wrangler, {
       shape: "author",
+      allowWorkerFirst: true,
       file,
     });
     if (refused) return refused;
@@ -286,6 +295,12 @@ export function planNativeWranglerConfig(
     const notices: NativeBuildWarning[] = site.ok
       ? site.notices.map((notice) => ({ ...notice, path: file }))
       : [];
+    if (deploymentOnly)
+      notices.push({
+        code: "NATIVE_IGNORED_DEPLOY_ENV",
+        message: "Morph uses its own Worker name and domains. Named environment deployment targets are not applied.",
+        path: file,
+      });
     if (retired)
       notices.push({
         code: "NATIVE_RETIRED_MIGRATIONS",
@@ -798,7 +813,7 @@ function findRemote(value: unknown, at: string): string | null {
  */
 export function checkNativeWranglerConfig(
   config: unknown,
-  options: Readonly<{ shape: NativeWranglerConfigShape; file: string }>,
+  options: Readonly<{ shape: NativeWranglerConfigShape; file: string; allowWorkerFirst?: boolean }>,
 ): NativeBuildRefusal | null {
   const { shape, file } = options;
   if (!isPlainObject(config)) {
@@ -926,7 +941,7 @@ function checkKey(
   key: string,
   value: unknown,
   rule: KeyRule,
-  { shape, file }: Readonly<{ shape: NativeWranglerConfigShape; file: string }>,
+  { shape, file, allowWorkerFirst }: Readonly<{ shape: NativeWranglerConfigShape; file: string; allowWorkerFirst?: boolean }>,
 ): NativeBuildRefusal | null {
   switch (rule.kind) {
     case "ignore":
@@ -1011,7 +1026,7 @@ function checkKey(
       }
       return null;
     case "keep":
-      return checkKeptKey(key, value, file);
+      return checkKeptKey(key, value, file, allowWorkerFirst);
   }
 }
 
@@ -1019,6 +1034,7 @@ function checkKeptKey(
   key: string,
   value: unknown,
   file: string,
+  allowWorkerFirst = false,
 ): NativeBuildRefusal | null {
   switch (key) {
     case "main":
@@ -1037,6 +1053,7 @@ function checkKeptKey(
     case "assets": {
       if (!isPlainObject(value)) return invalidType(file, key, "an object");
       for (const [field, inner] of Object.entries(value)) {
+        if (allowWorkerFirst && field === "run_worker_first" && isWorkerFirstList(inner)) continue;
         if ((ASSET_ROUTING_KEYS as readonly string[]).includes(field)) {
           return contractRefusal(
             "NATIVE_WRANGLER_ASSET_ROUTING",

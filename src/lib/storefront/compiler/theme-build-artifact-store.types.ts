@@ -63,6 +63,7 @@ export type CanonicalThemeBuildManifest = {
   runtime?: {
     kind: "static" | "cloudflare-worker";
     workerEntry?: string;
+    runWorkerFirst?: string[];
     clientAssetsDirectory?: string;
     previewEntry?: string;
     /**

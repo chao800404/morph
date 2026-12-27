@@ -103,7 +103,7 @@ export type DirectUploadWorkerMetadata = Readonly<{
     jwt?: string;
     config: {
       _headers: string;
-      run_worker_first?: true;
+      run_worker_first?: true | string[];
     };
   };
 }>;
@@ -568,7 +568,7 @@ export function buildDirectUploadWorkerMetadata(
     : [...plan.compatibilityFlags];
 
   const includeAssets = Boolean(
-    options.assetsJwt || options.buildMatch || plan.assetsBinding || plan.assets.length > 0,
+    options.assetsJwt || options.buildMatch || plan.runWorkerFirst || plan.assetsBinding || plan.assets.length > 0,
   );
 
   const metadata: DirectUploadWorkerMetadata = {
@@ -589,7 +589,7 @@ export function buildDirectUploadWorkerMetadata(
             ...(options.assetsJwt ? { jwt: options.assetsJwt } : {}),
             config: {
               _headers: svgIsolationHeadersFile(),
-              ...(options.buildMatch ? { run_worker_first: true } : {}),
+              ...(options.buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
             },
           },
         }
