@@ -123,7 +123,9 @@ export async function persistThemeSourceRevisionBlobs(
   await runBounded(
     [...pending.values()],
     THEME_SOURCE_BLOB_PUT_CONCURRENCY,
-    (blob) => blobStore.putImmutable(blob),
+    async (blob) => {
+      await blobStore.putImmutable(blob);
+    },
   );
 
   return {

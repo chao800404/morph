@@ -46,6 +46,9 @@ export const Route = createFileRoute(
           stageTextBlobFile: themeSourceStore.stageTextBlobFile
             ? (...args) => themeSourceStore.stageTextBlobFile!(...args)
             : undefined,
+          stageImportBatch: themeSourceStore.stageImportBatch
+            ? (...args) => themeSourceStore.stageImportBatch!(...args)
+            : undefined,
           saveFilesBatch: (...args) => themeSourceStore.saveFilesBatch(...args),
           missingBinaryDigests: (...args) =>
             themeSourceStore.missingBinaryDigests(...args),

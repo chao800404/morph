@@ -28,7 +28,12 @@ const bulkRefusal = (
 /** Stages one file's bytes (`ThemeSourceStore.stageBinaryFile`). */
 export async function stageThemeBinary(
   deps: Pick<ThemeSourceStore, "stageBinaryFile">,
-  file: { path: string; bytes: Uint8Array; sourceImport?: boolean },
+  file: {
+    path: string;
+    bytes: Uint8Array;
+    sourceImport?: boolean;
+    skipExistenceCheck?: boolean;
+  },
 ): Promise<ThemeBinaryBulkResult<ThemeBinaryStagedResponse>> {
   try {
     return { ok: true, data: await deps.stageBinaryFile(file) };
@@ -45,7 +50,7 @@ export async function stageThemeBinary(
 /** Stages one large UTF-8 text file's bytes (`ThemeSourceStore.stageTextBlobFile`). */
 export async function stageThemeTextBlob(
   deps: Required<Pick<ThemeSourceStore, "stageTextBlobFile">>,
-  file: { path: string; bytes: Uint8Array },
+  file: { path: string; bytes: Uint8Array; skipExistenceCheck?: boolean },
 ): Promise<ThemeBinaryBulkResult<ThemeBinaryStagedResponse>> {
   try {
     return { ok: true, data: await deps.stageTextBlobFile(file) };

@@ -54,6 +54,7 @@ export type ThemeBinaryUploadDeps = Readonly<{
   /** The bulk upload's two steps; absent, `?op=` is refused. */
   stageBinaryFile?: ThemeSourceStore["stageBinaryFile"];
   stageTextBlobFile?: ThemeSourceStore["stageTextBlobFile"];
+  stageImportBatch?: ThemeSourceStore["stageImportBatch"];
   saveFilesBatch?: ThemeSourceStore["saveFilesBatch"];
   missingBinaryDigests?: ThemeSourceStore["missingBinaryDigests"];
 }>;
@@ -161,9 +162,16 @@ async function stageRequest(
     }
     throw error;
   }
-  const sourceImport = new URL(request.url).searchParams.get("op") === "stage-import";
+  const params = new URL(request.url).searchParams;
+  const sourceImport = params.get("op") === "stage-import";
+  const skipExistenceCheck = params.get("checked") === "1";
   return bulkResponse(
-    await stageThemeBinary(deps, { path, bytes, ...(sourceImport ? { sourceImport } : {}) }),
+    await stageThemeBinary(deps, {
+      path,
+      bytes,
+      ...(sourceImport ? { sourceImport } : {}),
+      ...(skipExistenceCheck ? { skipExistenceCheck } : {}),
+    }),
   );
 }
 
@@ -196,7 +204,144 @@ async function stageTextRequest(
     }
     throw error;
   }
-  return bulkResponse(await stageThemeTextBlob(deps, { path, bytes }));
+  const skipExistenceCheck =
+    new URL(request.url).searchParams.get("checked") === "1";
+  return bulkResponse(
+    await stageThemeTextBlob(deps, {
+      path,
+      bytes,
+      ...(skipExistenceCheck ? { skipExistenceCheck } : {}),
+    }),
+  );
+}
+
+const stageBatchBodySchema = z.object({
+  storefrontId: z.string().min(1).max(128),
+  themeId: z.string().min(1).max(128),
+  sessionId: z.string().min(1).max(64),
+  batchId: z.string().min(1).max(32),
+  items: z
+    .array(
+      z.union([
+        z.object({
+          kind: z.literal("utf8"),
+          path: z.string().min(1).max(512),
+          content: z.string(),
+        }),
+        z.object({
+          kind: z.literal("utf8"),
+          path: z.string().min(1).max(512),
+          digest: z.string().regex(/^[a-f0-9]{64}$/),
+        }),
+        z.object({
+          kind: z.literal("utf8-blob"),
+          path: z.string().min(1).max(512),
+          bytesBase64: z.string(),
+        }),
+        z.object({
+          kind: z.literal("utf8-blob"),
+          path: z.string().min(1).max(512),
+          digest: z.string().regex(/^[a-f0-9]{64}$/),
+        }),
+        z.object({
+          kind: z.literal("binary"),
+          path: z.string().min(1).max(512),
+          bytesBase64: z.string(),
+        }),
+        z.object({
+          kind: z.literal("binary"),
+          path: z.string().min(1).max(512),
+          digest: z.string().regex(/^[a-f0-9]{64}$/),
+        }),
+      ]),
+    )
+    .min(1)
+    .max(250),
+});
+
+function decodeBase64Bytes(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** `?op=stage-batch`: verifies up to 250 import items and writes 1 R2 receipt. */
+async function stageBatchRequest(
+  request: Request,
+  deps: Required<Pick<ThemeSourceStore, "stageImportBatch">>,
+  userId: string,
+): Promise<Response> {
+  if (mediaType(request) !== "application/json") {
+    return refuse(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "Send the batch as application/json.",
+    );
+  }
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(
+      await readBoundedBody(request, 4.5 * 1024 * 1024),
+    );
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      return refuse(413, "BODY_TOO_LARGE", "A staged batch may be at most 4.5 MiB.");
+    }
+    return refuse(400, "INVALID_INPUT", "Invalid UTF-8 JSON body.");
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return refuse(400, "INVALID_INPUT", "Invalid JSON body.");
+  }
+  const parsed = stageBatchBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return refuse(
+      400,
+      "INVALID_INPUT",
+      parsed.error.issues.map((issue) => issue.message).join(" "),
+    );
+  }
+  try {
+    const items = parsed.data.items.map((item) => {
+      if ("bytesBase64" in item) {
+        const bytes = decodeBase64Bytes(item.bytesBase64);
+        return item.kind === "binary"
+          ? { kind: "binary" as const, path: item.path, bytes }
+          : { kind: "utf8-blob" as const, path: item.path, bytes };
+      }
+      return item;
+    });
+    const staged = await deps.stageImportBatch({
+      storefrontId: parsed.data.storefrontId,
+      themeId: parsed.data.themeId,
+      sessionId: parsed.data.sessionId,
+      batchId: parsed.data.batchId,
+      createdBy: userId,
+      items,
+    });
+    return json({ success: true, data: staged }, 200);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      message.startsWith("INVALID_INPUT") ||
+      message.startsWith("THEME_PUBLIC_FILE_REFUSED") ||
+      message.startsWith("THEME_TEXT_BLOB_REFUSED") ||
+      message.startsWith("TEXT_BLOB_NOT_STAGED") ||
+      message.startsWith("BINARY_NOT_STAGED")
+    ) {
+      return refuse(422, "STAGE_BATCH_REFUSED", message);
+    }
+    if (message.startsWith("THEME_NOT_FOUND")) {
+      return refuse(404, "THEME_NOT_FOUND", message);
+    }
+    console.error("Theme staged batch failed:", error);
+    return refuse(500, "SAVE_FAILED", "Failed to stage import batch.");
+  }
 }
 
 /** `?op=missing`: which digests still need their bytes, as JSON. */
@@ -293,6 +438,13 @@ export async function handleThemeBinaryUpload(
       return stageTextRequest(request, {
         stageTextBlobFile: deps.stageTextBlobFile,
       });
+    }
+    if (op === "stage-batch" && deps.stageImportBatch) {
+      return stageBatchRequest(
+        request,
+        { stageImportBatch: deps.stageImportBatch },
+        user.id,
+      );
     }
     if (op === "missing" && deps.missingBinaryDigests) {
       return missingRequest(request, {

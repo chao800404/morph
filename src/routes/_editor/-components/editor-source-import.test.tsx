@@ -265,3 +265,52 @@ it("keeps the import plan after an interrupted upload so retry resumes via op=mi
   expect(ops).toEqual(["missing", "stage-text", "missing", "stage-text"]);
   vi.unstubAllGlobals();
 });
+
+it("sends checked=1 on staging after op=missing and supports safe JS/TS NUL-literal repair", async () => {
+  const checkedParams: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      const parsed = new URL(url, "http://cms.test");
+      const op = parsed.searchParams.get("op")!;
+      if (op === "missing") {
+        const { digests } = JSON.parse(init.body as string) as {
+          digests: string[];
+        };
+        return Response.json({ data: { missing: digests } });
+      }
+      checkedParams.push(parsed.searchParams.get("checked"));
+      const buf = new Uint8Array(init.body as ArrayBuffer | Uint8Array);
+      const digest = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", buf)),
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join("");
+      return Response.json({ data: { digest } });
+    }),
+  );
+  mocks.commit.mockClear();
+  const zip = new JSZip();
+  zip.file("root/src/lib/keys.ts", 'export const sep = "a\0b";\n');
+  zip.file("root/src/data/big.json", "z".repeat(1024 * 1024 + 5));
+  const bytes = await zip.generateAsync({ type: "arraybuffer" });
+  render(<EditorSourceImport storefrontId="s" themeId="t" disabled={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Import site source" }));
+  fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
+    target: { files: [{ arrayBuffer: async () => bytes }] },
+  });
+  const fix = await screen.findByRole("button", { name: "Fix all safe issues" });
+  screen.getByText(/Replace 1 literal NUL byte in string literals/i);
+  fireEvent.click(fix);
+  await screen.findByText(/Large-site storage:/i);
+  fireEvent.click(screen.getByRole("button", { name: "Replace the workspace" }));
+  await screen.findByText("The workspace changed");
+  expect(checkedParams).toEqual(["1"]);
+  expect(mocks.commit).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      files: expect.arrayContaining([
+        { path: "src/lib/keys.ts", content: 'export const sep = "a\\u0000b";\n' },
+      ]),
+    }),
+  });
+  vi.unstubAllGlobals();
+});

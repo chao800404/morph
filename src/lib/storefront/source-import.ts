@@ -1,4 +1,9 @@
-import { safeImportFix, type SafeImportFix } from "./source-import-repair";
+import {
+  findNullByteLines,
+  safeImportFix,
+  safeTextImportFix,
+  type SafeImportFix,
+} from "./source-import-repair";
 import type JSZip from "jszip";
 import { safeThemeFilePathSchema } from "@/lib/validations/storefront-theme-file";
 import { themeSyncPathExclusion } from "./local-dev/theme-sync/sync-paths";
@@ -184,7 +189,25 @@ export function refuseLegacyManifestReplace(paths: Iterable<string>) {
  * invocation has by default. With this cap the 5,000-file worst case stays
  * near 7,000 (source-import-scale.integration.test.ts).
  */
+class OversizedZipEntryError extends SourceImportRefusal {
+  constructor(
+    readonly entryPath: string,
+    readonly limitBytes: number,
+  ) {
+    super(
+      `Single file exceeds the ${formatSizeWithBytes(limitBytes)} limit while unzipping: ${entryPath}`,
+    );
+  }
+}
+
 export const MAX_IMPORT_TEXT_FILES = 2000;
+/**
+ * Maximum text files kept inline in D1 `utf8` during a `large-site` commit.
+ * Keeping inline text <= 2,000 ensures even a 5,000-file commit stays under
+ * Cloudflare Workers Paid's 10,000 subrequest default (<= 7,010 worst case)
+ * and keeps the packed D1 batch payload well below 8 MiB.
+ */
+export const MAX_IMPORT_INLINE_TEXT_FILES = MAX_IMPORT_TEXT_FILES;
 
 /** Option A defaults: normal sites stay 100% inline with zero extra R2 traffic. */
 export const IMPORT_INLINE_SINGLE_TEXT_BYTES = textLimits.maxFileBytes; // 1 MiB
@@ -242,21 +265,22 @@ function jsonStringExtraEscapeBytes(text: string): number {
   return extra;
 }
 
-/** Matches only characters JSON.stringify expands by more than 2x (\0 is already refused). */
-const JSON_SIX_BYTE_CONTROL_CHAR = /[\x01-\x07\x0b\x0e-\x1f]/;
+/** Matches only characters JSON.stringify expands by more than 2x. */
+const JSON_SIX_BYTE_CONTROL_CHAR = /[\x00-\x07\x0b\x0e-\x1f]/;
 
 /** Exact UTF-8 byte length of `JSON.stringify({ path, content }) + ","`. */
 function jsonInlineEntryBytes(
   pathUtf8: number,
   pathEscape: number,
   content: string,
+  contentUtf8Bytes?: number,
 ): number {
   // {"path":"","content":""}, => 25 ASCII framing bytes.
   return (
     25 +
     pathUtf8 +
     pathEscape +
-    utf8EncodedByteLength(content) +
+    (contentUtf8Bytes ?? utf8EncodedByteLength(content)) +
     jsonStringExtraEscapeBytes(content)
   );
 }
@@ -306,59 +330,93 @@ export function planTextStorageSplit(
     rawSum += file.size;
     if (file.size > maxSingle) maxSingle = file.size;
   }
-  // Rough envelope + per-digest metadata byte estimate without JSON.stringify.
+  // Rough envelope + fast upper bound for per-digest metadata without encoding.
   const baseEnvelopeBytes = 512;
-  let digestMetaBytes = 0;
+  let digestMetaUpperBytes = 0;
   for (const p of otherDigestEntries) {
-    digestMetaBytes += utf8EncodedByteLength(p) + jsonStringExtraEscapeBytes(p) + 130;
+    digestMetaUpperBytes += p.length * 3 + 130;
   }
+  let digestMetaBytesCache: number | undefined;
+  const getDigestMetaBytes = (): number => {
+    if (digestMetaBytesCache !== undefined) return digestMetaBytesCache;
+    let sum = 0;
+    for (const p of otherDigestEntries) {
+      sum += utf8EncodedByteLength(p) + jsonStringExtraEscapeBytes(p) + 130;
+    }
+    digestMetaBytesCache = sum;
+    return sum;
+  };
 
   // Fast path: normal sites stay 100% inline without sorting or spillover.
   if (
+    textFiles.length <= MAX_IMPORT_INLINE_TEXT_FILES &&
     maxSingle <= IMPORT_INLINE_SINGLE_TEXT_BYTES &&
     rawSum <= 4 * 1024 * 1024 &&
-    baseEnvelopeBytes + digestMetaBytes + rawSum <= IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES
+    baseEnvelopeBytes + digestMetaUpperBytes + rawSum <=
+      IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES
   ) {
     // Guaranteed safe even under worst-case 6x control-char JSON escaping, OR
-    // under 2x escaping when no 6x control characters exist in any file/path.
+    // via a sound per-file 2x upper bound (exact only for files containing a
+    // 6x control character).
     const guaranteedUnder6x =
-      6 * rawSum + textFiles.length * 256 + digestMetaBytes + baseEnvelopeBytes <=
+      6 * rawSum +
+        textFiles.length * 256 +
+        digestMetaUpperBytes +
+        baseEnvelopeBytes <=
       IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES;
-    let guaranteedUnder2x = false;
-    if (
-      !guaranteedUnder6x &&
-      2 * rawSum + textFiles.length * 128 + digestMetaBytes + baseEnvelopeBytes <=
-        IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES
-    ) {
-      guaranteedUnder2x = true;
+    let guaranteedUnderUpper = guaranteedUnder6x;
+    let upperInlineBytes = 0;
+    let usedUpperApprox = true;
+    if (!guaranteedUnder6x) {
+      usedUpperApprox = false;
       for (const file of textFiles) {
         if (
-          JSON_SIX_BYTE_CONTROL_CHAR.test(file.path) ||
-          (file.content !== undefined &&
-            JSON_SIX_BYTE_CONTROL_CHAR.test(file.content))
+          !JSON_SIX_BYTE_CONTROL_CHAR.test(file.path) &&
+          (file.content === undefined ||
+            !JSON_SIX_BYTE_CONTROL_CHAR.test(file.content))
         ) {
-          guaranteedUnder2x = false;
-          break;
+          usedUpperApprox = true;
+          upperInlineBytes += 25 + file.path.length * 6 + 2 * file.size;
+        } else {
+          const pathUtf8 = utf8EncodedByteLength(file.path);
+          const pathEscape = jsonStringExtraEscapeBytes(file.path);
+          upperInlineBytes +=
+            file.content !== undefined
+              ? jsonInlineEntryBytes(
+                  pathUtf8,
+                  pathEscape,
+                  file.content,
+                  file.size,
+                )
+              : 25 + pathUtf8 + pathEscape + 6 * file.size + 8;
         }
       }
+      guaranteedUnderUpper =
+        upperInlineBytes <= IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES &&
+        baseEnvelopeBytes + digestMetaUpperBytes + upperInlineBytes <=
+          IMPORT_MAX_REQUEST_BODY_BYTES;
     }
-    if (guaranteedUnder6x || guaranteedUnder2x) {
+    if (guaranteedUnderUpper) {
       const inlinePaths = new Set<string>();
       let pathSum = 0;
       for (const file of textFiles) {
         inlinePaths.add(file.path);
         pathSum += file.path.length;
       }
-      const approxInlineJsonBytes = rawSum + pathSum + textFiles.length * 32;
+      const inlineJsonBytes =
+        !guaranteedUnder6x && !usedUpperApprox
+          ? upperInlineBytes
+          : rawSum + pathSum + textFiles.length * 32;
       return {
         inlinePaths,
         textBlobPaths: new Set<string>(),
-        inlineJsonBytes: approxInlineJsonBytes,
+        inlineJsonBytes,
         estimatedRequestBodyBytes:
-          baseEnvelopeBytes + digestMetaBytes + approxInlineJsonBytes,
+          baseEnvelopeBytes + digestMetaUpperBytes + inlineJsonBytes,
       };
     }
 
+    const digestMetaBytes = getDigestMetaBytes();
     let exactInlineJsonBytes = 0;
     const inlinePaths = new Set<string>();
     for (const file of textFiles) {
@@ -367,7 +425,7 @@ export function planTextStorageSplit(
       const pathEscape = jsonStringExtraEscapeBytes(file.path);
       exactInlineJsonBytes +=
         file.content !== undefined
-          ? jsonInlineEntryBytes(pathUtf8, pathEscape, file.content)
+          ? jsonInlineEntryBytes(pathUtf8, pathEscape, file.content, file.size)
           : 25 + pathUtf8 + pathEscape + file.size + 8;
     }
     const estBody = baseEnvelopeBytes + digestMetaBytes + exactInlineJsonBytes;
@@ -383,6 +441,8 @@ export function planTextStorageSplit(
       };
     }
   }
+
+  const digestMetaBytes = getDigestMetaBytes();
 
   const ordered = [...textFiles].sort((a, b) => {
     const aCrit = isBuildCriticalTextPath(a.path) ? 0 : isCoreEditableSourcePath(a.path) ? 1 : 2;
@@ -408,7 +468,11 @@ export function planTextStorageSplit(
     const pathUtf8 = utf8EncodedByteLength(file.path);
     const pathEscape = jsonStringExtraEscapeBytes(file.path);
     const entryMetaBytes = pathUtf8 + pathEscape + 150;
-    if (file.size > IMPORT_INLINE_SINGLE_TEXT_BYTES || file.content === undefined) {
+    if (
+      file.size > IMPORT_INLINE_SINGLE_TEXT_BYTES ||
+      file.content === undefined ||
+      inlinePaths.size >= MAX_IMPORT_INLINE_TEXT_FILES
+    ) {
       textBlobPaths.add(file.path);
       actualSpillMetaBytes += entryMetaBytes;
       continue;
@@ -417,6 +481,7 @@ export function planTextStorageSplit(
       pathUtf8,
       pathEscape,
       file.content,
+      file.size,
     );
     const nextInline = inlineJsonBytes + entryJsonBytes;
     const remainingBudgetCheck =
@@ -662,7 +727,13 @@ export function validateImport(
     );
 }
 
-export type ImportIssue = { path: string; message: string; fix?: string };
+export type ImportIssue = {
+  path: string;
+  message: string;
+  fix?: string;
+  /** True when the user may explicitly opt out of importing this file (never silent). */
+  excludable?: boolean;
+};
 export type ReadyImport = {
   files: Planned[];
   skipped: string[];
@@ -774,6 +845,7 @@ export async function reviewImport(
   const largestBinaries: Sized[] = [];
   const issues: ImportIssue[] = [];
   const repairs: Array<{
+    kind: "binary" | "text";
     issue: ImportIssue;
     index: number;
     size: number;
@@ -811,8 +883,7 @@ export async function reviewImport(
       continue;
     }
     if (hasExplicitExclusions && isExplicitlyExcluded(path, options)) {
-      const bytes = await entry.read();
-      excludedItems.push({ path, size: bytes.length });
+      excludedItems.push({ path, size: 0 });
       continue;
     }
     const key = kind === "binary" ? path.toLowerCase() : path;
@@ -848,16 +919,40 @@ export async function reviewImport(
     progress?.(
       "Checking " + (index + 1) + " / " + entries.length + " · " + path,
     );
-    const bytes = await entry.read();
+    let bytes: Uint8Array;
+    try {
+      bytes = await entry.read();
+    } catch (error) {
+      if (largeSite && error instanceof OversizedZipEntryError) {
+        issues.push({
+          path,
+          message:
+            `Exceeds Cloudflare's ${formatSizeWithBytes(limits.maxFileBytes)} static asset limit. Optimize/resize this image, serve it from R2, or explicitly exclude it from this import if it is an unused archive file.`,
+          excludable: true,
+        });
+        continue;
+      }
+      throw error;
+    }
     const size = bytes.length;
     if (kind === "binary") {
-      if (size > limits.maxFileBytes)
+      if (size > limits.maxFileBytes) {
+        if (largeSite) {
+          issues.push({
+            path,
+            message:
+              `Exceeds Cloudflare's ${formatSizeWithBytes(limits.maxFileBytes)} static asset limit (${formatSizeWithBytes(size)}). Optimize/resize this image, serve it from R2, or explicitly exclude it from this import if it is an unused archive file.`,
+            excludable: true,
+          });
+          continue;
+        }
         throw singleFileTooLargeRefusal(
           "binary",
           path,
           size,
           limits.maxFileBytes,
         );
+      }
       binaryBytes += size;
       binaryCount += 1;
       trackLargest(largestBinaries, { path, size });
@@ -877,7 +972,8 @@ export async function reviewImport(
         const action = safeImportFix(path, bytes);
         const issue = { path, message: check.message, fix: action?.label };
         issues.push(issue);
-        if (action) repairs.push({ issue, index: count - 1, size, action });
+        if (action)
+          repairs.push({ kind: "binary", issue, index: count - 1, size, action });
         continue;
       }
       files[count - 1] = storedBinary(path, bytes, binaryBytes);
@@ -904,27 +1000,46 @@ export async function reviewImport(
           largestTexts,
           true,
         );
+      let content: string;
       try {
-        const content = new TextDecoder("utf-8", {
+        content = new TextDecoder("utf-8", {
           fatal: true,
           ignoreBOM: true,
         }).decode(bytes);
-        if (content.includes("\0")) throw new SourceImportRefusal();
-        // In large-site mode, files > 1 MiB stay as byte readers so large JSON
-        // blobs need not stay duplicated as UTF-16 strings on the JS heap.
-        if (largeSite && size > IMPORT_INLINE_SINGLE_TEXT_BYTES) {
-          files[count - 1] = storedTextBlob(path, bytes, textBytes);
-          textEntriesForPlan.push({ path, size });
-        } else {
-          files[count - 1] = { path, size, content };
-          if (largeSite) textEntriesForPlan.push({ path, size, content });
-        }
       } catch {
         issues.push({
           path,
           message:
             "A UTF-8 text file is required. Save as UTF-8 without null bytes.",
         });
+        continue;
+      }
+      if (content.includes("\0")) {
+        const lines = findNullByteLines(content);
+        const action = safeTextImportFix(path, content);
+        const lineText =
+          lines.length <= 6
+            ? lines.join(", ")
+            : `${lines.slice(0, 6).join(", ")} (+${lines.length - 6} more)`;
+        const issue: ImportIssue = {
+          path,
+          message: `Contains literal NUL byte(s) at ${lines.length === 1 ? "line" : "lines"} ${lineText}; save as UTF-8 without null bytes.`,
+          fix: action?.label,
+        };
+        issues.push(issue);
+        if (action) {
+          repairs.push({ kind: "text", issue, index: count - 1, size, action });
+        }
+        continue;
+      }
+      // In large-site mode, files > 1 MiB stay as byte readers so large JSON
+      // blobs need not stay duplicated as UTF-16 strings on the JS heap.
+      if (largeSite && size > IMPORT_INLINE_SINGLE_TEXT_BYTES) {
+        files[count - 1] = storedTextBlob(path, bytes, textBytes);
+        textEntriesForPlan.push({ path, size });
+      } else {
+        files[count - 1] = { path, size, content };
+        if (largeSite) textEntriesForPlan.push({ path, size, content });
       }
     }
   }
@@ -967,13 +1082,44 @@ export async function reviewImport(
     return ready;
   };
   if (!issues.length) return buildReady();
-  const ready = buildReady();
   async function repair(): Promise<ImportProblems | ReadyImport> {
     const remaining = issues.filter((i) => !i.fix);
-    for (const { issue, index, size, action } of repairs) {
+    for (const { kind: repairKind, issue, index, size, action } of repairs) {
       const { path } = issue;
       try {
         const bytes = await action.apply();
+        if (repairKind === "text") {
+          const nextSize = textBytes - size + bytes.length;
+          if (bytes.length > singleTextLimit || nextSize > totalTextLimit) {
+            throw Error("Size limit");
+          }
+          const decoded = new TextDecoder("utf-8", {
+            fatal: true,
+            ignoreBOM: true,
+          }).decode(bytes);
+          if (decoded.includes("\0")) {
+            remaining.push({
+              path,
+              message: "The repaired text file still contains a NUL byte.",
+            });
+            continue;
+          }
+          textBytes = nextSize;
+          if (largeSite && bytes.length > IMPORT_INLINE_SINGLE_TEXT_BYTES) {
+            files[index] = storedTextBlob(path, bytes, textBytes);
+            textEntriesForPlan.push({ path, size: bytes.length });
+          } else {
+            files[index] = { path, size: bytes.length, content: decoded };
+            if (largeSite) {
+              textEntriesForPlan.push({
+                path,
+                size: bytes.length,
+                content: decoded,
+              });
+            }
+          }
+          continue;
+        }
         const nextSize = binaryBytes - size + bytes.length;
         if (
           bytes.length > limits.maxFileBytes ||
@@ -991,11 +1137,13 @@ export async function reviewImport(
         remaining.push({
           path,
           message:
-            "Could not safely convert this image. Export a valid PNG under 25 MiB and choose the ZIP again.",
+            repairKind === "text"
+              ? "Could not safely repair this text file. Save as UTF-8 without null bytes and choose the ZIP again."
+              : "Could not safely convert this image. Export a valid PNG under 25 MiB and choose the ZIP again.",
         });
       }
     }
-    if (!remaining.length) return ready;
+    if (!remaining.length) return buildReady();
     const blocked: ImportProblems = {
       issues: remaining,
       skipped,
@@ -1029,11 +1177,7 @@ function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
         size += chunk.length;
         if (size > limits.maxFileBytes) {
           stream.pause();
-          reject(
-            new SourceImportRefusal(
-              `Single file exceeds the ${formatSizeWithBytes(limits.maxFileBytes)} limit while unzipping: ${path}`,
-            ),
-          );
+          reject(new OversizedZipEntryError(path, limits.maxFileBytes));
           return;
         }
         chunks.push(chunk);

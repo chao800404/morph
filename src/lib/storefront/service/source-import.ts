@@ -128,3 +128,27 @@ export async function commitImport(
   });
   return result.sourceGeneration;
 }
+
+export const stagedImportCommitSchema = listThemeFilesInputSchema.extend({
+  expectedSourceGeneration: z.number().int().nonnegative(),
+  sessionId: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+  batchIds: z.array(z.string().regex(/^[a-z0-9_-]{1,32}$/)).min(1).max(200),
+});
+
+export async function commitStagedImport(
+  store: Required<Pick<ThemeSourceStore, "commitStagedImportSession">>,
+  input: z.infer<typeof stagedImportCommitSchema>,
+  createdBy: string,
+) {
+  return store.commitStagedImportSession({
+    storefrontId: input.storefrontId,
+    themeId: input.themeId,
+    sessionId: input.sessionId,
+    batchIds: input.batchIds,
+    expectedSourceGeneration: input.expectedSourceGeneration,
+    createdBy,
+    revisionMessage: "Import site source",
+  });
+}

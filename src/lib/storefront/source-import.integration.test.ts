@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
 import JSZip from "jszip";
 import { createHash } from "node:crypto";
 import { openMigratedD1 } from "@/lib/test-utils/real-d1";
@@ -12,9 +13,40 @@ import {
 } from "./service/publish-public-files-check";
 import { normalizeRevisionSnapshot } from "./compiler/theme-build-materializer";
 import { computeThemeInputHash } from "./compiler/theme-compiler-hasher";
+const r2Counts = { get: 0, put: 0, head: 0, list: 0, delete: 0 };
+function resetR2Counts() {
+  r2Counts.get = 0;
+  r2Counts.put = 0;
+  r2Counts.head = 0;
+  r2Counts.list = 0;
+  r2Counts.delete = 0;
+}
+function countingR2(bucket: R2Bucket): R2Bucket {
+  return new Proxy(bucket, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      if (
+        key === "get" ||
+        key === "put" ||
+        key === "head" ||
+        key === "list" ||
+        key === "delete"
+      ) {
+        return (...args: unknown[]) => {
+          r2Counts[key] += 1;
+          return value.apply(target, args);
+        };
+      }
+      return value.bind(target);
+    },
+  });
+}
+
 let db: Awaited<ReturnType<typeof openMigratedD1>>;
 beforeAll(async () => {
   db = await openMigratedD1("source-import", { r2: true });
+  (env as unknown as { R2_BUCKET: R2Bucket }).R2_BUCKET = countingR2(db.r2!);
 }, 240000);
 afterAll(async () => {
   await db?.dispose();
@@ -527,5 +559,358 @@ it("supports utf8-blob end-to-end: overwrite utf8<->utf8-blob, rename, delete-re
   expect(rolled.entries.find((e) => e.path === "public/logo.png")).toMatchObject({
     encoding: "binary",
     blobDigest: pngDigest,
+  });
+}, 90000);
+
+it("covers skipExistenceCheck HEAD elimination, duplicate replay, OCC conflict, missing R2 blob, and atomic rollback on mid-batch failure", async () => {
+  const { d1ThemeSourceStore: store, d1ThemeRevisionStore: history } =
+    await import("./storage/d1-theme-storage");
+  const sha = (bytes: Uint8Array | string) =>
+    createHash("sha256").update(bytes).digest("hex");
+
+  await db.d1
+    .prepare(
+      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('s5','ch5','Store','active','now','now')",
+    )
+    .run();
+  await db.d1
+    .prepare(
+      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('t5','s5','Theme','draft',1,'astro','now','now')",
+    )
+    .run();
+
+  const enc = new TextEncoder();
+  const payloadA = enc.encode(JSON.stringify({ a: "x".repeat(1_100_000) }));
+  const payloadB = enc.encode(JSON.stringify({ b: "y".repeat(1_100_000) }));
+  const digestA = sha(payloadA);
+  const digestB = sha(payloadB);
+
+  // 1. Interrupted upload resume: stage A with skipExistenceCheck=true (0 HEAD calls!), leave B unstaged.
+  resetR2Counts();
+  const stagedA = await store.stageTextBlobFile!({
+    path: "src/data/a.json",
+    bytes: payloadA,
+    skipExistenceCheck: true,
+  });
+  expect(stagedA.stored).toBe(true);
+  expect(stagedA.digest).toBe(digestA);
+  expect(r2Counts.head).toBe(0);
+
+  // Re-staging identical bytes with skipExistenceCheck=true returns stored=false (verified idempotent) with 0 HEADs.
+  const restagedA = await store.stageTextBlobFile!({
+    path: "src/data/a.json",
+    bytes: payloadA,
+    skipExistenceCheck: true,
+  });
+  expect(restagedA.stored).toBe(false);
+  expect(r2Counts.head).toBe(0);
+
+  // Resumable check reports only B missing and proves the R2 HEAD spy is active.
+  expect(await store.missingBinaryDigests([digestA, digestB])).toEqual([
+    digestB,
+  ]);
+  expect(r2Counts.head).toBe(2);
+
+    // 2. Atomic mid-batch failure recovery: missing B leaves generation & rows unchanged.
+    await expect(
+      commitImport(
+        store,
+        {
+          storefrontId: "s5",
+          themeId: "t5",
+          expectedSourceGeneration: 1,
+          files: [
+            { path: "package.json", content: '{"name":"s5"}' },
+            { path: "astro.config.mjs", content: "export default {};" },
+            { path: "src/pages/index.astro", content: "<h1>v1</h1>" },
+            { path: "src/data/a.json", digest: digestA, encoding: "utf8-blob" },
+            { path: "src/data/b.json", digest: digestB, encoding: "utf8-blob" },
+          ],
+        },
+        "actor",
+      ),
+    ).rejects.toThrow();
+    expect(await store.getSourceGeneration("s5", "t5")).toBe(1);
+    expect(
+      (await store.getWorkspaceSnapshotWithGeneration("s5", "t5"))?.entries,
+    ).toHaveLength(0);
+    expect((await history.listRevisions("s5", "t5")).revisions).toHaveLength(0);
+
+    // 3. Stage B, commit v1, then verify duplicate submission race settles 1 fulfilled / 1 rejected + sequential replay rejected.
+    await store.stageTextBlobFile!({
+      path: "src/data/b.json",
+      bytes: payloadB,
+      skipExistenceCheck: true,
+    });
+    const importV1 = {
+      storefrontId: "s5",
+      themeId: "t5",
+      expectedSourceGeneration: 1,
+      files: [
+        { path: "package.json", content: '{"name":"s5"}' },
+        { path: "astro.config.mjs", content: "export default {};" },
+        { path: "src/pages/index.astro", content: "<h1>v1</h1>" },
+        { path: "src/data/a.json", digest: digestA, encoding: "utf8-blob" as const },
+        { path: "src/data/b.json", digest: digestB, encoding: "utf8-blob" as const },
+      ],
+    };
+    const race = await Promise.allSettled([
+      commitImport(store, importV1, "actor"),
+      commitImport(store, importV1, "actor"),
+    ]);
+    expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(race.filter((r) => r.status === "rejected")).toHaveLength(1);
+    await expect(commitImport(store, importV1, "actor")).rejects.toThrow();
+
+    // 4. Chunked UTF-8 validation rejects invalid UTF-8 and NUL bytes inside stageTextBlobFile.
+    await expect(
+      store.stageTextBlobFile!({
+        path: "src/data/nul.json",
+        bytes: enc.encode('{"bad":"\0"}'),
+        skipExistenceCheck: true,
+      }),
+    ).rejects.toThrow(/without null bytes/i);
+    await expect(
+      store.stageTextBlobFile!({
+        path: "src/data/badutf8.json",
+        bytes: new Uint8Array([0xff, 0xfe]),
+        skipExistenceCheck: true,
+      }),
+    ).rejects.toThrow(/UTF-8/i);
+
+    // 5. Missing R2 blob at publish check refuses cleanly (simulating lost R2 object on rev 1).
+    const { revisions } = await history.listRevisions("s5", "t5");
+    const rev1 = revisions[0]!;
+    const matRev1 = (await history.materializeRevision("s5", "t5", rev1.id))!;
+    await db.r2!.delete(`theme-source/${digestB}`);
+    await expect(
+      assertPublishPublicFiles(
+        {
+          getRevision: async () => matRev1,
+          readBlob: (d) => store.readBinaryFile(d),
+          hasBlob: async (d) =>
+            (await store.missingBinaryDigests([d])).length === 0,
+        },
+        rev1.id,
+      ),
+    ).rejects.toThrow(/PUBLISH_TEXT_BLOB_MISSING.*src\/data\/b\.json/s);
+
+    // Restore blob and verify publish check + rollback round-trip both pass with exact SHA-256.
+    await store.stageTextBlobFile!({
+      path: "src/data/b.json",
+      bytes: payloadB,
+      skipExistenceCheck: true,
+    });
+    await expect(
+      assertPublishPublicFiles(
+        {
+          getRevision: async () => matRev1,
+          readBlob: (d) => store.readBinaryFile(d),
+          hasBlob: async (d) =>
+            (await store.missingBinaryDigests([d])).length === 0,
+        },
+        rev1.id,
+      ),
+    ).resolves.toBeUndefined();
+    const gen2 = await commitImport(
+      store,
+      {
+        storefrontId: "s5",
+        themeId: "t5",
+        expectedSourceGeneration: 2,
+        files: [
+          { path: "package.json", content: '{"name":"s5"}' },
+          { path: "astro.config.mjs", content: "export default {};" },
+          { path: "src/pages/index.astro", content: "<h1>v2</h1>" },
+        ],
+      },
+      "actor",
+    );
+    await history.rollbackToRevision("s5", "t5", rev1.revisionNumber, {
+      expectedSourceGeneration: gen2!,
+    });
+    const restored = await store.getWorkspaceSnapshotWithGeneration("s5", "t5");
+    expect(restored?.entries.find((e) => e.path === "src/data/a.json")).toMatchObject({
+      encoding: "utf8-blob",
+      blobDigest: digestA,
+    });
+    expect(sha(await store.readBinaryFile(digestB))).toBe(digestB);
+}, 90000);
+
+it("supports server-verified staged batch receipts with SHA-256 deduplication, zero commit-time R2 blob I/O, and fail-closed scope/actor/expiry checks", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { d1ThemeSourceStore: store, d1ThemeRevisionStore: history } =
+    await import("./storage/d1-theme-storage");
+  const sha = (bytes: Uint8Array | string) =>
+    createHash("sha256").update(bytes).digest("hex");
+
+  await db.d1
+    .prepare(
+      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('s6','ch6','Store','active','now','now')",
+    )
+    .run();
+  await db.d1
+    .prepare(
+      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('t6','s6','Theme','draft',1,'astro','now','now')",
+    )
+    .run();
+
+  const pngBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const bigJson = new TextEncoder().encode(
+    JSON.stringify({ payload: "k".repeat(1_100_000) }),
+  );
+  const indexContent = "<html><body>Staged v1</body></html>";
+  const indexDigest = sha(indexContent);
+  const bigDigest = sha(bigJson);
+  const pngDigest = sha(pngBytes);
+
+  // Never trusts a forged client digest during staging.
+  await expect(
+    store.stageImportBatch!({
+      storefrontId: "s6",
+      themeId: "t6",
+      sessionId: randomUUID(),
+      batchId: "bad-0",
+      createdBy: "actor-a",
+      items: [{ kind: "utf8-blob", path: "src/data/forged.json", digest: "f".repeat(64) }],
+    }),
+  ).rejects.toThrow(/TEXT_BLOB_NOT_STAGED/);
+
+  const sessionId = randomUUID();
+  const b0 = await store.stageImportBatch!({
+    storefrontId: "s6",
+    themeId: "t6",
+    sessionId,
+    batchId: "b-0",
+    createdBy: "actor-a",
+    items: [
+      { kind: "utf8", path: "package.json", content: '{"name":"s6","type":"module"}' },
+      { kind: "utf8", path: "astro.config.mjs", content: "export default { /* s6 */ };\n" },
+      { kind: "utf8", path: "src/pages/index.astro", content: indexContent },
+    ],
+  });
+  const b1 = await store.stageImportBatch!({
+    storefrontId: "s6",
+    themeId: "t6",
+    sessionId,
+    batchId: "b-1",
+    createdBy: "actor-a",
+    items: [
+      { kind: "utf8-blob", path: "src/data/big.json", bytes: bigJson },
+      { kind: "binary", path: "public/logo.png", bytes: pngBytes },
+    ],
+  });
+  expect(b0.uploadedBlobs).toBe(3);
+  expect(b0.deduplicatedFiles).toBe(0);
+  // pngBytes was already stored by an earlier test in the shared R2 bucket,
+  // verifying idempotent conditional-PUT deduplication on identical bytes.
+  expect(b1.uploadedBlobs).toBe(1);
+  expect(b1.deduplicatedFiles).toBe(1);
+
+  // Missing receipt fails closed (interrupted staging cannot commit partially).
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s6",
+      themeId: "t6",
+      sessionId,
+      batchIds: ["b-0", "b-missing"],
+      expectedSourceGeneration: 1,
+      createdBy: "actor-a",
+    }),
+  ).rejects.toThrow(/IMPORT_RECEIPT_MISSING/);
+
+  // Wrong actor / expired receipt fails closed.
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s6",
+      themeId: "t6",
+      sessionId,
+      batchIds: ["b-0", "b-1"],
+      expectedSourceGeneration: 1,
+      createdBy: "actor-other",
+    }),
+  ).rejects.toThrow(/IMPORT_RECEIPT_MISMATCH/);
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s6",
+      themeId: "t6",
+      sessionId,
+      batchIds: ["b-0", "b-1"],
+      expectedSourceGeneration: 1,
+      createdBy: "actor-a",
+      nowMs: Date.now() + 2 * 60 * 60 * 1000,
+    }),
+  ).rejects.toThrow(/IMPORT_RECEIPT_EXPIRED/);
+
+  // Valid commit succeeds and verifies zero per-file R2 writes/reads during commit.
+  resetR2Counts();
+  const committed1 = await store.commitStagedImportSession!({
+    storefrontId: "s6",
+    themeId: "t6",
+    sessionId,
+    batchIds: ["b-0", "b-1"],
+    expectedSourceGeneration: 1,
+    createdBy: "actor-a",
+  });
+  expect(committed1.sourceGeneration).toBe(2);
+  expect(r2Counts.get).toBe(2); // ONLY the 2 batch receipts!
+  expect(r2Counts.put).toBe(0); // ZERO R2 writes at commit!
+  expect(r2Counts.head).toBe(0); // ZERO R2 HEAD calls at commit!
+
+  // Re-import identical digests: 100% deduplicated (0 blob PUTs, 0 blob GETs!).
+  const session2 = randomUUID();
+  const dedupBatch = await store.stageImportBatch!({
+    storefrontId: "s6",
+    themeId: "t6",
+    sessionId: session2,
+    batchId: "b-0",
+    createdBy: "actor-a",
+    items: [
+      { kind: "utf8", path: "package.json", content: '{"name":"s6","type":"module"}' },
+      { kind: "utf8", path: "astro.config.mjs", content: "export default { /* s6 */ };\n" },
+      { kind: "utf8", path: "src/pages/index.astro", digest: indexDigest },
+      { kind: "utf8-blob", path: "src/data/big.json", digest: bigDigest },
+      { kind: "binary", path: "public/logo.png", digest: pngDigest },
+    ],
+  });
+  expect(dedupBatch.uploadedBlobs).toBe(0);
+  expect(dedupBatch.verifiedFromR2).toBe(0);
+  expect(dedupBatch.deduplicatedFiles).toBe(5);
+
+  const committed2 = await store.commitStagedImportSession!({
+    storefrontId: "s6",
+    themeId: "t6",
+    sessionId: session2,
+    batchIds: ["b-0"],
+    expectedSourceGeneration: 2,
+    createdBy: "actor-a",
+  });
+  expect(committed2.sourceGeneration).toBe(3);
+
+  // Stale OCC replay rejected; rollback restores rev 1 cleanly.
+  await expect(
+    store.commitStagedImportSession!({
+      storefrontId: "s6",
+      themeId: "t6",
+      sessionId: session2,
+      batchIds: ["b-0"],
+      expectedSourceGeneration: 2,
+      createdBy: "actor-a",
+    }),
+  ).rejects.toThrow(/CONFLICT_SOURCE_GENERATION/);
+
+  const { revisions } = await history.listRevisions("s6", "t6");
+  expect(revisions).toHaveLength(2);
+  await history.rollbackToRevision("s6", "t6", revisions[1]!.revisionNumber, {
+    expectedSourceGeneration: 3,
+  });
+  const rolled = await store.getWorkspaceSnapshotWithGeneration("s6", "t6");
+  expect(rolled?.entries).toHaveLength(5);
+  expect(rolled?.entries.find((e) => e.path === "src/data/big.json")).toMatchObject({
+    encoding: "utf8-blob",
+    blobDigest: bigDigest,
   });
 }, 90000);

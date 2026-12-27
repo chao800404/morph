@@ -1,3 +1,8 @@
+import type {
+  MergedStagedImportSession,
+  StageImportBatchItem,
+  StagedImportBatchResult,
+} from "./theme-source-import-staging";
 import type { SourcePack } from "./theme-source-pack";
 import type { ThemeBinaryCopyRequest } from "./theme-binary-copies";
 import type {
@@ -30,7 +35,7 @@ export type ThemeSourceBlob = {
 
 /** Backend-neutral storage contract for immutable content-addressed source bytes. */
 export interface ThemeSourceBlobStore {
-  putImmutable(blob: ThemeSourceBlob): Promise<void>;
+  putImmutable(blob: ThemeSourceBlob): Promise<boolean | void>;
   getImmutable(digest: string): Promise<Uint8Array | null>;
   /**
    * Whether bytes are stored under `digest`, without reading them. Absent on
@@ -324,6 +329,7 @@ export interface ThemeSourceStore {
    */
   stageBinaryFile(file: {
     sourceImport?: boolean;
+    skipExistenceCheck?: boolean;
     path: string;
     bytes: Uint8Array;
   }): Promise<StagedThemeBinary>;
@@ -333,9 +339,43 @@ export interface ThemeSourceStore {
    * its SHA-256 digest (`op=stage-text`). Does not mutate D1.
    */
   stageTextBlobFile?(file: {
+    skipExistenceCheck?: boolean;
     path: string;
     bytes: Uint8Array;
   }): Promise<StagedThemeTextBlob>;
+
+  /**
+   * Verifies and stages a bounded batch (<= 250 items) of a large-site import,
+   * writing only new SHA-256 blobs and recording one server-owned receipt.
+   */
+  stageImportBatch?(args: {
+    storefrontId: string;
+    themeId: string;
+    sessionId: string;
+    batchId: string;
+    createdBy: string;
+    items: readonly StageImportBatchItem[];
+  }): Promise<StagedImportBatchResult>;
+
+  /**
+   * Commits a staged import session atomically in ONE D1 batch from its
+   * server-owned receipts (zero per-file R2 GET/PUT at commit time).
+   */
+  commitStagedImportSession?(args: {
+    storefrontId: string;
+    themeId: string;
+    sessionId: string;
+    batchIds: readonly string[];
+    expectedSourceGeneration: number;
+    createdBy: string;
+    revisionMessage?: string;
+    nowMs?: number;
+  }): Promise<{
+    sourceGeneration: number;
+    sourceManifestBytes: number;
+    receiptCount: number;
+    merged: MergedStagedImportSession;
+  }>;
 
   /**
    * Which of these digests have no bytes stored, so a client uploads only

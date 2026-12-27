@@ -76,8 +76,10 @@ async function stageBlob(
   path: string,
   bytes: Uint8Array,
 ): Promise<string> {
+  // Always called after op=missing confirmed the server lacks this digest, so
+  // checked=1 skips the redundant per-file HEAD (putImmutable still uses onlyIf).
   const data = (await postBinary(
-    { op, path },
+    { op, path, checked: "1" },
     "application/octet-stream",
     new Uint8Array(bytes),
     path,
@@ -149,6 +151,7 @@ export function EditorSourceImport({
   const [open, setOpen] = useState(false);
   const [rawEntries, setRawEntries] = useState<ImportEntry[]>();
   const [excludePrefixes, setExcludePrefixes] = useState<string[]>([]);
+  const [excludePaths, setExcludePaths] = useState<string[]>([]);
   const [availableDirectories, setAvailableDirectories] = useState<
     ImportDirectorySummary[]
   >([]);
@@ -160,6 +163,7 @@ export function EditorSourceImport({
   const reset = () => {
     setRawEntries(undefined);
     setExcludePrefixes([]);
+    setExcludePaths([]);
     setAvailableDirectories([]);
     setPlan(undefined);
     setError("");
@@ -169,11 +173,13 @@ export function EditorSourceImport({
   async function reviewEntries(
     entries: ImportEntry[],
     prefixes: string[],
+    paths: string[],
     options?: { keepDirectories?: boolean },
   ) {
     const next = await reviewImport(entries, setBusy, {
       mode: "large-site",
       ...(prefixes.length > 0 ? { excludePrefixes: prefixes } : {}),
+      ...(paths.length > 0 ? { excludePaths: new Set(paths) } : {}),
     });
     if ("issues" in next) {
       setProblems(next);
@@ -194,12 +200,12 @@ export function EditorSourceImport({
       ...(result.data.textBlobFiles ?? []),
     ].map((f) => f.path);
     refuseLegacyManifestReplace(current);
-    const paths = new Set(next.files.map((f) => f.path));
+    const nextPaths = new Set(next.files.map((f) => f.path));
     setPlan({
       ...next,
       generation: result.data.sourceGeneration,
-      removed: current.filter((p) => !paths.has(p)),
-      replaced: current.filter((p) => paths.has(p)),
+      removed: current.filter((p) => !nextPaths.has(p)),
+      replaced: current.filter((p) => nextPaths.has(p)),
     });
   }
   async function toggleExcludePrefix(prefix: string) {
@@ -211,7 +217,30 @@ export function EditorSourceImport({
     setError("");
     setBusy("Updating import preview…");
     try {
-      await reviewEntries(rawEntries, nextPrefixes, { keepDirectories: true });
+      await reviewEntries(rawEntries, nextPrefixes, excludePaths, {
+        keepDirectories: true,
+      });
+    } catch (e) {
+      setError(
+        "Could not update the import preview. " +
+          (e instanceof Error ? e.message : ""),
+      );
+    } finally {
+      setBusy("");
+    }
+  }
+  async function toggleExcludePath(path: string) {
+    if (!rawEntries || busy || disabled) return;
+    const nextPaths = excludePaths.includes(path)
+      ? excludePaths.filter((p) => p !== path)
+      : [...excludePaths, path].sort();
+    setExcludePaths(nextPaths);
+    setError("");
+    setBusy("Updating import preview…");
+    try {
+      await reviewEntries(rawEntries, excludePrefixes, nextPaths, {
+        keepDirectories: true,
+      });
     } catch (e) {
       setError(
         "Could not update the import preview. " +
@@ -230,7 +259,7 @@ export function EditorSourceImport({
       if (file) {
         const entries = await zipEntries(await file.arrayBuffer());
         setRawEntries(entries);
-        await reviewEntries(entries, []);
+        await reviewEntries(entries, [], []);
         return;
       }
       const next = await problems!.repair();
@@ -465,11 +494,29 @@ export function EditorSourceImport({
                   <li key={index}>
                     <p className="break-all font-medium">{issue.path}</p>
                     <p className="text-muted-foreground">{issue.message}</p>
+                    {issue.excludable && rawEntries && (
+                      <label className="mt-1 flex items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={excludePaths.includes(issue.path)}
+                          disabled={!!busy || disabled}
+                          aria-label={`Exclude ${issue.path}`}
+                          onChange={() => void toggleExcludePath(issue.path)}
+                        />
+                        <span>Exclude this file from the import</span>
+                      </label>
+                    )}
                     <p
-                      className={issue.fix ? "font-medium" : "text-destructive"}
+                      className={
+                        issue.fix || issue.excludable
+                          ? "font-medium"
+                          : "text-destructive"
+                      }
                     >
                       {issue.fix ??
-                        "Fix in the original project and choose the ZIP again."}
+                        (issue.excludable
+                          ? "Optimize/move to R2 in your project, or check Exclude above to omit it explicitly."
+                          : "Fix in the original project and choose the ZIP again.")}
                     </p>
                   </li>
                 ))}

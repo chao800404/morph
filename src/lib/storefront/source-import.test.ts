@@ -7,6 +7,7 @@ import {
   IMPORT_INLINE_SINGLE_TEXT_BYTES,
   IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES,
   IMPORT_MAX_TEXT_BLOB_FILE_BYTES,
+  MAX_IMPORT_INLINE_TEXT_FILES,
   MAX_IMPORT_TEXT_FILES,
   planImport,
   planTextStorageSplit,
@@ -15,6 +16,7 @@ import {
   validateImport,
   zipEntries,
 } from "./source-import";
+import { safeTextImportFix } from "./source-import-repair";
 import { commitImport } from "./service/source-import";
 import { THEME_PUBLIC_LIMITS } from "./theme-public-files";
 import { THEME_SYNC_LIMITS } from "./local-dev/theme-sync/sync-protocol";
@@ -776,4 +778,101 @@ it("computes exact JSON-serialized byte length for quotes, backslashes, control 
     1;
   expect(plan.textBlobPaths.size).toBe(0);
   expect(plan.inlineJsonBytes).toBe(expected);
+});
+
+it("caps inline text files at 2,000 in large-site mode so 5,000-file commits stay under Worker subrequest limits", () => {
+  const files = Array.from({ length: 2500 }, (_, i) => ({
+    path: `src/data/item-${String(i).padStart(4, "0")}.json`,
+    size: 16,
+    content: `{"i":${i}}`,
+  }));
+  const plan = planTextStorageSplit(files);
+  expect(plan.inlinePaths.size).toBe(MAX_IMPORT_INLINE_TEXT_FILES);
+  expect(plan.textBlobPaths.size).toBe(500);
+});
+
+it("offers opt-in NUL-to-\\u0000 repair only when every NUL byte lies inside JS/TS string or template literals", async () => {
+  const validSource = [
+    "export function keys(a: string, b: string) {",
+    '  const x = "foo\0bar";',
+    "  const y = 'baz\0qux';",
+    "  const z = `${a}\0${b}`;",
+    "  const nested = `${({ k: `inner\0val` }).k}`;",
+    "  return [x, y, z, nested];",
+    "}",
+  ].join("\n");
+  const fix = safeTextImportFix("src/lib/keys.ts", validSource);
+  expect(fix).toBeDefined();
+  expect(fix!.label).toContain("4 literal NUL bytes");
+  expect(fix!.label).toContain("lines 2, 3, 4, 5");
+  const repaired = new TextDecoder("utf-8", { fatal: true }).decode(
+    await fix!.apply(),
+  );
+  expect(repaired.includes("\0")).toBe(false);
+  expect(repaired).toContain('"foo\\u0000bar"');
+  expect(repaired).toContain("'baz\\u0000qux'");
+  expect(repaired).toContain("${a}\\u0000${b}");
+  expect(repaired).toContain("inner\\u0000val");
+
+  // Hard refusals: NUL in code, comment, identifier, regex, non-JS/TS file, or after backslash.
+  expect(safeTextImportFix("src/lib/bad.ts", "const x\0 = 1;")).toBeUndefined();
+  expect(
+    safeTextImportFix("src/lib/bad.ts", "// comment\0\nconst x = 'ok\0';"),
+  ).toBeUndefined();
+  expect(
+    safeTextImportFix("src/lib/bad.ts", "const r = /a\0b/;"),
+  ).toBeUndefined();
+  expect(safeTextImportFix("src/data/bad.json", '{"a":"\0"}')).toBeUndefined();
+  expect(
+    safeTextImportFix("src/lib/bad.ts", 'const x = "unterminated\0'),
+  ).toBeUndefined();
+  expect(
+    safeTextImportFix("src/lib/bad.ts", 'const x = "\\\0";'),
+  ).toBeUndefined();
+
+  // reviewImport surfaces both NUL repair and excludable >25 MiB issue without silent exclusion.
+  const review = await reviewImport(
+    [
+      file("src/lib/keys.ts", new TextEncoder().encode(validSource)),
+      {
+        path: "src/assets/players/huge.jpg",
+        read: async () =>
+          ({ length: THEME_PUBLIC_LIMITS.maxFileBytes + 1024 }) as unknown as Uint8Array,
+      },
+    ],
+    undefined,
+    { mode: "large-site" },
+  );
+  if (!("issues" in review)) throw Error("expected issues");
+  const hugeIssue = review.issues.find(
+    (i) => i.path === "src/assets/players/huge.jpg",
+  );
+  expect(hugeIssue?.excludable).toBe(true);
+  expect(hugeIssue?.message).toContain("25.00 MiB");
+  const nulIssue = review.issues.find((i) => i.path === "src/lib/keys.ts");
+  expect(nulIssue?.fix).toContain("Replace 4 literal NUL bytes");
+
+  const withExcluded = await reviewImport(
+    [
+      file("src/lib/keys.ts", new TextEncoder().encode(validSource)),
+      {
+        path: "src/assets/players/huge.jpg",
+        read: async () => {
+          throw Error("should not read explicitly excluded file");
+        },
+      },
+    ],
+    undefined,
+    {
+      mode: "large-site",
+      excludePaths: new Set(["src/assets/players/huge.jpg"]),
+    },
+  );
+  if (!("issues" in withExcluded)) throw Error("expected repairable issue");
+  expect(withExcluded.excluded?.map((e) => e.path)).toEqual([
+    "src/assets/players/huge.jpg",
+  ]);
+  const repairedReady = await withExcluded.repair();
+  if ("issues" in repairedReady) throw Error("expected repaired import");
+  expect(repairedReady.files.map((f) => f.path)).toEqual(["src/lib/keys.ts"]);
 });
