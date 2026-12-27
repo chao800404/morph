@@ -82,6 +82,7 @@ describe("a Start Live Preview workspace (prototype)", () => {
         stampServedContent: false,
         preloadBridge: true,
         routeEvidence: true,
+        clientPreloadHeader: true,
       }),
     );
     expect(preview.has(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(
@@ -289,6 +290,7 @@ describe("a Start Live Preview workspace (prototype)", () => {
         stampServedContent: false,
         preloadBridge: true,
         routeEvidence: true,
+        clientPreloadHeader: true,
       }),
     );
     expect(files.get(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(
@@ -505,6 +507,7 @@ describe("a stale platform file in Theme source", () => {
           stampServedContent: false,
           preloadBridge: true,
           routeEvidence: true,
+          clientPreloadHeader: true,
         },
       ),
     );
@@ -906,5 +909,117 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
       "bridge imported",
       "[preview-frame] frame bridge loaded contentBeforeBridge=no doc=01234567",
     ]);
+  });
+});
+
+describe("themePreviewStartWorkerSource clientPreloadHeader", () => {
+  it("strips the preload header before startEntry.fetch and injects only valid /... preloads before bridge preloads", async () => {
+    const workerSrc = themePreviewStartWorkerSource(
+      "preview-1",
+      "@tanstack/react-start/server-entry",
+      {
+        pinRequestSnapshot: true,
+        stampServedContent: false,
+        preloadBridge: true,
+        clientPreloadHeader: true,
+      },
+    );
+    let seenHeaders: Headers | null = null;
+    let prepended = "";
+    const fakeStartEntry = {
+      async fetch(req: Request) {
+        seenHeaders = req.headers;
+        return new Response("<html><head></head><body>ok</body></html>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    };
+    class FakeHTMLRewriter {
+      onHead: ((el: { prepend: (html: string) => void }) => void) | null = null;
+      on(selector: string, handler: { element: (el: { prepend: (html: string) => void }) => void }) {
+        if (selector === "head") this.onHead = handler.element;
+        return this;
+      }
+      onDocument() {
+        return this;
+      }
+      transform(res: Response) {
+        this.onHead?.({
+          prepend(html: string) {
+            prepended = html;
+          },
+        });
+        return res;
+      }
+    }
+    const executable = workerSrc
+      .replace('import { AsyncLocalStorage } from "node:async_hooks";\n', "")
+      .replace(
+        'import startEntry from "@tanstack/react-start/server-entry";',
+        "const startEntry = globalThis.__startEntry;",
+      )
+      .replace("export default ", "globalThis.__worker = ");
+    const sandbox = {
+      __startEntry: fakeStartEntry,
+      __worker: null as null | {
+        fetch: (req: Request, env: unknown, ctx: unknown) => Promise<Response>;
+      },
+      AsyncLocalStorage: class {
+        store: unknown;
+        getStore() {
+          return this.store;
+        }
+        run(value: unknown, fn: () => unknown) {
+          this.store = value;
+          return fn();
+        }
+      },
+      HTMLRewriter: FakeHTMLRewriter,
+      Request,
+      Response,
+      Headers,
+      URL,
+      Map,
+      Set,
+      Date,
+      JSON,
+      crypto,
+      console,
+      TransformStream,
+      Array,
+      Number,
+      String,
+      TypeError,
+      Promise,
+      fetch: vi.fn(),
+    };
+    runInNewContext(executable, sandbox);
+    const req = new Request("https://preview.example.com/", {
+      headers: {
+        "x-morph-preview-client-preload": JSON.stringify([
+          "/@react-refresh",
+          "/node_modules/.vite/deps/react.js?v=1234&x=1",
+          "//evil.example/a.js",
+          "https://evil.example/b.js",
+          '/<script>alert(1)</script>',
+        ]),
+      },
+    });
+    await sandbox.__worker!.fetch(req, {}, {});
+    expect(seenHeaders!.has("x-morph-preview-client-preload")).toBe(false);
+    const reactRefreshIdx = prepended.indexOf(
+      '<link rel="modulepreload" href="/@react-refresh">',
+    );
+    const queryEscapedIdx = prepended.indexOf(
+      '<link rel="modulepreload" href="/node_modules/.vite/deps/react.js?v=1234&amp;x=1">',
+    );
+    const bridgeIdx = prepended.indexOf(
+      '<link rel="modulepreload" href="/src/morph/preview-bridge.ts">',
+    );
+    expect(reactRefreshIdx).toBeGreaterThan(0);
+    expect(queryEscapedIdx).toBeGreaterThan(reactRefreshIdx);
+    expect(bridgeIdx).toBeGreaterThan(queryEscapedIdx);
+    expect(prepended).not.toContain("evil.example");
+    expect(prepended).not.toContain("alert(1)");
   });
 });

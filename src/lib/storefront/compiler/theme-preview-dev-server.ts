@@ -530,3 +530,455 @@ export function themePreviewContentWritePluginSource(
   },
 }`;
 }
+
+/**
+ * Internal dev-server -> preview-Worker header carrying bounded `<link rel="modulepreload">`
+ * URLs discovered asynchronously from Start's client module graph. Stripped in
+ * `__morph_preview_worker.ts` before `startEntry.fetch(...)` so Theme server
+ * code never sees it.
+ */
+export const THEME_PREVIEW_CLIENT_PRELOAD_HEADER =
+  "x-morph-preview-client-preload";
+
+export type ThemePreviewStartClientPreloadOptions = Readonly<{
+  probePath: string;
+  headerName?: string;
+  excludedPaths: readonly string[];
+}>;
+
+/**
+ * Self-contained Vite dev-server plugin (`apply: "serve"`) for TanStack Start
+ * Live Previews (managed and native).
+ *
+ * After the first readiness probe completes (zero `portReadyMs` impact), runs
+ * a bounded, single-flight BFS warmup from
+ * `/@id/virtual:tanstack-start-dev-client-entry` via `server.environments.client.transformRequest`.
+ * On incoming HTML navigations it synchronously attaches fresh, hash-verified
+ * URLs in `THEME_PREVIEW_CLIENT_PRELOAD_HEADER` (never awaiting warmup), which
+ * the preview Worker turns into `<link rel="modulepreload">` tags before the
+ * preview bridge preloads.
+ */
+export function themePreviewStartClientPreloadPluginSource(
+  options: ThemePreviewStartClientPreloadOptions,
+): string {
+  const headerName = (
+    options.headerName ?? THEME_PREVIEW_CLIENT_PRELOAD_HEADER
+  ).toLowerCase();
+  const excludedSet = options.excludedPaths.map((p) =>
+    p.startsWith("/") ? p : `/${p}`,
+  );
+  return `(() => {
+  const clientPreloadProbePath = ${JSON.stringify(options.probePath)};
+  const clientPreloadHeaderName = ${JSON.stringify(headerName)};
+  const clientPreloadExcludedPaths = new Set(${JSON.stringify(excludedSet)});
+  const clientPreloadAllowedPrefixes = [
+    "/@fs/",
+    "/@id/",
+    "/src/",
+    "/.morph/",
+    "/node_modules/.vite/deps/",
+    "/@react-refresh",
+    "/@vite/client",
+  ];
+  const clientPreloadStaticImportRe = /(?:^|[;\\n])\\s*(?:import|export)\\s+(?!type\\b)(?:[^;\\n"']*?\\s+from\\s+)?["'](\\/[^"']+)["']/g;
+  const clientPreloadDynamicImportRe = /\\bimport\\s*\\(\\s*["'](\\/[^"']+)["']\\s*\\)/g;
+  const clientPreloadIgnoredExtRe = /\\.(?:css|scss|sass|less|styl|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|json|glb|gltf|mp4|webm|wasm)$/i;
+  const clientPreloadHtmlIgnoredExtRe = /\\.(?:[cm]?[jt]sx?|css|scss|sass|less|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|json|glb|gltf|mp4|webm|wasm|xml|txt)$/i;
+  const clientPreloadEntryUrl = "/@id/virtual:tanstack-start-dev-client-entry";
+  const clientPreloadMaxModules = 40;
+  const clientPreloadMaxDepth = 12;
+  const clientPreloadConcurrency = 6;
+  const clientPreloadBudgetMs = 2500;
+
+  return {
+    name: "morph-preview-start-client-preload",
+    enforce: "pre",
+    apply: "serve",
+    configureServer(server) {
+      const clientEnv = server.environments && server.environments.client;
+      if (!clientEnv || typeof clientEnv.transformRequest !== "function") return;
+
+      let clientPreloadUrls = [];
+      let clientPreloadWarmupStarted = false;
+      let clientPreloadWarming = null;
+      let clientPreloadGeneration = 0;
+      let clientPreloadRewarmPending = false;
+      let clientPreloadDebounceTimer = null;
+      let clientPreloadHtmlInFlight = 0;
+
+      const normalizedCacheDir =
+        server.config && typeof server.config.cacheDir === "string" && server.config.cacheDir
+          ? server.config.cacheDir.replace(/\\\\/g, "/").replace(/\\/+$/, "")
+          : "";
+
+      const isIgnorableWatchPath = (filePath) => {
+        if (typeof filePath !== "string" || !filePath) return false;
+        const normalized = filePath.replace(/\\\\/g, "/");
+        if (
+          normalizedCacheDir &&
+          (normalized === normalizedCacheDir || normalized.startsWith(normalizedCacheDir + "/"))
+        ) {
+          return true;
+        }
+        if (
+          normalized.includes("/.morph/vite-cache/") ||
+          normalized.includes("/node_modules/")
+        ) {
+          return true;
+        }
+        if (
+          normalized.endsWith("/.morph-preview-content.json") ||
+          normalized.endsWith("/.morph/preview-route-manifest.json") ||
+          normalized.endsWith("/.morph/workspace-fingerprint")
+        ) {
+          return true;
+        }
+        return /\\.(?:tmp|temp)(?:\\.[^/]+)?$|~$/i.test(normalized);
+      };
+
+      const getDepsMetadata = () =>
+        (clientEnv.depsOptimizer && clientEnv.depsOptimizer.metadata) || null;
+
+      const isAllowedModuleUrl = (raw) => {
+        if (typeof raw !== "string") return false;
+        if (!raw.startsWith("/") || raw.startsWith("//") || raw.length > 512) return false;
+        if (/[\\r\\n"'<>]/.test(raw)) return false;
+        const clean = raw.split(/[?#]/, 1)[0];
+        if (!clean || clientPreloadIgnoredExtRe.test(clean)) return false;
+        if (clean.startsWith("/__morph-theme-preview__/")) return false;
+        if (clean.startsWith("/src/morph/preview/")) return false;
+        if (clientPreloadExcludedPaths.has(clean)) return false;
+        return clientPreloadAllowedPrefixes.some((prefix) =>
+          prefix.endsWith("/") ? clean.startsWith(prefix) : clean === prefix,
+        );
+      };
+
+      const isUrlHashFresh = (raw, meta) => {
+        const match = /[?&]v=([0-9a-f]+)/i.exec(raw);
+        if (!match) return true;
+        if (!meta) return false;
+        const hash = match[1];
+        const clean = raw.split(/[?#]/, 1)[0] || "";
+        if (clean.includes("/.vite/deps/")) {
+          const basename = clean.slice(clean.lastIndexOf("/") + 1);
+          const suffix = "/" + basename;
+          for (const bucket of [meta.optimized, meta.chunks, meta.discovered]) {
+            if (!bucket || typeof bucket !== "object") continue;
+            const isDiscovered = bucket === meta.discovered;
+            for (const info of Object.values(bucket)) {
+              if (!info || typeof info !== "object" || typeof info.file !== "string") continue;
+              const normFile = info.file.replace(/\\\\/g, "/");
+              if (normFile === basename || normFile.endsWith(suffix)) {
+                if (isDiscovered && info.processing) return false;
+                return info.browserHash === hash;
+              }
+            }
+          }
+        }
+        return meta.browserHash === hash;
+      };
+
+      const unwrapModuleUrl = (url) =>
+        url.startsWith("/@id/") ? url.slice(5).replace("__x00__", "\\0") : url;
+
+      const isOptimizedDepUrl = (url) =>
+        typeof url === "string" && url.includes("/.vite/deps/");
+
+      const extractImports = (code, url) => {
+        const source =
+          typeof url === "string" && url.includes("/.vite/deps/")
+            ? code.slice(0, 8192)
+            : code;
+        const found = [];
+        for (const re of [clientPreloadStaticImportRe, clientPreloadDynamicImportRe]) {
+          re.lastIndex = 0;
+          let match;
+          while ((match = re.exec(source)) !== null) {
+            const spec = match[1];
+            if (spec && isAllowedModuleUrl(spec)) found.push(spec);
+          }
+        }
+        return found;
+      };
+
+      const invalidateCache = () => {
+        clientPreloadGeneration += 1;
+        clientPreloadUrls = [];
+        if (clientPreloadWarming) {
+          clientPreloadRewarmPending = true;
+        } else {
+          clientPreloadWarmupStarted = false;
+        }
+      };
+
+      const scheduleWarmup = (delayMs = 0) => {
+        if (clientPreloadWarming) return;
+        clientPreloadWarmupStarted = true;
+        if (clientPreloadDebounceTimer !== null) {
+          clearTimeout(clientPreloadDebounceTimer);
+          clientPreloadDebounceTimer = null;
+        }
+        if (delayMs > 0) {
+          const timer = setTimeout(() => {
+            clientPreloadDebounceTimer = null;
+            void runWarmup();
+          }, delayMs);
+          if (timer && typeof timer.unref === "function") timer.unref();
+          clientPreloadDebounceTimer = timer;
+          return;
+        }
+        setImmediate(() => {
+          void runWarmup();
+        });
+      };
+
+      const waitBounded = (promiseLike) =>
+        Promise.race([
+          Promise.resolve(promiseLike).catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, clientPreloadBudgetMs)),
+        ]);
+
+      const waitPendingDepOptimization = async () => {
+        const meta = getDepsMetadata();
+        if (!meta || !meta.discovered || typeof meta.discovered !== "object") return;
+        const pending = [];
+        for (const info of Object.values(meta.discovered)) {
+          if (info && info.processing && typeof info.processing.then === "function") {
+            pending.push(info.processing);
+          }
+        }
+        if (pending.length > 0) {
+          await waitBounded(Promise.allSettled(pending));
+        }
+      };
+
+      const executeWarmup = async (myGen, attempt) => {
+        if (typeof clientEnv.waitForRequestsIdle === "function") {
+          await waitBounded(clientEnv.waitForRequestsIdle());
+        }
+        if (clientEnv.depsOptimizer && clientEnv.depsOptimizer.scanProcessing) {
+          await waitBounded(clientEnv.depsOptimizer.scanProcessing);
+        }
+        await waitPendingDepOptimization();
+        if (myGen !== clientPreloadGeneration) return;
+        if (clientPreloadHtmlInFlight > 0) {
+          if (clientPreloadUrls.length === 0) clientPreloadRewarmPending = true;
+          return;
+        }
+        const bfsStartedAt = Date.now();
+        const visited = new Set();
+        const discovered = [];
+        const queue = [{ url: clientPreloadEntryUrl, depth: 0 }];
+        while (
+          queue.length > 0 &&
+          discovered.length < clientPreloadMaxModules &&
+          Date.now() - bfsStartedAt < clientPreloadBudgetMs
+        ) {
+          if (clientPreloadHtmlInFlight > 0) {
+            if (clientPreloadUrls.length === 0) clientPreloadRewarmPending = true;
+            return;
+          }
+          const batch = [];
+          while (queue.length > 0 && batch.length < clientPreloadConcurrency) {
+            const item = queue.shift();
+            if (!item || visited.has(item.url) || item.depth > clientPreloadMaxDepth) continue;
+            visited.add(item.url);
+            if (isOptimizedDepUrl(item.url)) {
+              if (
+                discovered.length < clientPreloadMaxModules &&
+                !discovered.includes(item.url) &&
+                isAllowedModuleUrl(item.url)
+              ) {
+                discovered.push(item.url);
+              }
+              continue;
+            }
+            batch.push(item);
+          }
+          if (batch.length === 0) continue;
+          const results = await Promise.all(
+            batch.map(async (item) => {
+              let timer;
+              try {
+                const transformed = await Promise.race([
+                  clientEnv.transformRequest(unwrapModuleUrl(item.url)),
+                  new Promise((resolve) => {
+                    timer = setTimeout(() => resolve(null), 1000);
+                    if (timer && typeof timer.unref === "function") timer.unref();
+                  }),
+                ]);
+                return { item, code: transformed && typeof transformed.code === "string" ? transformed.code : "" };
+              } catch {
+                return { item, code: "" };
+              } finally {
+                if (timer !== undefined) clearTimeout(timer);
+              }
+            }),
+          );
+          if (myGen !== clientPreloadGeneration) return;
+          if (clientPreloadHtmlInFlight > 0) {
+            if (clientPreloadUrls.length === 0) clientPreloadRewarmPending = true;
+            return;
+          }
+          for (const { item, code } of results) {
+            if (item.url !== clientPreloadEntryUrl && discovered.length < clientPreloadMaxModules) {
+              if (!discovered.includes(item.url) && isAllowedModuleUrl(item.url)) {
+                discovered.push(item.url);
+              }
+            }
+            if (!code || item.depth >= clientPreloadMaxDepth) continue;
+            for (const nextUrl of extractImports(code, item.url)) {
+              if (!visited.has(nextUrl)) {
+                queue.push({ url: nextUrl, depth: item.depth + 1 });
+              }
+            }
+          }
+        }
+        if (myGen === clientPreloadGeneration && discovered.length > 0) {
+          await waitPendingDepOptimization();
+          if (myGen !== clientPreloadGeneration) return;
+          const ordered = [clientPreloadEntryUrl, ...discovered].slice(0, clientPreloadMaxModules);
+          const meta = getDepsMetadata();
+          const freshOrdered = ordered.filter((u) => isUrlHashFresh(u, meta));
+          if (freshOrdered.length === ordered.length || attempt >= 1) {
+            clientPreloadUrls = freshOrdered;
+          } else {
+            await waitPendingDepOptimization();
+            if (myGen !== clientPreloadGeneration) return;
+            await executeWarmup(myGen, attempt + 1);
+          }
+        }
+      };
+
+      const runWarmup = async () => {
+        if (clientPreloadWarming) return clientPreloadWarming;
+        const myGen = clientPreloadGeneration;
+        clientPreloadWarming = (async () => {
+          try {
+            await executeWarmup(myGen, 0);
+          } catch {
+            // Warmup is best-effort only; never disturb preview serving.
+          } finally {
+            clientPreloadWarming = null;
+            if (clientPreloadRewarmPending && clientPreloadHtmlInFlight === 0) {
+              clientPreloadRewarmPending = false;
+              scheduleWarmup(50);
+            }
+          }
+        })();
+        return clientPreloadWarming;
+      };
+
+      if (server.watcher && typeof server.watcher.on === "function") {
+        const onWatchEvent = (filePath) => {
+          if (!isIgnorableWatchPath(filePath)) invalidateCache();
+        };
+        server.watcher.on("change", onWatchEvent);
+        server.watcher.on("add", onWatchEvent);
+        server.watcher.on("unlink", onWatchEvent);
+      }
+
+      const stripRequestHeader = (req, lowerName) => {
+        if (req.headers) {
+          for (const key of Object.keys(req.headers)) {
+            if (key.toLowerCase() === lowerName) {
+              delete req.headers[key];
+            }
+          }
+        }
+        if (Array.isArray(req.rawHeaders)) {
+          const kept = [];
+          for (let i = 0; i < req.rawHeaders.length; i += 2) {
+            const key = req.rawHeaders[i];
+            if (typeof key === "string" && key.toLowerCase() === lowerName) {
+              continue;
+            }
+            kept.push(key, req.rawHeaders[i + 1]);
+          }
+          req.rawHeaders = kept;
+        }
+      };
+
+      const setRequestHeader = (req, lowerName, value) => {
+        stripRequestHeader(req, lowerName);
+        if (req.headers) {
+          req.headers[lowerName] = value;
+        }
+        if (Array.isArray(req.rawHeaders)) {
+          req.rawHeaders.push(lowerName, value);
+        }
+      };
+
+      server.middlewares.use((req, res, next) => {
+        stripRequestHeader(req, clientPreloadHeaderName);
+        const rawUrl = req.url || "/";
+        const pathname = rawUrl.split(/[?#]/, 1)[0] || "/";
+        if (pathname === clientPreloadProbePath) {
+          if (!clientPreloadWarmupStarted) {
+            res.once("finish", scheduleWarmup);
+          }
+          next();
+          return;
+        }
+        const accept = String((req.headers && req.headers.accept) || "");
+        if (
+          req.method === "GET" &&
+          accept.includes("text/html") &&
+          !pathname.startsWith("/@") &&
+          !pathname.startsWith("/src/") &&
+          !pathname.startsWith("/.morph/") &&
+          !pathname.startsWith("/node_modules/") &&
+          !pathname.startsWith("/__morph-theme-preview__/") &&
+          !clientPreloadHtmlIgnoredExtRe.test(pathname)
+        ) {
+          clientPreloadHtmlInFlight += 1;
+          let htmlDone = false;
+          const onHtmlDone = () => {
+            if (htmlDone) return;
+            htmlDone = true;
+            clientPreloadHtmlInFlight = Math.max(0, clientPreloadHtmlInFlight - 1);
+            if (
+              clientPreloadHtmlInFlight === 0 &&
+              clientPreloadRewarmPending &&
+              !clientPreloadWarming &&
+              clientPreloadUrls.length === 0
+            ) {
+              clientPreloadRewarmPending = false;
+              scheduleWarmup(50);
+            }
+          };
+          if (typeof res.once === "function") {
+            res.once("finish", onHtmlDone);
+            res.once("close", onHtmlDone);
+          } else {
+            onHtmlDone();
+          }
+          const meta = getDepsMetadata();
+          const fresh = [];
+          let droppedStale = false;
+          for (const url of clientPreloadUrls) {
+            if (isUrlHashFresh(url, meta)) {
+              fresh.push(url);
+            } else {
+              droppedStale = true;
+            }
+          }
+          if (droppedStale) {
+            invalidateCache();
+            clientPreloadRewarmPending = true;
+          } else if (fresh.length > 0 && req.headers) {
+            setRequestHeader(
+              req,
+              clientPreloadHeaderName,
+              JSON.stringify(fresh.slice(0, clientPreloadMaxModules)),
+            );
+          } else if (!clientPreloadWarmupStarted) {
+            clientPreloadRewarmPending = true;
+          }
+        }
+        next();
+      });
+    },
+  };
+})()`;
+}

@@ -5,6 +5,7 @@ import {
   themePreviewDiagnosticScriptSource,
 } from "./theme-preview-diagnostic-script";
 import { previewBridgePreloadLinks } from "./preview-bridge-preload";
+import { THEME_PREVIEW_CLIENT_PRELOAD_HEADER } from "./theme-preview-dev-server";
 import { THEME_PREVIEW_BRIDGE_PATH } from "./theme-preview-bridge-entry";
 import {
   PREVIEW_ADDRESS_PROBE_BODY,
@@ -331,6 +332,13 @@ export type ThemePreviewWorkerOptions = Readonly<{
    * virtual module this imports.
    */
   siteD1Migrations?: boolean;
+  /**
+   * Read Start client critical-path `<link rel="modulepreload">` URLs from
+   * `THEME_PREVIEW_CLIENT_PRELOAD_HEADER` (set by the dev server plugin),
+   * delete the header before invoking Theme server code, and inject them
+   * immediately after the diagnostic script and before bridge preloads.
+   */
+  clientPreloadHeader?: boolean;
 }>;
 
 /**
@@ -414,7 +422,40 @@ const START_PAGE_BLOCK = `    const headers = new Headers(request.headers);
  * rewriting, run inside one pinned snapshot, and the page response stamped
  * with it beside whatever Server-Timing the response already names.
  */
-function pinnedPageBlock(stamp: boolean): string {
+function pinnedPageBlock(
+  stamp: boolean,
+  clientPreloadHeader = false,
+): string {
+  const preloadHeaderExtract = clientPreloadHeader
+    ? `      const clientPreloadRaw = headers.get(${JSON.stringify(THEME_PREVIEW_CLIENT_PRELOAD_HEADER)});
+      headers.delete(${JSON.stringify(THEME_PREVIEW_CLIENT_PRELOAD_HEADER)});
+      let clientPreloadHtml = "";
+      if (clientPreloadRaw) {
+        try {
+          const parsed = JSON.parse(clientPreloadRaw);
+          if (Array.isArray(parsed)) {
+            for (const href of parsed.slice(0, 40)) {
+              if (
+                typeof href === "string" &&
+                href.startsWith("/") &&
+                !href.startsWith("//") &&
+                href.length <= 512 &&
+                !/[\\r\\n"'<>]/.test(href)
+              ) {
+                clientPreloadHtml += '<link rel="modulepreload" href="' + href.replace(/&/g, "&amp;") + '">';
+              }
+            }
+          }
+        } catch {
+          // Malformed preload header: ignore and render page normally.
+        }
+      }
+      const pageHeadScripts = clientPreloadHtml
+        ? DIAG_SCRIPT + clientPreloadHtml + AFTER_DIAG_SCRIPTS
+        : HEAD_SCRIPTS;
+`
+    : "";
+  const headExpr = clientPreloadHeader ? "pageHeadScripts" : "HEAD_SCRIPTS";
   return `    return runWithPinnedSnapshot(requestSnapshots, loadSnapshot, async (pinned) => {
       const headers = new Headers(request.headers);
       headers.set("x-morph-content-origin", CONTENT_ORIGIN);
@@ -424,7 +465,7 @@ function pinnedPageBlock(stamp: boolean): string {
       headers.delete(PREVIEW_PIN_HEADER);
       const token = pinned.ok ? holdPinnedRender(pinnedRenders, pinned, Date.now()) : null;
       if (token) headers.set(PREVIEW_PIN_HEADER, token);
-      let response;
+${preloadHeaderExtract}      let response;
       try {
         response = await startEntry.fetch(new Request(request, { headers }), env, ctx);
       } catch (error) {
@@ -443,7 +484,7 @@ function pinnedPageBlock(stamp: boolean): string {
         element(element) {
           if (injected) return;
           injected = true;
-          element.prepend(HEAD_SCRIPTS, { html: true });
+          element.prepend(${headExpr}, { html: true });
         },
       };
       const rewritten = new HTMLRewriter()
@@ -453,7 +494,7 @@ function pinnedPageBlock(stamp: boolean): string {
           end(end) {
             if (injected) return;
             injected = true;
-            end.append(HEAD_SCRIPTS, { html: true });
+            end.append(${headExpr}, { html: true });
           },
         })
         .transform(response);
@@ -681,14 +722,27 @@ ${contentRead}  }
   return nativeFetch(request);
 };
 
-const HEAD_SCRIPTS =
-  "<script>" + ${JSON.stringify(themePreviewDiagnosticScriptSource())} + "</script>" +
+${
+  options.clientPreloadHeader === true
+    ? `const DIAG_SCRIPT =
+  "<script>" + ${JSON.stringify(themePreviewDiagnosticScriptSource())} + "</script>";
+const AFTER_DIAG_SCRIPTS =
 ${
   options.preloadBridge
     ? `  ${JSON.stringify(previewBridgePreloadLinks())} +
 `
     : ""
 }  '<script type="module" async src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
+const HEAD_SCRIPTS = DIAG_SCRIPT + AFTER_DIAG_SCRIPTS;`
+    : `const HEAD_SCRIPTS =
+  "<script>" + ${JSON.stringify(themePreviewDiagnosticScriptSource())} + "</script>" +
+${
+  options.preloadBridge
+    ? `  ${JSON.stringify(previewBridgePreloadLinks())} +
+`
+    : ""
+}  '<script type="module" async src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';`
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -724,7 +778,7 @@ export default {
         },
       });
     }
-${siteD1 ? "    // Never throws: a failure is logged and the page is served.\n    await ensureSiteD1Migrations(env);\n" : ""}${options.routeEvidence === true ? ROUTE_EVIDENCE_BLOCK : ""}${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK}  },
+${siteD1 ? "    // Never throws: a failure is logged and the page is served.\n    await ensureSiteD1Migrations(env);\n" : ""}${options.routeEvidence === true ? ROUTE_EVIDENCE_BLOCK : ""}${pin ? pinnedPageBlock(options.stampServedContent !== false, options.clientPreloadHeader === true) : START_PAGE_BLOCK}  },
 };
 `;
 }
@@ -742,7 +796,7 @@ ${siteD1 ? "    // Never throws: a failure is logged and the page is served.\n  
  * module and the bridge.
  */
 export function themePreviewStartClientSource(): string {
-  return `import { documentPreviewIdentity, documentPreviewRuntimeChannel, parseEditorToPreviewWindowEvent } from "/src/morph/preview/preview-protocol.ts";
+  return `import { documentPreviewIdentity, documentPreviewRuntimeChannel, parseEditorToPreviewWindowEvent } from "/src/morph/preview/preview-runtime.ts";
 
 // Read before anything can navigate: Start uses browser history, and the
 // first navigation drops the query the editor's channel is carried in.

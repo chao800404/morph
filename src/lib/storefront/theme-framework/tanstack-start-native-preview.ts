@@ -12,7 +12,9 @@ import {
   isThemeStartConfigPath,
   resolveThemeStartServerEntry,
 } from "../compiler/theme-start-toolchain";
-import { THEME_PREVIEW_START_WORKER_PATH } from "../compiler/theme-preview-start-runtime";
+import { THEME_PREVIEW_START_CLIENT_PATH, THEME_PREVIEW_START_WORKER_PATH } from "../compiler/theme-preview-start-runtime";
+import { previewBridgeModulePaths } from "../compiler/preview-bridge-preload";
+import { START_PREVIEW_ADDRESS_PROBE_PATH } from "../service/preview-address-probe";
 import {
   SANDBOX_TOOLCHAIN_ROOT,
   THEME_PREVIEW_SERVER_HMR_PATH,
@@ -21,6 +23,7 @@ import {
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
   themePreviewSsrRouteDeletePluginSource,
+  themePreviewStartClientPreloadPluginSource,
 } from "../compiler/theme-preview-dev-server";
 import {
   THEME_PREVIEW_CONTENT_FILE_PATHS,
@@ -422,6 +425,13 @@ const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
 const previewSsrRouteDeletePlugin = ${themePreviewSsrRouteDeletePluginSource(options.hostWorkspaceRoot)};
 const previewContentWritePlugin = ${themePreviewContentWritePluginSource(options.hostWorkspaceRoot, THEME_PREVIEW_CONTENT_FILE_PATHS)};
 const previewRouteEvidenceTokenPlugin = ${previewRouteEvidenceTokenPluginSource(options.hostWorkspaceRoot)};
+const previewStartClientPreloadPlugin = ${themePreviewStartClientPreloadPluginSource({
+  probePath: START_PREVIEW_ADDRESS_PROBE_PATH,
+  excludedPaths: [
+    ...previewBridgeModulePaths(),
+    THEME_PREVIEW_START_CLIENT_PATH,
+  ],
+})};
 ${
   options.siteD1
     ? `// The site's D1 migrations, for the preview Worker entry to apply to the
@@ -458,7 +468,8 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
       previewHttpHmrPlugin,
       previewSsrRouteDeletePlugin,
       previewContentWritePlugin,
-      previewRouteEvidenceTokenPlugin,${options.siteD1 ? "\n      siteD1MigrationsPlugin," : ""}
+      previewRouteEvidenceTokenPlugin,
+      previewStartClientPreloadPlugin,${options.siteD1 ? "\n      siteD1MigrationsPlugin," : ""}
       ...(merged.plugins ?? []),
     ],
     // Every Web Worker bundle as the build has it: the resolved-path guard
