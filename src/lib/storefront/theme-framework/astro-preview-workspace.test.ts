@@ -571,3 +571,22 @@ describe("the site's D1 migrations in an Astro Live Preview", () => {
     });
   });
 });
+
+it("uses local stand-ins and the declared migration directory for Astro Wrangler previews", () => {
+  const { file } = planned(astroThemeFiles().map(f => f.path !== "wrangler.jsonc" ? f : {
+    ...f, content: JSON.stringify({
+      compatibility_date: "2026-09-01",
+      kv_namespaces: [{ binding: "CACHE", id: "customer-id" }],
+      d1_databases: [{ binding: "DB", database_name: "customer-db", migrations_dir: "sql" }],
+      r2_buckets: [{ binding: "FILES", bucket_name: "customer-files" }],
+      secrets: { required: ["API_TOKEN"] },
+    }),
+  }));
+  const config = file(ASTRO_PREVIEW_WRANGLER_PATH)!;
+  expect(config).not.toMatch(/customer-|API_TOKEN/);
+  expect(JSON.parse(config)).toMatchObject({
+    kv_namespaces: [{ binding: "CACHE" }], d1_databases: [{ binding: "DB" }],
+    r2_buckets: [{ binding: "FILES" }],
+  });
+  expect(file(ASTRO_PREVIEW_INTEGRATION_PATH)).toContain('"binding":"DB","directory":"sql"');
+});

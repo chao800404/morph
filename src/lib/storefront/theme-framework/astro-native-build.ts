@@ -33,6 +33,7 @@ import {
   NATIVE_WRANGLER_CONFIG_PATH,
   collectNativeCloudflareArtifact,
   declareNativeWranglerSiteBindings,
+  astroWranglerSiteBindings,
   isIgnoredNativeProjectFile,
   nativeProjectFileWarnings,
   planNativeWranglerConfig,
@@ -67,7 +68,7 @@ import {
 import { coreServedRouteWarnings } from "./core-served-routes";
 import { parseJsonc } from "./jsonc";
 import { wranglerImagesBinding } from "./theme-images-binding";
-import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
+import { finishSiteBindingDeclaration, isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import {
   astroCloudflareSetup,
@@ -350,6 +351,7 @@ export function planNativeAstroBuild(
       ? planNativeWranglerConfig(byPath)
       : null;
   if (wrangler && !wrangler.ok) return wrangler;
+  if (wrangler?.notices) warnings.push(...wrangler.notices);
   if (setup === "cloudflare-config" && hasOwnWranglerConfig) {
     const ignored = byPath.has("wrangler.jsonc") ? "wrangler.jsonc" : "wrangler.json";
     warnings.push({
@@ -454,8 +456,8 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
  * the Worker config it writes for a site with pages rendered on demand, by
  * the name the project gave it (`sessionKVBindingName`). It is the site's own
  * store, made and kept by Morph like one the project declared itself, so it
- * moves from the config to the build's declaration. A KV the project writes in
- * its own Wrangler file was refused before the build.
+ * moves from the config to the build's declaration. The project's own resources
+ * are admitted separately from the original source at collection time.
  */
 function astroSessionStore(worker: WorkerConfig): {
   worker: WorkerConfig;
@@ -517,7 +519,11 @@ export async function collectNativeAstroArtifact(
       nonce,
     );
   }
-  let siteBindings: SiteBindingDeclaration | null = null;
+  const authored = astroWranglerSiteBindings(sources);
+  if (isStatic && authored && (authored.bindings.length || authored.secrets.length)) {
+    throw new Error("SITE_BINDING_STATIC: A fully static artifact cannot consume Worker bindings.");
+  }
+  let siteBindings: SiteBindingDeclaration | null = authored;
   if (deploy !== undefined) {
     const configPath = (JSON.parse(deploy) as { configPath?: unknown })
       .configPath;
@@ -545,7 +551,17 @@ export async function collectNativeAstroArtifact(
         const store = isStatic
           ? { worker: worker as WorkerConfig, siteBindings: null }
           : astroSessionStore(worker as WorkerConfig);
-        siteBindings = store.siteBindings;
+        if (authored) {
+          const combined = finishSiteBindingDeclaration({
+            ...authored,
+            bindings: [...authored.bindings, ...(store.siteBindings?.bindings ?? [])],
+            file: "The Astro Worker and its Wrangler config",
+          });
+          if ("ok" in combined) throw new Error(combined.message);
+          siteBindings = combined;
+        } else {
+          siteBindings = store.siteBindings;
+        }
         const { images: _images, ...others } = store.worker;
         const bindings = unmappedBindings(others);
         if (bindings.length > 0) {

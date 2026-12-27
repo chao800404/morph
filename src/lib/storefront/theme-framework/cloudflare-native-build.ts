@@ -216,8 +216,8 @@ function startWorkerDefaults(
  * `contract: "start-ssr"` holds the config to the Wrangler key contract
  * (`checkNativeWranglerConfig`, author shape) and writes a copy carrying only
  * what the build may read (`nativeWranglerBuildCopy`). Without it — Astro's
- * planner — the copy is the config as written, exactly as before the
- * contract, so an Astro build's input does not change.
+ * planner — site resources go into the manifest, with no resource ids
+ * supplied to the adapter. Other Astro configs retain their original shape.
  */
 export function planNativeWranglerConfig(
   byPath: ReadonlyMap<string, string>,
@@ -313,6 +313,16 @@ export function planNativeWranglerConfig(
       ...(notices.length ? { notices } : {}),
     };
   }
+  const resources = astroWranglerResources(wrangler, file);
+  if (resources && !resources.ok) return resources;
+  if (resources) {
+    // Astro 14 must keep its adapter entry point. Strip deployment inputs
+    // without applying Start's entry-point rewriting.
+    for (const key of Object.keys(WRANGLER_SITE_BINDING_KEYS)) delete wrangler[key];
+    delete wrangler.secrets;
+    delete wrangler.account_id;
+    for (const key of WRANGLER_ROUTING_KEYS) delete wrangler[key];
+  }
   const declaredBindings = unmappedBindings(wrangler);
   if (declaredBindings.length > 0) {
     return refuseNativeBuild(
@@ -326,6 +336,7 @@ export function planNativeWranglerConfig(
       path: NATIVE_WRANGLER_CONFIG_PATH,
       content: `${JSON.stringify(wrangler, null, 2)}\n`,
     },
+    ...(resources ? { notices: resources.notices } : {}),
   };
 }
 
@@ -1689,4 +1700,42 @@ function retiredClasses(config: Readonly<Record<string, unknown>>) {
     deleted.length === 1 &&
     created[0] === deleted[0]
   );
+}
+
+/** Only explicit, top-level Wrangler resources enter the site's declaration.
+ * A config with no resources keeps the original Astro adapter contract. */
+function astroWranglerResources(
+  config: Record<string, unknown>,
+  file: string,
+): SiteBindingAdmission | null {
+  if (!Object.keys(config).some(key => isWranglerSiteBindingKey(key) || key === "secrets")) {
+    return null;
+  }
+  if (!config.compatibility_date) {
+    return refuseNativeBuild("NATIVE_BINDINGS_UNMAPPED",
+      `${file} requires a compatibility_date to map site bindings.`);
+  }
+  const error = checkNativeWranglerConfig(config, { shape: "author", file });
+  if (error) return error;
+  return declareNativeWranglerSiteBindings(config, file);
+}
+
+export function astroWranglerSiteBindings(
+  files: readonly Readonly<{ path: string; content?: unknown }>[],
+) {
+  const configs = files.filter(f => WRANGLER_CONFIG_FILES.some(path => path === f.path));
+  if (!configs.length) return null;
+  const file = configs[0]!;
+  if (configs.length !== 1 || typeof file.content !== "string")
+    throw new Error("NATIVE_WRANGLER_CONFIG: Provide one readable Wrangler configuration.");
+  let config: unknown;
+  try {
+    config = parseJsonc(file.content);
+  } catch {
+    throw new Error(`NATIVE_WRANGLER_CONFIG: Cannot read ${file.path}.`);
+  }
+  if (!isPlainObject(config)) throw new Error(`NATIVE_WRANGLER_CONFIG: Invalid ${file.path}.`);
+  const result = astroWranglerResources(config, file.path);
+  if (result && !result.ok) throw new Error(result.message);
+  return result?.declaration ?? null;
 }

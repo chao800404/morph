@@ -412,3 +412,44 @@ describe("an Astro build and the D3 Hide guard", () => {
     expect(version.length).toBeLessThanOrEqual(50);
   });
 });
+
+describe("Astro Wrangler site resources", () => {
+  const files = (extra = {}) => [...withoutWrangler(), {
+    path: "wrangler.jsonc",
+    content: enc({
+      compatibility_date: "2026-09-01",
+      d1_databases: [{ binding: "DB", database_id: "author-db", database_name: "original" }],
+      kv_namespaces: [{ binding: "CACHE", id: "author-kv" }],
+      r2_buckets: [{ binding: "FILES", bucket_name: "author-bucket" }],
+      secrets: { required: ["API_TOKEN"] },
+      ...extra,
+    }),
+  }];
+  it("keeps declarations out of the deploy config and seals them beside Astro sessions", async () => {
+    const plan = planNativeAstroBuild(files());
+    if (!plan.ok) throw new Error(plan.message);
+    const config = plan.workspaceFiles.find(f => f.path === ".morph/wrangler.json")!;
+    expect(config.content).not.toMatch(/author-|API_TOKEN|kv_namespaces/);
+    const artifact = await collectNativeAstroArtifact(
+      built({ kv_namespaces: [{ binding: "SESSION" }] }), undefined, files(),
+    );
+    expect(artifact).toMatchObject({ metadata: { siteBindings: {
+      bindings: expect.arrayContaining([
+        { type: "kv", name: "SESSION" }, { type: "kv", name: "CACHE" },
+        { type: "d1", name: "DB", migrationsDir: null }, { type: "r2", name: "FILES" },
+      ]),
+      secrets: [{ name: "API_TOKEN" }],
+    } } });
+    await expect(collectNativeAstroArtifact(
+      built({ kv_namespaces: [{ binding: "DB" }] }), undefined, files(),
+    )).rejects.toThrow(/DB/);
+  });
+  it("rejects remote access, name collisions and nested binding overrides", () => {
+    for (const extra of [
+      { kv_namespaces: [{ binding: "CACHE", remote: true }] },
+      { secrets: { required: ["DB"] } },
+      { previews: { kv_namespaces: [{ binding: "SIDE" }] } },
+      { env: { production: { kv_namespaces: [{ binding: "SIDE" }] } } },
+    ]) expect(planNativeAstroBuild(files(extra)).ok).toBe(false);
+  });
+});
