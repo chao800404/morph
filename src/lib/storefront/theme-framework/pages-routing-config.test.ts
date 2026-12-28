@@ -8,6 +8,7 @@ import {
   parsePagesRoutesJson,
   parseStaticHeadersFile,
   parseStaticRedirectsFile,
+  splitWorkerStaticRedirects,
 } from "./pages-routing-config";
 import { isPagesRunWorkerFirstList, workerFirst } from "./worker-first";
 
@@ -135,6 +136,19 @@ describe("pages-routing-config", () => {
       status: 404,
       location: "/404.html",
     });
+  });
+
+  it("splits /* /404.html 404 into native not_found_handling and refuses other 404 rules", () => {
+    const split = splitWorkerStaticRedirects("/old/ /new/ 301\n/* /404.html 404\n");
+    expect(split).toEqual({
+      ok: true,
+      value: {
+        workerRedirects: "/old/ /new/ 301\n",
+        notFoundHandling: "404-page",
+      },
+    });
+    expect(splitWorkerStaticRedirects("/api/* /missing.html 404").ok).toBe(false);
+    expect(splitWorkerStaticRedirects("/* /other.html 404").ok).toBe(false);
   });
 
   it("refuses unsafe redirect sources and targets", () => {

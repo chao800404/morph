@@ -697,6 +697,12 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       const checked = parseStaticRedirectsFile(staticRedirects);
       if (!checked.ok) throw new Error(checked.message);
     }
+    const notFoundHandling = runtimeMetadata?.notFoundHandling;
+    if (notFoundHandling !== undefined) {
+      if (runtime.kind !== "cloudflare-worker" || notFoundHandling !== "404-page") {
+        throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: invalid notFoundHandling metadata.");
+      }
+    }
     const protectedRoutes = runtimeMetadata?.protectedRoutes;
     if (protectedRoutes !== undefined) {
       if (runtime.kind !== "cloudflare-worker" || !isValidPagesProtectedRoutes(protectedRoutes)) {
@@ -707,6 +713,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       ...(runWorkerFirst ? { runWorkerFirst } : {}),
       ...(staticHeaders !== undefined ? { staticHeaders } : {}),
       ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+      ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
       ...(protectedRoutes !== undefined ? { protectedRoutes } : {}),
     };
     const canonicalRuntime = withNativeProof(

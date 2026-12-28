@@ -19,6 +19,9 @@ const OCT_DIGIT = /[0-7]/;
 const BIN_DIGIT = /[01]/;
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_TOML_BYTES = 256 * 1024;
+const MAX_TOML_DEPTH = 32;
+const UNQUOTED_DATETIME_RE = /^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}|$)/;
 
 class TomlParser {
   private pos = 0;
@@ -26,10 +29,14 @@ class TomlParser {
   private readonly root: TomlObject = Object.create(null);
   private current: TomlObject;
   private readonly definedTables = new Set<string>();
+  private readonly dottedTables = new Set<string>();
   private readonly arrayTables = new Set<string>();
   private readonly closedInline = new WeakSet<object>();
 
   constructor(private readonly input: string) {
+    if (new TextEncoder().encode(input).byteLength > MAX_TOML_BYTES) {
+      throw new Error(`Invalid TOML: config exceeds ${MAX_TOML_BYTES} bytes`);
+    }
     this.len = input.length;
     this.current = this.root;
   }
@@ -57,7 +64,7 @@ class TomlParser {
         this.consumeLineEndOrEof();
         continue;
       }
-      this.parseKeyValue(this.current, true);
+      this.parseKeyValue(this.current, 0, this.currentPathKey);
       this.skipWs();
       if (this.input[this.pos] === "#") this.skipComment();
       this.consumeLineEndOrEof();
@@ -162,11 +169,16 @@ class TomlParser {
     return keys;
   }
 
+  private currentPathKey = "";
+
   private parseTableHeader(): void {
     this.pos += 1; // first '['
     const isArray = this.input[this.pos] === "[";
     if (isArray) this.pos += 1;
     const keys = this.parseKeyPath();
+    if (keys.length > MAX_TOML_DEPTH) {
+      this.error(`nesting depth exceeds ${MAX_TOML_DEPTH}`);
+    }
     this.skipWs();
     if (this.input[this.pos] !== "]") this.error("expected ']'");
     this.pos += 1;
@@ -209,6 +221,7 @@ class TomlParser {
         cursor[leaf] = [item];
         this.arrayTables.add(fullPath);
         this.current = item;
+        this.currentPathKey = fullPath;
         return;
       }
       if (!Array.isArray(existing) || !this.arrayTables.has(fullPath)) {
@@ -217,9 +230,13 @@ class TomlParser {
       const item: TomlObject = Object.create(null);
       existing.push(item);
       this.current = item;
+      this.currentPathKey = fullPath;
       return;
     }
 
+    if (this.dottedTables.has(fullPath)) {
+      this.error(`cannot reopen table "[${keys.join(".")}]" defined with dotted keys`);
+    }
     if (this.definedTables.has(fullPath) && cursor === this.root) {
       this.error(`duplicate table "[${keys.join(".")}]"`);
     }
@@ -239,31 +256,45 @@ class TomlParser {
       }
       this.definedTables.add(fullPath);
       this.current = existing;
+      this.currentPathKey = fullPath;
       return;
     }
     const next: TomlObject = Object.create(null);
     cursor[leaf] = next;
     this.definedTables.add(fullPath);
     this.current = next;
+    this.currentPathKey = fullPath;
   }
 
-  private parseKeyValue(target: TomlObject, _allowDotted: boolean): void {
+  private parseKeyValue(target: TomlObject, depth: number, basePath = ""): void {
+    if (depth > MAX_TOML_DEPTH) {
+      this.error(`nesting depth exceeds ${MAX_TOML_DEPTH}`);
+    }
     const keys = this.parseKeyPath();
+    if (depth + keys.length > MAX_TOML_DEPTH) {
+      this.error(`nesting depth exceeds ${MAX_TOML_DEPTH}`);
+    }
     this.skipWs();
     if (this.input[this.pos] !== "=") this.error("expected '='");
     this.pos += 1;
     this.skipWs();
-    const value = this.parseValue();
+    const value = this.parseValue(depth + 1);
 
     let cursor = target;
+    let pathKey = basePath;
     for (let i = 0; i < keys.length - 1; i += 1) {
       const part = keys[i]!;
+      pathKey = pathKey ? `${pathKey}\0${part}` : part;
       const existing = cursor[part];
       if (existing === undefined) {
         const next: TomlObject = Object.create(null);
         cursor[part] = next;
+        this.dottedTables.add(pathKey);
         cursor = next;
       } else if (isTomlObject(existing) && !this.closedInline.has(existing)) {
+        if (this.definedTables.has(pathKey)) {
+          this.error(`cannot extend explicitly defined table "${part}" with dotted keys`);
+        }
         cursor = existing;
       } else {
         this.error(`cannot assign dotted key through "${part}"`);
@@ -276,7 +307,8 @@ class TomlParser {
     cursor[leaf] = value;
   }
 
-  private parseValue(): unknown {
+  private parseValue(depth = 0): unknown {
+    if (depth > MAX_TOML_DEPTH) this.error(`nesting depth exceeds ${MAX_TOML_DEPTH}`);
     if (this.pos >= this.len) this.error("expected value");
     const ch = this.input[this.pos]!;
     if (ch === '"') {
@@ -291,8 +323,8 @@ class TomlParser {
       }
       return this.parseLiteralString(false);
     }
-    if (ch === "[") return this.parseArray();
-    if (ch === "{") return this.parseInlineTable();
+    if (ch === "[") return this.parseArray(depth + 1);
+    if (ch === "{") return this.parseInlineTable(depth + 1);
     if (this.input.startsWith("true", this.pos) && isValueBoundary(this.input[this.pos + 4])) {
       this.pos += 4;
       return true;
@@ -300,6 +332,9 @@ class TomlParser {
     if (this.input.startsWith("false", this.pos) && isValueBoundary(this.input[this.pos + 5])) {
       this.pos += 5;
       return false;
+    }
+    if (UNQUOTED_DATETIME_RE.test(this.input.slice(this.pos, this.pos + 20))) {
+      this.error("unquoted TOML date/time literals are not supported; quote compatibility_date as a string");
     }
     if (ch === "+" || ch === "-" || DIGIT.test(ch)) {
       return this.parseNumber();
@@ -446,17 +481,32 @@ class TomlParser {
       if (!multiline && (ch === "\n" || ch === "\r")) {
         this.error("unterminated literal string");
       }
+      const code = ch.charCodeAt(0);
+      const isMultilineCrlf =
+        multiline && ch === "\r" && this.input[this.pos + 1] === "\n";
+      if (
+        !isMultilineCrlf &&
+        (code <= 0x08 ||
+          (code >= 0x0b && code <= 0x1f) ||
+          code === 0x7f ||
+          (!multiline && code === 0x0a))
+      ) {
+        if (ch !== "\t") {
+          this.error(`invalid control character U+${code.toString(16).padStart(4, "0")}`);
+        }
+      }
       this.pos += 1;
     }
     this.error("unterminated literal string");
   }
 
-  private parseArray(): unknown[] {
+  private parseArray(depth = 0): unknown[] {
+    if (depth > MAX_TOML_DEPTH) this.error(`nesting depth exceeds ${MAX_TOML_DEPTH}`);
     this.pos += 1; // '['
     const items: unknown[] = [];
     this.skipWsAndNewlines();
     while (this.pos < this.len && this.input[this.pos] !== "]") {
-      items.push(this.parseValue());
+      items.push(this.parseValue(depth + 1));
       this.skipWsAndNewlines();
       if (this.input[this.pos] === ",") {
         this.pos += 1;
@@ -470,7 +520,8 @@ class TomlParser {
     return items;
   }
 
-  private parseInlineTable(): TomlObject {
+  private parseInlineTable(depth = 0): TomlObject {
+    if (depth > MAX_TOML_DEPTH) this.error(`nesting depth exceeds ${MAX_TOML_DEPTH}`);
     this.pos += 1; // '{'
     const table: TomlObject = Object.create(null);
     this.skipWs();
@@ -484,7 +535,7 @@ class TomlParser {
       if (this.input[this.pos] === "\n" || this.input[this.pos] === "\r") {
         this.error("newlines are not allowed inside inline tables");
       }
-      this.parseKeyValue(table, true);
+      this.parseKeyValue(table, depth + 1);
       this.skipWs();
       const ch = this.input[this.pos];
       if (ch === ",") {

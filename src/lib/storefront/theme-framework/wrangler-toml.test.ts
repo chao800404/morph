@@ -106,10 +106,20 @@ database_id = "d7fae228-d624-4746-bfad-a00bc9ed7800"
     ["prototype key", "__proto__ = {}"],
     ["invalid number underscore", "n = 1__0"],
     ["bare trailing text", 'name = "ok" garbage'],
+    ["unquoted date literal", "compatibility_date = 2026-03-27"],
+    ["reopening dotted-key table", 'a.b = 1\n[a]\nc = 2'],
+    ["extending explicit table with dotted key", '[a.b]\nc = 1\n[a]\nb.d = 2'],
+    ["control character in literal string", "name = 'bad\x00value'"],
     ["non-object JSON", '["a"]'],
   ])("fails closed on %s", (_label, raw) => {
     expect(() =>
       parseWranglerConfigFile(raw.startsWith("[") ? "wrangler.json" : "wrangler.toml", raw),
     ).toThrow();
+  });
+
+  it("accepts CRLF line endings inside multiline literal strings", () => {
+    expect(parseWranglerToml("note = '''\r\nline1\r\nline2\r\n'''")).toEqual({
+      note: "line1\r\nline2\r\n",
+    });
   });
 });

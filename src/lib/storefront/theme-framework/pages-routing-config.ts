@@ -590,6 +590,51 @@ export type StaticRedirectMatch = Readonly<{
   location: string;
 }>;
 
+export type WorkerStaticRedirects = Readonly<{
+  /** Clean `_redirects` rules supported by Workers Static Assets (no 404 rule). */
+  workerRedirects: string | undefined;
+  /** Native Workers Static Assets `assets.not_found_handling` setting. */
+  notFoundHandling?: "404-page";
+}>;
+
+/**
+ * Splits a validated Pages `_redirects` file into rules Cloudflare Workers
+ * Static Assets supports directly (`200`, `301`, `302`, `303`, `307`, `308`)
+ * plus native `not_found_handling: "404-page"` for the exact Pages catch-all
+ * `/* /404.html 404`.
+ *
+ * Refuses any other `404` rule rather than silently dropping it.
+ */
+export function splitWorkerStaticRedirects(
+  raw: string,
+): PagesConfigResult<WorkerStaticRedirects> {
+  const parsed = parseStaticRedirectsFile(raw);
+  if (!parsed.ok) return parsed;
+  const kept: string[] = [];
+  let notFoundHandling: "404-page" | undefined;
+  for (const rule of parsed.value) {
+    if (rule.status === 404) {
+      if (rule.source === "/*" && rule.target === "/404.html") {
+        notFoundHandling = "404-page";
+        continue;
+      }
+      return {
+        ok: false,
+        code: "STATIC_REDIRECTS_INVALID",
+        message: `STATIC_REDIRECTS_INVALID: Workers Static Assets only supports status 404 as "/* /404.html 404" (got "${rule.source} ${rule.target} 404").`,
+      };
+    }
+    kept.push(`${rule.source} ${rule.target} ${rule.status}`);
+  }
+  return {
+    ok: true,
+    value: {
+      workerRedirects: kept.length > 0 ? `${kept.join("\n")}\n` : undefined,
+      ...(notFoundHandling ? { notFoundHandling } : {}),
+    },
+  };
+}
+
 /**
  * Evaluates Cloudflare Pages `_redirects` rules: exact matches first, then
  * dynamic rules in declared order, preserving catch-all `/* /404.html 404` as

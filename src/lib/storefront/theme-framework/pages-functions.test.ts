@@ -219,6 +219,7 @@ dataset = "cg_mcp_log"
     expect(artifact.files.has("runtime/client/_redirects")).toBe(false);
     expect(artifact.metadata?.runWorkerFirst).toEqual(["/*", "!/_astro/*"]);
     expect(artifact.metadata?.staticHeaders).toContain("X-Frame-Options: DENY");
-    expect(artifact.metadata?.staticRedirects).toContain("/old/ /new/ 301");
+    expect(artifact.metadata?.staticRedirects).toBe("/old/ /new/ 301\n");
+    expect(artifact.metadata?.notFoundHandling).toBe("404-page");
   });
 });

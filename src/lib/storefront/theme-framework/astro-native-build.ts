@@ -830,6 +830,16 @@ async function refuseBuildMachineryInArtifact(
 export function astroWranglerSiteBindings(
   files: readonly Readonly<{ path: string; content?: unknown }>[],
 ) {
+  const stringFiles = files.filter(
+    (f): f is { path: string; content: string } => typeof f.content === "string",
+  );
+  const pages = detectPagesFunctionsProject(stringFiles);
+  if (pages.kind === "refused") {
+    throw new Error(pages.refusal.message);
+  }
+  if (pages.kind === "pages-functions") {
+    return pages.metadata.siteBindings;
+  }
   const configs = files.filter(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
   if (!configs.length) return null;
   const file = configs[0]!;

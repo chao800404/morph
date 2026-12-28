@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { isWorkerFirstList, workerFirst } from "./worker-first";
+import { isPagesRunWorkerFirstList, isWorkerFirstList, workerFirst } from "./worker-first";
 it("dispatches only the selected directory, including encoded spellings", () => {
   const rules = ["/content/*"];
   expect(isWorkerFirstList(rules)).toBe(true);
@@ -22,4 +22,14 @@ it("dispatches only the selected directory, including encoded spellings", () => 
     ["/a/%2f/*"],
   ])
     expect(isWorkerFirstList(bad)).toBe(false);
+});
+
+it("fails closed to Worker on double-encoded, separator-encoded, or traversal paths with Pages exclusions", () => {
+  const pagesRules = ["/*", "!/_astro/*", "!/favicon.svg"];
+  expect(isPagesRunWorkerFirstList(pagesRules)).toBe(true);
+  expect(workerFirst(pagesRules, "/_astro/app.js")).toBe(false);
+  expect(workerFirst(pagesRules, "/%255fastro/app.js")).toBe(true);
+  expect(workerFirst(pagesRules, "/_astro/../admin/stats")).toBe(true);
+  expect(workerFirst(pagesRules, "/_astro%2fapp.js")).toBe(true);
+  expect(workerFirst(pagesRules, "/_astro\\app.js")).toBe(true);
 });

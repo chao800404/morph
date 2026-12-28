@@ -1,16 +1,29 @@
 /**
- * Fail-closed Cloudflare Access protection for Pages Functions routes that
- * assume edge Access authentication (e.g. `functions/admin/stats.js`).
+ * Fail-closed Cloudflare Access protection and cryptographic Core→Worker
+ * authorization handoff for Pages Functions routes that lack in-code auth
+ * (e.g. `functions/admin/stats.js`).
  *
  * Security invariants:
  * - Unprotected admin/internal routes MUST NOT be served publicly even if
  *   their runtime secrets (`CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN`, etc.) are
  *   present in the Worker env.
  * - Cloudflare Access JWT verification uses WebCrypto (`RSASSA-PKCS1-v1_5` /
- *   `ECDSA`), checking `iss`, `aud`, `exp`, `nbf`, and cryptographic signature
+ *   `ECDSA`), checking `typ`, `alg`, `iss`, `aud`, `exp`, `nbf`, and signature
  *   against the configured team JWKS (never unverified decode).
- * - Any error, missing key, malformed JWT, or unconfigured policy fails closed.
+ * - Core→Worker handoff uses a per-(storefront, themeBuild) HMAC-SHA256 subkey
+ *   (`MORPH_ACCESS_HANDOFF_KEY`, injected ONLY as a Worker secret) and a
+ *   short-lived proof (`x-morph-access-proof`) bound to HTTP method, canonical
+ *   path, and expiration. Even if a Worker were somehow reached directly, a
+ *   static header or forged/expired/wrong-path/wrong-method proof fails closed
+ *   with 403. Customer code never sees the proof header or handoff secret.
  */
+
+export const MORPH_ACCESS_HANDOFF_KEY_VAR = "MORPH_ACCESS_HANDOFF_KEY";
+export const MORPH_ACCESS_PROOF_HEADER = "x-morph-access-proof";
+export const PAGES_ACCESS_PROOF_TTL_MS = 60_000;
+const PAGES_ACCESS_PROOF_MAX_FUTURE_MS = 120_000;
+const HANDOFF_KEY_CONTEXT = "morph-pages-access-key:v1";
+const PROOF_CONTEXT = "morph-pages-access-proof:v1";
 
 export type PagesProtectedRoute = Readonly<{
   /** Canonical URL prefix (e.g. `/admin/stats`). */
@@ -43,6 +56,7 @@ type JsonWebKeyWithMeta = JsonWebKey & {
 
 const MAX_PROTECTED_ROUTES = 64;
 const SAFE_PATH_PREFIX = /^\/[A-Za-z0-9_.\-/]*$/;
+const utf8 = new TextEncoder();
 
 export function isValidPagesProtectedRoutes(
   value: unknown,
@@ -61,18 +75,69 @@ export function isValidPagesProtectedRoutes(
   );
 }
 
+/**
+ * Strictly canonicalizes a request pathname before any Access prefix matching
+ * or HMAC proof binding. Fails closed (`{ ok: false }`) on backslashes, NUL
+ * bytes, encoded separators (`%2f`, `%5c`, `%00`), malformed `%` escapes,
+ * double-encoding, or traversal escaping above `/`.
+ */
+export function canonicalizeProtectedPath(
+  pathname: string,
+): { ok: true; path: string } | { ok: false } {
+  if (typeof pathname !== "string" || !pathname.startsWith("/")) {
+    return { ok: false };
+  }
+  if (
+    pathname.includes("\\") ||
+    pathname.includes("\0") ||
+    /%00|%2f|%5c/i.test(pathname)
+  ) {
+    return { ok: false };
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return { ok: false };
+  }
+  if (decoded.includes("\\") || decoded.includes("\0")) {
+    return { ok: false };
+  }
+  // Reject double-encoding tricks such as `/%2561dmin/stats`.
+  if (decoded.includes("%")) {
+    try {
+      if (decodeURIComponent(decoded) !== decoded) {
+        return { ok: false };
+      }
+    } catch {
+      return { ok: false };
+    }
+  }
+  const rawSegments = decoded.replace(/\/+/g, "/").split("/");
+  const stack: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length === 0) return { ok: false };
+      stack.pop();
+      continue;
+    }
+    stack.push(seg.toLowerCase());
+  }
+  return { ok: true, path: `/${stack.join("/")}` };
+}
+
 export function matchesProtectedRoute(
   pathname: string,
   routes: readonly PagesProtectedRoute[],
 ): PagesProtectedRoute | null {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname).toLowerCase();
-  } catch {
-    // Malformed encoding fails closed when any protected route exists.
+  if (routes.length === 0) return null;
+  const canonical = canonicalizeProtectedPath(pathname);
+  if (!canonical.ok) {
+    // Ambiguous / adversarial path encoding always fails closed when any protected route exists.
     return routes[0] ?? null;
   }
-  const normalized = decoded.replace(/\/+/g, "/");
+  const normalized = canonical.path;
   for (const route of routes) {
     const prefix = route.path.toLowerCase().replace(/\/+$/, "") || "/";
     if (
@@ -87,7 +152,16 @@ export function matchesProtectedRoute(
   return null;
 }
 
-function base64UrlToBytes(input: string): Uint8Array | null {
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9\-_]+$/.test(input)) return null;
   const padded = input.replace(/-/g, "+").replace(/_/g, "/");
   const mod = padded.length % 4;
@@ -130,9 +204,16 @@ function readCookieValue(header: string | null, name: string): string | null {
   return null;
 }
 
+/**
+ * Extracts a Cloudflare Access JWT. If the `Cf-Access-Jwt-Assertion` header is
+ * present on the request (even if blank or invalid), it takes exclusive
+ * precedence — never falling back to `CF_Authorization` cookie.
+ */
 export function extractCloudflareAccessJwt(request: Request): string | null {
-  const headerJwt = request.headers.get("cf-access-jwt-assertion")?.trim();
-  if (headerJwt) return headerJwt;
+  if (request.headers.has("cf-access-jwt-assertion")) {
+    const headerJwt = request.headers.get("cf-access-jwt-assertion")?.trim();
+    return headerJwt || null;
+  }
   return readCookieValue(request.headers.get("cookie"), "CF_Authorization");
 }
 
@@ -156,8 +237,8 @@ function verifyAlgorithm(alg: unknown):
 
 /**
  * Verifies a Cloudflare Access JWT using WebCrypto against the policy's JWKS.
- * Never trusts unverified claims; rejects `none`, HS*, expired, not-yet-valid,
- * mismatched `iss`/`aud`, or invalid signatures.
+ * Never trusts unverified claims; rejects `none`, HS*, unexpected `typ`,
+ * expired, not-yet-valid, mismatched `iss`/`aud`, or invalid signatures.
  */
 export async function verifyCloudflareAccessJwt(
   jwt: string,
@@ -172,6 +253,12 @@ export async function verifyCloudflareAccessJwt(
   const signature = base64UrlToBytes(sigB64);
   if (!header || !payload || !signature) return { ok: false, reason: "invalid-encoding" };
 
+  if (
+    header.typ !== undefined &&
+    (typeof header.typ !== "string" || header.typ.toLowerCase() !== "jwt")
+  ) {
+    return { ok: false, reason: "invalid-typ" };
+  }
   const algSpec = verifyAlgorithm(header.alg);
   if (!algSpec) return { ok: false, reason: "unsupported-alg" };
 
@@ -197,8 +284,7 @@ export async function verifyCloudflareAccessJwt(
   if (policy.jwks) {
     keys = policy.jwks.keys;
   } else {
-    const jwksUrl =
-      policy.jwksUrl ?? `${expectedIssuer}/cdn-cgi/access/certs`;
+    const jwksUrl = policy.jwksUrl ?? `${expectedIssuer}/cdn-cgi/access/certs`;
     try {
       const doFetch = policy.fetchImpl ?? fetch;
       const res = await doFetch(jwksUrl, { headers: { Accept: "application/json" } });
@@ -213,14 +299,12 @@ export async function verifyCloudflareAccessJwt(
 
   const kid = typeof header.kid === "string" ? header.kid : undefined;
   const candidates = kid ? keys.filter((k) => k.kid === kid) : keys;
-  const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  const signingInput = utf8.encode(`${headerB64}.${payloadB64}`);
   for (const jwk of candidates) {
     if (jwk.alg && jwk.alg !== header.alg) continue;
     try {
       const key = await crypto.subtle.importKey("jwk", jwk, algSpec.importAlg, false, ["verify"]);
-      const sigCopy = new Uint8Array(signature.byteLength);
-      sigCopy.set(signature);
-      const valid = await crypto.subtle.verify(algSpec.verifyAlg, key, sigCopy, signingInput);
+      const valid = await crypto.subtle.verify(algSpec.verifyAlg, key, signature, signingInput);
       if (valid) return { ok: true, claims: payload };
     } catch {
       continue;
@@ -229,8 +313,109 @@ export async function verifyCloudflareAccessJwt(
   return { ok: false, reason: "signature-invalid" };
 }
 
+// ---------------------------------------------------------------------------
+// Core → Worker cryptographic Access handoff
+// ---------------------------------------------------------------------------
+
+async function importHmacKey(bytes: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    "raw",
+    bytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+/**
+ * Derives a per-(storefront, themeBuild) 32-byte HMAC-SHA256 handoff subkey
+ * from Core's master secret. Core's master secret never leaves Core; each
+ * deployed Theme Worker receives only its own derived subkey as a secret.
+ */
+export async function derivePagesAccessHandoffKey(
+  masterSecret: string,
+  storefrontId: string,
+  themeBuildId: string,
+): Promise<string> {
+  const key = await importHmacKey(utf8.encode(masterSecret));
+  const msg = utf8.encode(
+    `${HANDOFF_KEY_CONTEXT}\n${storefrontId.length}:${storefrontId}\n${themeBuildId.length}:${themeBuildId}`,
+  );
+  const derived = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  return bytesToBase64Url(derived);
+}
+
+/**
+ * Signs a short-lived Core→Worker proof bound to HTTP method, strictly
+ * canonicalized pathname, and expiration timestamp (ms).
+ */
+export async function signPagesAccessProof(
+  subkeyBase64Url: string,
+  input: Readonly<{ method: string; pathname: string; nowMs?: number }>,
+): Promise<string> {
+  const subkeyBytes = base64UrlToBytes(subkeyBase64Url);
+  if (!subkeyBytes || subkeyBytes.byteLength < 16) {
+    throw new Error("INVALID_ACCESS_HANDOFF_KEY: subkey is invalid.");
+  }
+  const canonical = canonicalizeProtectedPath(input.pathname);
+  if (!canonical.ok) {
+    throw new Error("INVALID_PROTECTED_PATH: pathname cannot be canonicalized.");
+  }
+  const expMs = (input.nowMs ?? Date.now()) + PAGES_ACCESS_PROOF_TTL_MS;
+  const method = input.method.toUpperCase();
+  const key = await importHmacKey(subkeyBytes);
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      "HMAC",
+      key,
+      utf8.encode(`${PROOF_CONTEXT}\n${method}\n${canonical.path}\n${expMs}`),
+    ),
+  );
+  return `v1.${expMs}.${bytesToBase64Url(sig)}`;
+}
+
+/**
+ * Verifies a Core→Worker Access proof for the exact method and canonical path.
+ */
+export async function verifyPagesAccessProof(
+  subkeyBase64Url: string,
+  token: string,
+  input: Readonly<{ method: string; pathname: string; nowMs?: number }>,
+): Promise<boolean> {
+  if (typeof subkeyBase64Url !== "string" || typeof token !== "string") return false;
+  const subkeyBytes = base64UrlToBytes(subkeyBase64Url);
+  if (!subkeyBytes || subkeyBytes.byteLength < 16) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1" || !/^\d{10,16}$/.test(parts[1]!)) {
+    return false;
+  }
+  const expMs = Number(parts[1]);
+  const nowMs = input.nowMs ?? Date.now();
+  if (!Number.isSafeInteger(expMs) || nowMs > expMs || expMs > nowMs + PAGES_ACCESS_PROOF_MAX_FUTURE_MS) {
+    return false;
+  }
+  const sig = base64UrlToBytes(parts[2]!);
+  if (!sig) return false;
+  const canonical = canonicalizeProtectedPath(input.pathname);
+  if (!canonical.ok) return false;
+  const method = input.method.toUpperCase();
+  try {
+    const key = await importHmacKey(subkeyBytes);
+    return await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sig,
+      utf8.encode(`${PROOF_CONTEXT}\n${method}\n${canonical.path}\n${expMs}`),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function policyCoversPath(policy: CloudflareAccessPolicy, pathname: string): boolean {
-  const lower = pathname.toLowerCase();
+  const canonical = canonicalizeProtectedPath(pathname);
+  if (!canonical.ok) return false;
+  const lower = canonical.path;
   return policy.paths.some((prefix) => {
     const root = prefix.toLowerCase().replace(/\/+$/, "") || "/";
     return root === "/" || lower === root || lower.startsWith(`${root}/`) || lower.startsWith(`${root}.`);
@@ -269,10 +454,19 @@ export async function enforcePagesProtectedRoute(
   const matched = matchesProtectedRoute(pathname, protectedRoutes);
   if (!matched) return null;
 
+  // Reject ambiguous / double-encoded / traversal paths unconditionally.
+  const canonical = canonicalizeProtectedPath(pathname);
+  if (!canonical.ok) {
+    return blockedResponse(
+      403,
+      "ACCESS_DENIED: Request path encoding is ambiguous and was blocked.",
+    );
+  }
+
   if (options.staffVerified) return null;
 
   const policy = options.accessPolicy;
-  if (policy && policyCoversPath(policy, pathname)) {
+  if (policy && policyCoversPath(policy, canonical.path)) {
     const jwt = extractCloudflareAccessJwt(request);
     if (!jwt) {
       return blockedResponse(
@@ -294,70 +488,151 @@ export async function enforcePagesProtectedRoute(
   );
 }
 
-export const MORPH_ACCESS_GATED_BY_CORE_VAR = "MORPH_ACCESS_GATED_BY_CORE";
-export const MORPH_ACCESS_VERIFIED_HEADER = "x-morph-access-verified";
-
 /**
- * Generates a thin Worker wrapper around a compiled Pages Functions Worker
- * (`./pages-functions-entry.mjs`) so direct Worker invocations (including Build
- * Preview) also fail closed on unprotected admin routes unless Core both
- * deployed the Worker with `MORPH_ACCESS_GATED_BY_CORE="1"` and forwarded the
- * request with `x-morph-access-verified: 1` after authenticating it.
- *
- * The header is stripped before passing the request to customer code.
+ * Generates a self-contained Worker wrapper around a compiled Pages Functions
+ * Worker (`./pages-functions-entry.mjs`) that:
+ * 1. Strictly canonicalizes request paths (blocking double-encoding, `%2f`,
+ *    `%5c`, `%00`, backslashes, and traversal).
+ * 2. Requires a valid HMAC-SHA256 `x-morph-access-proof` signed with the
+ *    per-build secret `env.MORPH_ACCESS_HANDOFF_KEY` (bound to method,
+ *    canonical path, and expiry) for any protected route — BEFORE `inner.fetch`
+ *    (so `_middleware.js` cannot run on unauthenticated protected routes).
+ * 3. Strips `x-morph-access-proof` from forwarded headers and hides
+ *    `MORPH_ACCESS_HANDOFF_KEY` behind a `Proxy` so customer code never sees
+ *    either credential.
  */
 export function wrapPagesWorkerWithAccessGuard(
   targetModule: string,
   protectedRoutes: readonly PagesProtectedRoute[],
 ): string {
   const prefixes = [...new Set(protectedRoutes.map((route) => route.path))];
-  return `// Generated by Morph (pages-access-guard.ts). Fail-closed Access gate.
+  return `// Generated by Morph (pages-access-guard.ts). Fail-closed cryptographic Access gate.
 import inner from "./${targetModule}";
 
 const PROTECTED_PREFIXES = ${JSON.stringify(prefixes)};
-const ACCESS_GATED_VAR = ${JSON.stringify(MORPH_ACCESS_GATED_BY_CORE_VAR)};
-const ACCESS_VERIFIED_HEADER = ${JSON.stringify(MORPH_ACCESS_VERIFIED_HEADER)};
+const HANDOFF_KEY_VAR = ${JSON.stringify(MORPH_ACCESS_HANDOFF_KEY_VAR)};
+const PROOF_HEADER = ${JSON.stringify(MORPH_ACCESS_PROOF_HEADER)};
+const PROOF_CONTEXT = ${JSON.stringify(PROOF_CONTEXT)};
+const MAX_FUTURE_MS = ${PAGES_ACCESS_PROOF_MAX_FUTURE_MS};
 
-function matchesProtected(pathname) {
+function canonicalizePath(pathname) {
+  if (typeof pathname !== "string" || !pathname.startsWith("/")) return null;
+  if (pathname.includes("\\\\") || pathname.includes("\\0") || /%00|%2f|%5c/i.test(pathname)) return null;
   let decoded;
-  try {
-    decoded = decodeURIComponent(pathname).toLowerCase();
-  } catch {
-    return true;
+  try { decoded = decodeURIComponent(pathname); } catch { return null; }
+  if (decoded.includes("\\\\") || decoded.includes("\\0")) return null;
+  if (decoded.includes("%")) {
+    try { if (decodeURIComponent(decoded) !== decoded) return null; } catch { return null; }
   }
-  const normalized = decoded.replace(/\\/+/g, "/");
+  const stack = [];
+  for (const seg of decoded.replace(/\\/+/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(seg.toLowerCase());
+  }
+  return "/" + stack.join("/");
+}
+
+function matchesProtected(canonical) {
+  if (canonical === null) return true;
   return PROTECTED_PREFIXES.some((prefix) => {
     const root = prefix.toLowerCase().replace(/\\/+$/, "") || "/";
-    return root === "/" || normalized === root || normalized.startsWith(root + "/") || normalized.startsWith(root + ".");
+    return root === "/" || canonical === root || canonical.startsWith(root + "/") || canonical.startsWith(root + ".");
   });
+}
+
+function b64uToBytes(input) {
+  if (typeof input !== "string" || !/^[A-Za-z0-9\\-_]+$/.test(input)) return null;
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/");
+  const mod = padded.length % 4;
+  const base64 = mod === 0 ? padded : padded + "=".repeat(4 - mod);
+  try {
+    const bin = atob(base64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch { return null; }
+}
+
+async function verifyProof(subkey, token, method, canonicalPath) {
+  if (typeof subkey !== "string" || typeof token !== "string") return false;
+  const keyBytes = b64uToBytes(subkey);
+  if (!keyBytes || keyBytes.byteLength < 16) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1" || !/^\\d{10,16}$/.test(parts[1])) return false;
+  const expMs = Number(parts[1]);
+  const nowMs = Date.now();
+  if (!Number.isSafeInteger(expMs) || nowMs > expMs || expMs > nowMs + MAX_FUTURE_MS) return false;
+  const sig = b64uToBytes(parts[2]);
+  if (!sig) return false;
+  try {
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    const msg = new TextEncoder().encode(PROOF_CONTEXT + "\\n" + method.toUpperCase() + "\\n" + canonicalPath + "\\n" + expMs);
+    return await crypto.subtle.verify("HMAC", key, sig, msg);
+  } catch { return false; }
+}
+
+function hideHandoffKey(env) {
+  if (!env || typeof env !== "object") return env;
+  return new Proxy(env, {
+    get(target, prop, receiver) {
+      if (prop === HANDOFF_KEY_VAR) return undefined;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(target, prop) {
+      return prop === HANDOFF_KEY_VAR ? false : Reflect.has(target, prop);
+    },
+    ownKeys(target) {
+      return Reflect.ownKeys(target).filter((key) => key !== HANDOFF_KEY_VAR);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      return prop === HANDOFF_KEY_VAR ? undefined : Reflect.getOwnPropertyDescriptor(target, prop);
+    },
+  });
+}
+
+function denied() {
+  return new Response(
+    "ACCESS_POLICY_REQUIRED: This Pages Function route is protected and blocked until an Access policy or staff route guard is configured.",
+    {
+      status: 403,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        Vary: "Cookie, Authorization, Cf-Access-Jwt-Assertion",
+        "X-Content-Type-Options": "nosniff",
+      },
+    },
+  );
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const verified =
-      env?.[ACCESS_GATED_VAR] === "1" &&
-      request.headers.get(ACCESS_VERIFIED_HEADER) === "1";
-    const headers = new Headers(request.headers);
-    headers.delete(ACCESS_VERIFIED_HEADER);
-    const sanitized = request.headers.has(ACCESS_VERIFIED_HEADER)
-      ? new Request(request, { headers })
-      : request;
-    if (matchesProtected(url.pathname) && !verified) {
-      return new Response(
-        "ACCESS_POLICY_REQUIRED: This Pages Function route is protected and blocked until an Access policy or staff route guard is configured.",
-        {
-          status: 403,
-          headers: {
-            "Content-Type": "text/plain; charset=utf-8",
-            "Cache-Control": "private, no-store",
-            Vary: "Cookie, Authorization, Cf-Access-Jwt-Assertion",
-            "X-Content-Type-Options": "nosniff",
-          },
-        },
+    const canonical = canonicalizePath(url.pathname);
+    if (matchesProtected(canonical)) {
+      if (canonical === null) return denied();
+      const ok = await verifyProof(
+        env?.[HANDOFF_KEY_VAR],
+        request.headers.get(PROOF_HEADER),
+        request.method,
+        canonical,
       );
+      if (!ok) return denied();
     }
-    return inner.fetch(sanitized, env, ctx);
+    const sanitized = request.headers.has(PROOF_HEADER)
+      ? (() => {
+          const headers = new Headers(request.headers);
+          headers.delete(PROOF_HEADER);
+          return new Request(request, { headers });
+        })()
+      : request;
+    return inner.fetch(sanitized, hideHandoffKey(env), ctx);
   },
 };
 `;

@@ -110,8 +110,10 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
   runWorkerFirst?: string[];
   /** Validated authored static `_headers` text, composed with platform isolation last. */
   staticHeaders?: string;
-  /** Validated authored static `_redirects` text. */
+  /** Validated authored static `_redirects` text (Workers-supported statuses). */
   staticRedirects?: string;
+  /** Native Workers Static Assets 404 handling (translated from `/* /404.html 404`). */
+  notFoundHandling?: "404-page";
   /** Fail-closed Pages Functions routes requiring Access or staff auth. */
   protectedRoutes?: readonly PagesProtectedRoute[];
   /**
@@ -541,6 +543,16 @@ export function planThemeWorkerDeployment(args: {
       return fail("INVALID_WORKER_CONFIG", "Invalid static _redirects configuration in manifest.");
     }
   }
+  const notFoundHandling = runtime?.notFoundHandling;
+  if (notFoundHandling !== undefined) {
+    if (notFoundHandling !== "404-page") {
+      return fail("INVALID_WORKER_CONFIG", "Invalid notFoundHandling setting in manifest.");
+    }
+    const emittedNotFound = isRecord(assetsConfig) ? assetsConfig.not_found_handling : undefined;
+    if (emittedNotFound !== "404-page") {
+      return fail("INVALID_WORKER_CONFIG", "assets.not_found_handling differs from the sealed manifest.");
+    }
+  }
   const protectedRoutes = runtime?.protectedRoutes;
   if (protectedRoutes !== undefined && !isValidPagesProtectedRoutes(protectedRoutes)) {
     return fail("INVALID_WORKER_CONFIG", "Invalid protectedRoutes metadata in manifest.");
@@ -679,6 +691,7 @@ export function planThemeWorkerDeployment(args: {
       ...(runWorkerFirst ? { runWorkerFirst } : {}),
       ...(staticHeaders !== undefined ? { staticHeaders } : {}),
       ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+      ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
       ...(protectedRoutes !== undefined ? { protectedRoutes } : {}),
       ...(args.target === "production" && protectedRoutes && protectedRoutes.length > 0
         ? { accessGatedByCore: true as const }

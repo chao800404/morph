@@ -6,9 +6,11 @@ import {
   parseStaticRedirectsFile,
 } from "../theme-framework/pages-routing-config";
 import {
+  derivePagesAccessHandoffKey,
   enforcePagesProtectedRoute,
   matchesProtectedRoute,
-  MORPH_ACCESS_VERIFIED_HEADER,
+  MORPH_ACCESS_PROOF_HEADER,
+  signPagesAccessProof,
   type CloudflareAccessPolicy,
 } from "../pages-access-guard";
 import { protectedPath } from "../staff-paths";
@@ -589,11 +591,11 @@ export class StorefrontProductionService {
   }
 
   async handleRequest(incoming: Request): Promise<Response> {
-    // Strip any client-supplied internal Access verification header immediately.
-    let request = incoming.headers.has(MORPH_ACCESS_VERIFIED_HEADER)
+    // Strip any client-supplied internal Access proof header immediately.
+    let request = incoming.headers.has(MORPH_ACCESS_PROOF_HEADER)
       ? (() => {
           const cleanHeaders = new Headers(incoming.headers);
-          cleanHeaders.delete(MORPH_ACCESS_VERIFIED_HEADER);
+          cleanHeaders.delete(MORPH_ACCESS_PROOF_HEADER);
           return new Request(incoming, { headers: cleanHeaders });
         })()
       : incoming;
@@ -872,13 +874,28 @@ export class StorefrontProductionService {
       );
     }
 
-    const forwardedRequest = accessVerified
-      ? (() => {
-          const verifiedHeaders = new Headers(request.headers);
-          verifiedHeaders.set(MORPH_ACCESS_VERIFIED_HEADER, "1");
-          return new Request(request, { headers: verifiedHeaders });
-        })()
-      : request;
+    let forwardedRequest = request;
+    if (accessVerified) {
+      if (!renderContextSecret) {
+        return errorResponse(
+          503,
+          "ACCESS_HANDOFF_UNCONFIGURED: Protected Pages Functions routes require THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET).",
+        );
+      }
+      const subkey = await derivePagesAccessHandoffKey(
+        renderContextSecret,
+        resolved.storefrontId,
+        resolved.themeBuildId,
+      );
+      const proof = await signPagesAccessProof(subkey, {
+        method: request.method,
+        pathname: url.pathname,
+        nowMs: this.now(),
+      });
+      const verifiedHeaders = new Headers(request.headers);
+      verifiedHeaders.set(MORPH_ACCESS_PROOF_HEADER, proof);
+      forwardedRequest = new Request(request, { headers: verifiedHeaders });
+    }
     const runtimeResult = await this.options.runtime.handle({
       request: forwardedRequest,
       resolved,
@@ -1389,38 +1406,45 @@ export class StorefrontProductionService {
     resolved: ResolvedStorefrontHost,
   ): Promise<Response | null> {
     const raw = resolved.manifest?.runtime?.staticRedirects;
-    if (!raw) return null;
-    const parsed = parseStaticRedirectsFile(raw);
-    if (!parsed.ok) return null;
-    const match = matchStaticRedirect(parsed.value, url.pathname);
-    if (!match || match.status === 200) return null;
-    if (match.status === 404) {
-      const assetsDirectory = readClientAssetsDirectory(resolved);
-      const targetPath = sanitizeArtifactPath(match.location);
-      const candidate = `${assetsDirectory}/${targetPath}`;
-      const served = await serveThemeArtifact({
-        request,
-        artifactPrefix: resolved.artifactPrefix,
-        manifest: resolved.manifest,
-        artifactPath: candidate,
-        r2Bucket: this.options.r2Bucket,
-        policy: PRODUCTION_ARTIFACT_POLICY,
+    const match = (() => {
+      if (!raw) return null;
+      const parsed = parseStaticRedirectsFile(raw);
+      return parsed.ok ? matchStaticRedirect(parsed.value, url.pathname) : null;
+    })();
+    if (match && match.status !== 200 && match.status !== 404) {
+      return new Response(null, {
+        status: match.status,
+        headers: {
+          Location: match.location,
+          "X-Content-Type-Options": "nosniff",
+        },
       });
-      if (served.success) {
-        const res = new Response(request.method === "HEAD" ? null : served.response.body, {
-          status: 404,
-          headers: served.response.headers,
-        });
-        return this.withStaticHeaders(url.pathname, resolved, res);
-      }
-      return errorResponse(404, "Not found.");
     }
-    return new Response(null, {
-      status: match.status,
-      headers: {
-        Location: match.location,
-        "X-Content-Type-Options": "nosniff",
-      },
+    const notFoundTarget =
+      match?.status === 404
+        ? match.location
+        : resolved.manifest?.runtime?.notFoundHandling === "404-page"
+          ? "/404.html"
+          : null;
+    if (!notFoundTarget) return null;
+    const assetsDirectory = readClientAssetsDirectory(resolved);
+    const targetPath = sanitizeArtifactPath(notFoundTarget);
+    const candidate = `${assetsDirectory}/${targetPath}`;
+    const served = await serveThemeArtifact({
+      request,
+      artifactPrefix: resolved.artifactPrefix,
+      manifest: resolved.manifest,
+      artifactPath: candidate,
+      r2Bucket: this.options.r2Bucket,
+      policy: PRODUCTION_ARTIFACT_POLICY,
     });
+    if (served.success) {
+      const res = new Response(request.method === "HEAD" ? null : served.response.body, {
+        status: 404,
+        headers: served.response.headers,
+      });
+      return this.withStaticHeaders(url.pathname, resolved, res);
+    }
+    return errorResponse(404, "Not found.");
   }
 }

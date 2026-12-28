@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
+import { unstable_startWorker } from "wrangler";
 import { describe, expect, it } from "vitest";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import { calculateArtifactSha256 } from "../compiler/theme-build-artifact-file";
@@ -39,10 +40,13 @@ import {
 import { composeStaticHeadersFile } from "./pages-routing-config";
 import { classify } from "../source-import";
 import {
-  MORPH_ACCESS_GATED_BY_CORE_VAR,
-  MORPH_ACCESS_VERIFIED_HEADER,
+  derivePagesAccessHandoffKey,
+  MORPH_ACCESS_HANDOFF_KEY_VAR,
+  MORPH_ACCESS_PROOF_HEADER,
   type CloudflareAccessPolicy,
 } from "../pages-access-guard";
+import { astroWranglerSiteBindings } from "./astro-native-build";
+import { themeTextFilePathSchema } from "@/lib/validations/storefront-theme-file";
 
 const execFileAsync = promisify(execFile);
 
@@ -271,6 +275,18 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
         }
 
         const artifact = await collectPagesFunctionsArtifact(outputs, detected.metadata, textFiles);
+        expect(artifact.metadata?.notFoundHandling).toBe("404-page");
+        expect(artifact.metadata?.staticRedirects).not.toContain("/* /404.html 404");
+        // Live Preview binding resolution works directly from unmodified wrangler.toml
+        expect(astroWranglerSiteBindings(textFiles)?.bindings).toEqual([
+          { name: "PHOTOS", type: "r2" },
+          { name: "AGENT_LOG", type: "analytics_engine" },
+          { name: "MCP_LOG", type: "analytics_engine" },
+        ]);
+        // Code Mode / editor schema accepts the 3 Pages public text config paths
+        for (const p of ["public/_routes.json", "public/_headers", "public/_redirects"]) {
+          expect(themeTextFilePathSchema.safeParse(p).success, p).toBe(true);
+        }
         const emittedWrangler = JSON.parse(
           Buffer.from(
             await (artifact.files.get("runtime/server/wrangler.json")!.read()),
@@ -306,6 +322,7 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
             runWorkerFirst: artifact.metadata!.runWorkerFirst as string[],
             staticHeaders: artifact.metadata!.staticHeaders as string,
             staticRedirects: artifact.metadata!.staticRedirects as string,
+            notFoundHandling: artifact.metadata!.notFoundHandling as "404-page",
             protectedRoutes: artifact.metadata!.protectedRoutes as any,
           },
           siteBindings: detected.metadata.siteBindings,
@@ -416,8 +433,11 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
           expect(redir.status, `${from} status`).toBe(301);
           expect(redir.headers.get("location"), `${from} location`).toBe(to);
         }
+        const real404Text = readFileSync(join(distRoot, "404.html"), "utf8");
+        const real404Title = /<title>([^<]+)<\/title>/i.exec(real404Text)?.[1] ?? "404";
         const missing = await fetch(`${base}/does-not-exist-xyz/`, { redirect: "manual" });
         expect(missing.status).toBe(404);
+        expect(await missing.text()).toContain(real404Title);
 
         // 4. Function endpoints (health, webmcp-usage POST 204 & GET 404, mcp)
         const health = await fetch(`${base}/health`);
@@ -433,6 +453,7 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
 
         const webmcpGet = await fetch(`${base}/api/webmcp-usage`, { redirect: "manual" });
         expect(webmcpGet.status).toBe(404);
+        expect(await webmcpGet.text()).toContain(real404Title);
 
         const mcp = await fetch(`${base}/mcp`, {
           method: "POST",
@@ -451,17 +472,19 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
         expect((await fetch(`${base}/api/photos`, { method: "POST", body: noToken })).status).toBe(400);
 
         // 6. Access fail-closed: direct Build Preview Worker invocation blocks /admin/stats
-        // with 403 even if a caller attempts to spoof x-morph-access-verified!
+        // with 403 even if a caller attempts to spoof static or proof headers!
         const adminBlocked = await fetch(`${base}/admin/stats`);
         expect(adminBlocked.status).toBe(403);
         expect(await adminBlocked.text()).toContain("ACCESS_POLICY_REQUIRED");
         const spoofedDirect = await fetch(`${base}/admin/stats`, {
-          headers: { [MORPH_ACCESS_VERIFIED_HEADER]: "1" },
+          headers: {
+            "x-morph-access-verified": "1",
+            [MORPH_ACCESS_PROOF_HEADER]: "v1.9999999999999.forged",
+          },
         });
         expect(spoofedDirect.status).toBe(403);
 
-        // 7. StorefrontProductionService Access JWT verification + production handoff check
-        // Verify source-import classifies Pages configs as text and keeps unsafe files excluded.
+        // 7. StorefrontProductionService Access JWT verification + cryptographic HMAC handoff check
         expect(classify("public/_routes.json")).toBe("text");
         expect(classify("public/_headers")).toBe("text");
         expect(classify("public/_redirects")).toBe("text");
@@ -494,9 +517,8 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
           },
         };
         let reachedRuntime = false;
-        let sawVerifiedHeader = false;
-        // Start a production-configured Worker (`MORPH_ACCESS_GATED_BY_CORE="1"`)
-        // to prove verified Core requests reach Cocktail.glass's real /admin/stats handler.
+        let sawProofHeader = false;
+        const masterSecret = "cocktail-parity-master-secret-0123456789";
         const prodPlanned = planThemeWorkerDeployment({
           target: "production",
           storefrontId: "sf-cocktail-0001",
@@ -518,31 +540,60 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
         if (!prodPlanned.success) return;
         expect(prodPlanned.plan.accessGatedByCore).toBe(true);
         const prodDeployCfg = wranglerDeployConfig(prodPlanned.plan);
-        expect((prodDeployCfg.vars as Record<string, unknown>)?.[MORPH_ACCESS_GATED_BY_CORE_VAR]).toBe("1");
-        const prodPreviewCfg = buildPreviewWorkerConfig(prodDeployCfg, detected.metadata.siteBindings);
-        let prodWorker: LocalBuildPreviewWorker | null = null;
+        expect((prodDeployCfg.vars as Record<string, unknown> | undefined)?.[MORPH_ACCESS_HANDOFF_KEY_VAR]).toBeUndefined();
+        expect(prodDeployCfg.workers_dev).toBe(false);
+        expect(prodDeployCfg.preview_urls).toBe(false);
+
+        const derivedSubkey = await derivePagesAccessHandoffKey(
+          masterSecret,
+          "sf-cocktail-0001",
+          "bld-cocktail-parity",
+        );
+        const prodDir = await mkdtemp(join(tmpdir(), "morph-pf-cocktail-prod-"));
+        let prodWorker: Awaited<ReturnType<typeof unstable_startWorker>> | null = null;
         try {
-          prodWorker = await startLocalBuildPreviewWorker({
-            buildId: "bld-cocktail-prod-gate",
-            storefrontId: "sf-cocktail-0001",
-            themeId: "thm-cocktail-0001",
-            artifactPrefix: "builds/cocktail",
-            plan: prodPlanned.plan,
-            workerConfig: prodPreviewCfg,
-            modules,
-            assets,
-            headersFile: composeStaticHeadersFile(prodPlanned.plan.staticHeaders),
-            redirectsFile: prodPlanned.plan.staticRedirects,
-            siteBindings: detected.metadata.siteBindings,
-            siteD1Migrations: null,
-          });
-          const prodBase = prodWorker.origin;
+          const sDir = join(prodDir, "server");
+          const cDir = join(prodDir, "client");
+          await mkdir(sDir, { recursive: true });
+          await mkdir(cDir, { recursive: true });
+          for (const mod of modules) {
+            const p = join(sDir, mod.path);
+            await mkdir(dirname(p), { recursive: true });
+            await writeFile(p, (await mod.open()) as Uint8Array);
+          }
+          for (const asset of assets) {
+            const p = join(cDir, asset.path.replace(/^\/+/, ""));
+            await mkdir(dirname(p), { recursive: true });
+            await writeFile(p, (await asset.open()) as Uint8Array);
+          }
+          await writeFile(join(cDir, "_headers"), composeStaticHeadersFile(prodPlanned.plan.staticHeaders));
+          if (prodPlanned.plan.staticRedirects) {
+            await writeFile(join(cDir, "_redirects"), prodPlanned.plan.staticRedirects);
+          }
+          await writeFile(
+            join(sDir, "wrangler.json"),
+            JSON.stringify(buildPreviewWorkerConfig(prodDeployCfg, detected.metadata.siteBindings), null, 2),
+          );
+          await writeFile(join(sDir, ".dev.vars"), `${MORPH_ACCESS_HANDOFF_KEY_VAR}=${derivedSubkey}\n`);
+
+          prodWorker = await unstable_startWorker({
+            config: join(sDir, "wrangler.json"),
+            dev: { server: { hostname: "127.0.0.1", port: 0 }, inspector: false, logLevel: "error" },
+          } as Parameters<typeof unstable_startWorker>[0]);
+          await prodWorker.ready;
+          const prodBase = new URL(await prodWorker.url).origin;
+
+          // Direct call to prod Worker without valid HMAC proof MUST fail closed 403!
+          expect((await fetch(`${prodBase}/admin/stats`)).status).toBe(403);
+          expect((await fetch(`${prodBase}/%2561dmin/stats`)).status).toBe(403);
+
           const service = new StorefrontProductionService({
+            renderContextSecret: masterSecret,
             runtime: {
               kind: "local-direct",
               async handle({ request }) {
                 reachedRuntime = true;
-                sawVerifiedHeader = request.headers.get(MORPH_ACCESS_VERIFIED_HEADER) === "1";
+                sawProofHeader = request.headers.has(MORPH_ACCESS_PROOF_HEADER);
                 const forwardUrl = new URL(request.url);
                 const targetUrl = `${prodBase}${forwardUrl.pathname}${forwardUrl.search}`;
                 const res = await fetch(targetUrl, {
@@ -595,7 +646,7 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
           // Missing JWT with spoofed header is still rejected before reaching runtime!
           const noJwtRes = await service.handleRequest(
             new Request("https://cocktail.example/admin/stats", {
-              headers: { [MORPH_ACCESS_VERIFIED_HEADER]: "1" },
+              headers: { [MORPH_ACCESS_PROOF_HEADER]: "v1.9999999999999.forged" },
             }),
           );
           expect(noJwtRes.status).toBe(401);
@@ -616,11 +667,12 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
           // Reaches Cocktail.glass's real /admin/stats handler, which fails closed
           // with 500 Missing CF_ACCOUNT_ID or CF_ANALYTICS_TOKEN env vars (zero secret leak!).
           expect(reachedRuntime).toBe(true);
-          expect(sawVerifiedHeader).toBe(true);
+          expect(sawProofHeader).toBe(true);
           expect(okRes.status).toBe(500);
           expect(await okRes.text()).toContain("Missing CF_ACCOUNT_ID or CF_ANALYTICS_TOKEN env vars.");
         } finally {
           await prodWorker?.dispose().catch(() => undefined);
+          await rm(prodDir, { recursive: true, force: true });
         }
       } finally {
         await worker?.dispose().catch(() => undefined);
@@ -710,6 +762,15 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
         }
 
         const artifact = await collectPagesFunctionsArtifact(outputs, detected.metadata, textFiles);
+        expect(artifact.metadata?.notFoundHandling).toBeUndefined();
+        // Live Preview binding resolution works directly from unmodified wrangler.jsonc (env.preview & env.production normalized)
+        expect(astroWranglerSiteBindings(textFiles)?.bindings).toEqual([
+          { name: "PLAYBACK_DB", type: "d1", migrationsDir: null },
+        ]);
+        // Code Mode / editor schema accepts the Pages public text config paths
+        for (const p of ["public/_routes.json", "public/_headers", "public/_redirects"]) {
+          expect(themeTextFilePathSchema.safeParse(p).success, p).toBe(true);
+        }
         const emittedWrangler = JSON.parse(
           Buffer.from(await artifact.files.get("runtime/server/wrangler.json")!.read()).toString("utf8"),
         ) as Record<string, unknown>;

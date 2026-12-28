@@ -33,7 +33,10 @@ import type {
   SiteSecretValue,
 } from "../site-bindings/site-secret-source";
 import { SITE_BINDING_NAME } from "../site-bindings/site-binding-admission";
-import { MORPH_ACCESS_GATED_BY_CORE_VAR } from "../pages-access-guard";
+import {
+  derivePagesAccessHandoffKey,
+  MORPH_ACCESS_HANDOFF_KEY_VAR,
+} from "../pages-access-guard";
 
 const DEPLOY_ROOT = "/workspace/deploy";
 const SERVER_DIR = `${DEPLOY_ROOT}/server`;
@@ -311,6 +314,7 @@ export function wranglerDeployConfig(
     assets: {
       directory: "../client",
       ...(plan.assetsBinding ? { binding: plan.assetsBinding } : {}),
+      ...(plan.notFoundHandling ? { not_found_handling: plan.notFoundHandling } : {}),
       ...(buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
     },
     // Written only for a build that caches its pages, so every other config is
@@ -354,23 +358,13 @@ export function wranglerDeployConfig(
             ...(buildMatch
               ? { [THEME_BUILD_ID_VAR]: buildMatch.themeBuildId }
               : {}),
-            ...(plan.accessGatedByCore
-              ? { [MORPH_ACCESS_GATED_BY_CORE_VAR]: "1" }
-              : {}),
           },
           keep_vars: false,
           observability: { enabled: plan.native.observabilityEnabled },
         }
-      : buildMatch || plan.accessGatedByCore
+      : buildMatch
         ? {
-            vars: {
-              ...(buildMatch
-                ? { [THEME_BUILD_ID_VAR]: buildMatch.themeBuildId }
-                : {}),
-              ...(plan.accessGatedByCore
-                ? { [MORPH_ACCESS_GATED_BY_CORE_VAR]: "1" }
-                : {}),
-            },
+            vars: { [THEME_BUILD_ID_VAR]: buildMatch.themeBuildId },
             keep_vars: false,
           }
         : {}),
@@ -424,6 +418,8 @@ export type SandboxWranglerDeployerOptions = Readonly<{
    * (`SITE_SECRET_MISSING`); a plan that declares none never reads it.
    */
   siteSecrets?: SiteSecretSourceFactory;
+  /** Master secret used to derive per-build `MORPH_ACCESS_HANDOFF_KEY` Worker secrets. */
+  accessHandoffSecret?: string;
 }>;
 
 /**
@@ -629,6 +625,24 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       secretVersions = Object.fromEntries(
         secretNames.map((name) => [name, read.get(name)!.valueVersion]),
       );
+    }
+    if (request.plan.accessGatedByCore) {
+      const master = this.options.accessHandoffSecret?.trim();
+      if (!master) {
+        return {
+          success: false,
+          reason: "MISSING_ACCESS_HANDOFF_SECRET",
+          message:
+            "MISSING_ACCESS_HANDOFF_SECRET: Protected Pages Functions routes require THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) for cryptographic handoff. Nothing was deployed.",
+        };
+      }
+      const subkey = await derivePagesAccessHandoffKey(
+        master,
+        request.storefrontId,
+        request.themeBuildId,
+      );
+      secretValues = secretValues ? new Map(secretValues) : new Map();
+      secretValues.set(MORPH_ACCESS_HANDOFF_KEY_VAR, subkey);
     }
 
     let sandbox: CloudflareSandboxSession | null = null;
@@ -850,7 +864,11 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
           throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
         }
         const stale = listedSecretNames(listed.stdout ?? "").filter(
-          (name) => !declared.has(name) && !MORPH_RESERVED_NAME.test(name),
+          (name) =>
+            !declared.has(name) &&
+            (name === MORPH_ACCESS_HANDOFF_KEY_VAR
+              ? !request.plan.accessGatedByCore
+              : !MORPH_RESERVED_NAME.test(name)),
         );
         for (const name of stale) {
           const deleted = await sandbox.exec(

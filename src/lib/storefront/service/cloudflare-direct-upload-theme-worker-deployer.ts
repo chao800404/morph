@@ -12,7 +12,10 @@ import {
 } from "../compiler/stored-artifact-object";
 import type { SiteSecretSourceFactory, SiteSecretValue } from "../site-bindings/site-secret-source";
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
-import { MORPH_ACCESS_GATED_BY_CORE_VAR } from "../pages-access-guard";
+import {
+  derivePagesAccessHandoffKey,
+  MORPH_ACCESS_HANDOFF_KEY_VAR,
+} from "../pages-access-guard";
 import { composeStaticHeadersFile } from "../theme-framework/pages-routing-config";
 import {
   isValidDirectUploadAssetHash,
@@ -108,6 +111,7 @@ export type DirectUploadWorkerMetadata = Readonly<{
     config: {
       _headers: string;
       _redirects?: string;
+      not_found_handling?: "404-page";
       run_worker_first?: true | string[];
     };
   };
@@ -128,6 +132,8 @@ export type CloudflareDirectUploadDeployerOptions = Readonly<{
   maxDurationMs?: number;
   releaseWorkerMatch?: boolean;
   siteSecrets?: SiteSecretSourceFactory;
+  /** Master secret used to derive per-build `MORPH_ACCESS_HANDOFF_KEY` Worker secrets. */
+  accessHandoffSecret?: string;
   /** Pluggable hash strategy (defaults to versioned SHA-256 derivation). */
   assetHasher?: DirectUploadAssetHasher;
   fetchImpl?: typeof fetch;
@@ -515,13 +521,6 @@ export function buildDirectUploadWorkerMetadata(
       text: options.buildMatch.themeBuildId,
     });
   }
-  if (plan.accessGatedByCore) {
-    bindings.push({
-      type: "plain_text",
-      name: MORPH_ACCESS_GATED_BY_CORE_VAR,
-      text: "1",
-    });
-  }
 
   if (plan.assetsBinding) {
     bindings.push({ type: "assets", name: plan.assetsBinding });
@@ -611,6 +610,7 @@ export function buildDirectUploadWorkerMetadata(
                 ? composeStaticHeadersFile(plan.staticHeaders)
                 : svgIsolationHeadersFile(),
               ...(plan.staticRedirects ? { _redirects: plan.staticRedirects } : {}),
+              ...(plan.notFoundHandling ? { not_found_handling: plan.notFoundHandling } : {}),
               ...(options.buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
             },
           },
@@ -1119,6 +1119,24 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       secretVersions = Object.fromEntries(
         secretNames.map((name) => [name, read.get(name)!.valueVersion]),
       );
+    }
+    if (request.plan.accessGatedByCore) {
+      const master = this.options.accessHandoffSecret?.trim();
+      if (!master) {
+        return {
+          success: false,
+          reason: "MISSING_ACCESS_HANDOFF_SECRET",
+          message:
+            "MISSING_ACCESS_HANDOFF_SECRET: Protected Pages Functions routes require THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) for cryptographic handoff. Nothing was deployed.",
+        };
+      }
+      const subkey = await derivePagesAccessHandoffKey(
+        master,
+        request.storefrontId,
+        request.themeBuildId,
+      );
+      secretValues = secretValues ? new Map(secretValues) : new Map();
+      secretValues.set(MORPH_ACCESS_HANDOFF_KEY_VAR, subkey);
     }
 
     const varValues = deploymentVarValues(request.plan);

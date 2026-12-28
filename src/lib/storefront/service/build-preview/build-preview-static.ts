@@ -84,6 +84,7 @@ type CachedStaticBuild = Readonly<{
   files: ReadonlyMap<string, StaticFile>;
   headerRules: readonly StaticHeaderRule[];
   redirectRules: readonly StaticRedirectRule[];
+  notFoundHandling?: "404-page";
 }>;
 const kept = new WeakMap<R2BucketLike, Map<string, CachedStaticBuild>>();
 
@@ -130,6 +131,7 @@ async function staticFiles(args: {
     files,
     headerRules: parsedHeaders?.ok ? parsedHeaders.value : [],
     redirectRules: parsedRedirects?.ok ? parsedRedirects.value : [],
+    ...(planned.plan.notFoundHandling ? { notFoundHandling: planned.plan.notFoundHandling } : {}),
   };
   if (builds.size >= KEPT_BUILDS) {
     builds.delete(builds.keys().next().value!);
@@ -184,7 +186,7 @@ export async function answerBuildPreviewStatic(args: {
   }
   const cached = await staticFiles({ ...args, r2Bucket });
   if (!cached) return null;
-  const { files, headerRules, redirectRules } = cached;
+  const { files, headerRules, redirectRules, notFoundHandling } = cached;
   const applyHeaders = (res: Response, pathname: string) =>
     headerRules.length > 0
       ? applyStaticAssetHeaders(headerRules, pathname, res, isolateSvgResponse)
@@ -199,8 +201,14 @@ export async function answerBuildPreviewStatic(args: {
         headers: { location: matchedRedirect.location },
       });
     }
-    if (matchedRedirect?.status === 404) {
-      const target = files.get(matchedRedirect.location);
+    const notFoundPath =
+      matchedRedirect?.status === 404
+        ? matchedRedirect.location
+        : notFoundHandling === "404-page"
+          ? "/404.html"
+          : null;
+    if (notFoundPath) {
+      const target = files.get(notFoundPath);
       if (target) {
         const opened = await openStoredArtifact(r2Bucket, target.key, target);
         if (opened.ok) {

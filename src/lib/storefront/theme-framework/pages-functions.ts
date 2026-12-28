@@ -28,7 +28,7 @@ import {
   pagesRoutesToRunWorkerFirst,
   parsePagesRoutesJson,
   parseStaticHeadersFile,
-  parseStaticRedirectsFile,
+  splitWorkerStaticRedirects,
 } from "./pages-routing-config";
 import { parseWranglerConfigFile } from "./wrangler-toml";
 
@@ -554,7 +554,7 @@ export function detectPagesFunctionsProject(
     }
   }
   if (byPath.has("public/_redirects")) {
-    const parsed = parseStaticRedirectsFile(byPath.get("public/_redirects")!);
+    const parsed = splitWorkerStaticRedirects(byPath.get("public/_redirects")!);
     if (!parsed.ok) {
       return { kind: "refused", refusal: refuseNativeBuild(parsed.code, parsed.message.slice(parsed.code.length + 2)) };
     }
@@ -659,10 +659,17 @@ export async function collectPagesFunctionsArtifact(
     (await outputs.readText(`${distPrefix}_redirects`)) ??
     bySourcePath.get("public/_redirects");
   let staticRedirects: string | undefined;
+  let notFoundHandling: "404-page" | undefined;
   if (redirectsRaw !== undefined && redirectsRaw.trim() !== "") {
-    const parsedRedirects = parseStaticRedirectsFile(redirectsRaw);
-    if (!parsedRedirects.ok) throw new Error(parsedRedirects.message);
-    staticRedirects = redirectsRaw;
+    const split = splitWorkerStaticRedirects(redirectsRaw);
+    if (!split.ok) throw new Error(split.message);
+    staticRedirects = split.value.workerRedirects;
+    notFoundHandling = split.value.notFoundHandling;
+    if (notFoundHandling === "404-page" && !files.has("runtime/client/404.html")) {
+      throw new Error(
+        'NATIVE_ARTIFACT_INCOMPLETE: _redirects declares "/* /404.html 404" but no 404.html exists in the static output.',
+      );
+    }
   }
 
   // Enforce fail-closed protection inside the Worker entry itself when any
@@ -703,6 +710,7 @@ export async function collectPagesFunctionsArtifact(
     assets: {
       directory: "../client",
       binding: "ASSETS",
+      ...(notFoundHandling ? { not_found_handling: notFoundHandling } : {}),
       ...(runWorkerFirst ? { run_worker_first: runWorkerFirst } : {}),
     },
   };
@@ -719,6 +727,7 @@ export async function collectPagesFunctionsArtifact(
     ...(runWorkerFirst ? { runWorkerFirst } : {}),
     ...(staticHeaders !== undefined ? { staticHeaders } : {}),
     ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+    ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
     ...(protectedRoutes.length > 0 ? { protectedRoutes } : {}),
   };
 

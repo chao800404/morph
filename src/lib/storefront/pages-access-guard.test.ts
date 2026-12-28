@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  canonicalizeProtectedPath,
+  derivePagesAccessHandoffKey,
   enforcePagesProtectedRoute,
+  extractCloudflareAccessJwt,
+  signPagesAccessProof,
   verifyCloudflareAccessJwt,
+  verifyPagesAccessProof,
   wrapPagesWorkerWithAccessGuard,
   type CloudflareAccessPolicy,
   type PagesProtectedRoute,
@@ -46,10 +51,21 @@ describe("pages-access-guard", () => {
     expect(blocked?.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await blocked?.text()).toContain("ACCESS_POLICY_REQUIRED");
 
-    // Encoded spelling and trailing slash are also blocked
+    // Encoded spelling, double-encoding, traversal, and trailing slash are also blocked
     expect(
       (await enforcePagesProtectedRoute(req, "/%61dmin/stats/", ADMIN_ROUTES))?.status,
     ).toBe(403);
+    expect(
+      (await enforcePagesProtectedRoute(req, "/%2561dmin/stats", ADMIN_ROUTES))?.status,
+    ).toBe(403);
+    expect(
+      (await enforcePagesProtectedRoute(req, "/a/../admin/stats", ADMIN_ROUTES))?.status,
+    ).toBe(403);
+    expect(canonicalizeProtectedPath("/%2561dmin/stats")).toEqual({ ok: false });
+    expect(canonicalizeProtectedPath("/admin%2fstats")).toEqual({ ok: false });
+    expect(canonicalizeProtectedPath("/a\\b")).toEqual({ ok: false });
+    expect(canonicalizeProtectedPath("/../admin")).toEqual({ ok: false });
+    expect(canonicalizeProtectedPath("/a/../ADMIN/stats")).toEqual({ ok: true, path: "/admin/stats" });
 
     // Non-admin route passes through
     expect(await enforcePagesProtectedRoute(req, "/health", ADMIN_ROUTES)).toBeNull();
@@ -169,12 +185,82 @@ describe("pages-access-guard", () => {
     // alg: none
     const noneJwt = `${b64url('{"alg":"none"}')}.${b64url(JSON.stringify(basePayload))}.sig`;
     expect((await verifyCloudflareAccessJwt(noneJwt, policy, now)).ok).toBe(false);
+
+    // Wrong typ header
+    const badTyp = await signTestJwt(
+      pair.privateKey,
+      { alg: "RS256", kid: "test-key-1", typ: "at+jwt" },
+      basePayload,
+    );
+    expect((await verifyCloudflareAccessJwt(badTyp, policy, now)).ok).toBe(false);
+
+    // Header takes exclusive precedence over cookie (no silent fallback)
+    expect(
+      extractCloudflareAccessJwt(
+        new Request("https://cocktail.example/admin/stats", {
+          headers: {
+            "Cf-Access-Jwt-Assertion": "bad-header",
+            Cookie: `CF_Authorization=${validJwt}`,
+          },
+        }),
+      ),
+    ).toBe("bad-header");
   });
 
-  it("wraps Pages Functions Worker entry to fail closed on direct invocation", () => {
+  it("derives per-build HMAC handoff keys and validates short-lived method+path proofs", async () => {
+    const keyA = await derivePagesAccessHandoffKey("master-secret", "sf-1", "bld-1");
+    const keyB = await derivePagesAccessHandoffKey("master-secret", "sf-1", "bld-2");
+    expect(keyA).not.toBe(keyB);
+    const now = Date.parse("2026-12-28T00:00:00Z");
+    const proof = await signPagesAccessProof(keyA, {
+      method: "GET",
+      pathname: "/ADMIN/./stats",
+      nowMs: now,
+    });
+    expect(
+      await verifyPagesAccessProof(keyA, proof, {
+        method: "GET",
+        pathname: "/admin/stats",
+        nowMs: now + 10_000,
+      }),
+    ).toBe(true);
+    expect(
+      await verifyPagesAccessProof(keyB, proof, {
+        method: "GET",
+        pathname: "/admin/stats",
+        nowMs: now,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyPagesAccessProof(keyA, proof, {
+        method: "POST",
+        pathname: "/admin/stats",
+        nowMs: now,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyPagesAccessProof(keyA, proof, {
+        method: "GET",
+        pathname: "/admin/other",
+        nowMs: now,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyPagesAccessProof(keyA, proof, {
+        method: "GET",
+        pathname: "/admin/stats",
+        nowMs: now + 61_000,
+      }),
+    ).toBe(false);
+  });
+
+  it("wraps Pages Functions Worker entry with cryptographic proof verification and hides the handoff secret", () => {
     const source = wrapPagesWorkerWithAccessGuard("pages-functions-entry.mjs", ADMIN_ROUTES);
     expect(source).toContain('import inner from "./pages-functions-entry.mjs"');
     expect(source).toContain('"/admin/stats"');
+    expect(source).toContain("MORPH_ACCESS_HANDOFF_KEY");
+    expect(source).toContain("x-morph-access-proof");
+    expect(source).toContain("hideHandoffKey");
     expect(source).toContain("status: 403");
   });
 });

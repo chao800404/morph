@@ -74,13 +74,31 @@ export function workerFirst(
   pathname: string,
 ): boolean {
   if (!rules || rules.length === 0) return false;
-  // Include encoded spellings that Core's asset lookup would normalize.
+  // Fail closed (route to Worker) on backslashes, NUL bytes, encoded
+  // separators, double-encoding, or traversal segments so adversarial paths
+  // cannot skip middleware via negative (`!`) exclusions.
+  if (
+    pathname.includes("\\") ||
+    pathname.includes("\0") ||
+    /%00|%2f|%5c/i.test(pathname)
+  ) {
+    return true;
+  }
   let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
     return true;
   }
+  if (decoded.includes("\\") || decoded.includes("\0")) return true;
+  if (decoded.includes("%")) {
+    try {
+      if (decodeURIComponent(decoded) !== decoded) return true;
+    } catch {
+      return true;
+    }
+  }
+  if (decoded.split("/").some((part) => part === "..")) return true;
   // Exact Cloudflare semantics: negative (`!`) exclusions take precedence over
   // positive includes regardless of order.
   for (const rule of rules) {
