@@ -664,6 +664,11 @@ test.describe("TanStack Start in the Live Preview", () => {
         { timeout: 60_000 },
       )
       .toBe(true);
+    // The router can exist before React commits this route's event handlers.
+    await expect(own.locator("[data-compat-page]")).toHaveAttribute(
+      "data-compat-hydrated",
+      "true",
+    );
     const result = own.locator('[data-compat="result"]');
     await own.locator('[data-compat="post"]').click();
     await expect(result).toContainText('"method":"POST"');

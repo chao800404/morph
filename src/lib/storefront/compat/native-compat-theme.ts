@@ -69,7 +69,7 @@ export const failingFn = createServerFn({ method: "GET" }).handler(async () => {
 });
 `;
 
-const COMPAT_PAGE = String.raw`import { useState } from "react";
+const COMPAT_PAGE = String.raw`import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { failingFn, getGreeting, incrementCounter } from "../compat/fns";
 
@@ -81,9 +81,11 @@ export const Route = createFileRoute("/compat")({
 function CompatPage() {
   const loaded = Route.useLoaderData();
   const [result, setResult] = useState("idle");
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
   const [items] = useState(["alpha", "beta"]);
   return (
-    <main data-compat-page>
+    <main data-compat-page data-compat-hydrated={hydrated}>
       <p data-compat="loader">{JSON.stringify(loaded)}</p>
       {items.map((item) => (
         <span key={item} data-compat-item>{item}</span>
