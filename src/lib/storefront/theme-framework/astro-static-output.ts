@@ -1,3 +1,5 @@
+import { readThemeLockfile } from "../compiler/theme-lockfiles";
+import { staticAstro5Graph } from "../compiler/static-astro5-graph";
 import { parseWranglerConfigFile } from "./wrangler-toml";
 import { parse } from "@babel/parser";
 import type { Node } from "@babel/types";
@@ -301,8 +303,13 @@ export function isAdapterlessAllStaticAstroCandidate(
   }
 }
 
-/** An already admitted static install using its own Astro 7.3 Node renderer. */
+/** An already admitted static install using its own Astro Node renderer. */
 export function usesStaticNodeRenderer(files: readonly { path: string; content: string }[]) {
+  const pnpm = files.find((file) => file.path === "pnpm-lock.yaml");
+  if (pnpm?.content.includes("astro@5.0.5")) {
+    const lock = readThemeLockfile("pnpm", pnpm.content);
+    return lock.ok && !!staticAstro5Graph(lock.packages);
+  }
   const lock = files.find((file) => file.path === "package-lock.json");
   if (!lock || !lock.content.includes("7.3.1")) return false;
   try {

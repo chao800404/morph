@@ -334,6 +334,13 @@ export async function discoverBuildTimeExternalAssetDemands(args: {
       }
       // Validate URL strictly (rejects credentials, secret query params, private hosts).
       const validUrl = validateExternalAssetUrl(parsed.url);
+      // Embed metadata is not an image or font. Leave these calls blocked by
+      // the offline runner; never request approval or store them as assets.
+      if (
+        /(?:^|\/)oembed(?:\.json)?\/?$/i.test(validUrl.pathname) ||
+        (validUrl.hostname === "vimeo.com" &&
+          /^\/api\/v2\/video\/\d+\.json$/.test(validUrl.pathname))
+      ) continue;
       const varyUserAgent =
         parsed.kind === "font-stylesheet" && parsed.varyUserAgent?.trim()
           ? parsed.varyUserAgent.trim()
@@ -395,7 +402,7 @@ export type OrchestrateExternalAssetResult = Readonly<{
  * 2. Offline fast demand discovery (`probeImageNoop`, zero network).
  * 3. Explicit user confirmation callback (`confirmOrigins`) — fails closed if denied.
  * 4. Isolated DNS-pinned HTTPS acquisition into R2 (`theme-source/<sha256>`) with dedup.
- * 5. Bounded follow-up round (max 3 rounds) when `google-fonts.json` unlocks CSS2 URLs.
+ * 5. Follow metadata and stylesheets within the round and revision budgets.
  */
 export async function orchestrateControlledExternalAssetAcquisition(args: {
   files: readonly SourceFile[];
@@ -436,7 +443,9 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
   if (args.maxRounds !== undefined && (!Number.isInteger(args.maxRounds) || args.maxRounds < 1)) {
     throw new Error("EXTERNAL_ASSET_INVALID_ROUNDS");
   }
-  const maxRounds = Math.min(3, args.maxRounds ?? 3);
+  // Fontsource resolves catalog → family → variable metadata → font.
+  // Google Fonts and image-only sites keep their existing probe budget.
+  let maxRounds = Math.min(3, args.maxRounds ?? 3);
   const approvedOrigins = new Set<string>();
   const allEntries = new Map<string, ThemeExternalAssetManifestEntry>();
   const allDemands = new Map<string, ExternalAssetDemand>();
@@ -506,6 +515,13 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
       if (!allEntries.has(key)) newDemands.push(demand);
     }
     if (newDemands.length === 0) break;
+    if (
+      args.maxRounds === undefined && round === 0 &&
+      newDemands.some((d) =>
+        d.kind === "font-metadata" &&
+        d.url === "https://api.fontsource.org/v1/fonts"
+      )
+    ) maxRounds = 4;
     // Final probe can verify closure but cannot start another download round.
     if (round === maxRounds) {
       throw new Error("EXTERNAL_ASSET_DISCOVERY_INCOMPLETE: unresolved font dependencies");

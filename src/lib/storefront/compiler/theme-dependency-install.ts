@@ -1,3 +1,4 @@
+import { staticAstro5Graph } from "./static-astro5-graph";
 import { isAdapterlessAllStaticAstroCandidate } from "../theme-framework/astro-static-output";
 import { parseWranglerConfigFile } from "../theme-framework/wrangler-toml";
 import { THEME_LOCKFILE_PATHS } from "../theme-framework/theme-package-files";
@@ -1434,7 +1435,15 @@ function planManagedPackages(
     ...Object.keys(stringMap(manifest.optionalDependencies)),
   ]);
   const warnings: string[] = [];
-  const alternate = compatibleManagedGraph(by, toolchain, packages);
+  const legacyStatic =
+    by === "pnpm" && toolchain.framework === "astro" &&
+    toolchain.directDependencies.astro === "7.4.4"
+      ? staticAstro5Graph(packages)
+      : undefined;
+  const alternate = compatibleManagedGraph(by, toolchain, packages) ??
+    (legacyStatic && isAdapterlessAllStaticAstroCandidate(
+      Array.from(files, ([path, content]) => ({ path, content })),
+    ) ? legacyStatic : undefined);
   const platform = [...pinned.framework, ...pinned.tools];
   for (const name of platform) {
     const certified = toolchain.directDependencies[name];

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  validateExternalAssetBytes,
   acquireConfirmedExternalAssets,
   acquireSingleExternalAsset,
   diffExternalAssetManifests,
@@ -356,4 +357,17 @@ describe("acquireConfirmedExternalAssets dedup & CSS font extraction", () => {
 it("bounds font catalogs separately from stylesheets", () => {
   expect(maxBytesForExternalAssetKind("font-metadata")).toBe(3 * 1024 * 1024);
   expect(maxBytesForExternalAssetKind("font-stylesheet")).toBe(2 * 1024 * 1024);
+});
+
+it("checks negotiated WebP bytes even when a CDN retains the original MIME", () => {
+  const bytes = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64");
+  const url = new URL("https://cdn.example.com/a.png");
+  expect(validateExternalAssetBytes("image", "image/png", bytes, url)).toEqual({
+    mimeType: "image/webp", width: 1, height: 1,
+  });
+  expect(() => validateExternalAssetBytes("image", "text/html", bytes, url)).toThrow();
+  expect(() => validateExternalAssetBytes("image", "image/png", bytes.slice(0, -1), url)).toThrow();
+  bytes.writeUInt16LE(16383, 26);
+  bytes.writeUInt16LE(16383, 28);
+  expect(() => validateExternalAssetBytes("image", "image/png", bytes, url)).toThrow();
 });

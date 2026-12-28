@@ -631,3 +631,49 @@ snapshots:
     });
   });
 });
+
+describe("frozen pnpm Astro 5 static projects", () => {
+  const source = (output = "static") => [
+    { path: "astro.config.mjs", content: 'export default { output: "' + output + '" }' },
+    { path: "package.json", content: '{"dependencies":{"astro":"5.0.5","ms":"2.1.3"}}' },
+    {
+      path: "pnpm-lock.yaml",
+      content: `lockfileVersion: '6.0'
+packages:
+  /ms@2.1.3:
+    resolution: {integrity: sha512-test}
+  /astro@5.0.5:
+    resolution: {integrity: sha512-test}
+    dependencies: {vite: 6.0.3, '@astrojs/compiler': 2.10.3}
+  /vite@6.0.3:
+    resolution: {integrity: sha512-test}
+  /rollup@4.28.1:
+    resolution: {integrity: sha512-test}
+  /@astrojs/compiler@2.10.3:
+    resolution: {integrity: sha512-test}
+  /@astrojs/compiler@2.7.0:
+    resolution: {integrity: sha512-test}
+  /astro-eslint-parser@0.16.3:
+    resolution: {integrity: sha512-test}
+    dependencies: {'@astrojs/compiler': 2.7.0}
+  /astrojs-compiler-sync@0.3.5:
+    resolution: {integrity: sha512-test}
+    dependencies: {'@astrojs/compiler': 2.7.0}
+`,
+    },
+  ];
+
+  it("keeps the project's static renderer and rejects server routes and drift", () => {
+    expect(installed(source()).manager?.version).toBe("8.15.9");
+    expect(refusal(source("server"))).not.toBe("accepted");
+    for (const [from, to] of [
+      ["vite: 6.0.3", "vite: 6.0.4"],
+      ["compiler': 2.10.3", "compiler': 2.7.0"],
+      ["/rollup@4.28.1", "/rollup@4.28.2"],
+    ] as const) {
+      expect(refusal(source().map((file) => ({
+        ...file, content: file.content.replace(from, to),
+      })))).not.toBe("accepted");
+    }
+  });
+});

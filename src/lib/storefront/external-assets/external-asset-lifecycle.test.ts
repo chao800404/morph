@@ -6,6 +6,7 @@ import { materializeThemeBuildInput } from "@/lib/storefront/compiler/theme-buil
 import { planUnreferencedThemeSourceBlobCleanup } from "@/lib/storefront/storage/theme-source-blob-gc";
 import { persistThemeSourceRevisionBlobs } from "@/lib/storefront/storage/theme-source-revision-manifest";
 import {
+  discoverBuildTimeExternalAssetDemands,
   canReuseConfirmedExternalAssets,
   orchestrateControlledExternalAssetAcquisition,
   computeExternalAssetDemandSourceHash,
@@ -483,12 +484,51 @@ describe("confirmed offline asset reuse", () => {
     expect(input.confirmOrigins).not.toHaveBeenCalled();
   });
 
+  it("keeps social embeds offline without asking to cache them as assets", async () => {
+    const result = await discoverBuildTimeExternalAssetDemands({
+      files,
+      toolchain: themeToolchainForFramework("astro"),
+      runOffline: async () => [
+        { url: "https://publish.twitter.com/oembed?url=x", kind: "image" },
+        { url: "https://vimeo.com/api/v2/video/123.json", kind: "font-metadata" },
+        { url: SAMPLE_ASSET_A.requestUrl, kind: "image" },
+      ].map((item) => JSON.stringify(item)).join("\n"),
+    });
+    expect(result.origins).toEqual([SAMPLE_ASSET_A.origin]);
+    expect(result.demands.map((item) => item.url)).toEqual([SAMPLE_ASSET_A.requestUrl]);
+  });
+
   it("requires isolation on refresh or changed sources, even with a previous lock", async () => {
     for (const change of [{ forceRefresh: true }, { confirmedForSourceHash: "stale" }]) {
       await expect(orchestrateControlledExternalAssetAcquisition({
         ...options(), ...change,
       })).rejects.toThrow("EXTERNAL_ASSET_ISOLATION_REQUIRED");
     }
+  });
+
+  it("follows Fontsource catalog dependencies but respects an explicit round limit", async () => {
+    const run = (maxRounds?: number) => {
+      let calls = 0;
+      const paths = ["fonts", "fonts/inter", "variable/inter", "fonts/fallback"];
+      return orchestrateControlledExternalAssetAcquisition({
+        ...options(),
+        forceRefresh: true,
+        maxRounds,
+        confirmOrigins: async () => true,
+        resolver: async () => [{ address: "93.184.216.34", family: 4 }],
+        transport: async () => ({
+          status: 200,
+          headers: { "content-type": "application/json" },
+          bytes: new TextEncoder().encode("{}"),
+        }),
+        runOffline: async () => calls < paths.length ? JSON.stringify({
+          url: "https://api.fontsource.org/v1/" + paths[calls++],
+          kind: "font-metadata",
+        }) : "",
+      });
+    };
+    await expect(run()).resolves.toMatchObject({ rounds: 4 });
+    await expect(run(3)).rejects.toThrow("EXTERNAL_ASSET_DISCOVERY_INCOMPLETE");
   });
 
   it("does not seal an incomplete font discovery as a reusable manifest", async () => {

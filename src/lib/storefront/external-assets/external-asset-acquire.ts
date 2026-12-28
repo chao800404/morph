@@ -239,7 +239,17 @@ export function validateExternalAssetBytes(
   }
   const mime = rawMimeType.split(";")[0]!.trim().toLowerCase();
   if (kind === "image") {
-    const ext = IMAGE_EXT_BY_MIME[mime];
+    // Image CDNs can negotiate WebP but retain the original PNG/JPEG
+    // Content-Type. Only recognize an intact RIFF envelope, then run the
+    // same image signature, dimension and pixel limits as declared WebP.
+    const negotiatedWebp =
+      (mime === "image/png" || mime === "image/jpeg") &&
+      bytes.length >= 20 &&
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        .getUint32(4, true) === bytes.length - 8 &&
+      checkThemePublicBytes("src/assets/external-check.webp", bytes).ok;
+    const imageMime = negotiatedWebp ? "image/webp" : mime;
+    const ext = IMAGE_EXT_BY_MIME[imageMime];
     if (!ext) {
       throw new Error(
         `EXTERNAL_ASSET_MIME_REFUSED: unsupported image MIME "${mime}" for ${redactExternalAssetUrlForLog(finalUrl.href)}.`,
@@ -256,7 +266,7 @@ export function validateExternalAssetBytes(
     }
     const dims = readImageDimensions(ext, bytes);
     return {
-      mimeType: mime,
+      mimeType: imageMime,
       ...(dims ? { width: dims.width, height: dims.height } : {}),
     };
   }
