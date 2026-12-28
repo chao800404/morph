@@ -843,6 +843,13 @@ describe("a native Start build's SDK resolution proof", () => {
     );
   });
 
+  it("requires the admitted Bun graph for Vite 8.4 and one Vite across outputs", async () => {
+    expect(await refusal(build({ clientRecord: { vite: "8.4.0" }, serverRecord: { vite: "8.4.0" } })))
+      .toContain("bun.lock");
+    expect(await refusal(build({ serverRecord: { vite: "8.3.3" } })))
+      .toContain("different Vite versions");
+  });
+
   it("refuses code it cannot read, a computed SDK specifier, a name that is not an entry, and an uncertified Vite", async () => {
     expect((await refusal(build({ serverRecord: { unparsed: ["src/routes/x.tsx"] } })))).toMatch(
       /src\/routes\/x\.tsx names @morph\/sdk in code Morph cannot read/,
@@ -1069,6 +1076,13 @@ describe("a proof sealed under an earlier toolchain", () => {
     expect(SEALED_NATIVE_PROOF_TUPLES[NATIVE_PROOF_VERSION]).toContain(
       THEME_START_TOOLCHAIN.vite,
     );
+  });
+
+  it("reads the alternate Bun proof only under the current schema", () => {
+    const proof = { ...PROOF, toolchain: { vite: "8.4.0" } };
+    expect(readNativeBuildProof(proof)).toEqual(proof);
+    expect(readNativeBuildProof(proof, "sealed")).toEqual(proof);
+    expect(readNativeBuildProof({ ...proof, version: "np-2" }, "sealed")).toBeNull();
   });
 
   it("the toolchain's Vite of a patch ago is still today's: a Theme's own packages may hold it", () => {

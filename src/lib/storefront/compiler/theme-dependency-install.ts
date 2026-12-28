@@ -251,6 +251,8 @@ export type ThemeDependencyRefusalCode =
 
 export type ThemeDependencyInstall = Readonly<{
   mode: "install";
+  /** Vite bound to an alternate Start dependency graph, if selected. */
+  alternateStartVite?: string;
   policyVersion: number;
   /** Identity of the installed set: policy, lockfile, manifest, toolchain. */
   installKey: string;
@@ -1423,6 +1425,9 @@ function planManagedPackages(
   return {
     ok: true,
     install: {
+      ...(alternate && toolchain.framework === "tanstack-start"
+        ? { alternateStartVite: alternate.vite![0]! }
+        : {}),
       mode: "install",
       policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
       installKey,

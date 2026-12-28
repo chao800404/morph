@@ -1,3 +1,5 @@
+import { planThemeDependencyInstall } from "../compiler/theme-dependency-install";
+import { themeToolchainForFramework } from "./theme-toolchains";
 import { beforePrecache } from "./native-service-worker";
 import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
 import { spaShellConflict, readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
@@ -91,7 +93,7 @@ export const NATIVE_PROOF_VERSION = "np-3";
  * versions certified under it: the tuples a stored proof may name.
  *
  * A new build, and a publish of one, must carry the current tuple
- * (`NATIVE_PROOF_VERSION` with one of `SUPPORTED_THEME_START_VITE_VERSIONS`:
+ * (`NATIVE_PROOF_VERSION` with one of `CURRENT_PROOF_VITE`:
  * a Theme's own packages may hold the toolchain's Vite of a patch ago). An artifact
  * that was sealed earlier keeps the tuple it was sealed with: its bytes do
  * not change when the toolchain moves, so putting its release back (a
@@ -109,8 +111,11 @@ export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
   // a module's tree by parsing its code, since Rolldown keeps none.
   "np-2": ["8.3.3", "8.3.8"],
   // Standalone browser worker builds with a verified precache manifest.
-  "np-3": ["8.3.3", "8.3.8"],
+  "np-3": ["8.3.3", "8.3.8", "8.4.0"],
 };
+
+// Historical tuples remain readable even after an install profile is retired.
+const CURRENT_PROOF_VITE = [...SUPPORTED_THEME_START_VITE_VERSIONS, "8.4.0"];
 
 /**
  * Which proofs a reader accepts: `current` for a build being stored or
@@ -1330,10 +1335,24 @@ export async function verifyNativeStartSdkProof(args: {
     if (record.nonce !== args.nonce) {
       return refuse(`${path} was not written by this build. Rebuild the Theme.`);
     }
-    if (!SUPPORTED_THEME_START_VITE_VERSIONS.includes(record.vite ?? "")) {
+    if (vite === null && (record.vite === "8.4.0" || args.sources.has("bun.lock"))) {
+      // Only immutable build inputs can authorize the alternate plugin graph.
+      const plan = planThemeDependencyInstall(
+        Array.from(args.sources, ([path, content]) => ({ path, content })),
+        themeToolchainForFramework("tanstack-start"),
+      );
+      const alternate = plan.ok ? plan.install?.alternateStartVite : undefined;
+      if ((record.vite === "8.4.0" || alternate) && alternate !== record.vite) {
+        return refuse("Vite 8.4.0 requires the matching Cloudflare dependency set in bun.lock.");
+      }
+    }
+    if (!CURRENT_PROOF_VITE.includes(record.vite ?? "")) {
       return refuse(
         `the ${name} environment ran Vite ${record.vite ?? "(unknown)"}, not the certified ${THEME_START_TOOLCHAIN.vite}. Use vite ${THEME_START_TOOLCHAIN.vite}.`,
       );
+    }
+    if (vite !== null && vite !== record.vite) {
+      return refuse("the build environments used different Vite versions.");
     }
     vite = record.vite;
     if (output === "client" && record.worker === 0) publicDir = record.publicDir;
@@ -1897,7 +1916,7 @@ export function readNativeBuildProof(
   const certifiedVite =
     evidence === "current"
       ? version === NATIVE_PROOF_VERSION
-        ? SUPPORTED_THEME_START_VITE_VERSIONS
+        ? CURRENT_PROOF_VITE
         : null
       : Object.hasOwn(SEALED_NATIVE_PROOF_TUPLES, version)
         ? SEALED_NATIVE_PROOF_TUPLES[version]!
