@@ -13,6 +13,11 @@ import {
 import type { SiteSecretSourceFactory, SiteSecretValue } from "../site-bindings/site-secret-source";
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
 import {
+  derivePagesAccessHandoffKey,
+  MORPH_ACCESS_HANDOFF_KEY_VAR,
+} from "../pages-access-guard";
+import { composeStaticHeadersFile } from "../theme-framework/pages-routing-config";
+import {
   isValidDirectUploadAssetHash,
   sha256DerivedAssetHasher,
   type DirectUploadAssetHasher,
@@ -63,6 +68,7 @@ export type DirectUploadWorkerBinding =
   | { type: "d1"; name: string; database_id: string }
   | { type: "r2_bucket"; name: string; bucket_name: string }
   | { type: "kv_namespace"; name: string; namespace_id: string }
+  | { type: "analytics_engine"; name: string; dataset: string }
   | {
       type: "send_email";
       name: string;
@@ -83,6 +89,7 @@ export type DirectUploadActualBinding = Readonly<{
   database_id?: string;
   bucket_name?: string;
   namespace_id?: string;
+  dataset?: string;
   text?: string;
   json?: unknown;
   allowed_sender_addresses?: readonly string[];
@@ -103,6 +110,8 @@ export type DirectUploadWorkerMetadata = Readonly<{
     jwt?: string;
     config: {
       _headers: string;
+      _redirects?: string;
+      not_found_handling?: "404-page";
       run_worker_first?: true | string[];
     };
   };
@@ -123,6 +132,8 @@ export type CloudflareDirectUploadDeployerOptions = Readonly<{
   maxDurationMs?: number;
   releaseWorkerMatch?: boolean;
   siteSecrets?: SiteSecretSourceFactory;
+  /** Master secret used to derive per-build `MORPH_ACCESS_HANDOFF_KEY` Worker secrets. */
+  accessHandoffSecret?: string;
   /** Pluggable hash strategy (defaults to versioned SHA-256 derivation). */
   assetHasher?: DirectUploadAssetHasher;
   fetchImpl?: typeof fetch;
@@ -538,6 +549,13 @@ export function buildDirectUploadWorkerMetadata(
           namespace_id: binding.namespaceId,
         });
         break;
+      case "analytics_engine":
+        bindings.push({
+          type: "analytics_engine",
+          name: binding.name,
+          dataset: binding.dataset,
+        });
+        break;
       case "send_email":
         bindings.push({
           type: "send_email",
@@ -588,7 +606,11 @@ export function buildDirectUploadWorkerMetadata(
           assets: {
             ...(options.assetsJwt ? { jwt: options.assetsJwt } : {}),
             config: {
-              _headers: svgIsolationHeadersFile(),
+              _headers: plan.staticHeaders
+                ? composeStaticHeadersFile(plan.staticHeaders)
+                : svgIsolationHeadersFile(),
+              ...(plan.staticRedirects ? { _redirects: plan.staticRedirects } : {}),
+              ...(plan.notFoundHandling ? { not_found_handling: plan.notFoundHandling } : {}),
               ...(options.buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
             },
           },
@@ -670,6 +692,12 @@ export function verifyCandidateVersionBindings(
       case "kv_namespace": {
         if (actual.namespace_id !== expected.namespace_id) {
           mismatched.push(`${key}:namespace_id`);
+        }
+        break;
+      }
+      case "analytics_engine": {
+        if (actual.dataset !== expected.dataset) {
+          mismatched.push(`${key}:dataset`);
         }
         break;
       }
@@ -1091,6 +1119,24 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       secretVersions = Object.fromEntries(
         secretNames.map((name) => [name, read.get(name)!.valueVersion]),
       );
+    }
+    if (request.plan.accessGatedByCore) {
+      const master = this.options.accessHandoffSecret?.trim();
+      if (!master) {
+        return {
+          success: false,
+          reason: "MISSING_ACCESS_HANDOFF_SECRET",
+          message:
+            "MISSING_ACCESS_HANDOFF_SECRET: Protected Pages Functions routes require THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) for cryptographic handoff. Nothing was deployed.",
+        };
+      }
+      const subkey = await derivePagesAccessHandoffKey(
+        master,
+        request.storefrontId,
+        request.themeBuildId,
+      );
+      secretValues = secretValues ? new Map(secretValues) : new Map();
+      secretValues.set(MORPH_ACCESS_HANDOFF_KEY_VAR, subkey);
     }
 
     const varValues = deploymentVarValues(request.plan);

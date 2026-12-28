@@ -36,19 +36,25 @@ describe("an Astro plan's Wrangler config", () => {
   });
 
   it.each([
-    ["wrangler.toml", 'pages_build_output_dir = "./dist"'],
-    ["wrangler.jsonc", '{ // Pages\n "pages_build_output_dir": "dist", }'],
-  ])("identifies Pages Functions before suggesting config migration for %s", (path, content) => {
+    [
+      "wrangler.toml",
+      'name = "x"\ncompatibility_date = "2026-03-27"\npages_build_output_dir = "./dist"\n',
+    ],
+    [
+      "wrangler.jsonc",
+      '{ // Pages\n "name": "x", "compatibility_date": "2026-03-27", "pages_build_output_dir": "dist", }',
+    ],
+  ])("plans Pages Functions projects for %s with Wrangler compilation instead of refusing", (path, content) => {
     const plan = planNativeAstroBuild([
       ...withoutWrangler(),
       { path, content },
       { path: "functions/api/stats.ts", content: "export const onRequest = () => new Response();" },
     ]);
-    expect(plan).toMatchObject({
-      ok: false,
-      code: "NATIVE_WRANGLER_CONFIG",
-      message: expect.stringContaining("Pages Functions"),
-    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.pagesFunctionsCompile?.args).toEqual(
+      expect.arrayContaining(["pages", "functions", "build", "functions"]),
+    );
   });
 
   it("refuses a wrangler.toml before the build, with or without another config", () => {

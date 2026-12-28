@@ -41,7 +41,7 @@ export type SiteBindingRefusal = Readonly<{
 
 export type ProvisionedSiteResource = Readonly<{
   bindingName: string;
-  type: "d1" | "r2" | "kv" | "ratelimit";
+  type: "d1" | "r2" | "kv" | "analytics_engine" | "ratelimit";
   resourceId: string;
   resourceName: string | null;
   /** False when a resource bearing the deterministic name already existed (an earlier attempt's). */
@@ -178,6 +178,15 @@ async function verifyRecord(
     }
     // Options come from the declaration; the caller fills them in.
     return { name, type: "ratelimit", namespaceId: record.resourceId, limit: 0, period: 60 };
+  }
+  if (record.type === "analytics_engine") {
+    if (!/^[A-Za-z0-9_-]{1,63}$/.test(record.resourceId)) {
+      return refuse("SITE_BINDING_DENIED", `Analytics Engine binding "${name}" is mapped to a malformed dataset name`, name);
+    }
+    if (record.createdByMorph && !isSiteResourceName(record.resourceId)) {
+      return refuse("SITE_BINDING_DENIED", `Binding "${name}" is recorded as created by Morph but its dataset name is not a Morph site name`, name);
+    }
+    return { name, type: "analytics_engine", dataset: record.resourceId };
   }
   if (record.createdByMorph && !(record.resourceName && isSiteResourceName(record.resourceName))) {
     return refuse("SITE_BINDING_DENIED", `Binding "${name}" is recorded as created by Morph but its resource name is not a Morph site name`, name);
@@ -412,7 +421,7 @@ export async function resolveSiteBindings(
       missing[0]!.name,
     );
   }
-  if (missing.some((binding) => binding.type !== "ratelimit") && !deps.cloudflare) {
+  if (missing.some((binding) => binding.type !== "ratelimit" && binding.type !== "analytics_engine") && !deps.cloudflare) {
     return refuse("SITE_BINDING_UNMAPPED", "Cloudflare is not configured on this Morph deployment; site resources cannot be provisioned", missing[0]!.name);
   }
 
@@ -420,7 +429,39 @@ export async function resolveSiteBindings(
   const provisioned: ProvisionedSiteResource[] = [];
   for (const binding of missing) {
     if (binding.type === "send_email") continue;
-    if (binding.type === "ratelimit") {
+    if (binding.type === "analytics_engine") {
+      let dataset: string;
+      try {
+        dataset = siteResourceName(input.storefrontId, input.environment, binding.name);
+      } catch (error) {
+        return refuse("SITE_BINDING_UNMAPPED", errorText(error), binding.name);
+      }
+      if (!isSiteResourceName(dataset)) {
+        return refuse("SITE_BINDING_DENIED", `Refusing to allocate ${dataset}: not a Morph site resource name`, binding.name);
+      }
+      const deny = denied(self, { name: dataset }, binding.name);
+      if (deny) return deny;
+      const inserted = await deps.store.insert({
+        id: deps.newId(),
+        storefrontId: input.storefrontId,
+        environment: input.environment,
+        bindingName: binding.name,
+        type: "analytics_engine",
+        resourceId: dataset,
+        resourceName: dataset,
+        createdByMorph: true,
+        createdBy: null,
+        createdAt: deps.now(),
+      });
+      if (inserted === "resource-taken") {
+        return refuse("SITE_BINDING_UNMAPPED", `Binding "${binding.name}": ${dataset} is already mapped to another binding`, binding.name);
+      }
+      if (inserted === "inserted") {
+        provisioned.push({ bindingName: binding.name, type: "analytics_engine", resourceId: dataset, resourceName: dataset, created: true });
+        resolved.set(binding.name, { name: binding.name, type: "analytics_engine", dataset });
+        continue;
+      }
+    } else if (binding.type === "ratelimit") {
       const allocated = await allocateRatelimitNamespace(input, binding, self, deps);
       if (allocated !== "binding-taken") {
         if ("ok" in allocated) return allocated;
@@ -510,9 +551,11 @@ export function checkResolvedSiteBindingsAllowed(
           ? { name: binding.bucketName }
           : binding.type === "kv"
             ? { id: binding.namespaceId }
-            : binding.type === "ratelimit"
-              ? { id: binding.namespaceId }
-              : null;
+            : binding.type === "analytics_engine"
+              ? { name: binding.dataset }
+              : binding.type === "ratelimit"
+                ? { id: binding.namespaceId }
+                : null;
     if (!candidate) continue;
     const deny = denied(parsed.resources, candidate, binding.name);
     if (deny) return deny;

@@ -28,7 +28,12 @@ const bulkRefusal = (
 /** Stages one file's bytes (`ThemeSourceStore.stageBinaryFile`). */
 export async function stageThemeBinary(
   deps: Pick<ThemeSourceStore, "stageBinaryFile">,
-  file: { path: string; bytes: Uint8Array; sourceImport?: boolean },
+  file: {
+    path: string;
+    bytes: Uint8Array;
+    sourceImport?: boolean;
+    skipExistenceCheck?: boolean;
+  },
 ): Promise<ThemeBinaryBulkResult<ThemeBinaryStagedResponse>> {
   try {
     return { ok: true, data: await deps.stageBinaryFile(file) };
@@ -39,6 +44,23 @@ export async function stageThemeBinary(
     }
     console.error("Theme binary staging failed:", error);
     return bulkRefusal(500, "SAVE_FAILED", "Failed to stage the file.");
+  }
+}
+
+/** Stages one large UTF-8 text file's bytes (`ThemeSourceStore.stageTextBlobFile`). */
+export async function stageThemeTextBlob(
+  deps: Required<Pick<ThemeSourceStore, "stageTextBlobFile">>,
+  file: { path: string; bytes: Uint8Array; skipExistenceCheck?: boolean },
+): Promise<ThemeBinaryBulkResult<ThemeBinaryStagedResponse>> {
+  try {
+    return { ok: true, data: await deps.stageTextBlobFile(file) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.startsWith("THEME_TEXT_BLOB_REFUSED")) {
+      return bulkRefusal(422, "THEME_TEXT_BLOB_REFUSED", message);
+    }
+    console.error("Theme text blob staging failed:", error);
+    return bulkRefusal(500, "SAVE_FAILED", "Failed to stage the text file.");
   }
 }
 

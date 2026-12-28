@@ -53,6 +53,17 @@ const request: ThemeWorkerDeploymentRequest = {
   },
 };
 
+function okWranglerExec(
+  stdout = "Current Version ID: 1a2b3c4d-5e6f",
+) {
+  return vi.fn(async (command: string) => ({
+    exitCode: 0,
+    success: true,
+    stdout: command.includes(" secret list ") ? "[]" : stdout,
+    stderr: "",
+  }));
+}
+
 function sandboxStub(exec: any) {
   const writes: Array<{ path: string }> = [];
   const session = {
@@ -158,12 +169,7 @@ describe("sandbox id guard in the fake provider", () => {
   });
 
   it("deploys with real UUID inputs through the validating provider", async () => {
-    const exec = vi.fn(async () => ({
-      exitCode: 0,
-      success: true,
-      stdout: "Current Version ID: 1a2b3c4d-5e6f",
-      stderr: "",
-    }));
+    const exec = okWranglerExec();
     const { session } = sandboxStub(exec);
     const result = await deployer(session).deploy({
       ...request,
@@ -178,11 +184,13 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
   it("materializes only planned bytes and deploys with the pinned wrangler", async () => {
     let execCommand = "";
     const exec = vi.fn(async (command: string) => {
-      execCommand = command;
+      if (command.includes(" deploy ")) execCommand = command;
       return {
         exitCode: 0,
         success: true,
-        stdout: "Deployed morph-theme-sf-1\nCurrent Version ID: 1a2b3c4d-5e6f",
+        stdout: command.includes(" secret list ")
+          ? "[]"
+          : "Deployed morph-theme-sf-1\nCurrent Version ID: 1a2b3c4d-5e6f",
         stderr: "",
       };
     });
@@ -213,10 +221,7 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
         return { arrayBuffer: async () => new TextEncoder().encode("origin bytes").buffer };
       }),
     };
-    const exec = vi.fn(async () => ({
-      exitCode: 0, success: true,
-      stdout: "Current Version ID: 1a2b3c4d-5e6f", stderr: "",
-    }));
+    const exec = okWranglerExec();
     const { session } = sandboxStub(exec);
     const prefix = "storefronts/sf-1/themes/th-1/builds/bld-next";
     const origin = "storefronts/sf-1/themes/th-1/builds/bld-origin";
@@ -255,12 +260,7 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
         },
       ),
       readFile: vi.fn(),
-      exec: vi.fn(async () => ({
-        exitCode: 0,
-        success: true,
-        stdout: "Current Version ID: 1a2b3c4d-5e6f",
-        stderr: "",
-      })),
+      exec: okWranglerExec(),
       destroy: vi.fn(async () => {}),
     };
     const bucket = {
@@ -288,12 +288,7 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
 
   it("writes module rules so no_bundle chunks resolve at runtime", async () => {
     let config: any = null;
-    const exec = vi.fn(async () => ({
-      exitCode: 0,
-      success: true,
-      stdout: "",
-      stderr: "",
-    }));
+    const exec = okWranglerExec("");
     const session = {
       mkdir: vi.fn(async () => {}),
       writeFile: vi.fn(async (path: string, content: any) => {
@@ -327,12 +322,7 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
         if (path.endsWith("wrangler.json")) written = JSON.parse(content);
       }),
       readFile: vi.fn(),
-      exec: vi.fn(async () => ({
-        exitCode: 0,
-        success: true,
-        stdout: "",
-        stderr: "",
-      })),
+      exec: okWranglerExec(""),
       destroy: vi.fn(async () => {}),
     };
 
@@ -466,9 +456,14 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
 
   it("passes credentials only through the exec environment, never into the workspace", async () => {
     let execEnv: Record<string, string> = {};
-    const exec = vi.fn(async (_command: string, options?: any) => {
-      execEnv = options?.env ?? {};
-      return { exitCode: 0, success: true, stdout: "", stderr: "" };
+    const exec = vi.fn(async (command: string, options?: any) => {
+      if (command.includes(" deploy ")) execEnv = options?.env ?? {};
+      return {
+        exitCode: 0,
+        success: true,
+        stdout: command.includes(" secret list ") ? "[]" : "",
+        stderr: "",
+      };
     });
     const written: string[] = [];
     const session = {
@@ -495,9 +490,16 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
     let execCommand = "";
     let execOptions: any = {};
     const exec = vi.fn(async (command: string, options?: any) => {
-      execCommand = command;
-      execOptions = options ?? {};
-      return { exitCode: 0, success: true, stdout: "", stderr: "" };
+      if (command.includes(" deploy ")) {
+        execCommand = command;
+        execOptions = options ?? {};
+      }
+      return {
+        exitCode: 0,
+        success: true,
+        stdout: command.includes(" secret list ") ? "[]" : "",
+        stderr: "",
+      };
     });
     const { session, writes } = sandboxStub(exec);
 
@@ -582,12 +584,7 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
         written.set(path, String(content));
       }),
       readFile: vi.fn(),
-      exec: vi.fn(async () => ({
-        exitCode: 0,
-        success: true,
-        stdout: "",
-        stderr: "",
-      })),
+      exec: okWranglerExec(""),
       destroy: vi.fn(async () => {}),
     };
 
@@ -614,12 +611,7 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
         written.set(path, String(content));
       }),
       readFile: vi.fn(),
-      exec: vi.fn(async () => ({
-        exitCode: 0,
-        success: true,
-        stdout: "",
-        stderr: "",
-      })),
+      exec: okWranglerExec(""),
       destroy: vi.fn(async () => {}),
     };
     const bucket = r2();
@@ -650,7 +642,11 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
       binding: "ASSETS",
     });
     expect(config.main).toBe("index.js");
-    expect(session.exec).toHaveBeenCalledOnce();
+    // deploy, followed by stale MORPH_ACCESS_HANDOFF_KEY secret cleanup listing.
+    expect(session.exec.mock.calls.map(([cmd]: [string]) => cmd)).toEqual([
+      expect.stringContaining("wrangler deploy "),
+      expect.stringContaining("wrangler secret list --name morph-theme-sf-1 --format json"),
+    ]);
   });
 });
 
@@ -668,12 +664,7 @@ describe("SandboxWranglerThemeWorkerDeployer with the release/Worker build match
         written.set(path, String(content));
       }),
       readFile: vi.fn(),
-      exec: vi.fn(async () => ({
-        exitCode: 0,
-        success: true,
-        stdout: "Current Version ID: 1a2b3c4d-5e6f",
-        stderr: "",
-      })),
+      exec: okWranglerExec(),
       destroy: vi.fn(async () => {}),
     };
     return { session, written };

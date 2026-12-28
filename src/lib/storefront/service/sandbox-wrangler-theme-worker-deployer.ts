@@ -1,5 +1,6 @@
 import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
+import { composeStaticHeadersFile } from "../theme-framework/pages-routing-config";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "../theme-framework/theme-toolchains";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import { sandboxPackedWriter } from "@/lib/storefront/compiler/sandbox-file-writer";
@@ -32,6 +33,10 @@ import type {
   SiteSecretValue,
 } from "../site-bindings/site-secret-source";
 import { SITE_BINDING_NAME } from "../site-bindings/site-binding-admission";
+import {
+  derivePagesAccessHandoffKey,
+  MORPH_ACCESS_HANDOFF_KEY_VAR,
+} from "../pages-access-guard";
 
 const DEPLOY_ROOT = "/workspace/deploy";
 const SERVER_DIR = `${DEPLOY_ROOT}/server`;
@@ -236,6 +241,9 @@ function siteBindingsConfig(
       case "kv":
         add("kv_namespaces", { binding: binding.name, id: binding.namespaceId });
         break;
+      case "analytics_engine":
+        add("analytics_engine_datasets", { binding: binding.name, dataset: binding.dataset });
+        break;
       case "send_email":
         add("send_email", {
           name: binding.name,
@@ -306,6 +314,7 @@ export function wranglerDeployConfig(
     assets: {
       directory: "../client",
       ...(plan.assetsBinding ? { binding: plan.assetsBinding } : {}),
+      ...(plan.notFoundHandling ? { not_found_handling: plan.notFoundHandling } : {}),
       ...(buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
     },
     // Written only for a build that caches its pages, so every other config is
@@ -409,6 +418,8 @@ export type SandboxWranglerDeployerOptions = Readonly<{
    * (`SITE_SECRET_MISSING`); a plan that declares none never reads it.
    */
   siteSecrets?: SiteSecretSourceFactory;
+  /** Master secret used to derive per-build `MORPH_ACCESS_HANDOFF_KEY` Worker secrets. */
+  accessHandoffSecret?: string;
 }>;
 
 /**
@@ -615,6 +626,24 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         secretNames.map((name) => [name, read.get(name)!.valueVersion]),
       );
     }
+    if (request.plan.accessGatedByCore) {
+      const master = this.options.accessHandoffSecret?.trim();
+      if (!master) {
+        return {
+          success: false,
+          reason: "MISSING_ACCESS_HANDOFF_SECRET",
+          message:
+            "MISSING_ACCESS_HANDOFF_SECRET: Protected Pages Functions routes require THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) for cryptographic handoff. Nothing was deployed.",
+        };
+      }
+      const subkey = await derivePagesAccessHandoffKey(
+        master,
+        request.storefrontId,
+        request.themeBuildId,
+      );
+      secretValues = secretValues ? new Map(secretValues) : new Map();
+      secretValues.set(MORPH_ACCESS_HANDOFF_KEY_VAR, subkey);
+    }
 
     let sandbox: CloudflareSandboxSession | null = null;
     const varValues = deploymentVarValues(request.plan);
@@ -710,11 +739,20 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       await writer.flush();
 
       // Static assets can be answered before the Worker runs, so headers the
-      // Worker sets never reach them; the platform's `_headers` does.
+      // Worker sets never reach them; the composed `_headers` keeps platform
+      // SVG/MD/PDF isolation rules last so they always win.
       await sandbox.writeFile(
         `${CLIENT_DIR}/_headers`,
-        svgIsolationHeadersFile(),
+        request.plan.staticHeaders
+          ? composeStaticHeadersFile(request.plan.staticHeaders)
+          : svgIsolationHeadersFile(),
       );
+      if (request.plan.staticRedirects) {
+        await sandbox.writeFile(
+          `${CLIENT_DIR}/_redirects`,
+          request.plan.staticRedirects,
+        );
+      }
 
       if (buildMatch) {
         await sandbox.writeFile(
@@ -810,13 +848,15 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       );
 
       // `wrangler deploy` keeps every secret it is not given, so a secret a
-      // later build stopped declaring stays readable by the Worker. Removed
-      // here, after the new version is live (the running code no longer
-      // declares it). Names Morph reserves are Morph's own and kept. A
-      // listing that cannot be read fails the deployment: the release is not
-      // reported as deployed while an undeclared secret may remain.
-      if (request.plan.site) {
-        const declared = new Set(request.plan.site.secretNames);
+      // later build stopped declaring — or `MORPH_ACCESS_HANDOFF_KEY` once the
+      // last protected route is removed, even when `plan.site` is absent —
+      // stays readable by the Worker. Removed here, after the new version is
+      // live. Without `plan.site`, only `MORPH_ACCESS_HANDOFF_KEY` is removed
+      // so out-of-band customer secrets and other `MORPH_*` secrets remain
+      // untouched. A listing that cannot be read fails the deployment: the
+      // release is not reported as deployed while a stale secret may remain.
+      if (request.plan.site || !request.plan.accessGatedByCore) {
+        const declared = new Set(request.plan.site?.secretNames ?? []);
         const env = { ...invocation.env };
         const listed = await sandbox.exec(
           wranglerSecretListCommand(request.plan.scriptName),
@@ -825,9 +865,17 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         if (!(listed.success ?? listed.exitCode === 0)) {
           throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
         }
-        const stale = listedSecretNames(listed.stdout ?? "").filter(
-          (name) => !declared.has(name) && !MORPH_RESERVED_NAME.test(name),
-        );
+        const stale = listedSecretNames(listed.stdout ?? "").filter((name) => {
+          if (!request.plan.site) {
+            return name === MORPH_ACCESS_HANDOFF_KEY_VAR;
+          }
+          return (
+            !declared.has(name) &&
+            (name === MORPH_ACCESS_HANDOFF_KEY_VAR
+              ? !request.plan.accessGatedByCore
+              : !MORPH_RESERVED_NAME.test(name))
+          );
+        });
         for (const name of stale) {
           const deleted = await sandbox.exec(
             wranglerSecretDeleteCommand(request.plan.scriptName, name),

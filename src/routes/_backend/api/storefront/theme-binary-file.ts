@@ -43,6 +43,12 @@ export const Route = createFileRoute(
           getSessionUser,
           saveBinaryFile: (...args) => themeSourceStore.saveBinaryFile(...args),
           stageBinaryFile: (...args) => themeSourceStore.stageBinaryFile(...args),
+          stageTextBlobFile: themeSourceStore.stageTextBlobFile
+            ? (...args) => themeSourceStore.stageTextBlobFile!(...args)
+            : undefined,
+          stageImportBatch: themeSourceStore.stageImportBatch
+            ? (...args) => themeSourceStore.stageImportBatch!(...args)
+            : undefined,
           saveFilesBatch: (...args) => themeSourceStore.saveFilesBatch(...args),
           missingBinaryDigests: (...args) =>
             themeSourceStore.missingBinaryDigests(...args),

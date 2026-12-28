@@ -20,6 +20,12 @@ export type ThemeCompilerInput = {
     digest: string;
     sizeBytes: number;
   }>;
+  /** Large UTF-8 text files stored by digest in R2; omitted when empty. */
+  textBlobFiles?: ReadonlyArray<{
+    path: string;
+    digest: string;
+    sizeBytes: number;
+  }>;
   entry?: string;
   /**
    * The framework the input is built for (`ThemeFrameworkId`). Absent and

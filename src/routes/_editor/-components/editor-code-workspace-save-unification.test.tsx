@@ -264,6 +264,7 @@ function renderWorkspace(options?: {
     {
       files,
       binaryFiles: [],
+      textBlobFiles: [],
       tree: buildFileTree(files),
       sourceGeneration: 1,
       latestPublishedRevision: PUBLISHED,

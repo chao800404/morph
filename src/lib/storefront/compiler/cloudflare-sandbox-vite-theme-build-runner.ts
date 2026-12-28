@@ -79,6 +79,7 @@ import {
 } from "../theme-framework";
 import {
   shortToolchainId,
+  SANDBOX_PLATFORM_WRANGLER_BIN,
   themeToolchainById,
   unregisteredToolchainRefusal,
   type ThemeToolchain,
@@ -694,9 +695,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
 
-    // Binary files: the same containment, and something to read them with.
+    // Binary and large UTF-8 text-blob files: the same containment, and something to read them with.
     const binaryFiles = input.binaryFiles ?? [];
-    for (const file of binaryFiles) {
+    const textBlobFiles = input.textBlobFiles ?? [];
+    const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
+    for (const file of blobBackedFiles) {
       const refusal = refuseThemeWorkspacePath(file.path);
       if (refusal) {
         addLog("error", refusal);
@@ -713,9 +716,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
     const readBinaryFile = input.readBinaryFile;
-    if (binaryFiles.length > 0 && !readBinaryFile) {
+    if (blobBackedFiles.length > 0 && !readBinaryFile) {
       const msg =
-        "BINARY_LOADER_MISSING: The build holds binary files but nothing can read their bytes.";
+        "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.";
       addLog("error", msg);
       return {
         success: false,
@@ -850,7 +853,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const dependencyStart = Date.now();
       const binaries = readBuildBinaries(
         sandboxSession,
-        binaryFiles,
+        blobBackedFiles,
         this.sourceBlobKey,
       );
       if (dependencyInstall) {
@@ -1010,7 +1013,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const prepared = themeFramework(input.framework).planWorkspace({
         files: [
           ...input.files,
-          ...binaryFiles.map((file) => ({
+          ...blobBackedFiles.map((file) => ({
             path: file.path,
             binary: { digest: file.digest, sizeBytes: file.sizeBytes },
           })),
@@ -1556,6 +1559,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           path: `${root}/${file.path}`,
           binary: { digest: file.digest, sizeBytes: file.sizeBytes },
         })),
+        ...(input.textBlobFiles ?? []).map((file) => ({
+          path: `${root}/${file.path}`,
+          binary: { digest: file.digest, sizeBytes: file.sizeBytes },
+        })),
       ],
       context.binaries,
       loadBinary,
@@ -1617,7 +1624,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const compileStart = Date.now();
-    const built = await sandbox.exec(commandLine, {
+    let built = await sandbox.exec(commandLine, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
       timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
@@ -1636,6 +1643,27 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           .join(" "),
       },
     });
+    if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {
+      addLog("info", "Compiling Cloudflare Pages Functions with platform Wrangler in Sandbox.");
+      const wranglerArgs = plan.pagesFunctionsCompile.args
+        .map((arg) => `'${arg.replace(/'/g, "'\\''")}'`)
+        .join(" ");
+      const pagesCmd = `mkdir -p .morph && ${SANDBOX_PLATFORM_WRANGLER_BIN} ${wranglerArgs}`;
+      const pagesBuilt = await sandbox.exec(pagesCmd, {
+        cwd: root,
+        timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
+        timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
+        env: {
+          CI: "true",
+          WRANGLER_SEND_METRICS: "false",
+          WRANGLER_HIDE_BANNER: "true",
+        },
+      });
+      if (pagesBuilt.stdout) addLog("info", pagesBuilt.stdout);
+      if (!(pagesBuilt.success ?? pagesBuilt.exitCode === 0)) {
+        built = pagesBuilt;
+      }
+    }
     const unreadFiles = publicFilesMarked
       ? await readUnreadFiles(sandbox, root)
       : new Set<string>();
@@ -1697,10 +1725,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // at a time, and the artifact's files are read when they are stored.
     const budget = {
       maxFiles:
-        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+        this.maxSourceFiles +
+        binaryFiles.length +
+        (input.textBlobFiles?.length ?? 0) +
+        2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        (input.textBlobFiles ?? []).reduce((sum, file) => sum + file.sizeBytes, 0) +
         this.maxOutputSizeBytes,
     };
     let readListed: ((relative: string) => Promise<Uint8Array>) | null = null;

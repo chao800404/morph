@@ -531,16 +531,17 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         }
       }
 
-      // Binary files, one at a time: read, checked, written, released, so a
-      // build never holds more than one file's bytes. The containment rule
-      // is the one source is held to.
+      // Binary and large UTF-8 text-blob files, one at a time: read, checked,
+      // written, released, so a build never holds more than one file's bytes.
       const binaryFiles = input.binaryFiles ?? [];
-      if (binaryFiles.length > 0 && !input.readBinaryFile) {
+      const textBlobFiles = input.textBlobFiles ?? [];
+      const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
+      if (blobBackedFiles.length > 0 && !input.readBinaryFile) {
         throw new Error(
-          "BINARY_LOADER_MISSING: The build holds binary files but nothing can read their bytes.",
+          "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.",
         );
       }
-      for (const file of binaryFiles) {
+      for (const file of blobBackedFiles) {
         const refusal = refuseThemeWorkspacePath(file.path);
         if (refusal) throw new Error(refusal);
         const fullPath = path.resolve(tempDir, file.path);
@@ -1444,6 +1445,32 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           maxBuffer: 16 * 1024 * 1024,
         },
       );
+      if (plan.pagesFunctionsCompile) {
+        await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });
+        const wranglerEntry = path.join(
+          path.resolve(process.cwd(), "node_modules/wrangler/bin/wrangler.js"),
+        );
+        addLog("info", "Compiling Cloudflare Pages Functions with official Wrangler.");
+        await promisify(execFile)(
+          process.execPath,
+          [wranglerEntry, ...plan.pagesFunctionsCompile.args],
+          {
+            cwd: tempDir,
+            env: {
+              PATH: process.env.PATH,
+              HOME: tempDir,
+              CI: "true",
+              WRANGLER_SEND_METRICS: "false",
+              WRANGLER_HIDE_BANNER: "true",
+              ...(process.platform === "win32"
+                ? { SystemRoot: process.env.SystemRoot }
+                : {}),
+            },
+            timeout: Math.max(1, this.maxDurationMs - (Date.now() - startTime)),
+            maxBuffer: 16 * 1024 * 1024,
+          },
+        );
+      }
     } catch (error) {
       const detail = error as {
         stdout?: string;
@@ -1539,12 +1566,17 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     maxBytes: number;
   } {
     const binaryFiles = input.binaryFiles ?? [];
+    const textBlobFiles = input.textBlobFiles ?? [];
     return {
       maxFiles:
-        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+        this.maxSourceFiles +
+        binaryFiles.length +
+        textBlobFiles.length +
+        2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        textBlobFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
         this.maxOutputSizeBytes,
     };
   }

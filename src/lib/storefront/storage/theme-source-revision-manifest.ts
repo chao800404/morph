@@ -1,5 +1,6 @@
 import {
   isBinaryThemeFile,
+  isUtf8BlobThemeFile,
   type StorefrontThemeWorkspaceEntryDTO,
   type ThemeSourceRevisionManifest,
   type ThemeSourceRevisionManifestFile,
@@ -89,6 +90,18 @@ export async function persistThemeSourceRevisionBlobs(
       });
       continue;
     }
+    if (isUtf8BlobThemeFile(file)) {
+      // Already validated & stored immutably in R2 during staging.
+      manifestFiles.push({
+        path: file.path,
+        digest: file.blobDigest,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType,
+        isEntry: file.isEntry,
+        encoding: "utf8-blob",
+      });
+      continue;
+    }
     const digest = calculateThemeSourceSha256(file.content);
     const sizeBytes = new TextEncoder().encode(file.content).byteLength;
     if (!options.knownDigests?.has(digest) && !pending.has(digest)) {
@@ -110,7 +123,9 @@ export async function persistThemeSourceRevisionBlobs(
   await runBounded(
     [...pending.values()],
     THEME_SOURCE_BLOB_PUT_CONCURRENCY,
-    (blob) => blobStore.putImmutable(blob),
+    async (blob) => {
+      await blobStore.putImmutable(blob);
+    },
   );
 
   return {

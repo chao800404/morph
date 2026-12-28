@@ -66,6 +66,13 @@ import {
   nativeBuildLoaderSource,
 } from "./tanstack-start-native-wrapper";
 import { coreServedRouteWarnings } from "./core-served-routes";
+import {
+  collectPagesFunctionsArtifact,
+  detectPagesFunctionsProject,
+  PAGES_META_PATH,
+  PAGES_WORKER_BUNDLE_PATH,
+  type PagesFunctionsMetadata,
+} from "./pages-functions";
 import { parseJsonc } from "./jsonc";
 import { wranglerImagesBinding } from "./theme-images-binding";
 import { finishSiteBindingDeclaration, isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
@@ -229,34 +236,17 @@ export function planNativeAstroBuild(
     authoredFiles.map((file) => [file.path, file.content]),
   );
 
-  // Pages deploys functions/ separately. A Worker artifact containing only
-  // the Astro output would silently lose these routes and their bindings.
-  if (
-    authoredFiles.some(({ path }) => /^functions\/.+\.[cm]?[jt]s$/.test(path)) &&
-    ROOT_WRANGLER_FILES.some((path) => {
-      const text = byPath.get(path);
-      if (!text) return false;
-      if (path === "wrangler.toml") {
-        // Only refine the diagnostic for an already unsupported TOML file.
-        return /^[ \t]*pages_build_output_dir[ \t]*=/m.test(text);
-      }
-      try {
-        const config = parseJsonc(text);
-        return (
-          config !== null &&
-          typeof config === "object" &&
-          "pages_build_output_dir" in config &&
-          typeof config.pages_build_output_dir === "string"
-        );
-      } catch {
-        return false; // Leave invalid configs to the existing Wrangler checks.
-      }
-    })
-  ) {
-    return refuseNativeBuild(
-      "NATIVE_WRANGLER_CONFIG",
-      "Cloudflare Pages Functions detected (pages_build_output_dir and functions/). Morph builds Workers and cannot deploy those routes or their bindings. Keep the Pages deployment until the routes and bindings have been migrated and verified. Converting the config format alone will not preserve them.",
-    );
+  // Detect Cloudflare Pages Functions (`pages_build_output_dir` + `functions/`).
+  // Built through Astro + official `wrangler pages functions build` (never
+  // silently downgraded to static HTML).
+  const pagesDetection = detectPagesFunctionsProject(authoredFiles);
+  if (pagesDetection.kind === "refused") {
+    return pagesDetection.refusal;
+  }
+  const pagesFunctions =
+    pagesDetection.kind === "pages-functions" ? pagesDetection : null;
+  if (pagesFunctions) {
+    warnings.push(...pagesFunctions.warnings);
   }
 
   const configs = ASTRO_CONFIG_FILES.filter((path) => byPath.has(path));
@@ -314,9 +304,13 @@ export function planNativeAstroBuild(
       `The project has ${rootWranglerFiles[0]} but no ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it is built with Astro ${astroVersion} and @astrojs/cloudflare ${adapterVersion}, which no longer reads Wrangler configuration files. Run \`cf migrate --bundler vite\` to write ${ASTRO_CLOUDFLARE_CONFIG_PATH}, then remove ${rootWranglerFiles[0]}; or remove ${rootWranglerFiles[0]} to use the adapter's defaults.`,
     );
   }
-  const projectFiles = refuseNativeProjectFiles(
-    authoredFiles.map((file) => file.path),
-  );
+  const projectFiles = pagesFunctions
+    ? refuseNativeProjectFiles(
+        authoredFiles
+          .map((file) => file.path)
+          .filter((path) => path !== "wrangler.toml"),
+      )
+    : refuseNativeProjectFiles(authoredFiles.map((file) => file.path));
   if (projectFiles) return projectFiles;
 
   const reserved = refuseNativeReservedPaths(authoredFiles);
@@ -330,8 +324,9 @@ export function planNativeAstroBuild(
   }
 
   // The adapter reads a wrangler.toml as readily as a .jsonc, and Morph reads
-  // no TOML: its bindings would reach the build unchecked.
-  if (byPath.has("wrangler.toml")) {
+  // no TOML outside Pages Functions projects: its bindings would reach the
+  // build unchecked.
+  if (!pagesFunctions && byPath.has("wrangler.toml")) {
     return refuseNativeBuild(
       "NATIVE_WRANGLER_CONFIG",
       "The project has a wrangler.toml, which Morph cannot read; write it as wrangler.jsonc, or remove it to use the adapter's defaults.",
@@ -347,7 +342,7 @@ export function planNativeAstroBuild(
   const hasOwnWranglerConfig =
     byPath.has("wrangler.jsonc") || byPath.has("wrangler.json");
   const wrangler =
-    setup === "wrangler" && hasOwnWranglerConfig
+    !pagesFunctions && setup === "wrangler" && hasOwnWranglerConfig
       ? planNativeWranglerConfig(byPath)
       : null;
   if (wrangler && !wrangler.ok) return wrangler;
@@ -362,9 +357,15 @@ export function planNativeAstroBuild(
   }
 
   const workspaceFiles: SourceFile[] = authoredFiles.filter(
-    (file) => !MORPH_OWNED.has(file.path),
+    (file) => !MORPH_OWNED.has(file.path) && file.path !== PAGES_META_PATH,
   );
   if (wrangler) workspaceFiles.push(wrangler.file);
+  if (pagesFunctions) {
+    workspaceFiles.push({
+      path: PAGES_META_PATH,
+      content: `${JSON.stringify(pagesFunctions.metadata, null, 2)}\n`,
+    });
+  }
   const staticWorker = planAstroStaticWorker(authoredFiles);
   workspaceFiles.push(
     ...astroPrerenderWorkspaceFiles({
@@ -406,6 +407,9 @@ export function planNativeAstroBuild(
       ASTRO_TELEMETRY_DISABLED: "1",
     },
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
+    ...(pagesFunctions
+      ? { pagesFunctionsCompile: { args: pagesFunctions.compileArgs } }
+      : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -498,6 +502,30 @@ export async function collectNativeAstroArtifact(
   collections?: StorefrontCollectionsContent,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
   const outputs = asThemeBuildOutputs(input);
+  const pagesMetaRaw = await outputs.readText(PAGES_META_PATH);
+  if (
+    pagesMetaRaw !== undefined ||
+    outputs.has(PAGES_WORKER_BUNDLE_PATH)
+  ) {
+    const pagesMeta = pagesMetaRaw
+      ? (JSON.parse(pagesMetaRaw) as PagesFunctionsMetadata)
+      : (() => {
+          const detected = detectPagesFunctionsProject(sources);
+          if (detected.kind !== "pages-functions") {
+            throw new Error(
+              "NATIVE_ARTIFACT_INCOMPLETE: Pages Functions metadata is missing.",
+            );
+          }
+          return detected.metadata;
+        })();
+    const artifact = await collectPagesFunctionsArtifact(
+      outputs,
+      pagesMeta,
+      sources,
+    );
+    await refuseBuildMachineryInArtifact(artifact);
+    return artifact;
+  }
   const isStatic = staticAstroConfig(sources);
   const deploy = await outputs.readText(NATIVE_DEPLOY_CONFIG_PATH);
   // Which adapter built it is read from what it wrote: the Cloudflare Build
@@ -802,6 +830,16 @@ async function refuseBuildMachineryInArtifact(
 export function astroWranglerSiteBindings(
   files: readonly Readonly<{ path: string; content?: unknown }>[],
 ) {
+  const stringFiles = files.filter(
+    (f): f is { path: string; content: string } => typeof f.content === "string",
+  );
+  const pages = detectPagesFunctionsProject(stringFiles);
+  if (pages.kind === "refused") {
+    throw new Error(pages.refusal.message);
+  }
+  if (pages.kind === "pages-functions") {
+    return pages.metadata.siteBindings;
+  }
   const configs = files.filter(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
   if (!configs.length) return null;
   const file = configs[0]!;

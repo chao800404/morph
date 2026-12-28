@@ -1,4 +1,4 @@
-import { isBinaryThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import { isBlobBackedThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import {
   confirmPublicUrlRewrites,
   type PublicUrlBatchFile,
@@ -57,7 +57,7 @@ export async function planConfirmedPublicUrlRewrite(
   }
   const confirmed = confirmPublicUrlRewrites({
     saved: entries
-      .filter((entry) => !isBinaryThemeFile(entry))
+      .filter((entry) => !isBlobBackedThemeFile(entry))
       .map((entry) => ({
         id: entry.id,
         path: entry.path,

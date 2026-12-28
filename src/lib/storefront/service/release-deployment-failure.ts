@@ -43,6 +43,8 @@ const EXPLANATIONS: Record<ReleaseDeploymentFailureCode, string> = {
   DEPLOYER_NOT_CONFIGURED:
     "Theme Worker deployment is not configured in this environment",
   CREDENTIALS_MISSING: "Cloudflare deployment credentials are not configured",
+  MISSING_ACCESS_HANDOFF_SECRET:
+    "protected Pages Functions routes require THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) for cryptographic handoff",
   ARTIFACT_UNREADABLE: "a file of the build could not be read",
   UPLOAD_REJECTED: "Cloudflare rejected the upload",
   DEPLOY_TIMEOUT: "the deployment timed out",

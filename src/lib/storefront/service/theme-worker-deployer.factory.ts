@@ -66,6 +66,14 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
   }
 
   const releaseWorkerMatch = releaseWorkerMatchEnabled(bindings);
+  const accessHandoffSecret =
+    (typeof bindings.THEME_PREVIEW_SECRET === "string" &&
+    bindings.THEME_PREVIEW_SECRET.trim() !== ""
+      ? bindings.THEME_PREVIEW_SECRET
+      : typeof bindings.BETTER_AUTH_SECRET === "string" &&
+          bindings.BETTER_AUTH_SECRET.trim() !== ""
+        ? bindings.BETTER_AUTH_SECRET
+        : undefined);
   const siteSecrets = (storefrontId: string) => ({
     read: (names: string[]) =>
       readSiteSecretsForDeploy(storefrontId, "publish", names),
@@ -77,6 +85,7 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
       credentials: { apiToken, accountId },
       releaseWorkerMatch,
       siteSecrets,
+      accessHandoffSecret,
     });
   }
 
@@ -91,5 +100,6 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
     // the publish environment only. A Build Preview never deploys through
     // here and gets none.
     siteSecrets,
+    accessHandoffSecret,
   });
 }

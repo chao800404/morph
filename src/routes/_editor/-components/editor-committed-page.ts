@@ -4,6 +4,7 @@ import {
   type StorefrontThemeFileTreeNode,
   type StorefrontThemeListedPublishedRevisionDTO,
   type StorefrontThemeRevisionDTO,
+  type StorefrontThemeUtf8BlobFileDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import {
   buildFileTree,
@@ -14,6 +15,7 @@ import {
 export type ThemeFilesSnapshot = {
   files: StorefrontThemeFileDTO[];
   binaryFiles?: StorefrontThemeBinaryFileDTO[];
+  textBlobFiles?: StorefrontThemeUtf8BlobFileDTO[];
   tree: StorefrontThemeFileTreeNode[];
   sourceGeneration: number;
   latestPublishedRevision?:
@@ -106,7 +108,11 @@ export function withCommittedPage<T extends ThemeFilesSnapshot>(
   return {
     ...current,
     files,
-    tree: buildFileTree([...files, ...(current.binaryFiles ?? [])]),
+    tree: buildFileTree([
+      ...files,
+      ...(current.binaryFiles ?? []),
+      ...(current.textBlobFiles ?? []),
+    ]),
     sourceGeneration: committed.sourceGeneration,
   };
 }

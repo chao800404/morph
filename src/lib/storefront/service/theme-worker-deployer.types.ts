@@ -31,7 +31,9 @@ export type ThemeWorkerDeploymentFailureReason =
   | "DEPLOY_TIMEOUT"
   | "DEPLOY_ERROR"
   /** A secret the build declares has no value; nothing was deployed. */
-  | "SITE_SECRET_MISSING";
+  | "SITE_SECRET_MISSING"
+  /** Protected Pages Functions route requires the Access handoff secret; nothing was deployed. */
+  | "MISSING_ACCESS_HANDOFF_SECRET";
 
 export type ThemeWorkerDeploymentResult =
   | {
