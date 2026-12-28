@@ -460,7 +460,13 @@ export function checkThemePublicPath(
     return { ok: false, reason: "unsafe-path" };
   }
   const segments = urlPath.slice(1).split("/");
-  if (segments.some((segment) => segment.startsWith("."))) {
+  // Discovery documents still go through normal MIME, byte and route checks.
+  if (
+    segments.some((segment) => segment.startsWith(".")) &&
+    !/^\/\.well-known\/(?:security\.txt|agent-skills\/(?:index\.json|[a-z0-9][a-z0-9-]{0,63}\/SKILL\.md))$/.test(
+      urlPath,
+    )
+  ) {
     return { ok: false, reason: "hidden-file" };
   }
   const lowered = urlPath.toLowerCase();
