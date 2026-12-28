@@ -1073,17 +1073,17 @@ it("preserves only Pages configuration as inline public text from staged import 
     await import("./storage/d1-theme-storage");
   await db.d1
     .prepare(
-      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('s7','ch7','Store','active','now','now')",
+      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('pages-store','pages-channel','Store','active','now','now')",
     )
     .run();
   await db.d1
     .prepare(
-      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('t7','s7','Theme','draft',1,'astro','now','now')",
+      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('pages-theme','pages-store','Theme','draft',1,'astro','now','now')",
     )
     .run();
   const scope = {
-    storefrontId: "s7",
-    themeId: "t7",
+    storefrontId: "pages-store",
+    themeId: "pages-theme",
     createdBy: "actor",
     sessionId: randomUUID(),
   };
@@ -1123,10 +1123,10 @@ it("preserves only Pages configuration as inline public text from staged import 
     batchIds: ["config"],
     expectedSourceGeneration: 1,
   });
-  const { revisions } = await history.listRevisions("s7", "t7");
+  const { revisions } = await history.listRevisions("pages-store", "pages-theme");
   const rev = (await history.materializeRevision(
-    "s7",
-    "t7",
+    "pages-store",
+    "pages-theme",
     revisions[0]!.id,
   ))!;
   const result = normalizeRevisionSnapshot(rev.snapshot, rev.id, {
