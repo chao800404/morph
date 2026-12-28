@@ -883,6 +883,8 @@ it("offers opt-in NUL-to-\\u0000 repair only when every NUL byte lies inside JS/
   );
   expect(hugeIssue?.excludable).toBe(true);
   expect(hugeIssue?.message).toContain("25.00 MiB");
+  expect(hugeIssue?.message).toContain("source import limit");
+  expect(hugeIssue?.message).not.toContain("static asset limit");
   const nulIssue = review.issues.find((i) => i.path === "src/lib/keys.ts");
   expect(nulIssue?.fix).toContain("Replace 4 literal NUL bytes");
 

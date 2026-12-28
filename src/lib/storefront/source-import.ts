@@ -815,6 +815,12 @@ export async function reviewImport(
   progress?: (message: string) => void,
   options?: ReviewImportOptions,
 ): Promise<ReadyImport | ImportProblems> {
+  function oversizedImportMessage(path: string): string {
+    const limit = formatSizeWithBytes(limits.maxFileBytes);
+    return path.startsWith("src/")
+      ? `Exceeds Morph's ${limit} source import limit. Cloudflare checks the built output separately. Excluding source files may invalidate build integrity checks.`
+      : `Exceeds Cloudflare's ${limit} static asset limit. Optimize/resize this image, serve it from R2, or explicitly exclude it from this import if it is an unused archive file.`;
+  }
   const largeSite = options?.mode === "large-site";
   const singleTextLimit = largeSite
     ? IMPORT_MAX_TEXT_BLOB_FILE_BYTES
@@ -941,8 +947,7 @@ export async function reviewImport(
       if (largeSite && error instanceof OversizedZipEntryError) {
         issues.push({
           path,
-          message:
-            `Exceeds Cloudflare's ${formatSizeWithBytes(limits.maxFileBytes)} static asset limit. Optimize/resize this image, serve it from R2, or explicitly exclude it from this import if it is an unused archive file.`,
+          message: oversizedImportMessage(path),
           excludable: true,
         });
         continue;
@@ -955,8 +960,7 @@ export async function reviewImport(
         if (largeSite) {
           issues.push({
             path,
-            message:
-              `Exceeds Cloudflare's ${formatSizeWithBytes(limits.maxFileBytes)} static asset limit (${formatSizeWithBytes(size)}). Optimize/resize this image, serve it from R2, or explicitly exclude it from this import if it is an unused archive file.`,
+            message: oversizedImportMessage(path),
             excludable: true,
           });
           continue;
@@ -1050,7 +1054,7 @@ export async function reviewImport(
             : `${lines.slice(0, 6).join(", ")} (+${lines.length - 6} more)`;
         const issue: ImportIssue = {
           path,
-          message: `Contains literal NUL byte(s) at ${lines.length === 1 ? "line" : "lines"} ${lineText}; save as UTF-8 without null bytes.`,
+          message: `Contains literal NUL byte(s) at ${lines.length === 1 ? "line" : "lines"} ${lineText}; changing source bytes can invalidate integrity checks. Do not apply repairs to hash-verified sources.`,
           fix: action?.label,
         };
         issues.push(issue);

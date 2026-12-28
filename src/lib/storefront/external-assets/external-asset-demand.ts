@@ -45,6 +45,28 @@ const REMOTE_IMAGE_CONFIG_RE =
 const REMOTE_FONT_CONFIG_RE = /\b(?:fontProviders|fonts)\s*[:.(]/;
 const INFER_REMOTE_IMAGE_RE = /\b(?:inferSize|inferRemoteSize)\b/;
 
+// Only recognize a literal prebuild command. Never forward a shell string,
+// package-manager lifecycle hooks or flags to the isolated probe.
+function startAssetScript(files: readonly SourceFile[]): string | undefined {
+  const pkg = files.find((file) => file.path === "package.json");
+  if (!pkg || files.some((file) => ASTRO_CONFIG_RE.test(file.path))) return;
+  let manifest;
+  try {
+    manifest = JSON.parse(pkg.content);
+  } catch {
+    return;
+  }
+  if (!manifest?.dependencies?.["@tanstack/react-start"]) return;
+  const scripts = manifest.scripts;
+  if (typeof scripts?.build !== "string") return;
+  const name = /^(?:pnpm|npm|bun) run ([\w:-]+) && vite build$/.exec(scripts.build)?.[1];
+  if (!name || !Object.hasOwn(scripts, name) || typeof scripts[name] !== "string") return;
+  const script = /^tsx (scripts\/[\w-]+\.[cm]?[jt]sx?)$/.exec(scripts[name])?.[1];
+  if (script && files.some((file) =>
+    file.path === script && /\bfetch\s*\(\s*['"]https:\/\/fonts\.googleapis\.com\/css2?\?/.test(file.content)
+  )) return script;
+}
+
 /**
  * Pure fast-path pre-check (`<2ms`) so sites without build-time remote image
  * or font indicators incur zero probe time, zero network calls, and zero R2 ops.
@@ -54,6 +76,8 @@ export function mayHaveBuildTimeExternalAssetDemand(
 ): Readonly<{ mayHaveDemand: boolean; reasons: string[]; precheckMs: number }> {
   const start = Date.now();
   const reasons: string[] = [];
+  const script = startAssetScript(files);
+  if (script) reasons.push(script + ": build-time font request");
 
   for (const file of files) {
     if (ASTRO_CONFIG_RE.test(file.path)) {
@@ -194,7 +218,21 @@ export async function discoverBuildTimeExternalAssetDemands(args: {
       Boolean(args.seedEntries && args.seedEntries.length > 0) &&
       Boolean(args.loadBinary);
 
-    const plan = planNativeAstroBuild(args.files, {
+    const script = startAssetScript(args.files);
+    if (script) {
+      for (const file of [...args.files, ...(args.binaryFiles ?? [])]) {
+        if (file.path.includes("\\") || path.isAbsolute(file.path) ||
+          file.path.split("/").some((part) => !part || [".", "..", ".morph", "node_modules"].includes(part))) {
+          throw new Error("WORKSPACE_PATH_ESCAPE: " + file.path);
+        }
+      }
+    }
+    const plan = script ? {
+      ok: true as const,
+      workspaceFiles: args.files,
+      command: ["tsx", script],
+      env: {} as Record<string, string>,
+    } : planNativeAstroBuild(args.files, {
       allowedPackages: args.approvedDependencies
         ? [...args.approvedDependencies]
         : undefined,

@@ -562,3 +562,33 @@ describe("confirmed offline asset reuse", () => {
     })).rejects.toThrow("CORRUPT_EXTERNAL_ASSET_MANIFEST");
   });
 });
+
+it("probes only the literal Start build script in isolation and preserves font variants", async () => {
+  const script = "scripts/cards.tsx";
+  const url = "https://fonts.googleapis.com/css2?family=Figtree";
+  const files = [
+    { path: "package.json", content: JSON.stringify({
+      dependencies: { "@tanstack/react-start": "1.167.13" },
+      scripts: { build: "pnpm run cards && vite build", cards: "tsx " + script },
+    }) },
+    { path: script, content: `fetch("${url}")` },
+  ];
+  const toolchain = themeToolchainForFramework("tanstack-start");
+  await expect(discoverBuildTimeExternalAssetDemands({ files, toolchain }))
+    .rejects.toThrow("EXTERNAL_ASSET_ISOLATION_REQUIRED");
+  const runOffline = vi.fn(async () =>
+    JSON.stringify({ url, kind: "font-stylesheet", varyUserAgent: "Test UA" }));
+  const result = await discoverBuildTimeExternalAssetDemands({ files, toolchain, runOffline });
+  expect(runOffline).toHaveBeenCalledWith(expect.objectContaining({ command: ["tsx", script] }));
+  expect(result.demands).toMatchObject([{ url, varyUserAgent: "Test UA" }]);
+  await expect(discoverBuildTimeExternalAssetDemands({
+    files: [...files, { path: "../escape", content: "" }], toolchain, runOffline,
+  })).rejects.toThrow("WORKSPACE_PATH_ESCAPE");
+  for (const replacement of ["tsx ../cards.tsx", "tsx scripts/cards.tsx && another", "vite build"]) {
+    const changed = files.map((file) => ({
+      ...file, content: file.content.replace("tsx " + script, replacement),
+    }));
+    expect(mayHaveBuildTimeExternalAssetDemand(changed).mayHaveDemand).toBe(false);
+  }
+  expect(runOffline).toHaveBeenCalledTimes(1);
+});
