@@ -40,6 +40,7 @@ export const EXTERNAL_ASSET_LIMITS = {
   maxSingleImageBytes: 10 * 1024 * 1024,
   maxSingleFontBytes: 5 * 1024 * 1024,
   maxSingleMetadataBytes: 2 * 1024 * 1024,
+  maxFontCatalogBytes: 3 * 1024 * 1024,
   maxTotalBytes: 50 * 1024 * 1024,
   maxRedirects: 5,
   requestTimeoutMs: 15_000,
@@ -121,6 +122,8 @@ export function maxBytesForExternalAssetKind(kind: ExternalAssetKind): number {
     case "font":
       return EXTERNAL_ASSET_LIMITS.maxSingleFontBytes;
     case "font-metadata":
+      // A full Google Fonts catalog exceeds 2 MiB. Keep the CSS cap separate.
+      return EXTERNAL_ASSET_LIMITS.maxFontCatalogBytes;
     case "font-stylesheet":
       return EXTERNAL_ASSET_LIMITS.maxSingleMetadataBytes;
   }

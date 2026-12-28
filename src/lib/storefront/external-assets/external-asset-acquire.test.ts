@@ -9,6 +9,7 @@ import {
 } from "./external-asset-acquire";
 import {
   redactExternalAssetUrlForLog,
+  maxBytesForExternalAssetKind,
   validateExternalAssetUrl,
 } from "./external-asset-types";
 import { calculateThemeSourceSha256 } from "@/lib/storefront/storage/cloudflare-r2-theme-source-blob-store";
@@ -350,4 +351,9 @@ describe("acquireConfirmedExternalAssets dedup & CSS font extraction", () => {
     expect(diff.added).toHaveLength(0);
     expect(diff.removed).toHaveLength(2);
   });
+});
+
+it("bounds font catalogs separately from stylesheets", () => {
+  expect(maxBytesForExternalAssetKind("font-metadata")).toBe(3 * 1024 * 1024);
+  expect(maxBytesForExternalAssetKind("font-stylesheet")).toBe(2 * 1024 * 1024);
 });
