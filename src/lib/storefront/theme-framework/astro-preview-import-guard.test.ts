@@ -408,3 +408,218 @@ it("keeps installed Astro virtual modules under Vite's /@fs without opening othe
     await fs.rm(external, { recursive: true, force: true });
   }
 });
+
+describe("provable Vite-optimized .vite/deps_* resolution", () => {
+  let root = "";
+  let external = "";
+  let resolveDep: ResolveId;
+
+  beforeAll(async () => {
+    root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "morph-astro-guard-deps-")),
+    );
+    external = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "morph-astro-guard-deps-ext-")),
+    );
+    const plan = planAstroPreviewWorkspace({
+      files: astroThemeFiles(),
+      entry: "",
+      buildId: "preview-1",
+      approvedDependencies: new Set(),
+      mode: "preview-server",
+      allowedPackages: ["astro"],
+    });
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const integration = plan.workspaceFiles.find(
+      (file) => file.path === `/workspace/${ASTRO_PREVIEW_INTEGRATION_PATH}`,
+    ) as { content: string };
+    const file = path.join(root, ASTRO_PREVIEW_INTEGRATION_PATH);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, integration.content);
+
+    // Symlink node_modules -> external/node_modules (real Morph layout).
+    const astroSrc = path.join(external, "node_modules/astro/dist/jsx-runtime/index.js");
+    const leftPadSrc = path.join(external, "node_modules/left-pad/index.js");
+    await fs.mkdir(path.dirname(astroSrc), { recursive: true });
+    await fs.mkdir(path.dirname(leftPadSrc), { recursive: true });
+    await fs.writeFile(astroSrc, "export const Fragment = {};\n");
+    await fs.writeFile(leftPadSrc, "export default () => {};\n");
+    await fs.writeFile(path.join(external, "outside.js"), "export default 1;\n");
+    await fs.symlink(path.join(external, "node_modules"), path.join(root, "node_modules"), "dir");
+
+    const depsAstro = path.join(root, ".vite/deps_astro");
+    await fs.mkdir(path.join(depsAstro, "nested"), { recursive: true });
+    await fs.writeFile(path.join(depsAstro, "astro_jsx-runtime.js"), 'import { createVNode } from "./server-D52bfNIL.js";\nexport const Fragment = {};\nexport { createVNode };\n');
+    await fs.writeFile(
+      path.join(depsAstro, "server-D52bfNIL.js"),
+      'import { __exportAll } from "./rolldown-runtime-Cl9McFps.js";\nexport const createVNode = () => ({ __exportAll });\n',
+    );
+    await fs.writeFile(
+      path.join(depsAstro, "rolldown-runtime-Cl9McFps.js"),
+      "// \\0rolldown/runtime.js\nexport const __exportAll = (x) => x;\n",
+    );
+    await fs.writeFile(
+      path.join(depsAstro, "rolldown-runtime-fake.js"),
+      "export const evil = 1;\n",
+    );
+    await fs.writeFile(
+      path.join(depsAstro, "server-D52bfNIL.js.map"),
+      JSON.stringify({ version: 3, sources: [path.relative(depsAstro, astroSrc)] }),
+    );
+    await fs.writeFile(path.join(depsAstro, "chunk-abc.js"), "export {};\n");
+    await fs.writeFile(path.join(depsAstro, "left-pad.js"), 'import { bad } from "./lp-chunk.js";\nexport { bad };\n');
+    await fs.writeFile(path.join(depsAstro, "lp-chunk.js"), "export const bad = 1;\n");
+    await fs.writeFile(
+      path.join(depsAstro, "lp-chunk.js.map"),
+      JSON.stringify({ version: 3, sources: [path.relative(depsAstro, leftPadSrc)] }),
+    );
+    await fs.writeFile(path.join(depsAstro, "orphan-chunk.js"), "export {};\n");
+    await fs.writeFile(
+      path.join(depsAstro, "orphan-chunk.js.map"),
+      JSON.stringify({ version: 3, sources: [path.relative(depsAstro, astroSrc)] }),
+    );
+    await fs.writeFile(path.join(depsAstro, "bad-map-chunk.js"), "export {};\n");
+    await fs.writeFile(
+      path.join(depsAstro, "bad-map-chunk.js.map"),
+      JSON.stringify({ version: 3, sources: [path.relative(depsAstro, path.join(external, "outside.js"))] }),
+    );
+    await fs.writeFile(path.join(depsAstro, "astro_bad-map.js"), 'import "./bad-map-chunk.js";\n');
+    await fs.writeFile(path.join(depsAstro, "forged.js"), "export {};\n");
+    await fs.writeFile(path.join(depsAstro, "outside-dep.js"), "export {};\n");
+    await fs.writeFile(path.join(depsAstro, "unlisted.js"), "export {};\n");
+    await fs.writeFile(path.join(depsAstro, "nested/astro_jsx-runtime.js"), "export {};\n");
+    await fs.writeFile(path.join(root, ".vite/evil.js"), "export {};\n");
+    await fs.symlink(path.join(external, "outside.js"), path.join(depsAstro, "escaped.js"));
+
+    await fs.writeFile(
+      path.join(depsAstro, "_metadata.json"),
+      JSON.stringify({
+        optimized: {
+          "astro/jsx-runtime": {
+            src: path.relative(depsAstro, astroSrc),
+            file: "astro_jsx-runtime.js",
+          },
+          "astro/chunk": {
+            src: path.relative(depsAstro, astroSrc),
+            file: "chunk-abc.js",
+          },
+          "left-pad": {
+            src: path.relative(depsAstro, leftPadSrc),
+            file: "left-pad.js",
+          },
+          "astro/forged": {
+            src: path.relative(depsAstro, leftPadSrc),
+            file: "forged.js",
+          },
+          "astro/outside": {
+            src: path.relative(depsAstro, path.join(external, "outside.js")),
+            file: "outside-dep.js",
+          },
+          "astro/escaped": {
+            src: path.relative(depsAstro, astroSrc),
+            file: "escaped.js",
+          },
+          "astro/bad-map": {
+            src: path.relative(depsAstro, astroSrc),
+            file: "astro_bad-map.js",
+          },
+        },
+        chunks: {
+          "server-D52bfNIL": { file: "server-D52bfNIL.js", isDynamicEntry: false },
+          "rolldown-runtime-Cl9McFps": { file: "rolldown-runtime-Cl9McFps.js", isDynamicEntry: false },
+          "rolldown-runtime-fake": { file: "rolldown-runtime-fake.js", isDynamicEntry: false },
+          "lp-chunk": { file: "lp-chunk.js", isDynamicEntry: false },
+          "orphan-chunk": { file: "orphan-chunk.js", isDynamicEntry: false },
+          "bad-map-chunk": { file: "bad-map-chunk.js", isDynamicEntry: false },
+        },
+      }),
+    );
+
+    const { morphAstroPreview } = (await import(pathToFileURL(file).href)) as {
+      morphAstroPreview: () => {
+        hooks: Record<string, (input: { updateConfig: (config: never) => void }) => void>;
+      };
+    };
+    let plugins: Array<{ name: string }> = [];
+    morphAstroPreview().hooks["astro:config:setup"]!({
+      updateConfig: (config: { vite: { plugins: Array<{ name: string }> } }) => {
+        plugins = config.vite.plugins;
+      },
+      addMiddleware: () => {},
+    } as never);
+    resolveDep = (plugins.find(
+      (plugin) => plugin.name === "morph:astro-preview-import-guard",
+    ) as unknown as { resolveId: ResolveId }).resolveId;
+  });
+
+  afterAll(async () => {
+    if (root) await fs.rm(root, { recursive: true, force: true });
+    if (external) await fs.rm(external, { recursive: true, force: true });
+  });
+
+  const call = (source: string, resolvedId: string) =>
+    resolveDep.call(
+      { resolve: async () => ({ id: resolvedId }) },
+      source,
+      `${root}/src/content/docs/welcome.mdx`,
+      {},
+    );
+
+  it("allows an exact Vite-optimized dependency proven by _metadata.json and realpath(node_modules)", async () => {
+    const abs = `${root}/.vite/deps_astro/astro_jsx-runtime.js`;
+    await expect(call(abs, abs)).resolves.toEqual({ id: abs });
+    await expect(call(`${abs}?v=5a01e2a6`, `${abs}?v=5a01e2a6`)).resolves.toEqual({
+      id: `${abs}?v=5a01e2a6`,
+    });
+    const chunk = `${root}/.vite/deps_astro/server-D52bfNIL.js`;
+    await expect(call(chunk, chunk)).resolves.toEqual({ id: chunk });
+    const rt = `${root}/.vite/deps_astro/rolldown-runtime-Cl9McFps.js`;
+    await expect(call(rt, rt)).resolves.toEqual({ id: rt });
+  });
+
+  it("refuses chunks, unlisted, relative, root-relative, nested, forged, unapproved, and escaped cache paths", async () => {
+    const depsAstro = `${root}/.vite/deps_astro`;
+    await expect(call(`${depsAstro}/rolldown-runtime-fake.js`, `${depsAstro}/rolldown-runtime-fake.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/chunk-abc.js`, `${depsAstro}/chunk-abc.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/lp-chunk.js`, `${depsAstro}/lp-chunk.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/orphan-chunk.js`, `${depsAstro}/orphan-chunk.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/bad-map-chunk.js`, `${depsAstro}/bad-map-chunk.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/unlisted.js`, `${depsAstro}/unlisted.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(
+      call("../../.vite/deps_astro/astro_jsx-runtime.js", `${depsAstro}/astro_jsx-runtime.js`),
+    ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY_PATH: /);
+    await expect(
+      call("/.vite/deps_astro/astro_jsx-runtime.js", `${depsAstro}/astro_jsx-runtime.js`),
+    ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY_PATH: /);
+    await expect(
+      call(`${depsAstro}/nested/astro_jsx-runtime.js`, `${depsAstro}/nested/astro_jsx-runtime.js`),
+    ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY_PATH: /);
+    await expect(call(`${root}/.vite/evil.js`, `${root}/.vite/evil.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/left-pad.js`, `${depsAstro}/left-pad.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY: /,
+    );
+    await expect(call(`${depsAstro}/forged.js`, `${depsAstro}/forged.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/outside-dep.js`, `${depsAstro}/outside-dep.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+    await expect(call(`${depsAstro}/escaped.js`, `${depsAstro}/escaped.js`)).rejects.toThrow(
+      /^UNAPPROVED_DEPENDENCY_PATH: /,
+    );
+  });
+});

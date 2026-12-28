@@ -6,13 +6,15 @@ import {
   runtimeValue,
   singleRuntimeImport,
 } from "./literal-config";
+import { detectPagesFunctionsProject } from "./pages-functions";
 
 function off(node?: Node) {
   return !node || (node.type === "BooleanLiteral" && !node.value);
 }
 
 /** Astro's own reading of the export (core/routing/prerender.js). */
-const ON_DEMAND = /^\s*export\s+const\s+prerender\s*=\s*false;?/m;
+const ON_DEMAND = /^\s*export\s+(?:const|let|var)\s+prerender\s*=\s*false;?/m;
+const PAGE_SESSION_USAGE = /\b(?:Astro|context|ctx)\.session\b/;
 
 /**
  * Whether a file of `src/pages` asks to be rendered on demand. With one, a
@@ -130,6 +132,155 @@ export function staticAstroConfig(
       (image.type === "StringLiteral" &&
         ["passthrough", "compile"].includes(image.value))
     );
+  } catch {
+    return false;
+  }
+}
+
+const ROOT_WORKER_CONFIG_PATHS = new Set([
+  "cloudflare.config.ts",
+  "wrangler.jsonc",
+  "wrangler.json",
+  "wrangler.toml",
+]);
+
+function staticObjectKey(prop: Node): string | null {
+  if (prop.type !== "ObjectProperty" || prop.computed) return null;
+  if (prop.key.type === "Identifier") return prop.key.name;
+  if (prop.key.type === "StringLiteral") return prop.key.value;
+  return null;
+}
+
+/**
+ * Whether an Astro project is a candidate to keep Astro's default
+ * `output: "static"` with Node prerendering instead of forcing a server Worker.
+ *
+ * Fail-closed: lacking an adapter alone is NOT sufficient. Any explicit
+ * adapter, server output, non-empty redirects, on-demand route export,
+ * Actions, Server Islands (`server:defer`), session middleware, Worker config,
+ * Pages Functions, or unverifiable `astro.config.*` returns `false`.
+ * The build/preview integration also verifies `astro:routes:resolved` has no
+ * non-internal on-demand routes before accepting the static output.
+ */
+export function isAdapterlessAllStaticAstroCandidate(
+  files: readonly Readonly<{ path: string; content?: unknown }>[],
+): boolean {
+  const textFiles = files.filter(
+    (file): file is Readonly<{ path: string; content: string }> =>
+      typeof file.content === "string",
+  );
+  const configs = textFiles.filter((file) =>
+    /^astro\.config\.[^/]+$/.test(file.path),
+  );
+  if (
+    configs.length !== 1 ||
+    !/^astro\.config\.(?:m?[jt]s)$/.test(configs[0]!.path)
+  ) {
+    return false;
+  }
+  if (detectPagesFunctionsProject(textFiles).kind !== "none") return false;
+  if (files.some((file) => ROOT_WORKER_CONFIG_PATHS.has(file.path))) {
+    return false;
+  }
+  if (textFiles.some(astroRendersOnDemand)) return false;
+  if (
+    files.some((file) =>
+      /^src\/actions(?:\/index)?\.(?:m?[jt]s)$/.test(file.path),
+    )
+  ) {
+    return false;
+  }
+  if (
+    textFiles.some((file) =>
+      /\.(?:astro|mdx)$/.test(file.path)
+        ? file.content.includes("server:defer")
+        : /^src\/middleware(?:\/index)?\.(?:m?[jt]s)$/.test(file.path) &&
+          file.content.includes("session"),
+    )
+  ) {
+    return false;
+  }
+  if (
+    textFiles.some(
+      (file) =>
+        file.path.startsWith("src/pages/") &&
+        !file.path.split("/").some((segment) => segment.startsWith("_")) &&
+        /\.(?:astro|m?[jt]s)$/.test(file.path) &&
+        PAGE_SESSION_USAGE.test(file.content),
+    )
+  ) {
+    return false;
+  }
+  try {
+    const { program } = parse(configs[0]!.content, {
+      sourceType: "module",
+      plugins: configs[0]!.path.endsWith("ts") ? ["typescript"] : [],
+    });
+    let defineConfigName: string | undefined = "defineConfig";
+    for (const node of program.body) {
+      if (node.type !== "ImportDeclaration" || node.importKind === "type") {
+        continue;
+      }
+      if (node.source.value === "@astrojs/cloudflare") return false;
+      if (node.source.value === "astro/config") {
+        for (const spec of node.specifiers) {
+          if (
+            spec.type === "ImportSpecifier" &&
+            spec.imported.type === "Identifier" &&
+            spec.imported.name === "defineConfig"
+          ) {
+            defineConfigName = spec.local.name;
+          }
+        }
+      }
+    }
+    const defaultExport = program.body.find(
+      (node) => node.type === "ExportDefaultDeclaration",
+    );
+    if (!defaultExport || defaultExport.type !== "ExportDefaultDeclaration") {
+      return false;
+    }
+    const exported = runtimeValue(defaultExport.declaration);
+    let configObj: Node;
+    if (exported.type === "ObjectExpression") {
+      configObj = exported;
+    } else if (
+      exported.type === "CallExpression" &&
+      exported.callee.type === "Identifier" &&
+      exported.callee.name === defineConfigName &&
+      exported.arguments.length === 1
+    ) {
+      configObj = runtimeValue(exported.arguments[0]!);
+    } else {
+      return false;
+    }
+    if (configObj.type !== "ObjectExpression") return false;
+    for (const prop of configObj.properties) {
+      const key = staticObjectKey(prop);
+      if (key === null || prop.type !== "ObjectProperty") return false;
+      const value = runtimeValue(prop.value);
+      if (key === "adapter") {
+        if (value.type !== "Identifier" || value.name !== "undefined") {
+          return false;
+        }
+      } else if (key === "output") {
+        if (value.type !== "StringLiteral" || value.value !== "static") {
+          return false;
+        }
+      } else if (key === "redirects") {
+        if (value.type !== "ObjectExpression" || value.properties.length > 0) {
+          return false;
+        }
+      } else if (key === "session") {
+        if (
+          !off(value) &&
+          !(value.type === "Identifier" && value.name === "undefined")
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
   } catch {
     return false;
   }

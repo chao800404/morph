@@ -97,6 +97,10 @@ export const ASTRO_BUILD_INTEGRATION_PATH = ".morph/astro-build-integration.mjs"
 export const NATIVE_PRERENDER_STAMPS_PATH = ".morph/prerender-stamped.ndjson";
 /** The pages Astro says it prerendered, and a closing line when it is done. */
 export const NATIVE_PRERENDER_PAGES_PATH = ".morph/prerender-pages.ndjson";
+/** Build-generated font manifest emitted by astro:fonts, bound to NONCE. */
+export const NATIVE_PRERENDER_FONTS_PATH = ".morph/prerender-fonts.json";
+/** Written only when an adapterless static candidate resolved zero on-demand routes. */
+export const NATIVE_STATIC_ADAPTERLESS_PATH = ".morph/static-adapterless.json";
 /** In the wrapper's source, so a leak into the deployable Worker is found. */
 export const ASTRO_PRERENDER_SHIM_MARKER = "__MORPH_ASTRO_PRERENDER_WRAPPER__";
 /**
@@ -155,6 +159,8 @@ export function astroPrerenderWorkspaceFiles(options: {
   }>;
   /** Set for a project that may need Morph's route to get its Worker (`planAstroStaticWorker`). */
   staticWorker?: AstroStaticWorkerPlan | null;
+  /** True only for a verified adapterless all-static candidate (`isAdapterlessAllStaticAstroCandidate`). */
+  allowStaticAdapterless?: boolean;
   testFaults?: AstroPrerenderTestFaults;
 }): readonly Readonly<{ path: string; content: string }>[] {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(options.nonce)) {
@@ -166,6 +172,7 @@ export function astroPrerenderWorkspaceFiles(options: {
       content: astroWrapperConfigSource(
         options.themeConfigPath,
         options.staticWorker,
+        options.allowStaticAdapterless,
       ),
     },
     ...(options.staticWorker
@@ -254,6 +261,7 @@ export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = {
 export function astroWrapperConfigSource(
   themeConfigPath: string,
   staticWorker?: AstroStaticWorkerPlan | null,
+  allowStaticAdapterless?: boolean,
 ): string {
   return `// Written by Morph for this build (astro-native-prerender.ts). The
 // project's own config is imported unchanged; Morph adds only its
@@ -268,6 +276,8 @@ const { morphAstroBuild } = createRequire(import.meta.url)(${JSON.stringify(`./$
 const own = (await themeConfig) ?? {};
 // Astro's default project: no adapter, a static site.
 const adapterless = own.adapter === undefined && (own.output ?? "static") === "static";
+const hasRedirects = Boolean(own.redirects && typeof own.redirects === "object" && Object.keys(own.redirects).length > 0);
+const adapterlessStatic = ${allowStaticAdapterless === true} && adapterless && !hasRedirects;
 // A static site with an adapter and no route rendered on demand: given one
 // of Morph's, so the adapter writes the Worker it is published as.
 const staticWorker = own.adapter !== undefined && (own.output ?? "static") === "static"
@@ -276,7 +286,7 @@ const staticWorker = own.adapter !== undefined && (own.output ?? "static") === "
 const supplied = adapterless
   ? {
       adapter: (await import("@astrojs/cloudflare")).default(${JSON.stringify(ASTRO_SUPPLIED_ADAPTER_OPTIONS)}),
-      output: "server",
+      output: adapterlessStatic ? "static" : "server",
       ...(own.session === undefined ? { session: false } : {}),
     }
   : {};
@@ -285,7 +295,7 @@ export default {
   ...own,
   ...supplied,
   root: own.root ?? fileURLToPath(new URL("..", import.meta.url)),
-  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, staticWorker })],
+  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, adapterlessStatic, staticWorker })],
 };
 `;
 }
@@ -353,7 +363,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const NONCE = ${JSON.stringify(options.nonce)};
 const FAIL_FAST = ${JSON.stringify(faults.failFast !== false)};
@@ -365,6 +375,8 @@ const CONTENT_FILE = ${JSON.stringify(THEME_PRERENDER_CONTENT_FILE)};
 const REFUSED_READS = ${JSON.stringify(NATIVE_PRERENDER_REFUSED_READS_PATH)};
 const STAMPS = ${JSON.stringify(NATIVE_PRERENDER_STAMPS_PATH)};
 const PAGES = ${JSON.stringify(NATIVE_PRERENDER_PAGES_PATH)};
+const FONTS_MANIFEST = ${JSON.stringify(NATIVE_PRERENDER_FONTS_PATH)};
+const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
 const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
 const VITE_CACHE_PREFIX = ${JSON.stringify(ASTRO_BUILD_VITE_CACHE_PREFIX)};
 const MAX_STAMP_BYTES = ${MAX_STAMP_BYTES};
@@ -381,6 +393,7 @@ const EXPECTED_LOADER_CALLS = ${JSON.stringify(
 // Where @morph/sdk/astro's morphLoader finds its source (MORPH_COLLECTIONS_SOURCE).
 const COLLECTIONS_SOURCE = Symbol.for("morph.sdk.collectionsSource");
 const VIRTUAL_ENTRY = "\\0morph-astro-prerender-entry";
+const FONTS_RESOLVER_VIRTUAL_ID = "\\0virtual:astro:assets/fonts/runtime/font-file-url-resolver";
 
 // Core's own key for a content path, and the one answer every content
 // server of a native build gives (theme-template-routes.ts,
@@ -395,6 +408,9 @@ const answerSealedScopedRead = (${answerSealedScopedRead.toString()});
 const storefrontCollectionRead = (${storefrontCollectionRead.toString()});
 const answerCollectionRead = (${answerCollectionRead.toString()});
 const collectionReadRecordPath = (${collectionReadRecordPath.toString()});
+// Build-generated font manifest helpers (astro-native-prerender.ts).
+const parseAstroFontsResolverModule = (${parseAstroFontsResolverModule.toString()});
+const buildPrerenderFontsManifest = (${buildPrerenderFontsManifest.toString()});
 
 // A page path as a URL path: Astro names prerendered pages decoded ("/關於")
 // and requests them encoded, as Astro.url.pathname is.
@@ -544,6 +560,9 @@ export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
   // prerendered, as \`astro build\` prerenders it outside Morph.
   const prerenderEveryRoute = options.prerenderEveryRoute === true;
+  const adapterlessStatic = options.adapterlessStatic === true && prerenderEveryRoute;
+  let verifiedAllPrerendered = false;
+  let resolvedRouteCount = 0;
   const entry = prerenderEveryRoute ? NODE_ENTRY : ENTRY;
   // A static site that gets its Worker through Morph's route (astro-static-worker.ts).
   const staticWorker = options.staticWorker ?? null;
@@ -613,6 +632,41 @@ export function morphAstroBuild(options = {}) {
       }
     }
   }
+
+  let astroBase = "/";
+  let astroBuildAssets = "_astro";
+  let clientOutDir = null;
+
+  const prerenderFontsPlugin = {
+    name: "morph:astro-prerender-fonts",
+    applyToEnvironment(environment) {
+      return environment.name === "prerender";
+    },
+    configResolved(config) {
+      const configuredClient = config.environments && config.environments.client && config.environments.client.build && config.environments.client.build.outDir;
+      if (typeof configuredClient === "string" && configuredClient) {
+        clientOutDir = path.resolve(root, configuredClient);
+      }
+    },
+    transform(code, id) {
+      if (!prerenderEveryRoute || id !== FONTS_RESOLVER_VIRTUAL_ID || !clientOutDir) return null;
+      const manifest = buildPrerenderFontsManifest({
+        code,
+        nonce: NONCE,
+        workspaceRoot: root,
+        clientOutDir,
+        base: astroBase,
+        buildAssets: astroBuildAssets,
+        path,
+        parseResolver: parseAstroFontsResolverModule,
+      });
+      if (!manifest) return null;
+      const target = path.join(root, FONTS_MANIFEST);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(manifest) + "\\n");
+      return null;
+    },
+  };
 
   const prerenderPlugin = {
     name: "morph:astro-prerender-content",
@@ -712,12 +766,24 @@ export function morphAstroBuild(options = {}) {
             // The worker guard's config plugin, not the prerender plugin, in
             // worker bundles: a worker runs only in the browser.
             plugins: importGuard
-              ? [importGuard, workerGuardConfigPlugin, prerenderPlugin]
-              : [prerenderPlugin],
+              ? [importGuard, workerGuardConfigPlugin, prerenderFontsPlugin, prerenderPlugin]
+              : [prerenderFontsPlugin, prerenderPlugin],
           },
         });
       },
       "astro:config:done": ({ config }) => {
+        astroBase = typeof config.base === "string" && config.base ? config.base : "/";
+        astroBuildAssets =
+          config.build && typeof config.build.assets === "string" && config.build.assets
+            ? config.build.assets
+            : "_astro";
+        if (!clientOutDir && config.build && config.build.client) {
+          try {
+            clientOutDir = path.resolve(fileURLToPath(config.build.client));
+          } catch {
+            // Keep null when unavailable; configResolved sets it from Vite client env.
+          }
+        }
         // Under "file" or "preserve" a prerendered page asks for its content
         // as "/about.html", a key Core never serves; mapping it would be a
         // second normalisation beside Core's, so it is refused instead.
@@ -742,10 +808,16 @@ export function morphAstroBuild(options = {}) {
         try {
           source = fs.readFileSync(path.resolve(root, String(route.component)), "utf8");
         } catch {
-          // Not a file of the project (an integration's route): prerendered.
+          // Not a file of the project (an integration's route): check route.prerender below.
         }
         if (/^\\s*export\\s+const\\s+prerender\\s*=\\s*false;?/m.test(source)) {
           throw new Error("ASTRO_ADAPTER_REQUIRED: " + route.component + " asks to be rendered on demand (export const prerender = false), and the project names no adapter. Add @astrojs/cloudflare to astro.config, or remove the export so the page is prerendered.");
+        }
+        if (adapterlessStatic) {
+          if (route.prerender === false) {
+            throw new Error("ASTRO_ADAPTER_REQUIRED: " + (route.component || route.pattern) + " requires on-demand rendering, and the project names no adapter. Add @astrojs/cloudflare to astro.config, or prerender the route.");
+          }
+          return;
         }
         route.prerender = true;
       },
@@ -753,6 +825,20 @@ export function morphAstroBuild(options = {}) {
         endpoints = new Set(resolved.routes.filter((route) => route.type === "endpoint").map((route) => route.pattern));
         redirects = new Set(resolved.routes.filter((route) => route.type === "redirect").map((route) => route.pattern));
         fallbacks = resolved.routes.flatMap((route) => route.fallbackRoutes ?? []);
+        if (adapterlessStatic) {
+          const dynamicRoute = resolved.routes.find(
+            (route) => !route.isPrerendered && route.origin !== "internal",
+          );
+          if (dynamicRoute) {
+            throw new Error(
+              "ASTRO_ADAPTER_REQUIRED: " +
+                dynamicRoute.pattern +
+                " requires on-demand rendering, which is not allowed in an adapterless static build. Add @astrojs/cloudflare to astro.config.",
+            );
+          }
+          verifiedAllPrerendered = true;
+          resolvedRouteCount = resolved.routes.length;
+        }
         // Decided from the routes Astro resolved, an integration's included:
         // the Worker of a site whose every page is a file renders none of the
         // project's code, so it needs none of the bindings the adapter adds
@@ -849,6 +935,18 @@ export function morphAstroBuild(options = {}) {
           }
         }
         record(PAGES, { done: true });
+        if (adapterlessStatic && verifiedAllPrerendered) {
+          const target = path.join(root, STATIC_ADAPTERLESS);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(
+            target,
+            JSON.stringify({
+              nonce: NONCE,
+              adapterlessStatic: true,
+              routeCount: resolvedRouteCount,
+            }) + "\\n",
+          );
+        }
         if (server) await new Promise((resolve) => server.close(resolve));
         server = null;
       },
@@ -859,19 +957,36 @@ export function morphAstroBuild(options = {}) {
 function prerenderWrapperSource(contentOrigin, nodeBuild) {
   return [
     'import { AsyncLocalStorage } from "node:async_hooks";',
-    nodeBuild ? "import {app, manifest} from " + JSON.stringify(NODE_ENTRY) + ";" : "import server from " + JSON.stringify(ADAPTER_ENTRY) + ";",
+    ...(nodeBuild
+      ? [
+          'import nodeFs from "node:fs";',
+          'import nodePath from "node:path";',
+          "import {app, manifest} from " + JSON.stringify(NODE_ENTRY) + ";",
+        ]
+      : ["import server from " + JSON.stringify(ADAPTER_ENTRY) + ";"]),
     "const MARKER = " + JSON.stringify(${JSON.stringify(ASTRO_PRERENDER_SHIM_MARKER)}) + ";",
     "const NONCE = " + JSON.stringify(NONCE) + ";",
     "const CONTENT_ORIGIN = " + JSON.stringify(contentOrigin) + ";",
     "const FAIL_FAST = " + JSON.stringify(FAIL_FAST) + ";",
     "const STAMP_PATH = " + JSON.stringify(STAMP_PATH) + ";",
-    "(" + prerenderWrapper.toString() + ")(" + (nodeBuild ? "app" : "null") + ");",
+    ...(nodeBuild
+      ? [
+          "const WORKSPACE_ROOT = " + JSON.stringify(root) + ";",
+          "const PRERENDER_FONTS_FILE = " + JSON.stringify(FONTS_MANIFEST) + ";",
+          "const readLocalFont = (" + ${JSON.stringify(tryReadLocalBuildFont.toString())} + ");",
+        ]
+      : []),
+    "(" + prerenderWrapper.toString() + ")(" +
+      (nodeBuild
+        ? "app, { fs: nodeFs, path: nodePath, workspaceRoot: WORKSPACE_ROOT, manifestFile: PRERENDER_FONTS_FILE, readLocalFont }"
+        : "null, null") +
+      ");",
     nodeBuild ? "export { app, manifest };" : "export default globalThis[Symbol.for(MARKER)];",
   ].join("\\n");
 }
 
 // Runs inside the prerender bundle, from the wrapper's own constants.
-function prerenderWrapper(nodeApp) {
+function prerenderWrapper(nodeApp, localFonts) {
   const pageScope = new AsyncLocalStorage();
   const realFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async function morphPrerenderFetch(input, init) {
@@ -880,6 +995,19 @@ function prerenderWrapper(nodeApp) {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.origin !== CONTENT_ORIGIN || url.pathname !== "/_morph/content") {
+      if (localFonts && localFonts.readLocalFont) {
+        const fontResponse = localFonts.readLocalFont({
+          request,
+          url,
+          requestOrigin: scope.requestOrigin,
+          workspaceRoot: localFonts.workspaceRoot,
+          manifestFile: localFonts.manifestFile,
+          nonce: NONCE,
+          fs: localFonts.fs,
+          path: localFonts.path,
+        });
+        if (fontResponse) return fontResponse;
+      }
       // Only so the error says what happened; isolating the build is the
       // container's job (docs/astro-theme-plan.md 7.1).
       scope.blocked.push(url.origin);
@@ -920,11 +1048,12 @@ function prerenderWrapper(nodeApp) {
     nodeApp.render = (request, options) => {
       const headers = new Headers(request.headers);
       headers.set("x-morph-content-origin", CONTENT_ORIGIN);
-      return scoped(new URL(request.url).pathname, async () => {
+      const reqUrl = new URL(request.url);
+      return scoped(reqUrl.pathname, async () => {
         const response = await render(new Request(request, { headers }), options);
         const body = response.body === null ? null : await response.arrayBuffer();
         return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
-      });
+      }, reqUrl.origin);
     };
     return;
   }
@@ -943,11 +1072,11 @@ function prerenderWrapper(nodeApp) {
       }
       const headers = new Headers(request.headers);
       headers.set("x-morph-content-origin", CONTENT_ORIGIN);
-      return scoped(page, () => server.fetch(new Request(request.url, { method: "POST", headers, body }), env, ctx));
+      return scoped(page, () => server.fetch(new Request(request.url, { method: "POST", headers, body }), env, ctx), null);
     },
   };
-  async function scoped(page, run) {
-    const scope = { reads: [], blocked: [] };
+  async function scoped(page, run, requestOrigin) {
+    const scope = { reads: [], blocked: [], requestOrigin };
     const response = await pageScope.run(scope, run);
     const failed = scope.reads.filter((read) => read.outcome !== "ok" && read.outcome !== "refused");
     const refused = scope.reads.filter((read) => read.outcome === "refused");
@@ -1217,6 +1346,299 @@ export function astroArtifactLeaks(
     }
   }
   return leaks;
+}
+
+/**
+ * Parses Astro's emitted `virtual:astro:assets/fonts/runtime/font-file-url-resolver`
+ * module source for the build's ephemeral font server origin and allowed asset URLs.
+ * Self-contained so the build integration embeds this exact function source.
+ */
+export function parseAstroFontsResolverModule(
+  code: string,
+): { origin: string | null; urls: string[] } | null {
+  if (typeof code !== "string" || !code) return null;
+  const addrMatch =
+    /const\s+__ASTRO_FONTS_SERVER_ADDRESS__\s*=\s*([^;]+);/.exec(code);
+  const urlsMatch = /urls:\s*new\s+Set\(\s*(\[[\s\S]*?\])\s*\)/.exec(code);
+  if (!addrMatch || !urlsMatch) return null;
+  let parsedAddr: unknown;
+  let parsedUrls: unknown;
+  try {
+    parsedAddr = JSON.parse(addrMatch[1]!.trim());
+    parsedUrls = JSON.parse(urlsMatch[1]!.trim());
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsedUrls)) return null;
+  const urls: string[] = [];
+  for (const item of parsedUrls) {
+    if (typeof item !== "string" || !item) return null;
+    urls.push(item);
+  }
+  let origin: string | null = null;
+  if (parsedAddr !== null) {
+    if (typeof parsedAddr !== "object" || Array.isArray(parsedAddr)) {
+      return null;
+    }
+    const addr = parsedAddr as {
+      address?: unknown;
+      family?: unknown;
+      port?: unknown;
+    };
+    if (typeof addr.address !== "string" || !addr.address) return null;
+    if (
+      addr.family !== "IPv4" &&
+      addr.family !== "IPv6" &&
+      addr.family !== 4 &&
+      addr.family !== 6
+    ) {
+      return null;
+    }
+    if (
+      typeof addr.port !== "number" ||
+      !Number.isInteger(addr.port) ||
+      addr.port < 1 ||
+      addr.port > 65535
+    ) {
+      return null;
+    }
+    const host =
+      addr.family === "IPv6" || addr.family === 6
+        ? "[" + addr.address + "]"
+        : addr.address;
+    try {
+      origin = new URL("http://" + host + ":" + addr.port).origin;
+    } catch {
+      return null;
+    }
+  }
+  return { origin, urls };
+}
+
+export type PrerenderFontsManifest = Readonly<{
+  nonce: string;
+  origin: string | null;
+  clientOutDir: string;
+  fontsDir: string;
+  files: Readonly<Record<string, string>>;
+}>;
+
+/**
+ * Builds the nonce-bound manifest of font files generated by Astro's
+ * `astro:fonts` plugin for the current build. Self-contained for embedding.
+ */
+export function buildPrerenderFontsManifest(input: {
+  code: string;
+  nonce: string;
+  workspaceRoot: string;
+  clientOutDir: string;
+  base: string;
+  buildAssets: string;
+  path: Pick<typeof import("node:path"), "resolve" | "relative" | "isAbsolute" | "sep">;
+  parseResolver?: typeof parseAstroFontsResolverModule;
+}): PrerenderFontsManifest | null {
+  const parser = input.parseResolver ?? parseAstroFontsResolverModule;
+  const parsed = parser(input.code);
+  if (!parsed) return null;
+  const normalizeSegments = (raw: string): string[] | null => {
+    const cleaned = String(raw || "");
+    if (cleaned.includes("\\") || cleaned.includes("\0")) return null;
+    const out: string[] = [];
+    for (const part of cleaned.split("/")) {
+      if (!part) continue;
+      if (part === "." || part === "..") return null;
+      out.push(part);
+    }
+    return out;
+  };
+  const isStrictlyInside = (parentDir: string, candidate: string): boolean => {
+    const rel = input.path.relative(parentDir, candidate);
+    return (
+      rel !== "" &&
+      rel.split(input.path.sep)[0] !== ".." &&
+      !input.path.isAbsolute(rel)
+    );
+  };
+  const baseSegments = normalizeSegments(input.base);
+  const assetsSegments = normalizeSegments(input.buildAssets);
+  if (!baseSegments || !assetsSegments || assetsSegments.length === 0) {
+    return null;
+  }
+  const assetsSubdir = [...assetsSegments, "fonts"];
+  const basePrefix = "/" + [...baseSegments, ...assetsSubdir].join("/") + "/";
+  const workspaceRoot = input.path.resolve(input.workspaceRoot);
+  const clientOutDir = input.path.resolve(input.clientOutDir);
+  if (!isStrictlyInside(workspaceRoot, clientOutDir)) return null;
+  const fontsDir = input.path.resolve(clientOutDir, ...assetsSubdir);
+  if (!isStrictlyInside(clientOutDir, fontsDir)) return null;
+  const fontFileRe = /^[A-Za-z0-9._-]+\.(?:woff2|woff|ttf|otf|eot)$/i;
+  const files: Record<string, string> = {};
+  for (const rawUrl of parsed.urls) {
+    let urlObj: URL;
+    const isAbsolutePath = rawUrl.startsWith("/");
+    try {
+      urlObj = isAbsolutePath
+        ? new URL(rawUrl, "http://astro.invalid")
+        : new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if (
+      !isAbsolutePath &&
+      urlObj.protocol !== "http:" &&
+      urlObj.protocol !== "https:"
+    ) {
+      continue;
+    }
+    if (
+      urlObj.pathname.includes("%") ||
+      urlObj.pathname.includes("\\") ||
+      urlObj.pathname.includes("\0") ||
+      !urlObj.pathname.startsWith(basePrefix)
+    ) {
+      continue;
+    }
+    const fileName = urlObj.pathname.slice(basePrefix.length);
+    if (!fontFileRe.test(fileName) || fileName.startsWith(".")) continue;
+    files[urlObj.pathname + urlObj.search] = fileName;
+    if (!isAbsolutePath) {
+      files[urlObj.pathname] = fileName;
+    }
+  }
+  return {
+    nonce: input.nonce,
+    origin: parsed.origin,
+    clientOutDir,
+    fontsDir,
+    files,
+  };
+}
+
+/**
+ * Serves a verified build-generated font file directly from disk during Node
+ * prerendering. Returns `null` for every request that is not strictly proven
+ * to belong to this build's generated font assets, so `morphPrerenderFetch`
+ * fails closed. Self-contained for embedding in the prerender wrapper.
+ */
+export function tryReadLocalBuildFont(input: {
+  request: Request;
+  url: URL;
+  requestOrigin: string | null;
+  workspaceRoot: string;
+  manifestFile: string;
+  nonce: string;
+  fs: Pick<
+    typeof import("node:fs"),
+    "realpathSync" | "readFileSync" | "statSync"
+  >;
+  path: Pick<typeof import("node:path"), "join" | "relative" | "isAbsolute" | "sep">;
+}): Response | null {
+  const { request, url, requestOrigin, workspaceRoot, manifestFile, nonce, fs, path } =
+    input;
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const rawPathMatch = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*([^?#]*)/.exec(
+    request.url,
+  );
+  if (!rawPathMatch) return null;
+  const rawPath = rawPathMatch[1] ?? "";
+  if (
+    rawPath.includes("%") ||
+    rawPath.includes("\\") ||
+    rawPath.includes("..") ||
+    rawPath.includes("\0") ||
+    url.pathname.includes("%") ||
+    url.pathname.includes("\\") ||
+    url.pathname.includes("..") ||
+    url.pathname.includes("\0")
+  ) {
+    return null;
+  }
+  const isStrictlyInside = (parentDir: string, candidate: string): boolean => {
+    const rel = path.relative(parentDir, candidate);
+    return (
+      rel !== "" &&
+      rel.split(path.sep)[0] !== ".." &&
+      !path.isAbsolute(rel)
+    );
+  };
+  let rootReal: string;
+  let manifestReal: string;
+  let manifest: PrerenderFontsManifest;
+  try {
+    rootReal = fs.realpathSync(workspaceRoot);
+    manifestReal = fs.realpathSync(path.join(rootReal, manifestFile));
+    if (!isStrictlyInside(rootReal, manifestReal)) return null;
+    manifest = JSON.parse(fs.readFileSync(manifestReal, "utf8")) as PrerenderFontsManifest;
+  } catch {
+    return null;
+  }
+  if (
+    !manifest ||
+    typeof manifest !== "object" ||
+    manifest.nonce !== nonce ||
+    typeof manifest.clientOutDir !== "string" ||
+    typeof manifest.fontsDir !== "string" ||
+    !manifest.files ||
+    typeof manifest.files !== "object" ||
+    Array.isArray(manifest.files)
+  ) {
+    return null;
+  }
+  if (typeof manifest.origin === "string") {
+    if (url.origin !== manifest.origin) return null;
+  } else if (manifest.origin === null) {
+    if (typeof requestOrigin !== "string" || url.origin !== requestOrigin) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  const key = url.pathname + url.search;
+  if (!Object.hasOwn(manifest.files, key)) return null;
+  const fileName = manifest.files[key];
+  const fontFileRe = /^[A-Za-z0-9._-]+\.(woff2|woff|ttf|otf|eot)$/i;
+  if (
+    typeof fileName !== "string" ||
+    fileName.startsWith(".") ||
+    !fontFileRe.test(fileName)
+  ) {
+    return null;
+  }
+  const extMatch = fontFileRe.exec(fileName);
+  const ext = extMatch ? extMatch[1]!.toLowerCase() : "";
+  const mimeByExt: Record<string, string> = {
+    woff2: "font/woff2",
+    woff: "font/woff",
+    ttf: "font/ttf",
+    otf: "font/otf",
+    eot: "font/eot",
+  };
+  const contentType = Object.hasOwn(mimeByExt, ext) ? mimeByExt[ext]! : null;
+  if (!contentType) return null;
+  let fileReal: string;
+  let bytes: Uint8Array;
+  try {
+    const clientReal = fs.realpathSync(manifest.clientOutDir);
+    const fontsReal = fs.realpathSync(manifest.fontsDir);
+    if (!isStrictlyInside(rootReal, clientReal)) return null;
+    if (!isStrictlyInside(clientReal, fontsReal)) return null;
+    fileReal = fs.realpathSync(path.join(fontsReal, fileName));
+    if (!isStrictlyInside(fontsReal, fileReal)) return null;
+    if (!fs.statSync(fileReal).isFile()) return null;
+    bytes = fs.readFileSync(fileReal);
+  } catch {
+    return null;
+  }
+  const body = request.method === "HEAD" ? null : new Uint8Array(bytes);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "content-length": String(bytes.byteLength),
+      "cache-control": "no-store",
+    },
+  });
 }
 
 // Moved to a pure, client-safe module so Core's route checks read the same

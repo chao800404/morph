@@ -1,3 +1,8 @@
+// @vitest-environment node
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
@@ -25,6 +30,7 @@ import {
   ASTRO_PREVIEW_CONFIG_PATH,
   ASTRO_PREVIEW_DEV_SERVER,
   ASTRO_PREVIEW_INTEGRATION_PATH,
+  ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH,
   ASTRO_PREVIEW_WRANGLER_PATH,
   planAstroPreviewWorkspace,
 } from "./astro-preview-workspace";
@@ -607,4 +613,225 @@ it("uses local stand-ins and the declared migration directory for Astro Wrangler
     r2_buckets: [{ binding: "FILES" }],
   });
   expect(file(ASTRO_PREVIEW_INTEGRATION_PATH)).toContain('"binding":"DB","directory":"sql"');
+});
+
+describe("adapterless all-static Astro Live Preview (Node prerender)", () => {
+  const adapterlessFiles = (extra: readonly { path: string; content: string }[] = []) => [
+    { path: "package.json", content: JSON.stringify({ name: "static-site", type: "module" }) },
+    {
+      path: "astro.config.mjs",
+      content: `import { defineConfig } from "astro/config";
+export default defineConfig({ site: "https://example.com" });
+`,
+    },
+    { path: "src/pages/index.astro", content: "<html><head><title>Hi</title></head><body>Hi</body></html>" },
+    ...extra,
+  ];
+
+  it("enables Node prerender, compile image service, targeted optimizeDeps, and Node middleware ordered before SDK middleware", async () => {
+    const plan = planAstroPreviewWorkspace(
+      input(adapterlessFiles(), { platformPackages: ["@astrojs/cloudflare"] }),
+    );
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const get = (rel: string) =>
+      (plan.workspaceFiles.find((f) => f.path === `/workspace/${rel}`) as { content: string } | undefined)?.content;
+
+    const wrapper = get(ASTRO_PREVIEW_CONFIG_PATH)!;
+    expect(wrapper).toContain('imageService: "compile", prerenderEnvironment: "node"');
+    expect(wrapper).toContain("morphAstroPreview({ nodePrerender: adapterlessStatic })");
+
+    const middleware = get(ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH);
+    expect(middleware).toBeTruthy();
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morph-node-preview-plan-"));
+    try {
+      const intFile = path.join(dir, ASTRO_PREVIEW_INTEGRATION_PATH);
+      await fs.mkdir(path.dirname(intFile), { recursive: true });
+      await fs.writeFile(intFile, get(ASTRO_PREVIEW_INTEGRATION_PATH)!);
+      const { morphAstroPreview } = (await import(pathToFileURL(intFile).href)) as {
+        morphAstroPreview: (options?: { nodePrerender?: boolean }) => {
+          hooks: Record<string, (arg: never) => Promise<void> | void>;
+        };
+      };
+
+      const orderStatic: string[] = [];
+      let pluginsStatic: Array<{ name: string; configEnvironment?: (name: string) => unknown }> = [];
+      await morphAstroPreview({ nodePrerender: true }).hooks["astro:config:setup"]!({
+        command: "build",
+        addMiddleware: (m: { entrypoint: string }) => orderStatic.push(path.basename(m.entrypoint)),
+        updateConfig: (cfg: { vite: { plugins: typeof pluginsStatic } }) => {
+          pluginsStatic = cfg.vite.plugins;
+        },
+      } as never);
+      expect(orderStatic).toEqual([
+        path.basename(ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH),
+        path.basename(THEME_MORPH_SDK_ASTRO_MIDDLEWARE),
+      ]);
+      const i18nStatic = pluginsStatic.find((p) => p.name === "morph:astro-i18n-prebundle")!;
+      expect(i18nStatic.configEnvironment!("prerender")).toBeUndefined();
+      expect(i18nStatic.configEnvironment!("ssr")).toEqual({
+        optimizeDeps: { noDiscovery: true, include: ["astro/virtual-modules/i18n.js"] },
+      });
+      const probeStatic = pluginsStatic.find((p) => p.name === "morph:astro-preview-node-probe") as unknown as {
+        configureServer: (server: { middlewares: { use: (fn: (req: unknown, res: unknown, next: () => void) => void) => void } }) => void;
+      };
+      let probeMw: ((req: unknown, res: unknown, next: () => void) => void) | null = null;
+      probeStatic.configureServer({ middlewares: { use: (fn) => { probeMw = fn; } } });
+      let probeStatus = 0;
+      let probeHeaders: Record<string, string> = {};
+      probeMw!(
+        { url: "/_morph/preview-health", method: "GET" },
+        { writeHead: (s: number, h: Record<string, string>) => { probeStatus = s; probeHeaders = h; }, end: () => {} },
+        () => { throw new Error("should not call next()"); },
+      );
+      expect(probeStatus).toBe(200);
+      expect(probeHeaders["x-morph-preview-id"]).toBe("preview-1");
+
+      const orderDynamic: string[] = [];
+      let pluginsDynamic: Array<{ name: string; configEnvironment?: (name: string) => unknown }> = [];
+      await morphAstroPreview({ nodePrerender: false }).hooks["astro:config:setup"]!({
+        command: "build",
+        addMiddleware: (m: { entrypoint: string }) => orderDynamic.push(path.basename(m.entrypoint)),
+        updateConfig: (cfg: { vite: { plugins: typeof pluginsDynamic } }) => {
+          pluginsDynamic = cfg.vite.plugins;
+        },
+      } as never);
+      expect(orderDynamic).toEqual([path.basename(THEME_MORPH_SDK_ASTRO_MIDDLEWARE)]);
+      const i18nDynamic = pluginsDynamic.find((p) => p.name === "morph:astro-i18n-prebundle")!;
+      expect(i18nDynamic.configEnvironment!("prerender")).toEqual({
+        optimizeDeps: { include: ["astro/virtual-modules/i18n.js"] },
+      });
+      expect(i18nDynamic.configEnvironment!("ssr")).toEqual({
+        optimizeDeps: { include: ["astro/virtual-modules/i18n.js"] },
+      });
+
+      await expect(
+        morphAstroPreview({ nodePrerender: true }).hooks["astro:routes:resolved"]!({
+          routes: [{ pattern: "/dynamic", isPrerendered: false, origin: "project" }],
+        } as never),
+      ).rejects.toThrow(/ASTRO_ADAPTER_REQUIRED/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps explicit-adapter, SSR, hybrid, Server Islands, Actions, redirects, and Pages Functions on workerd preview", () => {
+    const cases = [
+      ["explicit adapter", astroThemeFiles()],
+      ["prerender = false", adapterlessFiles([{ path: "src/pages/live.astro", content: "---\nexport const prerender = false;\n---\n<p>live</p>" }])],
+      ["server:defer", adapterlessFiles([{ path: "src/pages/index.astro", content: "<Card server:defer />" }])],
+      ["actions", adapterlessFiles([{ path: "src/actions/index.ts", content: "export const server = {};" }])],
+      ["redirects", adapterlessFiles().map((f) => f.path === "astro.config.mjs" ? { ...f, content: 'export default { redirects: { "/a": "/b" } };' } : f)],
+    ] as const;
+    for (const [label, files] of cases) {
+      const plan = planAstroPreviewWorkspace(input(files));
+      if (!plan.ok) throw new Error(`${label}: ${plan.errorMessage}`);
+      const wrapper = (plan.workspaceFiles.find((f) => f.path === `/workspace/${ASTRO_PREVIEW_CONFIG_PATH}`) as { content: string }).content;
+      expect(wrapper, label).toContain("const adapterlessStatic =\n  false &&");
+    }
+  });
+
+  it("pins snapshot, strips forged headers, injects HEAD_SCRIPTS once, preserves Set-Cookie and non-HTML, and avoids double injection", async () => {
+    const plan = planAstroPreviewWorkspace(
+      input(adapterlessFiles(), { platformPackages: ["@astrojs/cloudflare"] }),
+    );
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const mwSource = (plan.workspaceFiles.find(
+      (f) => f.path === `/workspace/${ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH}`,
+    ) as { content: string }).content;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morph-node-mw-"));
+    const key = Symbol.for("morph.preview.nodeContent");
+    const prev = (globalThis as Record<symbol, unknown>)[key];
+    try {
+      const mwFile = path.join(dir, "mw.mjs");
+      await fs.writeFile(mwFile, mwSource);
+      const { onRequest } = (await import(pathToFileURL(mwFile).href)) as {
+        onRequest: (
+          context: { request: Request },
+          next: () => Promise<Response>,
+        ) => Promise<Response>;
+      };
+      const released: string[] = [];
+      (globalThis as Record<symbol, unknown>)[key] = {
+        pins: new Map(),
+        pinRequest: () => ({
+          origin: "http://127.0.0.1:43210",
+          token: "morph-preview-pin.test-token",
+          timing: 'morph-content;desc="7.inst12345"',
+        }),
+        releasePin: (t: string | null) => {
+          if (t) released.push(t);
+        },
+      };
+
+      // 1. HTML request with forged browser headers and multiple Set-Cookie headers.
+      const seenHeaders: Record<string, string | null> = {};
+      const ctx1 = {
+        request: new Request("http://localhost:4321/", {
+          headers: {
+            "x-morph-content-origin": "https://evil.example",
+            "x-morph-render-context": "morph-preview-pin.forged",
+          },
+        }),
+      };
+      const res1 = await onRequest(ctx1, async () => {
+        seenHeaders.origin = ctx1.request.headers.get("x-morph-content-origin");
+        seenHeaders.pin = ctx1.request.headers.get("x-morph-render-context");
+        const h = new Headers({
+          "content-type": "text/html; charset=utf-8",
+          "content-length": "5",
+        });
+        h.append("set-cookie", "a=1; Path=/");
+        h.append("set-cookie", "b=2; Path=/");
+        return new Response("<html><head><title>T</title></head><body>Hello</body></html>", {
+          status: 200,
+          headers: h,
+        });
+      });
+      expect(seenHeaders).toEqual({
+        origin: "http://127.0.0.1:43210",
+        pin: "morph-preview-pin.test-token",
+      });
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get("content-length")).toBeNull();
+      expect(res1.headers.get("server-timing")).toContain('morph-content;desc="7.inst12345"');
+      expect(res1.headers.getSetCookie()).toEqual(["a=1; Path=/", "b=2; Path=/"]);
+      const html1 = await res1.text();
+      expect(html1.match(/__morph_preview_client\.ts/g)).toHaveLength(1);
+      expect(released).toContain("morph-preview-pin.test-token");
+
+      // 2. Worker-handled request (origin === morph-preview-content.invalid) is untouched.
+      const ctx2 = {
+        request: new Request("http://localhost:4321/", {
+          headers: { "x-morph-content-origin": "http://morph-preview-content.invalid" },
+        }),
+      };
+      const rawHtml = "<html><head></head><body>Worker</body></html>";
+      const res2 = await onRequest(ctx2, async () => new Response(rawHtml, { headers: { "content-type": "text/html" } }));
+      expect(await res2.text()).toBe(rawHtml);
+
+      // 3. Already-injected HTML is not double-injected.
+      const ctx3 = { request: new Request("http://localhost:4321/") };
+      const preHtml = '<html><head><script type="module" src="/__morph_preview_client.ts"></script></head><body></body></html>';
+      const res3 = await onRequest(ctx3, async () => new Response(preHtml, { headers: { "content-type": "text/html" } }));
+      expect((await res3.text()).match(/__morph_preview_client\.ts/g)).toHaveLength(1);
+
+      // 4. Non-HTML bytes (favicon) and redirect status/location stay intact.
+      const bytes = new Uint8Array([0, 0, 1, 0, 2, 0]);
+      const res4 = await onRequest(
+        { request: new Request("http://localhost:4321/favicon.ico") },
+        async () => new Response(bytes, { status: 200, headers: { "content-type": "image/x-icon" } }),
+      );
+      expect(new Uint8Array(await res4.arrayBuffer())).toEqual(bytes);
+      const res5 = await onRequest(
+        { request: new Request("http://localhost:4321/old") },
+        async () => new Response(null, { status: 302, headers: { location: "/new" } }),
+      );
+      expect([res5.status, res5.headers.get("location")]).toEqual([302, "/new"]);
+    } finally {
+      if (prev === undefined) delete (globalThis as Record<symbol, unknown>)[key];
+      else (globalThis as Record<symbol, unknown>)[key] = prev;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

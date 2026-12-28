@@ -7,6 +7,8 @@ import {
   astroPrerenderRecordsFailure,
 } from "./astro-native-prerender";
 import {
+  ASTRO_75_TOOLCHAIN_NODE_MODULES,
+  astro75ToolchainInstalled,
   astroToolchainInstalled,
   runAstroPrerenderBuild,
   text,
@@ -202,6 +204,169 @@ export default defineConfig({
         expect(artifact.files.has("runtime/client/works/case-01/index.html")).toBe(true);
         // index.astro has no prerender export: the Worker renders it.
         expect(artifact.files.has("runtime/client/index.html")).toBe(false);
+      },
+    );
+
+    it(
+      "collects a valid static integration injecting a prerendered route, and refuses one injecting an on-demand route",
+      BUILD,
+      async () => {
+        const staticIntegrationSource = files({
+          config: `import { defineConfig } from "astro/config";
+import react from "@astrojs/react";
+const staticDocs = () => ({
+  name: "static-docs",
+  hooks: {
+    "astro:config:setup"({ injectRoute }) {
+      injectRoute({ pattern: "/injected-doc", entrypoint: "./src/injected.astro", prerender: true });
+    },
+  },
+});
+export default defineConfig({ integrations: [react(), staticDocs()] });
+`,
+          extra: [
+            {
+              path: "src/injected.astro",
+              content: "<html><body><h1>INJECTED-STATIC-DOC</h1></body></html>\n",
+            },
+          ],
+        });
+        const okRun = await runAstroPrerenderBuild({
+          files: staticIntegrationSource,
+          inspectorHook: true,
+          allowStaticAdapterless: true,
+        });
+        expect(okRun.exitCode, okRun.output).toBe(0);
+        expect(await astroPrerenderRecordsFailure(okRun.outputs, okRun.nonce)).toBeNull();
+        expect(astroArtifactLeaks(okRun.outputs)).toEqual([]);
+        const artifact = await collectNativeAstroArtifact(
+          okRun.outputs,
+          okRun.nonce,
+          staticIntegrationSource,
+        );
+        const held = await heldThemeBuildOutputFiles(artifact.files);
+        expect(text(held.get("runtime/client/injected-doc/index.html"))).toContain(
+          "INJECTED-STATIC-DOC",
+        );
+        const worker = JSON.parse(text(held.get("runtime/server/wrangler.json")) ?? "{}");
+        expect(worker.kv_namespaces ?? []).toEqual([]);
+        expect(worker.images).toBeUndefined();
+
+        const dynamicIntegrationSource = files({
+          config: `import { defineConfig } from "astro/config";
+const dynamicRoute = () => ({
+  name: "dynamic-route",
+  hooks: {
+    "astro:config:setup"({ injectRoute }) {
+      injectRoute({ pattern: "/api/injected-live", entrypoint: "./src/injected-live.ts", prerender: false });
+    },
+  },
+});
+export default defineConfig({ integrations: [dynamicRoute()] });
+`,
+          extra: [
+            {
+              path: "src/injected-live.ts",
+              content: "export const GET = () => new Response('live');\n",
+            },
+          ],
+        });
+        const badRun = await runAstroPrerenderBuild({
+          files: dynamicIntegrationSource,
+          inspectorHook: true,
+          allowStaticAdapterless: true,
+        });
+        expect(badRun.exitCode).not.toBe(0);
+        expect(badRun.output).toContain("ASTRO_ADAPTER_REQUIRED");
+      },
+    );
+  },
+);
+
+describe.skipIf(!astro75ToolchainInstalled)(
+  "Astro 7.5 build-generated font reads under strict morphPrerenderFetch",
+  () => {
+    it(
+      "serves a build-generated local font from disk without opening arbitrary localhost or external URLs",
+      BUILD,
+      async () => {
+        const fakeWoff2 = new Uint8Array([
+          0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x4d, 0x4f, 0x52, 0x50,
+          0x48, 0x2d, 0x46, 0x4f, 0x4e, 0x54, 0x2d, 0x4f, 0x4b, 0x00, 0x00, 0x00,
+        ]);
+        const fontSource = [
+          { path: "package.json", content: JSON.stringify({ name: "font-site", type: "module", private: true }) },
+          {
+            path: "astro.config.mjs",
+            content: `import { defineConfig, fontProviders } from "astro/config";
+export default defineConfig({
+  fonts: [
+    {
+      name: "Morph Test Font",
+      cssVariable: "--font-morph-test",
+      provider: fontProviders.local(),
+      optimizedFallbacks: false,
+      options: {
+        variants: [{ weight: "400", style: "normal", src: ["./src/fonts/test.woff2"] }],
+      },
+    },
+  ],
+});
+`,
+          },
+          { path: "src/pages/index.astro", content: "<html><body><h1>FONT-HOME</h1></body></html>\n" },
+          {
+            path: "src/pages/font-check.bin.ts",
+            content: `import { fontData, experimental_getFontFileURL } from "astro:assets";
+export const GET = async (context) => {
+  const url = fontData["--font-morph-test"]?.[0]?.src?.[0]?.url;
+  if (!url) throw new Error("Missing font URL");
+  const resolved = experimental_getFontFileURL(url, context.url);
+  const res = await fetch(resolved);
+  const bytes = await res.arrayBuffer();
+  return new Response(bytes, { status: 200, headers: { "content-type": res.headers.get("content-type") || "application/octet-stream" } });
+};
+`,
+          },
+        ];
+        const okRun = await runAstroPrerenderBuild({
+          files: fontSource,
+          before: [{ path: "src/fonts/test.woff2", content: fakeWoff2 }],
+          inspectorHook: true,
+          allowStaticAdapterless: true,
+          toolchainModules: ASTRO_75_TOOLCHAIN_NODE_MODULES,
+        });
+        expect(okRun.exitCode, okRun.output).toBe(0);
+        expect(await astroPrerenderRecordsFailure(okRun.outputs, okRun.nonce)).toBeNull();
+        expect(astroArtifactLeaks(okRun.outputs)).toEqual([]);
+        const artifact = await collectNativeAstroArtifact(
+          okRun.outputs,
+          okRun.nonce,
+          fontSource,
+        );
+        const fontOut = await artifact.files.get("runtime/client/font-check.bin")!.read();
+        expect(new Uint8Array(fontOut)).toEqual(fakeWoff2);
+
+        const blockedSource = [
+          ...fontSource,
+          {
+            path: "src/pages/blocked.txt.ts",
+            content: `export const GET = async () => {
+  await fetch("https://example.com/nope.txt");
+  return new Response("should not succeed");
+};
+`,
+          },
+        ];
+        const blockedRun = await runAstroPrerenderBuild({
+          files: blockedSource,
+          before: [{ path: "src/fonts/test.woff2", content: fakeWoff2 }],
+          inspectorHook: true,
+          allowStaticAdapterless: true,
+          toolchainModules: ASTRO_75_TOOLCHAIN_NODE_MODULES,
+        });
+        expect(blockedRun.exitCode).not.toBe(0);
+        expect(blockedRun.output).toContain("is not allowed while prerendering");
       },
     );
   },
