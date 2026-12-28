@@ -902,6 +902,20 @@ function planOwnPackages(
       return version ? [[name, version] as const] : [];
     }),
   );
+  // Adapterless static npm graph. Keep the normal registry, integrity,
+  // alias and duplicate checks below, changing only the expected Astro pin.
+  if (
+    toolchain.framework === "astro" &&
+    pins.get("astro") === "7.4.4" &&
+    pins.get("vite") === "8.3.8" &&
+    !packages["node_modules/@astrojs/cloudflare"] &&
+    !packages["node_modules/@cloudflare/vite-plugin"] &&
+    record(packages["node_modules/astro"])?.version === "7.4.12" &&
+    record(packages["node_modules/vite"])?.version === "8.3.8" &&
+    record(packages["node_modules/@astrojs/compiler-rs"])?.version === "0.5.3"
+  ) {
+    pins.set("astro", "7.4.12");
+  }
   if (alternate)
     pins.set(
       "@tanstack/start-server-core",

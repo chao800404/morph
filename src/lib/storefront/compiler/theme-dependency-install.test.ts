@@ -1343,3 +1343,50 @@ it("accepts the tested Start 1.169 client and Cloudflare pair only as a complete
   const good = plan(files("1.169.45"), START);
   if (!good.ok || !good.install) throw Error(JSON.stringify(good));
 });
+
+describe("adapterless npm Astro 7.4 static toolchain", () => {
+  function locked(vite = "8.3.8", compiler = "0.5.3", adapter = false) {
+    const dependencies = {
+      astro: "7.4.12",
+      ...(adapter ? { "@astrojs/cloudflare": "14.4.5" } : {}),
+    };
+    const lockfile = editedLockfile(({ packages }) => {
+      packages[""] = { dependencies };
+      if (!adapter) {
+        delete packages["node_modules/@astrojs/cloudflare"];
+        delete packages["node_modules/@cloudflare/vite-plugin"];
+      }
+      for (const [name, version] of Object.entries({
+        astro: "7.4.12",
+        vite,
+        "@astrojs/compiler-rs": compiler,
+      })) {
+        const entry = packages["node_modules/" + name]!;
+        entry.version = version;
+        entry.resolved =
+          "https://registry.npmjs.org/" +
+          name +
+          "/-/" +
+          name.split("/").at(-1) +
+          "-" +
+          version +
+          ".tgz";
+      }
+    });
+    return plan(
+      themeDependencyFixtureFiles({
+        lockfile,
+        manifest: JSON.stringify({ dependencies }),
+      }),
+    );
+  }
+  it("admits the frozen npm graph with a supplied adapter only", () => {
+    expect(locked()).toMatchObject({
+      ok: true,
+      install: { suppliedPackages: ["@astrojs/cloudflare"] },
+    });
+    expect(locked("8.3.7").ok).toBe(false);
+    expect(locked("8.3.8", "0.5.2").ok).toBe(false);
+    expect(locked("8.3.8", "0.5.3", true).ok).toBe(false);
+  });
+});
