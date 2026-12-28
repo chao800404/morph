@@ -215,7 +215,11 @@ export function astroPrerenderWorkspaceFiles(options: {
  * static Astro build does, and none is transformed on demand (there is no
  * page rendered on demand), so the Worker needs no Images binding.
  */
-export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = { imageService: "compile" } as const;
+export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = {
+  imageService: "compile",
+  // Adapterless sites normally prerender in Node, including sharp and local file reads.
+  prerenderEnvironment: "node",
+} as const;
 
 /**
  * The project's config, imported unchanged, with Morph's integration last.
@@ -224,8 +228,8 @@ export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = { imageService: "compile" } as con
  *
  * A project that names no adapter is Astro's default: a static site, every
  * page prerendered. Morph builds a Theme with `@astrojs/cloudflare` (a
- * prerendered page reads its sealed content through the adapter's prerender
- * Worker, and the artifact is the Worker the adapter writes), so for such a
+ * prerendered page reads sealed content through the wrapped prerender
+ * entry, and the artifact is the Worker the adapter writes), so for such a
  * project, and only for it, the wrapper supplies what the author left to
  * Astro's defaults:
  *
@@ -354,7 +358,8 @@ import { pathToFileURL } from "node:url";
 const NONCE = ${JSON.stringify(options.nonce)};
 const FAIL_FAST = ${JSON.stringify(faults.failFast !== false)};
 const CONTENT_SERVER_FAULT = ${JSON.stringify(faults.contentServer ?? null)};
-const ENTRY = ${JSON.stringify(faults.entry ?? ASTRO_PRERENDER_ENTRY)};
+const ENTRY_OVERRIDE = ${JSON.stringify(faults.entry ?? null)};
+const NODE_ENTRY = "astro/entrypoints/prerender";
 const ADAPTER_ENTRY = ${JSON.stringify(ASTRO_PRERENDER_ENTRY)};
 const CONTENT_FILE = ${JSON.stringify(THEME_PRERENDER_CONTENT_FILE)};
 const REFUSED_READS = ${JSON.stringify(NATIVE_PRERENDER_REFUSED_READS_PATH)};
@@ -539,6 +544,7 @@ export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
   // prerendered, as \`astro build\` prerenders it outside Morph.
   const prerenderEveryRoute = options.prerenderEveryRoute === true;
+  const entry = ENTRY_OVERRIDE ?? (prerenderEveryRoute ? NODE_ENTRY : ADAPTER_ENTRY);
   // A static site that gets its Worker through Morph's route (astro-static-worker.ts).
   const staticWorker = options.staticWorker ?? null;
   let server = null;
@@ -615,19 +621,19 @@ export function morphAstroBuild(options = {}) {
       return environment.name === "prerender";
     },
     resolveId(id, importer) {
-      if (importer === VIRTUAL_ENTRY || id !== ENTRY) return null;
+      if (importer === VIRTUAL_ENTRY || id !== entry) return null;
       entryHits += 1;
       return VIRTUAL_ENTRY;
     },
     load(id) {
       if (id !== VIRTUAL_ENTRY) return null;
       if (!origin) this.error("ASTRO_PRERENDER_CONTENT_SERVER_UNAVAILABLE: the sealed content server has no address.");
-      return prerenderWrapperSource(origin);
+      return prerenderWrapperSource(origin, prerenderEveryRoute);
     },
     buildEnd(error) {
       if (error || !FAIL_FAST || entryHits === 1) return;
       this.error(
-        "ASTRO_ADAPTER_INCOMPATIBLE: the prerender Worker's entry " + JSON.stringify(ENTRY) +
+        "ASTRO_ADAPTER_INCOMPATIBLE: the prerender entry " + JSON.stringify(entry) +
           " was resolved " + entryHits + " times, not once; this @astrojs/cloudflare is not one Morph can give prerendered pages their content.",
       );
     },
@@ -850,22 +856,22 @@ export function morphAstroBuild(options = {}) {
   };
 }
 
-function prerenderWrapperSource(contentOrigin) {
+function prerenderWrapperSource(contentOrigin, nodeBuild) {
   return [
     'import { AsyncLocalStorage } from "node:async_hooks";',
-    "import server from " + JSON.stringify(ADAPTER_ENTRY) + ";",
+    nodeBuild ? "import {app, manifest} from " + JSON.stringify(NODE_ENTRY) + ";" : "import server from " + JSON.stringify(ADAPTER_ENTRY) + ";",
     "const MARKER = " + JSON.stringify(${JSON.stringify(ASTRO_PRERENDER_SHIM_MARKER)}) + ";",
     "const NONCE = " + JSON.stringify(NONCE) + ";",
     "const CONTENT_ORIGIN = " + JSON.stringify(contentOrigin) + ";",
     "const FAIL_FAST = " + JSON.stringify(FAIL_FAST) + ";",
     "const STAMP_PATH = " + JSON.stringify(STAMP_PATH) + ";",
-    "(" + prerenderWrapper.toString() + ")();",
-    "export default globalThis[Symbol.for(MARKER)];",
+    "(" + prerenderWrapper.toString() + ")(" + (nodeBuild ? "app" : "null") + ");",
+    nodeBuild ? "export { app, manifest };" : "export default globalThis[Symbol.for(MARKER)];",
   ].join("\\n");
 }
 
-// Runs in the prerender Worker, from the wrapper's own constants.
-function prerenderWrapper() {
+// Runs inside the prerender bundle, from the wrapper's own constants.
+function prerenderWrapper(nodeApp) {
   const pageScope = new AsyncLocalStorage();
   const realFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async function morphPrerenderFetch(input, init) {
@@ -907,6 +913,21 @@ function prerenderWrapper() {
     }
     return response;
   };
+  // Astro's Node prerenderer calls app.render directly. Drain its body
+  // within this request's scope before checking reads and stamping the page.
+  if (nodeApp) {
+    const render = nodeApp.render.bind(nodeApp);
+    nodeApp.render = (request, options) => {
+      const headers = new Headers(request.headers);
+      headers.set("x-morph-content-origin", CONTENT_ORIGIN);
+      return scoped(new URL(request.url).pathname, async () => {
+        const response = await render(new Request(request, { headers }), options);
+        const body = response.body === null ? null : await response.arrayBuffer();
+        return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+      });
+    };
+    return;
+  }
   globalThis[Symbol.for(MARKER)] = {
     async fetch(request, env, ctx) {
       const { pathname } = new URL(request.url);
@@ -922,48 +943,52 @@ function prerenderWrapper() {
       }
       const headers = new Headers(request.headers);
       headers.set("x-morph-content-origin", CONTENT_ORIGIN);
-      const scope = { reads: [], blocked: [] };
-      const response = await pageScope.run(scope, () =>
-        server.fetch(new Request(request.url, { method: "POST", headers, body }), env, ctx),
-      );
-      const failed = scope.reads.filter((read) => read.outcome !== "ok" && read.outcome !== "refused");
-      const refused = scope.reads.filter((read) => read.outcome === "refused");
-      let stampError = null;
-      if (page === null) stampError = "the prerender request names no page";
-      else {
-        try {
-          const sent = await realFetch(CONTENT_ORIGIN + STAMP_PATH, {
-            method: "POST",
-            body: JSON.stringify({
-              nonce: NONCE,
-              path: page,
-              status: response.status,
-              reads: scope.reads.length,
-              failures: failed.length,
-              refused: refused.length,
-              detail: scope.reads.slice(0, 20),
-            }),
-          });
-          if (sent.status !== 204) stampError = "the content server answered the stamp with " + sent.status;
-        } catch (error) {
-          stampError = String((error && error.message) || error);
-        }
-      }
-      if (FAIL_FAST && (stampError || failed.length || refused.length)) {
-        const reasons = scope.reads
-          .filter((read) => read.outcome !== "ok")
-          .map((read) =>
-            read.outcome === "non-2xx"
-              ? "non-2xx " + read.status + " for " + read.path
-              : read.outcome + " for " + read.path,
-          );
-        if (stampError) reasons.push("stamp-lost: " + stampError);
-        const message = "MORPH_PRERENDER_CONTENT_FAILED " + page + ": " + reasons.join("; ");
-        return new Response(message, { status: 500, headers: { "x-astro-prerender-error": message } });
-      }
-      return response;
+      return scoped(page, () => server.fetch(new Request(request.url, { method: "POST", headers, body }), env, ctx));
     },
   };
+  async function scoped(page, run) {
+    const scope = { reads: [], blocked: [] };
+    const response = await pageScope.run(scope, run);
+    const failed = scope.reads.filter((read) => read.outcome !== "ok" && read.outcome !== "refused");
+    const refused = scope.reads.filter((read) => read.outcome === "refused");
+    let stampError = null;
+    if (page === null) stampError = "the prerender request names no page";
+    else {
+      try {
+        const sent = await realFetch(CONTENT_ORIGIN + STAMP_PATH, {
+          method: "POST",
+          body: JSON.stringify({
+            nonce: NONCE,
+            path: page,
+            status: response.status,
+            reads: scope.reads.length,
+            failures: failed.length,
+            refused: refused.length,
+            detail: scope.reads.slice(0, 20),
+          }),
+        });
+        if (sent.status !== 204) stampError = "the content server answered the stamp with " + sent.status;
+      } catch (error) {
+        stampError = String((error && error.message) || error);
+      }
+    }
+    if (FAIL_FAST && (stampError || failed.length || refused.length)) {
+      const reasons = scope.reads
+        .filter((read) => read.outcome !== "ok")
+        .map((read) =>
+          read.outcome === "non-2xx"
+            ? "non-2xx " + read.status + " for " + read.path
+            : read.outcome + " for " + read.path,
+        );
+      if (stampError) reasons.push("stamp-lost: " + stampError);
+      const message = "MORPH_PRERENDER_CONTENT_FAILED " + page + ": " + reasons.join("; ");
+      // The default Node renderer consumes a Response even on error. Abort
+      // here so an unreadable sealed document can never produce a page.
+      if (nodeApp) throw new Error(message);
+      return new Response(message, { status: 500, headers: { "x-astro-prerender-error": message } });
+    }
+    return response;
+  }
 }
 `;
 }

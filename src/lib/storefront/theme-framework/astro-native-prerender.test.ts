@@ -86,6 +86,15 @@ describe("Astro prerender content keys", () => {
 });
 
 describe("Astro prerender workspace files", () => {
+  it("keeps the default static project's Node prerenderer only for the supplied adapter", () => {
+    const files = astroPrerenderWorkspaceFiles({
+      themeConfigPath: "astro.config.mjs",
+      nonce: NONCE,
+    });
+    const wrapper = files.find((file) => file.path === ".morph/astro.build.config.mjs")!;
+    expect(wrapper.content).toContain('own.adapter === undefined');
+    expect(wrapper.content).toContain('"prerenderEnvironment":"node"');
+  });
   it("are refused without a usable nonce", () => {
     expect(() =>
       astroPrerenderWorkspaceFiles({

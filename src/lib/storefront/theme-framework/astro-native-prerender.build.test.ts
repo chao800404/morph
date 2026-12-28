@@ -91,6 +91,28 @@ const html = (run: Awaited<ReturnType<typeof build>>, file: string) =>
   text(run.outputs.get(`dist/client/${file}`));
 
 describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => {
+  it("rejects failed sealed reads during static Node prerendering", BUILD, async () => {
+    const files = astroThemeFiles({ config: "export default {};" })
+      .filter((file) => file.path !== "src/pages/ssr.astro" && file.path !== "wrangler.jsonc");
+    const run = await build({ files, faults: { contentServer: "http-500" } });
+    expect(run.exitCode).not.toBe(0);
+    expect(run.output).toContain("MORPH_PRERENDER_CONTENT_FAILED");
+  });
+
+  it("serves sealed content through the default static Node prerenderer", BUILD, async () => {
+    const files = astroThemeFiles({ config: "export default {};" })
+      .filter((file) => file.path !== "src/pages/ssr.astro" && file.path !== "wrangler.jsonc");
+    const run = await build({ files });
+    expect(run.exitCode, run.output).toBe(0);
+    expect(run.failure).toBeNull();
+    expect(html(run, "index.html")).toContain(VALUE_SEALED);
+    expect(html(run, "about/index.html")).toContain(VALUE_SEALED);
+    expect(astroArtifactLeaks(run.outputs)).toEqual([]);
+    const stamps = records(run, ".morph/prerender-stamped.ndjson");
+    expect(stamps.map((stamp) => stamp.path).sort()).toEqual(["/", "/about"]);
+    expect(stamps.every((stamp) => stamp.reads === 1 && stamp.failures === 0)).toBe(true);
+  });
+
   it(
     "prerenders the sealed value, not the default or the current draft",
     BUILD,

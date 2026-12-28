@@ -365,3 +365,13 @@ it("keeps TanStack optional locale and parameter routes in imported projects", a
     "src/routes/{$(id)}.tsx", "src/routes/{-$lang}.json",
   ]) expect(classify(invalid)).toBeNull();
 });
+
+it("keeps Astro components in directories joined with an ampersand", async () => {
+  const path = "src/components/sections/navbar&footer/Navbar.astro";
+  const plan = await planImport([file("package.json"), file(path)]);
+  expect(plan.files.map((f) => f.path)).toContain(path);
+  expect(plan.skipped).toEqual([]);
+  expect(classify("src/a&&b/File.astro")).toBeNull();
+  expect(classify("public/foo&bar.svg")).toBeNull();
+  expect(classify("src/a&b/../File.astro")).toBeNull();
+});

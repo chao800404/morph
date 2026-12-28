@@ -7,6 +7,11 @@ const ordinaryPath = /^[a-zA-Z0-9_.$()\[\]\/-]+$/;
 // changing the stored path or accepting arbitrary braces in other files.
 function validPathCharacters(path: string): boolean {
   if (ordinaryPath.test(path)) return true;
+  // Keep paired names such as navbar&footer in source directories.
+  // Do not admit query delimiters in public URLs or arbitrary shell syntax.
+  if (path.startsWith("src/") && path.endsWith(".astro")) {
+    return ordinaryPath.test(path.replace(/([A-Za-z0-9_-])&(?=[A-Za-z0-9_-]+\/)/g, "$1"));
+  }
   if (!path.startsWith("src/routes/") || !/\.[jt]sx?$/.test(path)) return false;
   return ordinaryPath.test(path.replace(/\{-?\$[A-Za-z_][A-Za-z0-9_]*\}/g, "param"));
 }
