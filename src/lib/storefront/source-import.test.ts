@@ -348,3 +348,20 @@ it("skips repository demonstration media and preserves WebM audio outside public
   expect(classify("assets/audio/lesson/intro.webm")).toBe("binary");
   expect(classify("assets/audio/.private/intro.webm")).toBeNull();
 });
+
+it("keeps TanStack optional locale and parameter routes in imported projects", async () => {
+  const paths = [
+    "src/routes/{-$lang}.tsx",
+    "src/routes/{-$lang}/index.tsx",
+    "src/routes/badge/{$username}[.]png.ts",
+    "src/routes/{-$lang}/league/$code.tsx",
+  ];
+  const plan = await planImport(["package.json", ...paths].map((p) => file("site/" + p)));
+  expect(plan.files.map((f) => f.path)).toEqual(["package.json", ...paths]);
+  expect(plan.skipped).toEqual([]);
+  for (const invalid of [
+    "public/{$id}.png", "src/assets/{-$lang}.ts", "src/routes/{x,y}.tsx",
+    "src/routes/{-$lang}/../secret.ts", "src/routes/{-$lang}/node_modules/a.ts",
+    "src/routes/{$(id)}.tsx", "src/routes/{-$lang}.json",
+  ]) expect(classify(invalid)).toBeNull();
+});

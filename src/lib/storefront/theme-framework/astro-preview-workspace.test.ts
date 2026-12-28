@@ -89,9 +89,26 @@ describe("an Astro Live Preview workspace", () => {
     expect(wrapper).toContain(
       "cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false })",
     );
+    expect(wrapper).toContain("adapter: false && own.adapter === undefined");
     expect(wrapper).toContain("devToolbar: { enabled: false }");
     expect(wrapper).toContain("morphAstroPreview()");
     expect(wrapper).toContain('createRequire(import.meta.url)("./astro-preview-integration.mjs")');
+  });
+
+  it("previews static projects without granting theme code the supplied image service", () => {
+    const plan = planAstroPreviewWorkspace(input(astroThemeFiles(), {
+      platformPackages: ["@astrojs/cloudflare"],
+    }));
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const wrapper = plan.workspaceFiles.find(
+      (file) => file.path === "/workspace/" + ASTRO_PREVIEW_CONFIG_PATH,
+    );
+    expect(wrapper).toMatchObject({
+      content: expect.stringContaining('adapter: true && own.adapter === undefined && (own.output ?? "static") === "static"'),
+    });
+    expect(wrapper).toMatchObject({
+      content: expect.stringContaining('imageService: "passthrough"'),
+    });
   });
 
   it("enters through the preview Worker entry wrapping Astro's own server entry", () => {

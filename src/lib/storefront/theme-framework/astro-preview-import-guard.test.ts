@@ -23,6 +23,7 @@ type ResolveId = (
 ) => Promise<{ id: string } | null>;
 
 let workspace = "";
+let component: { resolveId: (source: string, importer: string) => string | null };
 let guard: { resolveId: ResolveId };
 
 beforeAll(async () => {
@@ -61,6 +62,9 @@ beforeAll(async () => {
     // The SDK's middleware the integration adds; not this test's concern.
     addMiddleware: () => {},
   } as never);
+  component = plugins.find(
+    (plugin) => plugin.name === "morph:astro-installed-component",
+  ) as unknown as typeof component;
   guard = plugins.find(
     (plugin) => plugin.name === "morph:astro-preview-import-guard",
   ) as unknown as { resolveId: ResolveId };
@@ -379,4 +383,28 @@ describe("the Astro Live Preview import guard", () => {
       ),
     ).rejects.toThrow(/^WORKSPACE_PATH_ESCAPE: /);
   });
+});
+
+it("keeps installed Astro virtual modules under Vite's /@fs without opening other paths", async () => {
+  const dir = path.join(workspace, "node_modules/astro/components");
+  const external = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "morph-components-")));
+  try {
+    await fs.mkdir(path.dirname(dir), { recursive: true });
+    const installed = path.join(external, "node_modules/astro/components");
+    await fs.mkdir(installed, { recursive: true });
+    await fs.symlink(installed, dir, "dir");
+    const file = installed + "/ClientRouter.astro";
+    const style = file + "?astro&type=style&index=0&lang.css";
+    const script = file + "?v=123&astro&type=script&index=0&lang.ts";
+    const entry = workspace + "/index.html";
+    expect(component.resolveId(style, file)).toBe("/@fs" + style);
+    expect(component.resolveId("/@fs" + style, entry)).toBe("/@fs" + style);
+    expect(component.resolveId(script, entry)).toBe("/@fs" + script);
+    expect(component.resolveId(style, workspace + "/src/page.ts")).toBeNull();
+    expect(component.resolveId("/other" + style, entry)).toBeNull();
+    expect(component.resolveId(file + "?raw", entry)).toBeNull();
+    expect(component.resolveId(style.replace("ClientRouter", "../secret"), entry)).toBeNull();
+  } finally {
+    await fs.rm(external, { recursive: true, force: true });
+  }
 });

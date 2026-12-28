@@ -216,7 +216,7 @@ await import("/${THEME_PREVIEW_BRIDGE_PATH}");
 `;
 }
 
-function wrapperConfigSource(themeConfigPath: string): string {
+function wrapperConfigSource(themeConfigPath: string, supplied: boolean): string {
   return `// Written by Morph for this Live Preview (astro-preview-workspace.ts). The
 // project's own config is imported unchanged; Morph replaces the adapter with
 // the preview's own and adds its integration, last. A build does neither.
@@ -233,7 +233,9 @@ const own = (await themeConfig) ?? {};
 export default {
   ...own,
   root: fileURLToPath(new URL("..", import.meta.url)),
-  adapter: cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false }),
+  adapter: ${supplied} && own.adapter === undefined && (own.output ?? "static") === "static"
+    ? cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false, imageService: "passthrough" })
+    : cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false }),
   devToolbar: { enabled: false },
   integrations: [...(own.integrations ?? []), morphAstroPreview()],
 };
@@ -516,6 +518,27 @@ const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce
 `
     : ""
 }
+// Astro reads its virtual CSS and script modules by their component's
+// absolute filename. Outside the root, Astro expects Vite's /@fs prefix.
+// Match only the actual installed Astro components, never a Theme path.
+const installedComponentPlugin = {
+  name: "morph:astro-installed-component",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (!source.includes("/node_modules/astro/components/")) return null;
+    const id = source.startsWith("/@fs/") ? source.slice(4) : source;
+    const [file, query] = id.split("?");
+    if (!file.endsWith(".astro") || !query || !file.startsWith("/") || file.startsWith(workspaceRoot + "/")) return null;
+    const params = new URLSearchParams(query);
+    if (!params.has("astro") || !["style", "script"].includes(params.get("type"))) return null;
+    const from = importer?.split("?")[0];
+    if (from !== file && from !== path.join(workspaceRoot, "index.html")) return null;
+    const dir = path.join(workspaceRoot, "node_modules/astro/components");
+    if (!fs.existsSync(dir) || path.dirname(file) !== fs.realpathSync(dir)) return null;
+    if (!/^[A-Za-z0-9_-]+[.]astro$/.test(path.basename(file))) return null;
+    return "/@fs" + id;
+  },
+};
 // The module behind astro:i18n, which @astrojs/cloudflare leaves out of the
 // server modules it bundles before the first request. Found only when a page
 // imports it, it makes Vite start its server modules again, and that page's
@@ -546,6 +569,7 @@ export function morphAstroPreview() {
               previewSvgIsolationPlugin,
               previewContentPlugin,
               previewHttpHmrPlugin,
+              installedComponentPlugin,
               i18nPrebundlePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
@@ -756,7 +780,7 @@ export function planAstroPreviewWorkspace(
   const generated: Array<{ path: string; content: string }> = [
     {
       path: ASTRO_PREVIEW_CONFIG_PATH,
-      content: wrapperConfigSource(themeConfig.path),
+      content: wrapperConfigSource(themeConfig.path, input.platformPackages?.includes("@astrojs/cloudflare") === true),
     },
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
