@@ -1026,7 +1026,10 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
             })),
           ],
           currentFiles,
-          metadata,
+          // A replacement ZIP cannot inherit the previous site’s asset approvals.
+          metadata: options.sourceImport && metadata
+            ? { ...metadata, externalAssets: undefined }
+            : metadata,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
