@@ -848,13 +848,15 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       );
 
       // `wrangler deploy` keeps every secret it is not given, so a secret a
-      // later build stopped declaring stays readable by the Worker. Removed
-      // here, after the new version is live (the running code no longer
-      // declares it). Names Morph reserves are Morph's own and kept. A
-      // listing that cannot be read fails the deployment: the release is not
-      // reported as deployed while an undeclared secret may remain.
-      if (request.plan.site) {
-        const declared = new Set(request.plan.site.secretNames);
+      // later build stopped declaring — or `MORPH_ACCESS_HANDOFF_KEY` once the
+      // last protected route is removed, even when `plan.site` is absent —
+      // stays readable by the Worker. Removed here, after the new version is
+      // live. Without `plan.site`, only `MORPH_ACCESS_HANDOFF_KEY` is removed
+      // so out-of-band customer secrets and other `MORPH_*` secrets remain
+      // untouched. A listing that cannot be read fails the deployment: the
+      // release is not reported as deployed while a stale secret may remain.
+      if (request.plan.site || !request.plan.accessGatedByCore) {
+        const declared = new Set(request.plan.site?.secretNames ?? []);
         const env = { ...invocation.env };
         const listed = await sandbox.exec(
           wranglerSecretListCommand(request.plan.scriptName),
@@ -863,13 +865,17 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         if (!(listed.success ?? listed.exitCode === 0)) {
           throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
         }
-        const stale = listedSecretNames(listed.stdout ?? "").filter(
-          (name) =>
+        const stale = listedSecretNames(listed.stdout ?? "").filter((name) => {
+          if (!request.plan.site) {
+            return name === MORPH_ACCESS_HANDOFF_KEY_VAR;
+          }
+          return (
             !declared.has(name) &&
             (name === MORPH_ACCESS_HANDOFF_KEY_VAR
               ? !request.plan.accessGatedByCore
-              : !MORPH_RESERVED_NAME.test(name)),
-        );
+              : !MORPH_RESERVED_NAME.test(name))
+          );
+        });
         for (const name of stale) {
           const deleted = await sandbox.exec(
             wranglerSecretDeleteCommand(request.plan.scriptName, name),
