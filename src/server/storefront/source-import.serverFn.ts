@@ -71,6 +71,7 @@ export const importStagedThemeSource = createServerFn({ method: "POST" })
       if (message.startsWith("CONFLICT_"))
         return fail("The workspace changed. Check the staged import again.");
       if (
+        message.startsWith("THEME_TEXT_BLOB_REFUSED") ||
         message.startsWith("IMPORT_RECEIPT_") ||
         message.startsWith("MANIFEST_TOO_LARGE") ||
         message.startsWith("THEME_PUBLIC_FILE_REFUSED") ||

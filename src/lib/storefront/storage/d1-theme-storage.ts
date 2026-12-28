@@ -778,6 +778,18 @@ export async function readThemeBinaryFile(
   return bytes;
 }
 
+// Deploy a compatible reader before admitting the first new-format import.
+// Check the server binding again at commit: uploads and receipts outlive a deploy.
+// Reading, restoring and editing existing revisions must not depend on this switch.
+function requireTextBlobImportWrites(): void {
+  const bindings = env as unknown as { MORPH_THEME_TEXT_BLOB_WRITES?: string };
+  if (bindings.MORPH_THEME_TEXT_BLOB_WRITES !== "1") {
+    throw new Error(
+      "THEME_TEXT_BLOB_REFUSED: Large text imports are paused until a compatible rollback version is available.",
+    );
+  }
+}
+
 export const d1ThemeSourceStore: ThemeSourceStore = {
   initStarterTheme: (...args) =>
     storefrontThemeFileDal.initStarterTheme(...args),
@@ -854,6 +866,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     return saved;
   },
   async saveFilesBatch(storefrontId, themeId, files, options) {
+    if (options.textBlobs?.length) requireTextBlobImportWrites();
     if (options.sourceImport) {
       const target = await storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId);
       checkImportFramework(target, files);
@@ -1180,6 +1193,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     return stageThemeBinaryFile(runtimeThemeSourceBlobStore, file);
   },
   async stageTextBlobFile(file) {
+    requireTextBlobImportWrites();
     if (!runtimeThemeSourceBlobStore) {
       throw new Error(
         "R2_BUCKET_UNAVAILABLE: Externalized UTF-8 Theme files require immutable R2 source blob storage.",
@@ -1188,6 +1202,9 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     return stageThemeTextBlobFile(runtimeThemeSourceBlobStore, file);
   },
   async stageImportBatch(args) {
+    if (args.items.some((item) => item.kind === "utf8-blob")) {
+      requireTextBlobImportWrites();
+    }
     if (!runtimeR2Bucket || !runtimeThemeSourceBlobStore) {
       throw new Error(
         "R2_BUCKET_UNAVAILABLE: Staged Theme imports require immutable R2 source blob storage.",
@@ -1268,6 +1285,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       actorUserId: args.createdBy,
       nowMs: args.nowMs,
     });
+    if (merged.textBlobs.length) requireTextBlobImportWrites();
     const [snapshot, framework] = await Promise.all([
       storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
         args.storefrontId,

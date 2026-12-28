@@ -43,12 +43,17 @@ function countingR2(bucket: R2Bucket): R2Bucket {
   });
 }
 
+const bindings = env as unknown as { MORPH_THEME_TEXT_BLOB_WRITES?: string };
+const previousMode = bindings.MORPH_THEME_TEXT_BLOB_WRITES;
 let db: Awaited<ReturnType<typeof openMigratedD1>>;
 beforeAll(async () => {
+  bindings.MORPH_THEME_TEXT_BLOB_WRITES = "1";
   db = await openMigratedD1("source-import", { r2: true });
   (env as unknown as { R2_BUCKET: R2Bucket }).R2_BUCKET = countingR2(db.r2!);
 }, 240000);
 afterAll(async () => {
+  if (previousMode === undefined) delete bindings.MORPH_THEME_TEXT_BLOB_WRITES;
+  else bindings.MORPH_THEME_TEXT_BLOB_WRITES = previousMode;
   await db?.dispose();
 });
 it("imports a zip atomically and leaves the previous revision readable", async () => {
@@ -334,6 +339,24 @@ it("supports utf8-blob end-to-end: overwrite utf8<->utf8-blob, rename, delete-re
   ).rejects.toThrow();
   expect(await store.getSourceGeneration("s4", "t4")).toBe(1);
 
+  // Turning off the writer must stop even previously uploaded digests.
+  delete bindings.MORPH_THEME_TEXT_BLOB_WRITES;
+  try {
+    await expect(store.stageTextBlobFile!({
+      path: "src/data/big.json", bytes: bigV1,
+    })).rejects.toThrow(/THEME_TEXT_BLOB_REFUSED: .*paused/);
+    await expect(commitImport(store, {
+      storefrontId: "s4", themeId: "t4", expectedSourceGeneration: 1,
+      files: [
+        { path: "src/pages/index.astro", content: "<p>old</p>" },
+        { path: "src/data/big.json", digest: bigV1Digest, encoding: "utf8-blob" },
+      ],
+    }, "actor")).rejects.toThrow(/THEME_TEXT_BLOB_REFUSED: .*paused/);
+    expect(await store.getSourceGeneration("s4", "t4")).toBe(1);
+  } finally {
+    bindings.MORPH_THEME_TEXT_BLOB_WRITES = "1";
+  }
+
   // Import #1: inline utf8 + utf8-blob + binary + file to rename + file to delete.
   const gen1 = await commitImport(
     store,
@@ -546,20 +569,25 @@ it("supports utf8-blob end-to-end: overwrite utf8<->utf8-blob, rename, delete-re
   ).rejects.toThrow(/public\/bad\.json/);
 
   // Rollback back to revision 1 restores utf8, utf8-blob, and binary with exact SHA-256.
-  await history.rollbackToRevision("s4", "t4", revV1.revisionNumber, {
-    expectedSourceGeneration: gen3!,
-  });
-  const rolled = (await store.getWorkspaceSnapshotWithGeneration("s4", "t4"))!;
-  const rolledBig = rolled.entries.find((e) => e.path === "src/data/big.json")!;
-  expect(rolledBig).toMatchObject({ encoding: "utf8-blob", blobDigest: bigV1Digest });
-  expect(sha(await store.readBinaryFile(bigV1Digest))).toBe(bigV1Digest);
-  expect(rolled.entries.find((e) => e.path === "src/data/flip.json")).toMatchObject({
-    content: '{"mode":"inline"}',
-  });
-  expect(rolled.entries.find((e) => e.path === "public/logo.png")).toMatchObject({
-    encoding: "binary",
-    blobDigest: pngDigest,
-  });
+  bindings.MORPH_THEME_TEXT_BLOB_WRITES = "0";
+  try {
+    await history.rollbackToRevision("s4", "t4", revV1.revisionNumber, {
+      expectedSourceGeneration: gen3!,
+    });
+    const rolled = (await store.getWorkspaceSnapshotWithGeneration("s4", "t4"))!;
+    const rolledBig = rolled.entries.find((e) => e.path === "src/data/big.json")!;
+    expect(rolledBig).toMatchObject({ encoding: "utf8-blob", blobDigest: bigV1Digest });
+    expect(sha(await store.readBinaryFile(bigV1Digest))).toBe(bigV1Digest);
+    expect(rolled.entries.find((e) => e.path === "src/data/flip.json")).toMatchObject({
+      content: '{"mode":"inline"}',
+    });
+    expect(rolled.entries.find((e) => e.path === "public/logo.png")).toMatchObject({
+      encoding: "binary",
+      blobDigest: pngDigest,
+    });
+  } finally {
+    bindings.MORPH_THEME_TEXT_BLOB_WRITES = "1";
+  }
 }, 90000);
 
 it("covers skipExistenceCheck HEAD elimination, duplicate replay, OCC conflict, missing R2 blob, and atomic rollback on mid-batch failure", async () => {
@@ -845,6 +873,22 @@ it("supports server-verified staged batch receipts with SHA-256 deduplication, z
     }),
   ).rejects.toThrow(/IMPORT_RECEIPT_EXPIRED/);
 
+  // Receipts verified before a rollback cannot authorize later writes.
+  bindings.MORPH_THEME_TEXT_BLOB_WRITES = "0";
+  try {
+    const scope = {storefrontId: "s6", themeId: "t6", sessionId, createdBy: "actor-a"};
+    await expect(store.stageImportBatch!({
+      ...scope, batchId: "paused",
+      items: [{kind: "utf8-blob", path: "src/data/big.json", digest: bigDigest}],
+    })).rejects.toThrow(/THEME_TEXT_BLOB_REFUSED: .*paused/);
+    await expect(store.commitStagedImportSession!({
+      ...scope, batchIds: ["b-0", "b-1"], expectedSourceGeneration: 1,
+    })).rejects.toThrow(/THEME_TEXT_BLOB_REFUSED: .*paused/);
+    expect(await store.getSourceGeneration("s6", "t6")).toBe(1);
+  } finally {
+    bindings.MORPH_THEME_TEXT_BLOB_WRITES = "1";
+  }
+
   // Valid commit succeeds and verifies zero per-file R2 writes/reads during commit.
   resetR2Counts();
   const committed1 = await store.commitStagedImportSession!({
@@ -1067,7 +1111,11 @@ it("rejects tampered receipts, mismatched generations, concurrent double commits
   ).toEqual({ status: "superseded", sourceGeneration: 2 });
 }, 90000);
 
-it("preserves only Pages configuration as inline public text from staged import through publish checks", async () => {
+it("preserves only Pages configuration as inline public text from staged import through publish checks", async ({ onTestFinished }) => {
+  delete bindings.MORPH_THEME_TEXT_BLOB_WRITES;
+  onTestFinished(() => {
+    bindings.MORPH_THEME_TEXT_BLOB_WRITES = "1";
+  });
   const { randomUUID } = await import("node:crypto");
   const { d1ThemeSourceStore: store, d1ThemeRevisionStore: history } =
     await import("./storage/d1-theme-storage");
