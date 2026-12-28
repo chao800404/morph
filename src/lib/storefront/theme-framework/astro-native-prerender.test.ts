@@ -111,6 +111,8 @@ describe("Astro prerender workspace files", () => {
     expect(source).toContain(
       'const ENTRY = "@astrojs/cloudflare/entrypoints/server";',
     );
+    expect(source).toContain('const NODE_ENTRY = "astro/entrypoints/prerender";');
+    expect(source).toContain("const entry = prerenderEveryRoute ? NODE_ENTRY : ENTRY;");
     // Core's key and the shared answer, by their own source.
     expect(source).toContain(normalizeRoutePath.toString());
     expect(source).toContain(answerSealedContentRead.toString());

@@ -358,8 +358,8 @@ import { pathToFileURL } from "node:url";
 const NONCE = ${JSON.stringify(options.nonce)};
 const FAIL_FAST = ${JSON.stringify(faults.failFast !== false)};
 const CONTENT_SERVER_FAULT = ${JSON.stringify(faults.contentServer ?? null)};
-const ENTRY_OVERRIDE = ${JSON.stringify(faults.entry ?? null)};
-const NODE_ENTRY = "astro/entrypoints/prerender";
+const ENTRY = ${JSON.stringify(faults.entry ?? ASTRO_PRERENDER_ENTRY)};
+const NODE_ENTRY = ${JSON.stringify(faults.entry ?? "astro/entrypoints/prerender")};
 const ADAPTER_ENTRY = ${JSON.stringify(ASTRO_PRERENDER_ENTRY)};
 const CONTENT_FILE = ${JSON.stringify(THEME_PRERENDER_CONTENT_FILE)};
 const REFUSED_READS = ${JSON.stringify(NATIVE_PRERENDER_REFUSED_READS_PATH)};
@@ -544,7 +544,7 @@ export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
   // prerendered, as \`astro build\` prerenders it outside Morph.
   const prerenderEveryRoute = options.prerenderEveryRoute === true;
-  const entry = ENTRY_OVERRIDE ?? (prerenderEveryRoute ? NODE_ENTRY : ADAPTER_ENTRY);
+  const entry = prerenderEveryRoute ? NODE_ENTRY : ENTRY;
   // A static site that gets its Worker through Morph's route (astro-static-worker.ts).
   const staticWorker = options.staticWorker ?? null;
   let server = null;
