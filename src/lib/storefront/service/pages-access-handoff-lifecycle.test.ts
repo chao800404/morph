@@ -974,4 +974,182 @@ describe("Authorization and deployment boundaries", () => {
     expect(ok2.status).toBe(200);
     expect(innerCalls).toBe(2);
   });
+
+  it.each([
+    { label: "without plan.site", withSiteSecret: false },
+    { label: "with plan.site", withSiteSecret: true },
+  ])(
+    "retains and rotates MORPH_ACCESS_HANDOFF_KEY on partial protectedRoutes removal, then deletes on last removal ($label)",
+    async ({ withSiteSecret }) => {
+      const TWO_ROUTES: readonly PagesProtectedRoute[] = [
+        { path: "/admin/stats", sourceFile: "functions/admin/stats.js", reason: "unprotected-admin-function" },
+        { path: "/admin/export", sourceFile: "functions/admin/export.js", reason: "unprotected-admin-function" },
+      ];
+      const ONE_ROUTE: readonly PagesProtectedRoute[] = [TWO_ROUTES[0]!];
+      const buildPlannedReq = (
+        buildId: string,
+        routes: readonly PagesProtectedRoute[],
+      ): ThemeWorkerDeploymentRequest => {
+        const entryBytes = makeBytes(ENTRY_BODY);
+        const indexBytes = makeBytes(INDEX_BODY);
+        const manifest: CanonicalThemeBuildManifest = {
+          buildId,
+          storefrontId: STOREFRONT_ID,
+          themeId: THEME_ID,
+          sourceRevisionId: `rev-${buildId}`,
+          revisionNumber: 1,
+          inputHash: `in-${buildId}`,
+          compilerId: NATIVE_ASTRO_COMPILER_ID,
+          compilerVersion: "7.4.4",
+          sourceEntry: "src/pages/index.astro",
+          artifactEntry: "runtime/server/entry.mjs",
+          runtime: {
+            kind: "cloudflare-worker",
+            workerEntry: "runtime/server/entry.mjs",
+            clientAssetsDirectory: "runtime/client",
+            ...(routes.length > 0 ? { protectedRoutes: routes } : {}),
+          },
+          ...(withSiteSecret
+            ? { siteBindings: { bindings: [], secrets: [{ name: "STRIPE_KEY" }], ignoredRoutingKeys: [] } }
+            : {}),
+          filesCount: 2,
+          totalSizeBytes: entryBytes.byteLength + indexBytes.byteLength,
+          files: [
+            {
+              path: "runtime/server/entry.mjs",
+              contentType: "application/javascript",
+              sizeBytes: entryBytes.byteLength,
+              sha256: sha256Hex(entryBytes),
+            },
+            {
+              path: "runtime/client/index.html",
+              contentType: "text/html",
+              sizeBytes: indexBytes.byteLength,
+              sha256: sha256Hex(indexBytes),
+            },
+          ],
+          cssChunks: [],
+          jsChunks: [],
+          createdAt: "2026-12-28T00:00:00.000Z",
+        };
+        const planned = planThemeWorkerDeployment({
+          target: "production",
+          storefrontId: STOREFRONT_ID,
+          manifest,
+          workerConfig: {
+            main: "entry.mjs",
+            compatibility_date: "2026-03-27",
+            compatibility_flags: ["nodejs_compat"],
+            assets: { directory: "../client", binding: "ASSETS" },
+          },
+        });
+        if (!planned.success) throw new Error(planned.message);
+        return {
+          storefrontId: STOREFRONT_ID,
+          releaseId: `rel_${buildId}`,
+          themeBuildId: buildId,
+          artifactPrefix: `storefronts/${STOREFRONT_ID}/themes/${THEME_ID}/builds/${buildId}`,
+          manifest,
+          plan: planned.plan,
+        };
+      };
+
+      const reqTwo = buildPlannedReq("bld-partial-1", TWO_ROUTES);
+      const reqOne = buildPlannedReq("bld-partial-2", ONE_ROUTE);
+      const reqZero = buildPlannedReq("bld-partial-3", []);
+      expect(reqTwo.plan.accessGatedByCore).toBe(true);
+      expect(reqOne.plan.accessGatedByCore).toBe(true);
+      expect(reqZero.plan.accessGatedByCore).toBeUndefined();
+
+      const sub1 = await derivePagesAccessHandoffKey(MASTER_SECRET, STOREFRONT_ID, "bld-partial-1");
+      const sub2 = await derivePagesAccessHandoffKey(MASTER_SECRET, STOREFRONT_ID, "bld-partial-2");
+      expect(sub2).not.toBe(sub1);
+
+      // SandboxWranglerThemeWorkerDeployer
+      const wrHarness = createWranglerLifecycleHarness({
+        CUSTOMER_OUT_OF_BAND: "keep-customer-secret",
+        MORPH_INTERNAL_KEY: "keep-other-morph-secret",
+      });
+      const wr = wrHarness.makeDeployer();
+      expect((await wr.deploy(reqTwo)).success).toBe(true);
+      expect(wrHarness.liveSecrets.get(MORPH_ACCESS_HANDOFF_KEY_VAR)).toBe(sub1);
+      expect((await wr.deploy(reqOne)).success).toBe(true);
+      expect(wrHarness.liveSecrets.get(MORPH_ACCESS_HANDOFF_KEY_VAR)).toBe(sub2);
+      expect(
+        wrHarness.getLastRun().commands.filter((c) => / secret delete /.test(c) && c.includes(MORPH_ACCESS_HANDOFF_KEY_VAR)),
+      ).toHaveLength(0);
+      expect(wrHarness.getLastRun().deployConfig).toMatchObject({ workers_dev: false, preview_urls: false });
+      expect((await wr.deploy(reqZero)).success).toBe(true);
+      expect(wrHarness.liveSecrets.has(MORPH_ACCESS_HANDOFF_KEY_VAR)).toBe(false);
+      expect(wrHarness.liveSecrets.get("MORPH_INTERNAL_KEY")).toBe("keep-other-morph-secret");
+      if (!withSiteSecret) {
+        // planThemeWorkerDeployment emits site: { bindings: [], secretNames: [] }
+        // for native Astro builds (theme-owned-bindings §3 d), so undeclared
+        // non-MORPH_ secrets are removed while MORPH_* secrets are kept.
+        expect(wrHarness.liveSecrets.has("CUSTOMER_OUT_OF_BAND")).toBe(false);
+        expect(reqZero.plan.site).toEqual({ bindings: [], secretNames: [] });
+      } else {
+        expect(wrHarness.liveSecrets.get("STRIPE_KEY")).toBe(wrHarness.stripeValue);
+      }
+      expect(wrHarness.getLastRun().deployConfig).toMatchObject({ workers_dev: false, preview_urls: false });
+
+      // CloudflareDirectUploadThemeWorkerDeployer
+      const duHarness = createDirectUploadLifecycleHarness();
+      const du = duHarness.makeDeployer();
+      expect((await du.deploy(reqTwo)).success).toBe(true);
+      expect(duHarness.activeVersion()?.secretValues.get(MORPH_ACCESS_HANDOFF_KEY_VAR)).toBe(sub1);
+      expect((await du.deploy(reqOne)).success).toBe(true);
+      expect(duHarness.activeVersion()?.secretValues.get(MORPH_ACCESS_HANDOFF_KEY_VAR)).toBe(sub2);
+      expect(duHarness.activeVersion()?.keepBindings).toEqual([]);
+      expect(duHarness.state.subdomainEnabled).toBe(false);
+      expect(duHarness.state.previewsEnabled).toBe(false);
+      expect((await du.deploy(reqZero)).success).toBe(true);
+      expect(duHarness.activeVersion()?.secretValues.has(MORPH_ACCESS_HANDOFF_KEY_VAR)).toBe(false);
+      if (withSiteSecret) {
+        expect(duHarness.activeVersion()?.secretValues.get("STRIPE_KEY")).toBe("sk_live_customer_stripe_value");
+      }
+
+      // Worker wrapper on the 1-route build allows removed /admin/export without proof,
+      // still blocks /admin/stats before inner.fetch unless signed with sub2 (rejecting sub1).
+      const wrapperSrc = wrapPagesWorkerWithAccessGuard("inner.mjs", ONE_ROUTE);
+      const hitPaths: string[] = [];
+      const inner = {
+        async fetch(req: Request) {
+          hitPaths.push(new URL(req.url).pathname);
+          return new Response("ok");
+        },
+      };
+      const wrapped = new Function(
+        "inner",
+        wrapperSrc.replace('import inner from "./inner.mjs";', "").replace("export default", "return"),
+      )(inner) as {
+        fetch(req: Request, env: Record<string, unknown>, ctx: unknown): Promise<Response>;
+      };
+      const env2 = { [MORPH_ACCESS_HANDOFF_KEY_VAR]: sub2 };
+      expect((await wrapped.fetch(new Request("https://life.example/admin/export"), env2, {})).status).toBe(200);
+      expect(hitPaths).toEqual(["/admin/export"]);
+
+      const statsNoProof = await wrapped.fetch(new Request("https://life.example/admin/stats"), env2, {});
+      expect(statsNoProof.status).toBe(403);
+      expect(hitPaths).toEqual(["/admin/export"]);
+
+      const proofSub1 = await signPagesAccessProof(sub1, { method: "GET", pathname: "/admin/stats" });
+      const statsOldProof = await wrapped.fetch(
+        new Request("https://life.example/admin/stats", { headers: { [MORPH_ACCESS_PROOF_HEADER]: proofSub1 } }),
+        env2,
+        {},
+      );
+      expect(statsOldProof.status).toBe(403);
+      expect(hitPaths).toEqual(["/admin/export"]);
+
+      const proofSub2 = await signPagesAccessProof(sub2, { method: "GET", pathname: "/admin/stats" });
+      const statsOk = await wrapped.fetch(
+        new Request("https://life.example/admin/stats", { headers: { [MORPH_ACCESS_PROOF_HEADER]: proofSub2 } }),
+        env2,
+        {},
+      );
+      expect(statsOk.status).toBe(200);
+      expect(hitPaths).toEqual(["/admin/export", "/admin/stats"]);
+    },
+  );
 });
