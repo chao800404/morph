@@ -944,8 +944,7 @@ function planOwnPackages(
     if (CERTIFIED_BY_MINOR.has(name)) {
       // Certified as a range (ROADMAP 1.6): any patch of the toolchain's
       // minor, from the registry.
-      if (alternate?.[name]) continue;
-    const minor = certified.split(".").slice(0, 2).join(".");
+      const minor = certified.split(".").slice(0, 2).join(".");
       if (
         locked.split(".").slice(0, 2).join(".") === minor &&
         /^\d+\.\d+\.\d+$/.test(locked) &&
