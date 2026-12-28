@@ -436,6 +436,7 @@ export interface ThemeSourceStore {
     themeId: string,
   ): Promise<{
     sourceGeneration: number;
+    externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
     entries: StorefrontThemeWorkspaceEntryDTO[];
   } | null>;
 

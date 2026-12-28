@@ -2588,6 +2588,21 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
   ): Promise<string[] | null> {
+    return (await storefrontThemeFileDal.getLatestRevisionManifestMeta(storefrontId, themeId)).digests;
+  },
+
+  /**
+   * Returns the latest non-deleted revision's `source_manifest` externalAssets
+   * (if any) so unrelated source saves preserve confirmed external assets,
+   * together with known digests in a single D1 query.
+   */
+  async getLatestRevisionManifestMeta(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{
+    digests: string[] | null;
+    externalAssets: ThemeSourceRevisionManifest["externalAssets"] | undefined;
+  }> {
     const row = await env.DATABASE.prepare(
       `
       SELECT source_manifest AS sourceManifest
@@ -2599,12 +2614,14 @@ export const storefrontThemeFileDal = {
     )
       .bind(storefrontId, themeId)
       .first<{ sourceManifest: string | null }>();
-    if (!row?.sourceManifest) return null;
+    if (!row?.sourceManifest) {
+      return { digests: null, externalAssets: undefined };
+    }
     let manifest: unknown;
     try {
       manifest = JSON.parse(row.sourceManifest);
     } catch {
-      return null;
+      return { digests: null, externalAssets: undefined };
     }
     const candidate = manifest as Partial<ThemeSourceRevisionManifest> | null;
     if (
@@ -2613,7 +2630,7 @@ export const storefrontThemeFileDal = {
       candidate.algorithm !== "sha256" ||
       !Array.isArray(candidate.files)
     ) {
-      return null;
+      return { digests: null, externalAssets: undefined };
     }
     const digests: string[] = [];
     for (const file of candidate.files) {
@@ -2621,11 +2638,29 @@ export const storefrontThemeFileDal = {
         typeof file?.digest !== "string" ||
         !/^[a-f0-9]{64}$/.test(file.digest)
       ) {
-        return null;
+        return { digests: null, externalAssets: candidate.externalAssets };
       }
       digests.push(file.digest);
     }
-    return digests;
+    if (Array.isArray(candidate.externalAssets)) {
+      for (const asset of candidate.externalAssets) {
+        if (
+          typeof asset?.digest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(asset.digest)
+        ) {
+          return { digests: null, externalAssets: candidate.externalAssets };
+        }
+        digests.push(asset.digest);
+      }
+    }
+    return {
+      digests,
+      externalAssets:
+        Array.isArray(candidate.externalAssets) &&
+        candidate.externalAssets.length > 0
+          ? candidate.externalAssets
+          : undefined,
+    };
   },
 
   async deleteFile(
@@ -3115,11 +3150,17 @@ export const storefrontThemeFileDal = {
     themeId: string,
   ): Promise<{
     sourceGeneration: number;
+    externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
     entries: StorefrontThemeWorkspaceEntryDTO[];
   } | null> {
     const [themeResult, filesResult] = await env.DATABASE.batch([
       env.DATABASE.prepare(
-        `SELECT t.source_generation AS sourceGeneration
+        `SELECT t.source_generation AS sourceGeneration,
+                (SELECT json_extract(r.source_manifest, '$.externalAssets')
+                 FROM storefront_theme_revisions r
+                 WHERE r.storefront_id = t.storefront_id AND r.theme_id = t.id
+                   AND r.deleted_at IS NULL
+                 ORDER BY r.revision_number DESC LIMIT 1) AS externalAssets
          FROM storefront_themes t
          JOIN storefronts s
            ON s.id = t.storefront_id
@@ -3148,13 +3189,14 @@ export const storefrontThemeFileDal = {
       ).bind(storefrontId, themeId),
     ]);
     const theme = (themeResult?.results ?? [])[0] as
-      { sourceGeneration: number | null } | undefined;
+      { sourceGeneration: number | null; externalAssets?: string | null } | undefined;
     if (!theme || typeof theme.sourceGeneration !== "number") return null;
     const rows = (filesResult?.results ?? []) as Array<
       Parameters<typeof mapWorkspaceRowToDTO>[0]
     >;
     return {
       sourceGeneration: theme.sourceGeneration,
+      ...(theme.externalAssets ? { externalAssets: JSON.parse(theme.externalAssets) } : {}),
       entries: rows.map(mapWorkspaceRowToDTO),
     };
   },

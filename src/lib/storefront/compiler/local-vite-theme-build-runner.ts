@@ -38,6 +38,14 @@ import type {
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
 import { listLocalFiles } from "./local-workspace-listing";
+import { calculateThemeSourceSha256 } from "../storage/cloudflare-r2-theme-source-blob-store";
+import {
+  EXTERNAL_ASSET_BLOBS_DIR,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+  externalAssetPreloadSource,
+  serializeOfflineExternalAssetsManifest,
+} from "../external-assets/external-asset-offline-replay";
 import {
   outputLimitExceeded,
   releaseOnce,
@@ -1373,6 +1381,13 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     const routeRegistry = native.routeRegistry(input.files);
     // This pass's own: records the build leaves are accepted only with it.
     const nonce = randomBytes(16).toString("hex");
+    const externalAssets = input.externalAssets ?? [];
+    if (externalAssets.length > 0 && !input.readBinaryFile) {
+      return fail(
+        "external-assets",
+        "EXTERNAL_ASSET_LOADER_MISSING: The build holds cached external assets but nothing can read their bytes.",
+      );
+    }
     const recordedToolchain = themeToolchainById(input.toolchainId!)!;
     const plan = native.plan(input.files, {
       allowedPackages: native.allowedPackages(
@@ -1382,6 +1397,14 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       prerenderContent,
       nonce,
       toolchain: recordedToolchain,
+      ...(externalAssets.length > 0
+        ? {
+            externalAssets: {
+              manifestFile: EXTERNAL_ASSET_MANIFEST_PATH,
+              blobsDir: EXTERNAL_ASSET_BLOBS_DIR,
+            },
+          }
+        : {}),
     });
     if (!plan.ok) return fail("native-plan", plan.message);
     const planWarnings = plan.warnings ?? [];
@@ -1400,6 +1423,50 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       }
       await fs.mkdir(path.dirname(fullPath), { recursive: true });
       await fs.writeFile(fullPath, file.content);
+    }
+    if (externalAssets.length > 0) {
+      const writtenDigests = new Set<string>();
+      const blobsRoot = path.join(tempDir, EXTERNAL_ASSET_BLOBS_DIR);
+      await fs.mkdir(blobsRoot, { recursive: true });
+      for (const asset of externalAssets) {
+        if (writtenDigests.has(asset.digest)) continue;
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await input.readBinaryFile!(asset.digest);
+        } catch {
+          return fail(
+            "external-assets",
+            `EXTERNAL_ASSET_INTEGRITY_FAILED: Cached external asset blob "${asset.digest}" could not be read.`,
+          );
+        }
+        if (
+          !bytes ||
+          bytes.byteLength !== asset.sizeBytes ||
+          calculateThemeSourceSha256(bytes) !== asset.digest
+        ) {
+          return fail(
+            "external-assets",
+            `EXTERNAL_ASSET_INTEGRITY_FAILED: Cached external asset blob "${asset.digest}" failed size or SHA-256 verification.`,
+          );
+        }
+        await fs.writeFile(path.join(blobsRoot, asset.digest), bytes);
+        bytes = null;
+        writtenDigests.add(asset.digest);
+      }
+      const manifestTarget = path.join(tempDir, EXTERNAL_ASSET_MANIFEST_PATH);
+      await fs.mkdir(path.dirname(manifestTarget), { recursive: true });
+      await fs.writeFile(
+        manifestTarget,
+        serializeOfflineExternalAssetsManifest(nonce, externalAssets),
+        "utf8",
+      );
+      const preloadTarget = path.join(tempDir, EXTERNAL_ASSET_PRELOAD_PATH);
+      await fs.mkdir(path.dirname(preloadTarget), { recursive: true });
+      await fs.writeFile(
+        preloadTarget,
+        externalAssetPreloadSource({ workspaceRoot: tempDir, nonce }),
+        "utf8",
+      );
     }
     // The pinned toolchain, linked as the workspace's node_modules when the
     // workspace was laid out; each pass's copy carries the link.
@@ -1437,6 +1504,16 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
             NODE_ENV: "production",
             WRANGLER_SEND_METRICS: "false",
             ...plan.env,
+            ...(externalAssets.length > 0
+              ? {
+                  NODE_OPTIONS: [
+                    plan.env.NODE_OPTIONS,
+                    `--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
+                }
+              : {}),
             ...(process.platform === "win32"
               ? { SystemRoot: process.env.SystemRoot }
               : {}),
@@ -1567,16 +1644,24 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
   } {
     const binaryFiles = input.binaryFiles ?? [];
     const textBlobFiles = input.textBlobFiles ?? [];
+    const externalAssetBlobs = [
+      ...new Map(
+        (input.externalAssets ?? []).map((asset) => [asset.digest, asset]),
+      ).values(),
+    ];
     return {
       maxFiles:
         this.maxSourceFiles +
         binaryFiles.length +
         textBlobFiles.length +
+        (externalAssetBlobs.length > 0 ? externalAssetBlobs.length + 2 : 0) +
         2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
         textBlobFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        externalAssetBlobs.reduce((sum, asset) => sum + asset.sizeBytes, 0) +
+        (externalAssetBlobs.length > 0 ? 512 * 1024 : 0) +
         this.maxOutputSizeBytes,
     };
   }

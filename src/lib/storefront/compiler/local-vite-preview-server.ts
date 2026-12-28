@@ -1141,6 +1141,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         previewContent: input.previewContent,
         astroHidePlan: input.astroHidePlan,
         previewRuntime: input.previewRuntime,
+        ...(input.externalAssets && input.externalAssets.length > 0
+          ? { externalAssets: input.externalAssets }
+          : {}),
         hostWorkspaceRoot,
         toolchainRoot: this.toolchainRootFor(toolchain).split(path.sep).join("/"),
         nativeStartBuild: input.nativeStartBuild === true,

@@ -8,6 +8,7 @@ import type { StorefrontCollectionsContent } from "@/lib/storefront/collections/
 import type { ThemeCompilerFile } from "@/lib/storefront/compiler/theme-compiler.types";
 import type { ThemeDependencyMap } from "@/lib/storefront/compiler/theme-dependency-policy";
 import type { ThemeFrameworkId } from "@/lib/storefront/theme-framework/theme-framework.types";
+import type { ThemeExternalAssetManifestEntry } from "@/lib/storefront/external-assets/external-asset-types";
 
 export type StorefrontThemeBuildDTO = {
   id: string;
@@ -102,6 +103,8 @@ export type StorefrontThemeBuildInput = {
   binaryFiles?: ThemeBuildBinaryFile[];
   /** Absent or empty for a revision with no externalized UTF-8 text blobs. */
   textBlobFiles?: ThemeBuildTextBlobFile[];
+  /** Absent or empty for a revision with no cached build-time external assets. */
+  externalAssets?: ThemeExternalAssetManifestEntry[];
   entry: string;
   inputHash: string;
   compilerId: string;

@@ -1,4 +1,5 @@
 import type { ThemeSourceIndex } from "../theme-source-index";
+import type { ThemeExternalAssetManifestEntry } from "../external-assets/external-asset-types";
 
 export type StorefrontThemeFileDTO = {
   id: string;
@@ -187,6 +188,12 @@ export type ThemeSourceRevisionManifest = {
   version: 1;
   algorithm: "sha256";
   files: ThemeSourceRevisionManifestFile[];
+  /**
+   * Optional build-time external assets (images, fonts, font metadata/CSS)
+   * cached in R2 under `theme-source/<digest>`. Omitted when empty so legacy
+   * and normal-site manifests remain byte-for-byte unchanged.
+   */
+  externalAssets?: ThemeExternalAssetManifestEntry[];
 };
 
 export type StorefrontThemeRevisionDTO = {

@@ -167,6 +167,7 @@ export type ThemeBuildRunnerInput = Readonly<{
   files: ReadonlyArray<Readonly<StorefrontThemeBuildInput["files"][number]>>;
   binaryFiles?: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
   textBlobFiles?: ReadonlyArray<Readonly<ThemeBuildTextBlobFile>>;
+  externalAssets?: StorefrontThemeBuildInput["externalAssets"];
   /**
    * Reads a binary file's bytes by digest, checked against it, as the runner
    * writes the file. Required whenever `binaryFiles` is not empty.

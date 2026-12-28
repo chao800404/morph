@@ -137,6 +137,28 @@ export function serializeCompilerInput(
             })),
         }
       : {}),
+    // Cached build-time external assets, hashed only when present so legacy
+    // revisions and normal sites keep their exact previous inputHash.
+    ...(input.externalAssets && input.externalAssets.length > 0
+      ? {
+          externalAssets: [...input.externalAssets]
+            .sort((a, b) =>
+              `${a.requestUrl}\0${a.varyUserAgent ?? ""}`.localeCompare(
+                `${b.requestUrl}\0${b.varyUserAgent ?? ""}`,
+              ),
+            )
+            .map((asset) => ({
+              requestUrl: asset.requestUrl,
+              finalUrl: asset.finalUrl,
+              kind: asset.kind,
+              digest: asset.digest,
+              sizeBytes: asset.sizeBytes,
+              ...(asset.varyUserAgent
+                ? { varyUserAgent: asset.varyUserAgent }
+                : {}),
+            })),
+        }
+      : {}),
     // The identity of the Theme's own installed packages
     // (theme-dependency-install.ts), and only when it installs any: a Theme
     // linked to the toolchain hashes exactly as it did before installs

@@ -1,4 +1,5 @@
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
+import type { ThemeExternalAssetManifestEntry } from "../external-assets/external-asset-types";
 import {
   PREVIEW_KEPT_SITE,
   type PreviewSitePlan,
@@ -427,6 +428,11 @@ export type StartPreviewServerInput = Readonly<{
    * including when that save created a file this start's plan never had.
    */
   sourceGeneration?: number;
+  /**
+   * Confirmed build-time external assets shared between Live Preview and Build.
+   * Omitted when empty so normal sites remain unchanged.
+   */
+  externalAssets?: readonly ThemeExternalAssetManifestEntry[];
   /**
    * Reads a binary file's bytes when it is written. Required whenever
    * `files` holds one; never serialised, so a transport that crosses a
@@ -2926,6 +2932,9 @@ export class CloudflareSandboxVitePreviewServer {
         previewContent: input.previewContent,
         astroHidePlan: input.astroHidePlan,
         previewRuntime: input.previewRuntime,
+        ...(input.externalAssets && input.externalAssets.length > 0
+          ? { externalAssets: input.externalAssets }
+          : {}),
         toolchainRoot: packagesRoot,
         ...(dependencyInstall
           ? {

@@ -92,6 +92,7 @@ import {
   type ThemePrerenderContent,
 } from "./theme-prerender-content";
 import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dto";
+import type { ThemeExternalAssetManifestEntry } from "../external-assets/external-asset-types";
 import type { AstroHidePreviewPlan } from "../theme-framework/astro-hide-plan";
 import {
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
@@ -270,6 +271,11 @@ export type PrepareThemeWorkspaceInput = Readonly<{
    * routes and for a build.
    */
   previewRuntime?: ThemePreviewRuntime;
+  /**
+   * Confirmed build-time external assets shared between Live Preview and Build
+   * (`theme-source/<sha256>`). Omitted when empty.
+   */
+  externalAssets?: readonly ThemeExternalAssetManifestEntry[];
 }>;
 
 export type ThemePreviewRuntime = "client" | "start";

@@ -26,6 +26,15 @@ export type ThemeCompilerInput = {
     digest: string;
     sizeBytes: number;
   }>;
+  /** Build-time external assets cached in R2; omitted when empty. */
+  externalAssets?: ReadonlyArray<{
+    requestUrl: string;
+    finalUrl: string;
+    kind: string;
+    digest: string;
+    sizeBytes: number;
+    varyUserAgent?: string;
+  }>;
   entry?: string;
   /**
    * The framework the input is built for (`ThemeFrameworkId`). Absent and

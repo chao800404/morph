@@ -45,6 +45,10 @@ import {
   astroRouteManifestHookSource,
   astroRouteManifestWorkspaceFiles,
 } from "./route-manifest-container";
+import {
+  EXTERNAL_ASSET_PRELOAD_MARKER,
+  tryReadCachedExternalAsset,
+} from "../external-assets/external-asset-offline-replay";
 
 /**
  * How an Astro build's prerendered pages read the build's sealed content.
@@ -161,6 +165,15 @@ export function astroPrerenderWorkspaceFiles(options: {
   staticWorker?: AstroStaticWorkerPlan | null;
   /** True only for a verified adapterless all-static candidate (`isAdapterlessAllStaticAstroCandidate`). */
   allowStaticAdapterless?: boolean;
+  /** Verified read-only external asset cache materialized into the workspace. */
+  externalAssets?: Readonly<{
+    manifestFile: string;
+    blobsDir: string;
+  }>;
+  /** Probe-only noop image service; NEVER set for real builds. */
+  probeImageNoop?: boolean;
+  /** Probe-only demand log path; NEVER set for real builds. */
+  probeDemandsFile?: string;
   testFaults?: AstroPrerenderTestFaults;
 }): readonly Readonly<{ path: string; content: string }>[] {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(options.nonce)) {
@@ -173,6 +186,7 @@ export function astroPrerenderWorkspaceFiles(options: {
         options.themeConfigPath,
         options.staticWorker,
         options.allowStaticAdapterless,
+        options.probeImageNoop === true,
       ),
     },
     ...(options.staticWorker
@@ -190,6 +204,8 @@ export function astroPrerenderWorkspaceFiles(options: {
         allowedPackages: options.allowedPackages,
         expectedCollections: options.collections?.loaders ?? [],
         expectedLoaderCalls: options.collections?.loaderCalls,
+        externalAssets: options.externalAssets,
+        probeDemandsFile: options.probeDemandsFile,
         testFaults: options.testFaults ?? {},
       }),
     },
@@ -262,7 +278,16 @@ export function astroWrapperConfigSource(
   themeConfigPath: string,
   staticWorker?: AstroStaticWorkerPlan | null,
   allowStaticAdapterless?: boolean,
+  probeImageNoop?: boolean,
 ): string {
+  const probeServiceBlock = probeImageNoop
+    ? `const probeImageOverride = {
+  image: {
+    ...(own.image && typeof own.image === "object" ? own.image : {}),
+    service: { entrypoint: "astro/assets/services/noop" },
+  },
+};`
+    : `const probeImageOverride = {};`;
   return `// Written by Morph for this build (astro-native-prerender.ts). The
 // project's own config is imported unchanged; Morph adds only its
 // integration, last, and the Cloudflare adapter when the project names none.
@@ -290,10 +315,12 @@ const supplied = adapterless
       ...(own.session === undefined ? { session: false } : {}),
     }
   : {};
+${probeServiceBlock}
 
 export default {
   ...own,
   ...supplied,
+  ...probeImageOverride,
   root: own.root ?? fileURLToPath(new URL("..", import.meta.url)),
   integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, adapterlessStatic, staticWorker })],
 };
@@ -308,6 +335,11 @@ export function astroBuildIntegrationSource(options: {
   expectedCollections?: readonly string[];
   /** How many morphLoader calls the content config was proven to make, by name. */
   expectedLoaderCalls?: Readonly<Record<string, number>>;
+  externalAssets?: Readonly<{
+    manifestFile: string;
+    blobsDir: string;
+  }>;
+  probeDemandsFile?: string;
   testFaults: AstroPrerenderTestFaults;
 }): string {
   const faults = options.testFaults;
@@ -377,6 +409,8 @@ const STAMPS = ${JSON.stringify(NATIVE_PRERENDER_STAMPS_PATH)};
 const PAGES = ${JSON.stringify(NATIVE_PRERENDER_PAGES_PATH)};
 const FONTS_MANIFEST = ${JSON.stringify(NATIVE_PRERENDER_FONTS_PATH)};
 const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
+const EXTERNAL_ASSETS_CFG = ${JSON.stringify(options.externalAssets ?? null)};
+const PROBE_DEMANDS_FILE = ${JSON.stringify(options.probeDemandsFile ?? null)};
 const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
 const VITE_CACHE_PREFIX = ${JSON.stringify(ASTRO_BUILD_VITE_CACHE_PREFIX)};
 const MAX_STAMP_BYTES = ${MAX_STAMP_BYTES};
@@ -955,10 +989,12 @@ export function morphAstroBuild(options = {}) {
 }
 
 function prerenderWrapperSource(contentOrigin, nodeBuild) {
+  const needsExternalReplay = Boolean(nodeBuild && (EXTERNAL_ASSETS_CFG || PROBE_DEMANDS_FILE));
   return [
     'import { AsyncLocalStorage } from "node:async_hooks";',
     ...(nodeBuild
       ? [
+          'import nodeCrypto from "node:crypto";',
           'import nodeFs from "node:fs";',
           'import nodePath from "node:path";',
           "import {app, manifest} from " + JSON.stringify(NODE_ENTRY) + ";",
@@ -976,9 +1012,22 @@ function prerenderWrapperSource(contentOrigin, nodeBuild) {
           "const readLocalFont = (" + ${JSON.stringify(tryReadLocalBuildFont.toString())} + ");",
         ]
       : []),
+    ...(needsExternalReplay
+      ? [
+          "const EXTERNAL_ASSETS = " + JSON.stringify(EXTERNAL_ASSETS_CFG) + ";",
+          "const PROBE_DEMANDS = " + JSON.stringify(PROBE_DEMANDS_FILE) + ";",
+          "const readCachedExternalAsset = (" + ${JSON.stringify(tryReadCachedExternalAsset.toString())} + ");",
+        ]
+      : []),
     "(" + prerenderWrapper.toString() + ")(" +
       (nodeBuild
-        ? "app, { fs: nodeFs, path: nodePath, workspaceRoot: WORKSPACE_ROOT, manifestFile: PRERENDER_FONTS_FILE, readLocalFont }"
+        ? "app, { fs: nodeFs, path: nodePath, crypto: nodeCrypto, workspaceRoot: WORKSPACE_ROOT, manifestFile: PRERENDER_FONTS_FILE, readLocalFont, externalAssets: " +
+          (needsExternalReplay ? "EXTERNAL_ASSETS" : "null") +
+          ", probeDemandsFile: " +
+          (needsExternalReplay ? "PROBE_DEMANDS" : "null") +
+          ", readCachedExternalAsset: " +
+          (needsExternalReplay ? "readCachedExternalAsset" : "null") +
+          " }"
         : "null, null") +
       ");",
     nodeBuild ? "export { app, manifest };" : "export default globalThis[Symbol.for(MARKER)];",
@@ -1007,6 +1056,78 @@ function prerenderWrapper(nodeApp, localFonts) {
           path: localFonts.path,
         });
         if (fontResponse) return fontResponse;
+      }
+      if (localFonts && localFonts.probeDemandsFile && url.protocol === "https:") {
+        const target = localFonts.path.join(localFonts.workspaceRoot, localFonts.probeDemandsFile);
+        const redact = (rawUrl) => {
+          try {
+            const u = new URL(rawUrl);
+            u.username = "";
+            u.password = "";
+            u.hash = "";
+            if (u.search) {
+              const sp = new URLSearchParams();
+              for (const k of u.searchParams.keys()) sp.append(k, "[REDACTED]");
+              u.search = sp.toString();
+            }
+            return u.toString();
+          } catch {
+            return String(rawUrl).split("?")[0] + "?[REDACTED]";
+          }
+        };
+        const p = url.pathname.toLowerCase();
+        const kind = p.includes("/metadata/") || p.endsWith(".json")
+          ? "font-metadata"
+          : p.startsWith("/css") || p.endsWith(".css")
+            ? "font-stylesheet"
+            : /\\.(?:woff2|woff|ttf|otf)$/i.test(p) || url.hostname === "fonts.gstatic.com"
+              ? "font"
+              : "image";
+        localFonts.fs.mkdirSync(localFonts.path.dirname(target), { recursive: true });
+        localFonts.fs.appendFileSync(
+          target,
+          JSON.stringify({
+            method: request.method.toUpperCase(),
+            url: request.url,
+            redactedUrl: redact(request.url),
+            origin: url.origin,
+            kind,
+            phase: "prerender",
+          }) + "\\n",
+          "utf8",
+        );
+        const stub = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "base64",
+        );
+        const res = new Response(request.method.toUpperCase() === "HEAD" ? null : stub, {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "content-length": String(stub.byteLength),
+            "x-morph-demand-probe": "stub",
+          },
+        });
+        Object.defineProperty(res, "url", { value: request.url, configurable: true, enumerable: true });
+        return res;
+      }
+      if (localFonts && localFonts.externalAssets && localFonts.readCachedExternalAsset && url.protocol === "https:") {
+        try {
+          return localFonts.readCachedExternalAsset({
+            request,
+            url,
+            workspaceRoot: localFonts.workspaceRoot,
+            manifestFile: localFonts.externalAssets.manifestFile,
+            blobsDir: localFonts.externalAssets.blobsDir,
+            nonce: NONCE,
+            fs: localFonts.fs,
+            path: localFonts.path,
+            crypto: localFonts.crypto,
+          });
+        } catch (error) {
+          scope.blocked.push(url.origin);
+          throw error;
+        }
       }
       // Only so the error says what happened; isolating the build is the
       // container's job (docs/astro-theme-plan.md 7.1).
@@ -1341,7 +1462,10 @@ export function astroArtifactLeaks(
     }
     const text =
       typeof content === "string" ? content : new TextDecoder().decode(content);
-    if (text.includes(ASTRO_PRERENDER_SHIM_MARKER)) {
+    if (
+      text.includes(ASTRO_PRERENDER_SHIM_MARKER) ||
+      text.includes(EXTERNAL_ASSET_PRELOAD_MARKER)
+    ) {
       leaks.push(`${path} (prerender wrapper)`);
     }
   }

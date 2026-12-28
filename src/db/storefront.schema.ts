@@ -714,6 +714,19 @@ export const storefrontThemeRevisions = sqliteTable(
         isEntry: boolean;
         encoding?: "binary" | "utf8-blob";
       }>;
+      externalAssets?: Array<{
+        requestUrl: string;
+        finalUrl: string;
+        kind: "image" | "font" | "font-metadata" | "font-stylesheet";
+        digest: string;
+        sizeBytes: number;
+        mimeType: string;
+        varyUserAgent?: string;
+        width?: number;
+        height?: number;
+        acquiredAt: string;
+        origin: string;
+      }>;
     }>(),
     /** Source-derived index for this immutable byte snapshot. */
     sourceIndex: text("source_index", { mode: "json" }).$type<JsonValue>(),

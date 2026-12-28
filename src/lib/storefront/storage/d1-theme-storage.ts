@@ -70,6 +70,9 @@ import {
 } from "@/lib/storefront/editor/theme-revision-policy";
 import { persistThemeSourceRevisionBlobs } from "./theme-source-revision-manifest";
 import {
+  validateExternalAssetManifestEntries,
+} from "../external-assets/external-asset-types";
+import {
   deriveThemeSourceIndex,
   type ThemeSourceIndex,
 } from "../theme-source-index";
@@ -174,15 +177,15 @@ function nextWorkspaceFilesForRevision(
  * The digests the Theme's latest committed R2 manifest names, whose blobs
  * need not be put again; undefined (put everything) when there is none.
  */
-async function knownSourceDigests(
-  storefrontId: string,
-  themeId: string,
-): Promise<ReadonlySet<string> | undefined> {
-  const digests = await storefrontThemeFileDal.getLatestRevisionSourceDigests(
-    storefrontId,
-    themeId,
-  );
-  return digests ? new Set(digests) : undefined;
+async function latestSourceMetadata(storefrontId: string, themeId: string) {
+  const { digests, externalAssets } =
+    typeof storefrontThemeFileDal.getLatestRevisionManifestMeta === "function"
+      ? await storefrontThemeFileDal.getLatestRevisionManifestMeta(storefrontId, themeId)
+      : {
+          digests: await storefrontThemeFileDal.getLatestRevisionSourceDigests(storefrontId, themeId),
+          externalAssets: undefined,
+        };
+  return { knownDigests: digests ? new Set(digests) : undefined, externalAssets };
 }
 
 async function manifestForWorkspaceMutation(args: {
@@ -192,8 +195,7 @@ async function manifestForWorkspaceMutation(args: {
   deletions: readonly { path: string }[];
   binaryCopies?: readonly BlobPlacement[];
   currentFiles?: readonly StorefrontThemeWorkspaceEntryDTO[];
-  knownDigests?: ReadonlySet<string>;
-  hasKnownDigests?: boolean;
+  metadata?: Awaited<ReturnType<typeof latestSourceMetadata>>;
 }): Promise<ThemeSourceRevisionManifest> {
   if (!runtimeThemeSourceBlobStore) {
     throw new Error(
@@ -203,17 +205,14 @@ async function manifestForWorkspaceMutation(args: {
   // The whole workspace: a revision written from source files alone would
   // leave every binary file out of it.
   const needFiles = args.currentFiles === undefined;
-  const needKnownDigests = !args.hasKnownDigests;
-  const [currentFiles, knownDigests] = await Promise.all([
+  const [currentFiles, latestMeta] = await Promise.all([
     needFiles
       ? storefrontThemeFileDal.listWorkspaceEntries(
           args.storefrontId,
           args.themeId,
         )
       : Promise.resolve(args.currentFiles!),
-    needKnownDigests
-      ? knownSourceDigests(args.storefrontId, args.themeId)
-      : Promise.resolve(args.knownDigests),
+    args.metadata ?? latestSourceMetadata(args.storefrontId, args.themeId),
   ]);
   const nextFiles = nextWorkspaceFilesForRevision(
     args.storefrontId,
@@ -231,7 +230,7 @@ async function manifestForWorkspaceMutation(args: {
   return persistThemeSourceRevisionBlobs(
     nextFiles,
     runtimeThemeSourceBlobStore,
-    { knownDigests },
+    latestMeta,
   );
 }
 
@@ -315,7 +314,7 @@ export async function recordsForWorkspaceSave(args: {
     themeId: args.themeId,
     reason: "save",
   });
-  const [currentFiles, knownDigests] = await Promise.all([
+  const [currentFiles, metadata] = await Promise.all([
     args.workspaceSnapshot
       ? Promise.resolve(args.workspaceSnapshot)
       : createRevision
@@ -325,7 +324,7 @@ export async function recordsForWorkspaceSave(args: {
           )
         : storefrontThemeFileDal.listFiles(args.storefrontId, args.themeId),
     createRevision
-      ? knownSourceDigests(args.storefrontId, args.themeId)
+      ? latestSourceMetadata(args.storefrontId, args.themeId)
       : Promise.resolve(undefined),
   ]);
   const sourceManifest = createRevision
@@ -333,8 +332,7 @@ export async function recordsForWorkspaceSave(args: {
         ...args,
         deletions: [],
         currentFiles,
-        knownDigests,
-        hasKnownDigests: true,
+        metadata,
       })
     : undefined;
   const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -733,7 +731,7 @@ export async function saveThemeBinaryFile(
     ? await persistThemeSourceRevisionBlobs(
         [...entries.filter((entry) => entry.path !== file.path), stored],
         blobStore,
-        { knownDigests: await knownSourceDigests(storefrontId, themeId) },
+        await latestSourceMetadata(storefrontId, themeId),
       )
     : undefined;
 
@@ -808,14 +806,14 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       themeId,
       reason: options.createRevision ? "explicit" : "save",
     });
-    const [currentFiles, knownDigests] = await Promise.all([
+    const [currentFiles, metadata] = await Promise.all([
       options.workspaceSnapshot
         ? Promise.resolve(options.workspaceSnapshot)
         : createRevision
           ? storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId)
           : storefrontThemeFileDal.listFiles(storefrontId, themeId),
       createRevision
-        ? knownSourceDigests(storefrontId, themeId)
+        ? latestSourceMetadata(storefrontId, themeId)
         : Promise.resolve(undefined),
     ]);
     const sourceManifest = createRevision
@@ -825,8 +823,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
           files: [{ path, content, mimeType }],
           deletions: [],
           currentFiles,
-          knownDigests,
-          hasKnownDigests: true,
+          metadata,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -996,12 +993,12 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
               ? "explicit"
               : "save",
       }));
-    const [loadedFiles, knownDigests] = await Promise.all([
+    const [loadedFiles, metadata] = await Promise.all([
       currentFiles
         ? Promise.resolve(currentFiles)
         : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
       createRevision
-        ? knownSourceDigests(storefrontId, themeId)
+        ? latestSourceMetadata(storefrontId, themeId)
         : Promise.resolve(undefined),
     ]);
     currentFiles = loadedFiles;
@@ -1029,8 +1026,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
             })),
           ],
           currentFiles,
-          knownDigests,
-          hasKnownDigests: true,
+          metadata,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -1098,11 +1094,11 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     let sourceManifest: ThemeSourceRevisionManifest | undefined;
     let revisionSourceIndex: ThemeSourceIndex | undefined;
     try {
-      const [entries, knownDigests] = await Promise.all([
+      const [entries, metadata] = await Promise.all([
         currentFiles
           ? Promise.resolve(currentFiles)
           : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
-        knownSourceDigests(storefrontId, themeId),
+        latestSourceMetadata(storefrontId, themeId),
       ]);
       currentFiles = entries;
       sourceManifest = await manifestForWorkspaceMutation({
@@ -1111,8 +1107,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         files: [],
         deletions: [],
         currentFiles,
-        knownDigests,
-        hasKnownDigests: true,
+        metadata,
       });
       revisionSourceIndex = deriveThemeSourceIndex({
         files: currentFiles.filter(
@@ -1562,6 +1557,9 @@ function validateManifest(manifest: ThemeSourceRevisionManifest): void {
     }
     paths.add(file.path);
   }
+  if (manifest.externalAssets !== undefined) {
+    validateExternalAssetManifestEntries(manifest.externalAssets);
+  }
 }
 
 /**
@@ -1806,6 +1804,33 @@ export async function materializeR2SourceRevision(
     // Only the next load is slower without it.
     await blobStore.writePack?.(revision, forPack).catch(() => undefined);
   }
+  // On `"verify"` (e.g., rollback), fail closed if any historical external
+  // asset blob is missing, resized, or corrupted in R2.
+  if (
+    binaries === "verify" &&
+    manifest.externalAssets &&
+    manifest.externalAssets.length > 0
+  ) {
+    const verifiedDigests = new Set<string>();
+    for (const asset of manifest.externalAssets) {
+      if (verifiedDigests.has(asset.digest)) continue;
+      const bytes = await blobStore.getImmutable(asset.digest);
+      if (!bytes) {
+        throw new Error(
+          `EXTERNAL_ASSET_INTEGRITY_FAILED: Immutable external asset blob "${asset.digest}" is missing.`,
+        );
+      }
+      if (
+        bytes.byteLength !== asset.sizeBytes ||
+        calculateThemeSourceSha256(bytes) !== asset.digest
+      ) {
+        throw new Error(
+          `EXTERNAL_ASSET_INTEGRITY_FAILED: Immutable external asset blob "${asset.digest}" failed size or SHA-256 verification.`,
+        );
+      }
+      verifiedDigests.add(asset.digest);
+    }
+  }
   return { ...revision, snapshot };
 }
 
@@ -2009,7 +2034,7 @@ export function createD1ThemeRevisionStore(
       const sourceManifest = await persistThemeSourceRevisionBlobs(
         files,
         blobStore,
-        { knownDigests: await knownSourceDigests(storefrontId, themeId) },
+        await latestSourceMetadata(storefrontId, themeId),
       );
       const sourceIndex = deriveThemeSourceIndex({
         files: files.filter((file) => !isBlobBackedThemeFile(file)),

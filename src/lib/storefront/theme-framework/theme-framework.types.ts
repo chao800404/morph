@@ -165,6 +165,15 @@ export type ThemeFrameworkAdapter = Readonly<{
           nonce?: string;
           /** The toolchain the build records; absent, the baseline. */
           toolchain?: ThemeToolchain;
+          /** Cached build-time external assets verified into the workspace. */
+          externalAssets?: Readonly<{
+            manifestFile: string;
+            blobsDir: string;
+          }>;
+          /** Probe-only noop image service; NEVER set for real builds. */
+          probeImageNoop?: boolean;
+          /** Probe-only demand log path; NEVER set for real builds. */
+          probeDemandsFile?: string;
         }>,
       ): NativeThemeBuildPlan;
       /**

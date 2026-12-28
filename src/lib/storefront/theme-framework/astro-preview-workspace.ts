@@ -106,6 +106,15 @@ import { buildPreviewWorkerConfig, previewD1MigrationsTarget } from "../site-bin
 import { normalizeSiteMigrationsDir } from "../site-bindings/site-d1-migration-files";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import { siteD1MigrationsVitePluginSource } from "../site-bindings/site-binding-live-preview";
+import { sha256 } from "../compiler/theme-compiler-hasher";
+import {
+  EXTERNAL_ASSET_BLOBS_DIR,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+  externalAssetPreloadSource,
+  serializeOfflineExternalAssetsManifest,
+} from "../external-assets/external-asset-offline-replay";
+import { validateExternalAssetManifestEntries } from "../external-assets/external-asset-types";
 
 /**
  * The workspace an Astro Live Preview runs in (docs/astro-theme-plan.md 2.4,
@@ -1417,6 +1426,25 @@ export function planAstroPreviewWorkspace(
       ),
     },
   ];
+  const validatedExternalAssets =
+    input.externalAssets && input.externalAssets.length > 0
+      ? validateExternalAssetManifestEntries(input.externalAssets)
+      : [];
+  const externalAssetsNonce =
+    validatedExternalAssets.length > 0
+      ? sha256(`morph-preview-ext-assets:${input.buildId}`).slice(0, 32)
+      : null;
+  if (validatedExternalAssets.length > 0) {
+    const seenExternalDigests = new Set<string>();
+    for (const asset of validatedExternalAssets) {
+      if (seenExternalDigests.has(asset.digest)) continue;
+      seenExternalDigests.add(asset.digest);
+      workspaceFiles.push({
+        path: at(`${EXTERNAL_ASSET_BLOBS_DIR}/${asset.digest}`),
+        binary: { digest: asset.digest, sizeBytes: asset.sizeBytes },
+      });
+    }
+  }
   const authored = new Set(input.files.map((file) => file.path));
   for (const file of generated) {
     if (authored.has(file.path)) {
@@ -1426,6 +1454,24 @@ export function planAstroPreviewWorkspace(
       );
     }
     workspaceFiles.push({ path: at(file.path), content: file.content });
+  }
+  if (externalAssetsNonce && validatedExternalAssets.length > 0) {
+    workspaceFiles.push(
+      {
+        path: at(EXTERNAL_ASSET_MANIFEST_PATH),
+        content: serializeOfflineExternalAssetsManifest(
+          externalAssetsNonce,
+          validatedExternalAssets,
+        ),
+      },
+      {
+        path: at(EXTERNAL_ASSET_PRELOAD_PATH),
+        content: externalAssetPreloadSource({
+          workspaceRoot: hostWorkspaceRoot,
+          nonce: externalAssetsNonce,
+        }),
+      },
+    );
   }
 
   return {
@@ -1439,5 +1485,16 @@ export function planAstroPreviewWorkspace(
     previewWarnings,
     workspaceFiles,
     workspaceFingerprint: themeWorkspaceFingerprint(workspaceFiles),
+    ...(externalAssetsNonce
+      ? {
+          devServer: {
+            ...ASTRO_PREVIEW_DEV_SERVER,
+            env: {
+              ...ASTRO_PREVIEW_DEV_SERVER.env,
+              NODE_OPTIONS: `--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`,
+            },
+          },
+        }
+      : {}),
   };
 }

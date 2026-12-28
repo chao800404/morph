@@ -77,12 +77,24 @@ function collectManifestDigests(
     // Unparseable manifest: do NOT guess — callers should investigate before any future delete.
     return;
   }
-  const files = (parsed as { files?: unknown } | null)?.files;
-  if (!Array.isArray(files)) return;
-  for (const entry of files) {
-    const digest = (entry as { digest?: unknown } | null)?.digest;
-    if (typeof digest === "string" && SHA256_PATTERN.test(digest)) {
-      into.add(digest);
+  const parsedObj = parsed as {
+    files?: unknown;
+    externalAssets?: unknown;
+  } | null;
+  if (Array.isArray(parsedObj?.files)) {
+    for (const entry of parsedObj.files) {
+      const digest = (entry as { digest?: unknown } | null)?.digest;
+      if (typeof digest === "string" && SHA256_PATTERN.test(digest)) {
+        into.add(digest);
+      }
+    }
+  }
+  if (Array.isArray(parsedObj?.externalAssets)) {
+    for (const entry of parsedObj.externalAssets) {
+      const digest = (entry as { digest?: unknown } | null)?.digest;
+      if (typeof digest === "string" && SHA256_PATTERN.test(digest)) {
+        into.add(digest);
+      }
     }
   }
 }

@@ -42,6 +42,7 @@ import {
   isThemePublicPath,
   requiresPublicAssetUpload,
 } from "../theme-public-files";
+import { validateExternalAssetManifestEntries } from "../external-assets/external-asset-types";
 
 export type MaterializeThemeBuildInputParams = {
   build: StorefrontThemeBuildDTO;
@@ -528,6 +529,13 @@ export function materializeThemeBuildInput({
         ? themeToolchainById(build.toolchainId)
         : null,
     });
+  const externalAssets =
+    revision.sourceManifest?.externalAssets &&
+    revision.sourceManifest.externalAssets.length > 0
+      ? validateExternalAssetManifestEntries(
+          revision.sourceManifest.externalAssets,
+        )
+      : [];
   // The hash format and toolchain come from the build's record, and only from
   // it: no step re-reads what is "current".
   const recordedFormat = build.inputHashFormat ?? null;
@@ -644,6 +652,7 @@ export function materializeThemeBuildInput({
       files,
       binaryFiles,
       ...(textBlobFiles.length > 0 ? { textBlobFiles } : {}),
+      ...(externalAssets.length > 0 ? { externalAssets } : {}),
       entry,
       framework,
       ...(toolchainId ? { inputHashFormat: 2 as const, toolchainId } : {}),
@@ -673,6 +682,7 @@ export function materializeThemeBuildInput({
     ...(contentSnapshot ? { contentSnapshot } : {}),
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
     ...(textBlobFiles.length > 0 ? { textBlobFiles } : {}),
+    ...(externalAssets.length > 0 ? { externalAssets } : {}),
     entry,
     inputHash,
     compilerId,

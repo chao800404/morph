@@ -100,7 +100,14 @@ import {
   collectCloudflareBuildOutputArtifact,
   readCloudflareBuildOutputWorker,
 } from "./cloudflare-build-output";
-import { ASTRO_CLOUDFLARE_CONFIG_PATH } from "./theme-toolchain-selection";
+import {
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_MARKER,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+} from "../external-assets/external-asset-types";
+import {
+  ASTRO_CLOUDFLARE_CONFIG_PATH,
+} from "./theme-toolchain-selection";
 
 /**
  * Building an Astro project with its own configuration.
@@ -209,6 +216,8 @@ const MORPH_OWNED = new Set<string>([
   NATIVE_PRERENDER_FONTS_PATH,
   NATIVE_STATIC_ADAPTERLESS_PATH,
   ASTRO_STATIC_WORKER_ROUTE_PATH,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
 ]);
 
 export function planNativeAstroBuild(
@@ -228,6 +237,15 @@ export function planNativeAstroBuild(
      * decides which Cloudflare config the adapter reads.
      */
     toolchain?: Pick<ThemeToolchain, "directDependencies">;
+    /** Cached build-time external assets materialized into the workspace. */
+    externalAssets?: Readonly<{
+      manifestFile: string;
+      blobsDir: string;
+    }>;
+    /** Probe-only noop image service; NEVER set for real builds. */
+    probeImageNoop?: boolean;
+    /** Probe-only demand log path; NEVER set for real builds. */
+    probeDemandsFile?: string;
   }> = {},
 ): NativeThemeBuildPlan {
   const toolchain = options.toolchain ?? themeToolchainForFramework("astro");
@@ -395,6 +413,9 @@ export function planNativeAstroBuild(
         loaderCalls: collectionLoaders.loaderCalls,
         declarationSource: byPath.get(COLLECTIONS_DECLARATION_PATH) ?? null,
       },
+      externalAssets: options.externalAssets,
+      probeImageNoop: options.probeImageNoop,
+      probeDemandsFile: options.probeDemandsFile,
     }),
   );
   workspaceFiles.push({
@@ -1089,15 +1110,16 @@ async function refuseBuildMachineryInArtifact(
         `NATIVE_PRERENDER_SHIM_LEAKED: the prerender bundle is in the artifact (${path}).`,
       );
     }
-    if (
-      path.startsWith("runtime/server/") &&
-      (await readThemeBuildOutputText(file)).includes(
-        ASTRO_PRERENDER_SHIM_MARKER,
-      )
-    ) {
-      throw new Error(
-        `NATIVE_PRERENDER_SHIM_LEAKED: Morph's prerender wrapper is in the deployable Worker (${path}).`,
-      );
+    if (path.startsWith("runtime/server/")) {
+      const text = await readThemeBuildOutputText(file);
+      if (
+        text.includes(ASTRO_PRERENDER_SHIM_MARKER) ||
+        text.includes(EXTERNAL_ASSET_PRELOAD_MARKER)
+      ) {
+        throw new Error(
+          `NATIVE_PRERENDER_SHIM_LEAKED: Morph's prerender wrapper is in the deployable Worker (${path}).`,
+        );
+      }
     }
     if (path.includes(".wrangler/") || path.includes(".cloudflare/")) {
       throw new Error(

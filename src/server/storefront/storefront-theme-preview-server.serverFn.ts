@@ -430,6 +430,9 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       workspace.files,
       nativeStartBuild,
     );
+    const externalAssets = "externalAssets" in snapshotResult.snapshot
+      ? snapshotResult.snapshot.externalAssets
+      : undefined;
     const started = await server.start({
       previewId,
       previewConfig,
@@ -438,6 +441,9 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       previewHostname: selection.previewHostname,
       previewContent,
       ...(astroHidePlan ? { astroHidePlan } : {}),
+      ...(externalAssets && externalAssets.length > 0
+        ? { externalAssets }
+        : {}),
       fileVersions: workspace.fileVersions,
       sourceGeneration,
       loadBinary: workspace.loadBinary,

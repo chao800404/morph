@@ -1,5 +1,12 @@
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
+import {
+  EXTERNAL_ASSET_BLOBS_DIR,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+  externalAssetPreloadSource,
+  serializeOfflineExternalAssetsManifest,
+} from "../external-assets/external-asset-offline-replay";
 import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
   BUILD_PUBLIC_FILES_NODE_OPTION,
@@ -698,6 +705,15 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // Binary and large UTF-8 text-blob files: the same containment, and something to read them with.
     const binaryFiles = input.binaryFiles ?? [];
     const textBlobFiles = input.textBlobFiles ?? [];
+    const externalAssets = input.externalAssets ?? [];
+    const externalAssetBlobs = [
+      ...new Map(
+        externalAssets.map((asset) => [
+          asset.digest,
+          { digest: asset.digest, sizeBytes: asset.sizeBytes },
+        ]),
+      ).values(),
+    ];
     const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
     for (const file of blobBackedFiles) {
       const refusal = refuseThemeWorkspacePath(file.path);
@@ -716,15 +732,23 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
     const readBinaryFile = input.readBinaryFile;
-    if (blobBackedFiles.length > 0 && !readBinaryFile) {
+    if (
+      (blobBackedFiles.length > 0 || externalAssets.length > 0) &&
+      !readBinaryFile
+    ) {
       const msg =
-        "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.";
+        externalAssets.length > 0 && blobBackedFiles.length === 0
+          ? "EXTERNAL_ASSET_LOADER_MISSING: The build holds cached external assets but nothing can read their bytes."
+          : "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.";
       addLog("error", msg);
       return {
         success: false,
         errorMessage: msg,
         diagnosticsJson: {
-          stage: "binary-files",
+          stage:
+            externalAssets.length > 0 && blobBackedFiles.length === 0
+              ? "external-assets"
+              : "binary-files",
           errors: [{ severity: "error", message: msg }],
         },
         logs,
@@ -853,7 +877,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const dependencyStart = Date.now();
       const binaries = readBuildBinaries(
         sandboxSession,
-        blobBackedFiles,
+        [...blobBackedFiles, ...externalAssetBlobs],
         this.sourceBlobKey,
       );
       if (dependencyInstall) {
@@ -1514,6 +1538,15 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     const routeRegistry = native.routeRegistry(input.files);
     // This pass's own: records the build leaves are accepted only with it.
     const nonce = passNonce();
+    const externalAssets = input.externalAssets ?? [];
+    const externalAssetBlobs = [
+      ...new Map(
+        externalAssets.map((asset) => [
+          asset.digest,
+          { digest: asset.digest, sizeBytes: asset.sizeBytes },
+        ]),
+      ).values(),
+    ];
     const plan = native.plan(input.files, {
       // A Theme that installs its own packages may import what its lockfile
       // installs; one linked to the toolchain, what the platform approved.
@@ -1526,6 +1559,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       prerenderContent,
       nonce,
       toolchain: context.toolchain,
+      ...(externalAssets.length > 0
+        ? {
+            externalAssets: {
+              manifestFile: EXTERNAL_ASSET_MANIFEST_PATH,
+              blobsDir: EXTERNAL_ASSET_BLOBS_DIR,
+            },
+          }
+        : {}),
     });
     if (!plan.ok) return fail("native-plan", plan.message);
     const planWarnings = plan.warnings ?? [];
@@ -1563,6 +1604,28 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           path: `${root}/${file.path}`,
           binary: { digest: file.digest, sizeBytes: file.sizeBytes },
         })),
+        ...(externalAssets.length > 0
+          ? [
+              ...externalAssetBlobs.map((asset) => ({
+                path: `${root}/${EXTERNAL_ASSET_BLOBS_DIR}/${asset.digest}`,
+                binary: { digest: asset.digest, sizeBytes: asset.sizeBytes },
+              })),
+              {
+                path: `${root}/${EXTERNAL_ASSET_MANIFEST_PATH}`,
+                content: serializeOfflineExternalAssetsManifest(
+                  nonce,
+                  externalAssets,
+                ),
+              },
+              {
+                path: `${root}/${EXTERNAL_ASSET_PRELOAD_PATH}`,
+                content: externalAssetPreloadSource({
+                  workspaceRoot: root,
+                  nonce,
+                }),
+              },
+            ]
+          : []),
       ],
       context.binaries,
       loadBinary,
@@ -1636,6 +1699,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         NODE_OPTIONS: [
           "--unhandled-rejections=strict",
           plan.env.NODE_OPTIONS,
+          ...(externalAssets.length > 0
+            ? [`--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`]
+            : []),
           ...(startRoutes ? [routeManifestNodeOption(root)] : []),
           ...(publicFilesMarked ? [BUILD_PUBLIC_FILES_NODE_OPTION] : []),
         ]
@@ -1728,11 +1794,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         this.maxSourceFiles +
         binaryFiles.length +
         (input.textBlobFiles?.length ?? 0) +
+        (externalAssetBlobs.length > 0 ? externalAssetBlobs.length + 2 : 0) +
         2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
         (input.textBlobFiles ?? []).reduce((sum, file) => sum + file.sizeBytes, 0) +
+        externalAssetBlobs.reduce((sum, asset) => sum + asset.sizeBytes, 0) +
+        (externalAssetBlobs.length > 0 ? 512 * 1024 : 0) +
         this.maxOutputSizeBytes,
     };
     let readListed: ((relative: string) => Promise<Uint8Array>) | null = null;
