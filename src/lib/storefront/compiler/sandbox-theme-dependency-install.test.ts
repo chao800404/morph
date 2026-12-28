@@ -991,6 +991,22 @@ describe("installing a Theme's packages in a build container", () => {
   describe("a build's own directory", () => {
     const inBuild = { ...INSTALL, root: THEME_BUILD_DEPENDENCY_ROOT };
 
+    it("keeps isolated pnpm Astro component paths under the Vite root", async () => {
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, {
+        ...inBuild,
+        manager: {
+          name: "pnpm", version: "10.34.5", lockfilePath: "pnpm-lock.yaml",
+          files: [], settings: [],
+        },
+        supplyFrom: ASTRO.root,
+      }, { install: true, addLog: logs().addLog });
+      expect(result).toMatchObject({ ok: true });
+      expect(calls.at(-1)!.command).toContain(
+        `cp -a ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`,
+      );
+    });
+
     it("is the same for every lockfile, and holds the set whose key it records", async () => {
       expect(THEME_BUILD_DEPENDENCY_ROOT).toBe("/opt/morph-deps/build");
       const { session, calls } = standIn((command) =>

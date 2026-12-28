@@ -1530,8 +1530,14 @@ async function installWithinDeadline(
 
   if (options.link !== false) {
     const linkStartedAt = Date.now();
+    // Astro resolves virtual component styles outside the Vite root as
+    // project-relative URLs. Give isolated pnpm packages a physical path
+    // under /workspace after sealing the archive. Never copy a live preview.
+    const localTree = buildRoot && set.supplyFrom && set.manager?.name === "pnpm" &&
+      !set.manager.settings.includes("node-linker=hoisted");
+    const attach = localTree ? "cp -a" : "ln -s";
     const linked = await session.exec(
-      `mkdir -p /workspace && rm -rf /workspace/node_modules && ln -s ${root}/node_modules /workspace/node_modules`,
+      `mkdir -p /workspace && rm -rf /workspace/node_modules && ${attach} ${root}/node_modules /workspace/node_modules`,
       { cwd: "/", timeout: 30_000, timeoutMs: 30_000, env },
     );
     metrics.linkMs += Date.now() - linkStartedAt;
