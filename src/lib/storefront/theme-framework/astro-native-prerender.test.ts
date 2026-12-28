@@ -103,6 +103,19 @@ describe("Astro prerender workspace files", () => {
     expect(wrapper.content).toContain('"prerenderEnvironment":"node"');
   });
 
+  it("builds Pages Functions with Astro's native static renderer and no Workers adapter", () => {
+    const files = astroPrerenderWorkspaceFiles({
+      themeConfigPath: "astro.config.mjs",
+      nativeStatic: true,
+      nonce: NONCE,
+    });
+    const source = files.find((f) => f.path === ".morph/astro.build.config.mjs")!.content;
+    expect(source).not.toContain('import("@astrojs/cloudflare")');
+    expect(source).toContain("ASTRO_STATIC_OUTPUT_REQUIRED");
+    expect(source).toContain("const adapterlessStatic = true");
+    expect(source).toContain("nativeStatic: true");
+  });
+
   it("keeps output: static only for verified adapterless all-static candidates without redirects", () => {
     const files = astroPrerenderWorkspaceFiles({
       themeConfigPath: "astro.config.mjs",

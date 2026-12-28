@@ -491,6 +491,31 @@ describe("confirmed offline asset reuse", () => {
     }
   });
 
+  it("does not seal an incomplete font discovery as a reusable manifest", async () => {
+    let calls = 0;
+    const request = {
+      ...options(),
+      forceRefresh: true,
+      confirmOrigins: async () => true,
+      resolver: async () => [{ address: "93.184.216.34", family: 4 }],
+      transport: async () => ({
+        status: 200,
+        headers: { "content-type": "application/json" },
+        bytes: new TextEncoder().encode("{}"),
+      }),
+      runOffline: async () => JSON.stringify({
+        url: "https://fonts.google.com/metadata/fonts/" + String(++calls),
+        kind: "font-metadata",
+      }),
+    };
+    await expect(orchestrateControlledExternalAssetAcquisition({
+      ...request, maxRounds: 1,
+    })).rejects.toThrow("EXTERNAL_ASSET_DISCOVERY_INCOMPLETE");
+    await expect(orchestrateControlledExternalAssetAcquisition({
+      ...request, maxRounds: NaN,
+    })).rejects.toThrow("EXTERNAL_ASSET_INVALID_ROUNDS");
+  });
+
   it("rejects corrupted entries even if the source hash matches", async () => {
     await expect(orchestrateControlledExternalAssetAcquisition({
       ...options(), previousEntries: [{ ...SAMPLE_ASSET_A, digest: "bad" }],

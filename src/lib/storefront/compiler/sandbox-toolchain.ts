@@ -1755,10 +1755,11 @@ export function themeRootScriptCommands(
  */
 export async function runThemeRootInstallScripts(
   session: SandboxDependencySession,
-  set: Readonly<{ root: string; rootScripts: readonly string[] }>,
+  set: Readonly<{ root: string; rootScripts: readonly string[]; assetScripts?: readonly string[] }>,
   options: Readonly<{
     cwd: string;
     addLog: (level: "info" | "warn" | "error", message: string) => void;
+    assetPhase?: "predev" | "prebuild";
     /** The deadline of the build these scripts run in; none in a preview. */
     deadline?: ThemeBuildDeadline;
   }>,
@@ -1766,7 +1767,15 @@ export async function runThemeRootInstallScripts(
   | Readonly<{ ok: true }>
   | Readonly<{ ok: false; code: string; message: string }>
 > {
-  for (const { command, events } of themeRootScriptCommands(set.rootScripts)) {
+  const runs = [...themeRootScriptCommands(set.rootScripts)];
+  const phase = options.assetPhase;
+  if (phase && set.assetScripts?.includes(phase)) {
+    runs.push({
+      command: phase === "predev" ? "npm --ignore-scripts run predev 2>&1" : "npm --ignore-scripts run prebuild 2>&1",
+      events: [phase],
+    });
+  }
+  for (const { command, events } of runs) {
     // Throws when the build's time is spent; the build's runner reports it.
     const timeoutMs = options.deadline
       ? options.deadline.bound(ROOT_SCRIPT_TIMEOUT_MS)

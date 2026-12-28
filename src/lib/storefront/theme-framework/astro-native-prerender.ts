@@ -165,6 +165,7 @@ export function astroPrerenderWorkspaceFiles(options: {
   staticWorker?: AstroStaticWorkerPlan | null;
   /** True only for a verified adapterless all-static candidate (`isAdapterlessAllStaticAstroCandidate`). */
   allowStaticAdapterless?: boolean;
+  nativeStatic?: boolean;
   /** Verified read-only external asset cache materialized into the workspace. */
   externalAssets?: Readonly<{
     manifestFile: string;
@@ -187,6 +188,7 @@ export function astroPrerenderWorkspaceFiles(options: {
         options.staticWorker,
         options.allowStaticAdapterless,
         options.probeImageNoop === true,
+        options.nativeStatic,
       ),
     },
     ...(options.staticWorker
@@ -279,6 +281,7 @@ export function astroWrapperConfigSource(
   staticWorker?: AstroStaticWorkerPlan | null,
   allowStaticAdapterless?: boolean,
   probeImageNoop?: boolean,
+  nativeStatic = false,
 ): string {
   const probeServiceBlock = probeImageNoop
     ? `const probeImageOverride = {
@@ -302,19 +305,19 @@ const own = (await themeConfig) ?? {};
 // Astro's default project: no adapter, a static site.
 const adapterless = own.adapter === undefined && (own.output ?? "static") === "static";
 const hasRedirects = Boolean(own.redirects && typeof own.redirects === "object" && Object.keys(own.redirects).length > 0);
-const adapterlessStatic = ${allowStaticAdapterless === true} && adapterless && !hasRedirects;
+${nativeStatic ? 'if (!adapterless) throw new Error("ASTRO_STATIC_OUTPUT_REQUIRED");\nconst adapterlessStatic = true;' : `const adapterlessStatic = ${allowStaticAdapterless === true} && adapterless && !hasRedirects;`}
 // A static site with an adapter and no route rendered on demand: given one
 // of Morph's, so the adapter writes the Worker it is published as.
 const staticWorker = own.adapter !== undefined && (own.output ?? "static") === "static"
   ? ${JSON.stringify(staticWorker ?? null)}
   : null;
-const supplied = adapterless
+${nativeStatic ? "const supplied = {};" : `const supplied = adapterless
   ? {
       adapter: (await import("@astrojs/cloudflare")).default(${JSON.stringify(ASTRO_SUPPLIED_ADAPTER_OPTIONS)}),
       output: adapterlessStatic ? "static" : "server",
       ...(own.session === undefined ? { session: false } : {}),
     }
-  : {};
+  : {};`}
 ${probeServiceBlock}
 
 export default {
@@ -322,7 +325,7 @@ export default {
   ...supplied,
   ...probeImageOverride,
   root: own.root ?? fileURLToPath(new URL("..", import.meta.url)),
-  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, adapterlessStatic, staticWorker })],
+  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, adapterlessStatic, staticWorker${nativeStatic ? ", nativeStatic: true" : ""} })],
 };
 `;
 }
@@ -892,7 +895,7 @@ export function morphAstroBuild(options = {}) {
       },
       "astro:build:start": async () => {
         try {
-          import.meta.resolve(ADAPTER_ENTRY);
+          import.meta.resolve(options.nativeStatic && adapterlessStatic ? NODE_ENTRY : ADAPTER_ENTRY);
         } catch {
           throw new Error("ASTRO_ADAPTER_INCOMPATIBLE: " + JSON.stringify(ADAPTER_ENTRY) + " does not resolve; the project does not build with an @astrojs/cloudflare Morph can give prerendered pages their content.");
         }

@@ -9,10 +9,32 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 describe("documentPreviewRuntimeChannel", () => {
   afterEach(() => {
     window.history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
     vi.resetModules();
   });
 
   const SESSION = "0f5c8a52-7c3a-4d1e-9b1a-2f7d6b3c4e5f";
+
+  it.each([
+    ["/", "/", "navigation", true],
+    ["/", "/different", "navigation", false],
+    ["/", "https://other.example/", "navigation", false],
+    ["/?previewSession=invalid", "/", "navigation", false],
+    ["/", "/", "resource", false],
+  ] as const)("handles an early URL rewrite at %s from %s (%s)", async (current, original, entryType, accepted) => {
+    const { documentPreviewRuntimeChannel } = await import("./preview-protocol");
+    const url = new URL(original, window.location.origin);
+    url.searchParams.set("editorOrigin", "http://localhost:3000");
+    url.searchParams.set("previewSession", SESSION);
+    window.history.replaceState(null, "", current);
+    vi.stubGlobal("performance", {
+      getEntriesByType: () => [{ entryType, name: url.href }],
+      now: () => 0,
+    });
+    expect(documentPreviewRuntimeChannel()).toEqual(accepted
+      ? { targetOrigin: "http://localhost:3000", previewSession: SESSION }
+      : null);
+  });
 
   it("keeps the channel after the page's own navigation drops the query", async () => {
     window.history.replaceState(

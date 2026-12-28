@@ -1640,7 +1640,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const scripts = await runThemeRootInstallScripts(
         sandbox,
         context.dependencyInstall,
-        { cwd: root, addLog, deadline: this.deadlineOf(startTime) },
+        { assetPhase: "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
       );
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }

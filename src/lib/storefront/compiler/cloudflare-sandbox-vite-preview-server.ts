@@ -4324,13 +4324,14 @@ export class CloudflareSandboxVitePreviewServer {
         if (!(looked.success ?? looked.exitCode === 0)) viteCache = null;
         await beforeContainerStep();
       }
-      if (dependencyInstall && dependencyInstall.rootScripts.length > 0) {
+      if (dependencyInstall && (dependencyInstall.rootScripts.length > 0 || dependencyInstall.assetScripts?.includes("predev"))) {
         // The Theme's own install scripts, in the workspace they were written
         // for, before the server that reads what they write.
         const scripted = await runThemeRootInstallScripts(
           session as unknown as SandboxDependencySession,
           dependencyInstall,
           {
+            assetPhase: "predev",
             cwd: prepared.workspaceRoot,
             addLog: (_level, message) => addLog(message),
           },

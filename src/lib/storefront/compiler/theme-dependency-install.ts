@@ -1,3 +1,5 @@
+import { isAdapterlessAllStaticAstroCandidate } from "../theme-framework/astro-static-output";
+import { parseWranglerConfigFile } from "../theme-framework/wrangler-toml";
 import { THEME_LOCKFILE_PATHS } from "../theme-framework/theme-package-files";
 import {
   hasEarlierStarterPins,
@@ -213,6 +215,37 @@ const ASTRO_STATIC_74 = {
   "@astrojs/compiler-rs": "0.5.3",
 } as const;
 
+// Pages Functions compile separately with Morph's own Wrangler. Do not
+// inject an Astro 7 Workers adapter into an Astro 6 static Pages install.
+const ASTRO_PAGES_61 = {
+  astro: "6.1.1",
+  vite: "7.3.1",
+  "@astrojs/compiler": "3.0.1",
+  wrangler: "4.77.0",
+} as const;
+
+// The lint parser and Astro intentionally resolve different compiler copies.
+const ASTRO_STATIC_73 = {
+  astro: "7.3.1",
+  vite: "8.2.0",
+  "astro-eslint-parser": "3.0.0",
+  "@astrojs/compiler-rs": "0.3.2",
+  "astro/node_modules/@astrojs/compiler-rs": "0.4.0",
+} as const;
+
+function declaresPagesOutput(files: readonly SourceFile[]) {
+  const configs = files.filter(({ path }) => /^wrangler[.](toml|jsonc?)$/.test(path));
+  if (configs.length !== 1 || !files.some(({ path }) => path.startsWith("functions/"))) return false;
+  const config = configs[0]!;
+  try {
+    const output = parseWranglerConfigFile(config.path, config.content).pages_build_output_dir;
+    return output === "dist" || output === "./dist";
+  } catch {
+    return false;
+  }
+}
+
+
 /**
  * Pinned packages certified by minor version, not exactly: Astro's compiler,
  * which `astro` itself asks for by range. Morph's own `.astro` parser stays
@@ -284,6 +317,8 @@ export type ThemeDependencyInstall = Readonly<{
   suppliedPackages: readonly string[];
   /** Root lifecycle scripts the Theme declares, in npm's order. */
   rootScripts: readonly string[];
+  /** Explicit, phase-specific asset generators for a native npm project. */
+  assetScripts?: readonly ("predev" | "prebuild")[];
   /**
    * Flags for `npm ci`, from the install-behaviour keys of the Theme's root
    * `.npmrc` that Morph honours (`readThemeNpmrc`), sorted. Part of the key.
@@ -910,6 +945,34 @@ function planOwnPackages(
       return version ? [[name, version] as const] : [];
     }),
   );
+  const adapterlessNpm =
+    toolchain.framework === "astro" &&
+    pins.get("astro") === "7.4.4" &&
+    pins.get("vite") === "8.3.8" &&
+    !packages["node_modules/@astrojs/cloudflare"] &&
+    !packages["node_modules/@cloudflare/vite-plugin"];
+  const matchesGraph = (graph: Record<string, string>) =>
+    Object.entries(graph).every(([path, version]) => {
+      const entry = record(packages["node_modules/" + path]);
+      const name = path.split("/node_modules/").at(-1)!;
+      return entry?.version === version && entry.name === undefined &&
+        entry.resolved === REGISTRY_ORIGIN + name + "/-/" + name.split("/").at(-1) + "-" + version + ".tgz";
+    });
+  const pages61 = adapterlessNpm &&
+    !packages["node_modules/@astrojs/compiler-rs"] &&
+    matchesGraph(ASTRO_PAGES_61) && declaresPagesOutput(files);
+  const static73 = adapterlessNpm && matchesGraph(ASTRO_STATIC_73) &&
+    record(record(packages["node_modules/astro"])?.dependencies)?.["@astrojs/compiler-rs"] === "^0.4.0" &&
+    record(record(packages["node_modules/astro-eslint-parser"])?.dependencies)?.["@astrojs/compiler-rs"] === "^0.3.1" &&
+    isAdapterlessAllStaticAstroCandidate(files);
+  if (static73) {
+    pins.set("astro", ASTRO_STATIC_73.astro);
+    pins.set("vite", ASTRO_STATIC_73.vite);
+    pins.set("@astrojs/compiler-rs", ASTRO_STATIC_73["@astrojs/compiler-rs"]);
+  }
+  if (pages61) {
+    for (const [name, version] of Object.entries(ASTRO_PAGES_61)) pins.set(name, version);
+  }
   // Adapterless static npm graph. Keep the normal registry, integrity,
   // alias and duplicate checks below, changing only the expected Astro pin.
   if (
@@ -948,6 +1011,10 @@ function planOwnPackages(
       key === "node_modules/@cloudflare/vite-plugin/node_modules/wrangler"
     )
       continue;
+    if (static73 && key === "node_modules/astro/node_modules/@astrojs/compiler-rs") {
+      // Exact nested URL, version and package identity verified by matchesGraph.
+      continue;
+    }
     const certified = name
       ? ((alternate ? START_WORKERS_GRAPH[name] : undefined) ?? pins.get(name))
       : undefined;
@@ -1057,13 +1124,25 @@ function planOwnPackages(
 
   const scripts = rootInstallScripts(manifest);
   if (!scripts.ok) return scripts;
+  const projectScripts = stringMap(manifest.scripts);
+  const assetScripts = (["predev", "prebuild"] as const).filter((event) => {
+    if (!pages61 && !static73) return false;
+    if (projectScripts[event.slice(3)] !== (event === "predev" ? "astro dev" : "astro build")) return false;
+    // Only the author's explicit sequence of project-local Node generators.
+    // No shell expansion, arbitrary command, extra flags or lifecycle recursion.
+    return (projectScripts[event] ?? "").split("&&").every((command) => {
+      const match = /^node +(scripts[/][a-zA-Z0-9_-]+[.](?:mjs|cjs|js))$/.exec(command.trim());
+      return !!match && byPath.has(match[1]!);
+    });
+  });
   const { rootScripts } = scripts;
   // What the install itself reads: the Theme's manifest without its scripts,
   // so the installed set depends on the two dependency records alone and the
   // Theme's own scripts run later, in the workspace they were written for.
-  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
+  // Preview annotation uses the platform parser even for older static projects.
+  const supplied = pages61 ? "@astrojs/compiler-rs" : PLATFORM_SUPPLIED[toolchain.framework];
   const supplyFrom =
-    supplied && !record(packages[`node_modules/${supplied}`]) ? toolchain.root : null;
+    !static73 && supplied && !record(packages[`node_modules/${supplied}`]) ? toolchain.root : null;
   const { scripts: _scripts, ...withoutScripts } = manifest;
   const installManifest = `${JSON.stringify(withoutScripts, null, 2)}\n`;
   const installKey = sha256(
@@ -1089,6 +1168,7 @@ function planOwnPackages(
       packageNames: [...names].sort(),
       suppliedPackages: supplyFrom && supplied ? [supplied] : [],
       rootScripts,
+      ...(assetScripts.length ? { assetScripts } : {}),
       npmFlags: npmrc.flags,
       ignoredNpmrcKeys: npmrc.ignored,
       warnings,
@@ -1532,6 +1612,7 @@ export function themeDependencyInstallIdentity(
     policyVersion: install.policyVersion,
     installKey: install.installKey,
     rootScripts: install.rootScripts,
+    ...(install.assetScripts?.length ? { assetScripts: install.assetScripts } : {}),
   };
 }
 

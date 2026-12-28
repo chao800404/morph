@@ -1,3 +1,4 @@
+import { detectPagesFunctionsProject } from "./pages-functions";
 import {
   THEME_MORPH_SDK_ASTRO_MIDDLEWARE,
   themeMorphSdkAliasesSource,
@@ -49,7 +50,7 @@ import {
   THEME_PREVIEW_CONTENT_UNREADABLE_BODY,
   THEME_PREVIEW_CONTENT_UNREADABLE_STATUS,
 } from "../compiler/theme-preview-content";
-import { isAdapterlessAllStaticAstroCandidate } from "./astro-static-output";
+import { isAdapterlessAllStaticAstroCandidate, usesStaticNodeRenderer } from "./astro-static-output";
 import {
   isBinaryWorkspaceFile,
   themeWorkspaceFingerprint,
@@ -253,6 +254,7 @@ function wrapperConfigSource(
   themeConfigPath: string,
   supplied: boolean,
   staticAdapterlessCandidate: boolean,
+  nativeStatic: boolean,
 ): string {
   const adapterExpr = staticAdapterlessCandidate
     ? `adapterlessStatic
@@ -270,7 +272,7 @@ function wrapperConfigSource(
 // project's own config is imported unchanged; Morph replaces the adapter with
 // the preview's own and adds its integration, last. A build does neither.
 import { fileURLToPath } from "node:url";
-import cloudflare from "@astrojs/cloudflare";
+${nativeStatic ? "" : 'import cloudflare from "@astrojs/cloudflare";'}
 import themeConfig from ${JSON.stringify(`../${themeConfigPath}`)};
 // Astro closes the Vite config runner before setup and route hooks import
 // their modules. Keep those hooks on Node's loader, as in the build.
@@ -278,6 +280,7 @@ import { createRequire } from "node:module";
 const { morphAstroPreview } = createRequire(import.meta.url)(${JSON.stringify(`./${ASTRO_PREVIEW_INTEGRATION_PATH.split("/").pop()}`)});
 
 const own = (await themeConfig) ?? {};
+${nativeStatic ? 'if (own.adapter !== undefined || (own.output ?? "static") !== "static") throw new Error("ASTRO_STATIC_OUTPUT_REQUIRED");' : ""}
 const adapterlessStatic =
   ${staticAdapterlessCandidate} &&
   own.adapter === undefined &&
@@ -287,9 +290,9 @@ const adapterlessStatic =
 export default {
   ...own,
   root: fileURLToPath(new URL("..", import.meta.url)),
-  adapter: ${adapterExpr},
+  ${nativeStatic ? "" : `adapter: ${adapterExpr},`}
   devToolbar: { enabled: false },
-  integrations: [...(own.integrations ?? []), ${integrationCall}],
+  integrations: [...(own.integrations ?? []), ${nativeStatic ? "morphAstroPreview({ nodePrerender: true, nativeStatic: true })" : integrationCall}],
 };
 `;
 }
@@ -485,7 +488,11 @@ function previewImportGuardSource(): string {
         }
         return resolved;
       }
-      const relative = path.relative(workspaceRoot, fs.realpathSync(id));
+      // Vite resolves the literal directory of import.meta.glob before walking
+      // its matches. Check that real directory, then check each concrete import.
+      const imageGlob = /[/][*][*][/][*][.][{](?:jpe?g|png|gif|webp|tiff|svg)(?:,(?:jpe?g|png|gif|webp|tiff|svg))*[}]$/i.exec(id);
+      const target = imageGlob ? id.slice(0, imageGlob.index) : id;
+      const relative = path.relative(workspaceRoot, fs.realpathSync(target));
       if (relative.startsWith("..") || path.isAbsolute(relative)) {
         throw new Error('WORKSPACE_PATH_ESCAPE: Import "' + source + '" resolves outside the Theme.');
       }
@@ -514,6 +521,7 @@ function previewWorkerEntryPluginSource(): string {
 }
 
 function integrationSource(options: {
+  nativeStatic: boolean;
   images: { requestUrl: string; finalUrl: string; digest: string; mimeType: string }[];
   buildId: string;
   allowedPackages: readonly string[];
@@ -992,7 +1000,7 @@ const loadMagicString = () => {
   const loaded = fromAstro("magic-string");
   return loaded.default ?? loaded.MagicString ?? loaded;
 };
-const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce)};
+const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, options.nativeStatic)};
 `
     : ""
 }
@@ -1119,7 +1127,7 @@ ${options.images.length ? `
               previewContentPlugin,
               previewHttpHmrPlugin,
               installedComponentPlugin,
-              i18nPrebundlePlugin,
+              ...(options.nativeStatic ? [] : [i18nPrebundlePlugin]),
               nodeProbePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
@@ -1340,12 +1348,13 @@ export function planAstroPreviewWorkspace(
   const directory = target && normalizeSiteMigrationsDir(target.sourceDir);
   const fixedD1 = target && directory ? { binding: target.binding, directory } : undefined;
   const siteD1Migrations = setup === "cloudflare-config" || !!fixedD1;
-  const staticAdapterlessCandidate = isAdapterlessAllStaticAstroCandidate(
-    input.files.filter(
+  const previewSources = input.files.filter(
       (file): file is Extract<typeof file, { content: string }> =>
         !isBinaryWorkspaceFile(file),
-    ),
   );
+  const pagesFunctions = detectPagesFunctionsProject(previewSources).kind === "pages-functions";
+  const staticAdapterlessCandidate = !pagesFunctions && isAdapterlessAllStaticAstroCandidate(previewSources);
+  const nativeStatic = pagesFunctions || (staticAdapterlessCandidate && usesStaticNodeRenderer(previewSources));
   const validatedExternalAssets =
     input.externalAssets && input.externalAssets.length > 0
       ? validateExternalAssetManifestEntries(input.externalAssets)
@@ -1357,11 +1366,13 @@ export function planAstroPreviewWorkspace(
         themeConfig.path,
         input.platformPackages?.includes("@astrojs/cloudflare") === true,
         staticAdapterlessCandidate,
+        nativeStatic,
       ),
     },
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
+        nativeStatic,
         images: validatedExternalAssets
           .filter((asset) => asset.kind === "image" && !asset.varyUserAgent)
           .map(({ requestUrl, finalUrl, digest, mimeType }) => ({

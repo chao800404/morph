@@ -433,7 +433,10 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
       rounds: 0, skippedNoDemand: false,
     };
   }
-  const maxRounds = Math.min(3, Math.max(1, args.maxRounds ?? 3));
+  if (args.maxRounds !== undefined && (!Number.isInteger(args.maxRounds) || args.maxRounds < 1)) {
+    throw new Error("EXTERNAL_ASSET_INVALID_ROUNDS");
+  }
+  const maxRounds = Math.min(3, args.maxRounds ?? 3);
   const approvedOrigins = new Set<string>();
   const allEntries = new Map<string, ThemeExternalAssetManifestEntry>();
   const allDemands = new Map<string, ExternalAssetDemand>();
@@ -468,7 +471,7 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
   let totalSkipped = 0;
   let rounds = 0;
 
-  for (let round = 0; round < maxRounds; round += 1) {
+  for (let round = 0; round <= maxRounds; round += 1) {
     const probe = await discoverBuildTimeExternalAssetDemands({
       files: args.files,
       binaryFiles: args.binaryFiles,
@@ -495,7 +498,7 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
       };
     }
 
-    rounds = round + 1;
+    rounds = Math.min(maxRounds, round + 1);
     const newDemands: ExternalAssetDemand[] = [];
     for (const demand of probe.demands) {
       const key = canonicalExternalAssetKey(demand.url, demand.varyUserAgent);
@@ -503,7 +506,14 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
       if (!allEntries.has(key)) newDemands.push(demand);
     }
     if (newDemands.length === 0) break;
+    // Final probe can verify closure but cannot start another download round.
+    if (round === maxRounds) {
+      throw new Error("EXTERNAL_ASSET_DISCOVERY_INCOMPLETE: unresolved font dependencies");
+    }
 
+    if (allEntries.size + newDemands.length > EXTERNAL_ASSET_LIMITS.maxAssetsPerTheme) {
+      throw new Error("EXTERNAL_ASSET_LIMIT_EXCEEDED: combined demands");
+    }
     const unconfirmedOrigins = [
       ...new Set(
         newDemands
@@ -560,6 +570,10 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
         return false;
       }
     });
+    validateExternalAssetManifestEntries([...allEntries.values()]);
+    if (allEntries.size + uncachedFontUrls.length > EXTERNAL_ASSET_LIMITS.maxAssetsPerTheme) {
+      throw new Error("EXTERNAL_ASSET_LIMIT_EXCEEDED: combined fonts");
+    }
     if (uncachedFontUrls.length > 0) {
       const fontOrigins = [
         ...new Set(
@@ -615,6 +629,8 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
     const needsFollowUp = newDemands.some(
       (d) => d.kind === "font-metadata" || d.kind === "font-stylesheet",
     );
+    // Individual downloads and stylesheet dependencies share one revision budget.
+    validateExternalAssetManifestEntries([...allEntries.values()]);
     if (!needsFollowUp) break;
   }
 

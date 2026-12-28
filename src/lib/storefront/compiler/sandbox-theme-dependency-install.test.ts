@@ -1719,6 +1719,20 @@ describe("the build container's disk", () => {
 });
 
 describe("the Theme's own root scripts", () => {
+  it.each(["predev", "prebuild"] as const)("runs only %s after install, without implicit extra hooks", async (assetPhase) => {
+    const { session, calls } = standIn(() => null);
+    const result = await runThemeRootInstallScripts(
+      session,
+      { root: ROOT, rootScripts: ["prepare"], assetScripts: ["predev", "prebuild"] },
+      { cwd: "/workspace", addLog: logs().addLog, assetPhase },
+    );
+    expect(result.ok).toBe(true);
+    expect(calls.map(call => call.command)).toEqual([
+      "npm run prepare 2>&1",
+      "npm --ignore-scripts run " + assetPhase + " 2>&1",
+    ]);
+  });
+
   it("run in the workspace, in npm's order, and a failure is the build's", async () => {
     const { session, calls } = standIn((command) =>
       command.startsWith("npm run prepare") ? { exitCode: 1, stdout: "boom" } : null,

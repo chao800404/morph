@@ -720,6 +720,25 @@ export default defineConfig({
     ...extra,
   ];
 
+  it("recognizes a dist-only Workers config without discarding server behavior", () => {
+    const eligible = (extra: Record<string, unknown>, directory = "./dist") =>
+      isAdapterlessAllStaticAstroCandidate(staticFiles(undefined, [
+        {
+          path: "package-lock.json",
+          content: JSON.stringify({ packages: { "node_modules/astro": { version: "7.3.1" } } }),
+        },
+        {
+          path: "wrangler.jsonc",
+          content: JSON.stringify({ assets: { directory, not_found_handling: "404-page" }, ...extra }),
+        },
+      ]));
+    expect(eligible({})).toBe(true);
+    expect(eligible({ main: "src/worker.ts" })).toBe(false);
+    expect(eligible({ vars: { A: "a" } })).toBe(false);
+    expect(eligible({ assets: { directory: "./dist", run_worker_first: true } })).toBe(false);
+    expect(eligible({}, "../other")).toBe(false);
+  });
+
   it("accepts adapterless static sites with integrations, endpoints, fonts, and rest routes", () => {
     expect(isAdapterlessAllStaticAstroCandidate(staticFiles())).toBe(true);
     expect(

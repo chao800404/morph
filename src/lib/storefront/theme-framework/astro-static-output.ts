@@ -1,3 +1,4 @@
+import { parseWranglerConfigFile } from "./wrangler-toml";
 import { parse } from "@babel/parser";
 import type { Node } from "@babel/types";
 
@@ -179,8 +180,22 @@ export function isAdapterlessAllStaticAstroCandidate(
     return false;
   }
   if (detectPagesFunctionsProject(textFiles).kind !== "none") return false;
-  if (files.some((file) => ROOT_WORKER_CONFIG_PATHS.has(file.path))) {
-    return false;
+  const configsForWorker = files.filter((file) => ROOT_WORKER_CONFIG_PATHS.has(file.path));
+  if (configsForWorker.length) {
+    const [config] = configsForWorker;
+    if (configsForWorker.length !== 1 || !config || typeof config.content !== "string" ||
+        !/^wrangler[.]jsonc?$/.test(config.path) || !usesStaticNodeRenderer(textFiles)) return false;
+    try {
+      const parsed = parseWranglerConfigFile(config.path, config.content);
+      if (Object.keys(parsed).some(key => !["$schema", "name", "compatibility_date", "assets"].includes(key))) return false;
+      const assets = parsed.assets as Record<string, unknown> | undefined;
+      if (!assets || !["dist", "./dist"].includes(String(assets.directory)) ||
+          typeof assets.directory !== "string" ||
+          Object.keys(assets).some(key => !["directory", "not_found_handling"].includes(key)) ||
+          (assets.not_found_handling !== undefined && assets.not_found_handling !== "404-page")) return false;
+    } catch {
+      return false;
+    }
   }
   if (textFiles.some(astroRendersOnDemand)) return false;
   if (
@@ -281,6 +296,19 @@ export function isAdapterlessAllStaticAstroCandidate(
       }
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/** An already admitted static install using its own Astro 7.3 Node renderer. */
+export function usesStaticNodeRenderer(files: readonly { path: string; content: string }[]) {
+  const lock = files.find((file) => file.path === "package-lock.json");
+  if (!lock || !lock.content.includes("7.3.1")) return false;
+  try {
+    const packages = JSON.parse(lock.content)?.packages;
+    return packages?.["node_modules/astro"]?.version === "7.3.1" &&
+      !packages["node_modules/@astrojs/cloudflare"];
   } catch {
     return false;
   }

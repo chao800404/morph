@@ -1390,3 +1390,81 @@ describe("adapterless npm Astro 7.4 static toolchain", () => {
     expect(locked("8.3.8", "0.5.3", true).ok).toBe(false);
   });
 });
+
+describe("Astro 6 static Cloudflare Pages Functions", () => {
+  function pages(output = "./dist", vite = "7.3.1", handler = true, predev = "node scripts/generate.mjs") {
+    const dependencies = { astro: "^6.1.1", wrangler: "^4.77.0" };
+    const lockfile = editedLockfile(({ packages }) => {
+      for (const key of Object.keys(packages)) delete packages[key];
+      packages[""] = { dependencies };
+      for (const [name, version] of Object.entries({
+        astro: "6.1.1", vite, "@astrojs/compiler": "3.0.1", wrangler: "4.77.0",
+      })) {
+        packages["node_modules/" + name] = {
+          version,
+          resolved: "https://registry.npmjs.org/" + name + "/-/" +
+            name.split("/").at(-1) + "-" + version + ".tgz",
+          integrity: "sha512-" + "A".repeat(86) + "==",
+        };
+      }
+    });
+    return plan([
+      { path: "scripts/generate.mjs", content: "export {}" },
+      { path: "package.json", content: JSON.stringify({ dependencies, scripts: {
+        dev: "astro dev", build: "astro build", predev, prebuild: "node scripts/not-present.js",
+      } }) },
+      { path: "package-lock.json", content: lockfile },
+      { path: "astro.config.mjs", content: 'export default { output: "static" }' },
+      { path: "wrangler.toml", content: 'pages_build_output_dir = "' + output + '"' },
+      ...(handler ? [{ path: "functions/health.js", content: "export function onRequest() {}" }] : []),
+    ]);
+  }
+  it("keeps the frozen Pages project independent of the Workers adapter", () => {
+    expect(pages()).toMatchObject({ ok: true, install: { suppliedPackages: ["@astrojs/compiler-rs"], supplyFrom: ASTRO.root } });
+  });
+  it("plans only declared local asset generators and excludes compound shell commands", () => {
+    expect(pages()).toMatchObject({ install: { assetScripts: ["predev"] } });
+    const unsafe = pages("./dist", "7.3.1", true, "node scripts/generate.mjs; echo unexpected");
+    expect(unsafe.ok).toBe(true);
+    if (unsafe.ok) expect(unsafe.install?.assetScripts).toBeUndefined();
+  });
+  it("does not relax Workers or mixed toolchains", () => {
+    expect(pages("other").ok).toBe(false);
+    expect(pages("./dist", "7.3.2").ok).toBe(false);
+    expect(pages("./dist", "7.3.1", false).ok).toBe(false);
+  });
+});
+
+describe("Astro static npm compiler resolution", () => {
+  function locked(nested = "0.4.0", extra = false) {
+    const dependencies = { astro: "^7.3.1", "astro-eslint-parser": "^3.0.0" };
+    const packages: Record<string, Record<string, unknown>> = { "": { dependencies } };
+    for (const [path, version] of Object.entries({
+      astro: "7.3.1", vite: "8.2.0", "astro-eslint-parser": "3.0.0",
+      "@astrojs/compiler-rs": "0.3.2",
+      "astro/node_modules/@astrojs/compiler-rs": nested,
+      ...(extra ? { "other/node_modules/@astrojs/compiler-rs": nested } : {}),
+    })) {
+      const name = path.split("/node_modules/").at(-1)!;
+      packages["node_modules/" + path] = {
+        version,
+        resolved: "https://registry.npmjs.org/" + name + "/-/" +
+          name.split("/").at(-1) + "-" + version + ".tgz",
+        integrity: "sha512-" + "A".repeat(86) + "==",
+      };
+    }
+    packages["node_modules/astro"]!.dependencies = { "@astrojs/compiler-rs": "^0.4.0" };
+    packages["node_modules/astro-eslint-parser"]!.dependencies = { "@astrojs/compiler-rs": "^0.3.1" };
+    return plan([
+      { path: "package.json", content: JSON.stringify({ dependencies }) },
+      { path: "package-lock.json", content: JSON.stringify({ lockfileVersion: 3, packages }) },
+      { path: "astro.config.mjs", content: 'export default { output: "static" }' },
+      { path: "wrangler.jsonc", content: '{"assets":{"directory":"./dist"}}' },
+    ]);
+  }
+  it("certifies the lint and runtime pair without accepting a third copy or unrelated versions", () => {
+    expect(locked()).toMatchObject({ ok: true, install: { suppliedPackages: [] } });
+    expect(locked("0.4.1").ok).toBe(false);
+    expect(locked("0.4.0", true).ok).toBe(false);
+  });
+});

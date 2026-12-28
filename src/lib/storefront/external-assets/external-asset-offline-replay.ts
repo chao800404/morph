@@ -392,6 +392,8 @@ function recordDemand(entry) {
 
 function classifyKind(urlObj) {
   const p = urlObj.pathname.toLowerCase();
+  if (urlObj.hostname === "api.fontsource.org" &&
+      (p === "/v1/fonts" || /^[/]v1[/](?:fonts|variable)[/][a-z0-9-]+$/.test(p))) return "font-metadata";
   if (p.includes("/metadata/") || p.endsWith(".json")) return "font-metadata";
   if (p.startsWith("/css") || p.endsWith(".css")) return "font-stylesheet";
   if (/\\.(?:woff2|woff|ttf|otf)$/i.test(p) || urlObj.hostname === "fonts.gstatic.com") return "font";

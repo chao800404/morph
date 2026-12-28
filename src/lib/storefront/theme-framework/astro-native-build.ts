@@ -12,6 +12,7 @@ import {
 import {
   isAdapterlessAllStaticAstroCandidate,
   staticAstroConfig,
+  usesStaticNodeRenderer,
 } from "./astro-static-output";
 import {
   ASTRO_STATIC_WORKER_ROUTE_PATH,
@@ -403,6 +404,7 @@ export function planNativeAstroBuild(
     ...astroPrerenderWorkspaceFiles({
       staticWorker,
       allowStaticAdapterless,
+      nativeStatic: !!pagesFunctions || (allowStaticAdapterless && usesStaticNodeRenderer(authoredFiles)),
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),
