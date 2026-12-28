@@ -1557,6 +1557,15 @@ async function installWithinDeadline(
 function supplyToolchainPackagesCommand(toolchainRoot: string, root: string): string {
   return inOwnShell([
     "set -e",
+    `cd ${root}/node_modules`,
+    // Keep the adapter on Astro's own Vite in isolated pnpm trees. The
+    // relative link stays within node_modules when the archive moves.
+    'if [ -L astro ] && [ ! -e vite ]; then',
+    '  target=$(readlink -f astro/../vite)',
+    '  case "$target" in "$PWD"/.pnpm/*/node_modules/vite) ;; *) exit 1 ;; esac',
+    '  test -d "$target"',
+    '  ln -s "${target#"$PWD"/}" vite',
+    'fi',
     `cd ${toolchainRoot}/node_modules`,
     "count=0",
     "for p in * @*/*; do",

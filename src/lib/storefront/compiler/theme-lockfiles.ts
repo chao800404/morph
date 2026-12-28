@@ -31,6 +31,8 @@ export type LockedThemePackage = Readonly<{
    * one for every set of peers it is used with.
    */
   copies: number;
+  /** Bun records the exact placement, including nested CLI copies. */
+  bunRoot?: boolean;
   /** The versions of `name` this package is given. */
   dependency(name: string): readonly string[];
 }>;
@@ -443,6 +445,7 @@ function readBun(content: string): ReadThemeLockfile {
       name,
       // `astro/vite` is Vite inside Astro; `a/@s/b` is `@s/b` inside `a`.
       installedAs: /(?:^|\/)((?:@[^/]+\/)?[^/]+)$/.exec(place)![1]!,
+      bunRoot: place === name,
       version: rest,
       source: fromRegistry ? text(value[1]) || null : rest,
       pinned:

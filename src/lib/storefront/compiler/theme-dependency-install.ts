@@ -944,7 +944,8 @@ function planOwnPackages(
     if (CERTIFIED_BY_MINOR.has(name)) {
       // Certified as a range (ROADMAP 1.6): any patch of the toolchain's
       // minor, from the registry.
-      const minor = certified.split(".").slice(0, 2).join(".");
+      if (alternate?.[name]) continue;
+    const minor = certified.split(".").slice(0, 2).join(".");
       if (
         locked.split(".").slice(0, 2).join(".") === minor &&
         /^\d+\.\d+\.\d+$/.test(locked) &&
@@ -1115,6 +1116,103 @@ const GITHUB_COMMIT = new RegExp(
 );
 const PUBLIC_TARBALL = /^https:\/\/registry\.(?:npmjs\.org|yarnpkg\.com)\//;
 
+// An alternate is a complete frozen dependency set. Never mix individual
+// exceptions across sets, or change the package manager's resolution.
+function compatibleManagedGraph(
+  manager: string,
+  toolchain: PlanToolchain,
+  packages: readonly LockedThemePackage[],
+): Readonly<Record<string, readonly string[]>> | undefined {
+  const pins = toolchain.directDependencies;
+  const named = (name: string) =>
+    packages.filter((p) => p.name === name || p.installedAs === name);
+  const matches = (graph: Readonly<Record<string, readonly string[]>>) =>
+    Object.entries(graph).every(([name, versions]) => {
+      const entries = named(name);
+      return (
+        entries.length === versions.length &&
+        versions.every((version) =>
+          entries.some(
+            (p) =>
+              p.name === name &&
+              p.installedAs === name &&
+              p.source === null &&
+              p.pinned &&
+              p.copies === 1 &&
+              p.version === version,
+          ),
+        )
+      );
+    });
+  if (
+    manager === "bun" &&
+    toolchain.framework === "tanstack-start" &&
+    pins["@tanstack/react-start"] === "1.170.0" &&
+    pins.vite === "8.3.8"
+  ) {
+    const graph = {
+      "@tanstack/react-start": ["1.169.7"],
+      "@tanstack/react-router": ["1.170.46"],
+      "@tanstack/router-core": ["1.171.39"],
+      "@tanstack/router-plugin": ["1.169.0"],
+      "@tanstack/start-server-core": ["1.169.45"],
+      "@cloudflare/vite-plugin": ["1.70.2"],
+      vite: ["8.4.0"],
+      wrangler: ["4.169.0", "4.168.0"],
+    };
+    if (
+      matches(graph) &&
+      named("@cloudflare/vite-plugin")[0]?.bunRoot &&
+      named("@tanstack/react-start")[0]?.bunRoot &&
+      named("@cloudflare/vite-plugin")[0]?.dependency("wrangler").join() ===
+        "4.168.0" &&
+      named("wrangler").some((p) => p.bunRoot && p.version === "4.169.0")
+    )
+      return graph;
+  }
+  if (
+    manager !== "pnpm" ||
+    toolchain.framework !== "astro" ||
+    named("@astrojs/cloudflare").length ||
+    named("@cloudflare/vite-plugin").length
+  )
+    return;
+  const graph =
+    pins.astro === "7.4.4" && pins.vite === "8.3.8"
+      ? {
+          astro: ["7.4.12"],
+          vite: ["8.3.7"],
+          "@astrojs/compiler-rs": ["0.5.2"],
+        }
+      : pins.astro === "7.5.2" && pins.vite === "8.4.4"
+        ? {
+            astro: ["7.5.2"],
+            vite: ["8.4.4"],
+            "@astrojs/compiler-rs": ["0.6.0", "0.5.2"],
+          }
+        : undefined;
+  if (!graph || !matches(graph)) return;
+  const astro = named("astro")[0]!;
+  if (
+    astro.dependency("vite").join() !== graph.vite[0] ||
+    astro.dependency("@astrojs/compiler-rs").join() !==
+      graph["@astrojs/compiler-rs"][0]
+  )
+    return;
+  // The older compiler is private to Prettier, never the runtime parser.
+  if (graph["@astrojs/compiler-rs"].length > 1) {
+    const consumers = packages.filter((p) =>
+      p.dependency("@astrojs/compiler-rs").includes("0.5.2"),
+    );
+    if (
+      consumers.length !== 1 ||
+      consumers[0]?.name !== "prettier-plugin-astro"
+    )
+      return;
+  }
+  return graph;
+}
+
 /**
  * The plan for a Theme installed by pnpm, Yarn or Bun: the same rules npm's
  * lockfile is held to above, asked of what these lockfiles can say. They
@@ -1203,6 +1301,7 @@ function planManagedPackages(
     ...Object.keys(stringMap(manifest.optionalDependencies)),
   ]);
   const warnings: string[] = [];
+  const alternate = compatibleManagedGraph(by, toolchain, packages);
   const platform = [...pinned.framework, ...pinned.tools];
   for (const name of platform) {
     const certified = toolchain.directDependencies[name];
@@ -1213,6 +1312,7 @@ function planManagedPackages(
         `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of "${name}", so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
       );
     }
+    if (alternate?.[name]) continue;
     const minor = certified.split(".").slice(0, 2).join(".");
     const fits = ({ version, source }: LockedThemePackage) =>
       source === null &&
@@ -1265,13 +1365,15 @@ function planManagedPackages(
     }
   }
 
-  // A hoisted pnpm tree exposes the same top-level imports as npm.
+  // Hoisted trees expose top-level imports. For isolated pnpm the installer
+  // links the one Vite resolved by Astro before supplying the adapter.
   // Never shadow an existing adapter or change a project's linker.
   const supplied = PLATFORM_SUPPLIED[toolchain.framework];
   const supplyFrom =
     supplied &&
     by === "pnpm" &&
-    manager.settings.includes("node-linker=hoisted") &&
+    (manager.settings.includes("node-linker=hoisted") ||
+      (alternate?.astro && !declared.has("@astrojs/compiler-rs") && !declared.has("vite"))) &&
     !declared.has(supplied) &&
     !packages.some(
       (pkg) => pkg.name === supplied || pkg.installedAs === supplied,

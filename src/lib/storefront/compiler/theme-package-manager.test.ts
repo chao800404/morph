@@ -441,3 +441,100 @@ packages:
     },
   );
 });
+
+describe("alternate Cloudflare dependency sets", () => {
+  function astroFiles(newer: boolean, consumer = "prettier-plugin-astro") {
+    const astro = newer ? "7.5.2" : "7.4.12";
+    const compiler = newer ? "0.6.0" : "0.5.2";
+    const vite = newer ? "8.4.4" : "8.3.7";
+    const ids = [
+      "ms@2.1.3",
+      `astro@${astro}`,
+      `vite@${vite}`,
+      "@astrojs/compiler-rs@0.5.2",
+    ];
+    if (newer) ids.push("@astrojs/compiler-rs@0.6.0", consumer + "@1.1.2");
+    return project("pnpm", {
+      manifest: { dependencies: { astro, ms: "2.1.3" }, devDependencies: {} },
+      lockfile: () => `lockfileVersion: '9.0'
+packages:
+${ids.map((id) => "  '" + id + "': {resolution: {integrity: sha512-test}}").join("\n")}
+snapshots:
+  astro@${astro}:
+    dependencies: {vite: ${vite}, '@astrojs/compiler-rs': ${compiler}}
+  ${consumer}@1.1.2:
+    dependencies: {'@astrojs/compiler-rs': 0.5.2}
+`,
+    });
+  }
+  it.each([false, true])(
+    "supplies an adapter without swapping pnpm's Vite (%s)",
+    (newer) => {
+      const files = astroFiles(newer);
+      expect(installed(files).suppliedPackages).toEqual([
+        "@astrojs/cloudflare",
+      ]);
+      expect(
+        refusal(
+          files.map((file) => ({
+            ...file,
+            content: file.content.replace("vite: 8.", "vite: 9."),
+          })),
+        ),
+      ).not.toBe("accepted");
+    },
+  );
+  it("does not treat an arbitrary compiler consumer as a formatter", () => {
+    expect(refusal(astroFiles(true, "runtime"))).toContain("compiler-rs");
+  });
+
+  function bunPlan(server = "1.169.45", nested = "4.168.0") {
+    const deps = {
+      "@cloudflare/vite-plugin": "1.70.2",
+      "@tanstack/react-start": "1.169.7",
+      "@tanstack/router-plugin": "1.169.0",
+      "@tanstack/router-core": "1.171.39",
+      "@tanstack/react-router": "1.170.46",
+      vite: "8.4.0",
+      wrangler: "4.169.0",
+      react: "19.3.1",
+      "react-dom": "19.3.1",
+      "@tanstack/start-server-core": server,
+    };
+    const packages = Object.fromEntries(
+      Object.entries(deps).map(([name, v]) => [
+        name,
+        [name + "@" + v, "", {}, "sha512-test"],
+      ]),
+    );
+    packages["@cloudflare/vite-plugin/wrangler"] = [
+      "wrangler@" + nested,
+      "",
+      {},
+      "sha512-test",
+    ];
+    const files = [
+      { path: "package.json", content: JSON.stringify({ dependencies: deps }) },
+      {
+        path: "bun.lock",
+        content: JSON.stringify({
+          lockfileVersion: 1,
+          workspaces: { "": {} },
+          packages,
+        }),
+      },
+    ];
+    return planThemeDependencyInstall(
+      files,
+      selectThemeToolchain("tanstack-start", files),
+    );
+  }
+  it("keeps the plugin CLI distinct from Bun's root CLI", () => {
+    expect(bunPlan()).toMatchObject({ ok: true, install: { mode: "install" } });
+    expect(bunPlan("1.169.44")).toMatchObject({ ok: true, install: null });
+    expect(bunPlan(undefined, "4.166.0")).toMatchObject({
+      ok: true,
+      install: null,
+    });
+  });
+});
