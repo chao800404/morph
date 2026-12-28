@@ -280,6 +280,11 @@ export const PAGES_PUBLIC_CONFIG_PATHS: ReadonlySet<string> = new Set([
   "public/_routes.json",
 ]);
 
+/** Only exact Pages control filenames are inline text. Public assets still need byte validation. */
+export function requiresPublicAssetUpload(path: string): boolean {
+  return isThemePublicPath(path) && !isPagesPublicConfigPath(path);
+}
+
 export function isPagesPublicConfigPath(path: string): boolean {
   return PAGES_PUBLIC_CONFIG_PATHS.has(path);
 }

@@ -1066,3 +1066,94 @@ it("rejects tampered receipts, mismatched generations, concurrent double commits
     }),
   ).toEqual({ status: "superseded", sourceGeneration: 2 });
 }, 90000);
+
+it("preserves only Pages configuration as inline public text from staged import through publish checks", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { d1ThemeSourceStore: store, d1ThemeRevisionStore: history } =
+    await import("./storage/d1-theme-storage");
+  await db.d1
+    .prepare(
+      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('s7','ch7','Store','active','now','now')",
+    )
+    .run();
+  await db.d1
+    .prepare(
+      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('t7','s7','Theme','draft',1,'astro','now','now')",
+    )
+    .run();
+  const scope = {
+    storefrontId: "s7",
+    themeId: "t7",
+    createdBy: "actor",
+    sessionId: randomUUID(),
+  };
+  const configs = [
+    { path: "public/_headers", content: "/*\n  X-Test: test\n" },
+    { path: "public/_redirects", content: "/old /new 301\n" },
+    {
+      path: "public/_routes.json",
+      content: '{"version":1,"include":["/*"],"exclude":[]}',
+    },
+  ];
+  for (const path of [
+    "public/_headers.svg",
+    "public/nested/_headers",
+    "public/_worker.js",
+  ]) {
+    await expect(
+      store.stageImportBatch!({
+        ...scope,
+        batchId: "bad",
+        items: [{ kind: "utf8", path, content: "invalid" }],
+      }),
+    ).rejects.toThrow(/INVALID_INPUT/);
+  }
+  await store.stageImportBatch!({
+    ...scope,
+    batchId: "config",
+    items: [
+      ...configs,
+      { path: "astro.config.mjs", content: "export default {};" },
+      { path: "package.json", content: '{"name":"pages","type":"module"}' },
+      { path: "src/pages/index.astro", content: "<p>Pages</p>" },
+    ].map((file) => ({ kind: "utf8" as const, ...file })),
+  });
+  await store.commitStagedImportSession!({
+    ...scope,
+    batchIds: ["config"],
+    expectedSourceGeneration: 1,
+  });
+  const { revisions } = await history.listRevisions("s7", "t7");
+  const rev = (await history.materializeRevision(
+    "s7",
+    "t7",
+    revisions[0]!.id,
+  ))!;
+  const result = normalizeRevisionSnapshot(rev.snapshot, rev.id, {
+    framework: "astro",
+    astroThemes: true,
+  });
+  for (const file of configs)
+    expect(result.files).toContainEqual(expect.objectContaining(file));
+  await expect(
+    assertPublishPublicFiles(
+      {
+        getRevision: async () => rev,
+        readBlob: (digest) => store.readBinaryFile(digest),
+        hasBlob: async () => false,
+      },
+      rev.id,
+    ),
+  ).resolves.toBeUndefined();
+  const again = await store.stageImportBatch!({
+    ...scope,
+    sessionId: randomUUID(),
+    batchId: "reuse",
+    items: configs.map(({ path, content }) => ({
+      kind: "utf8" as const,
+      path,
+      digest: createHash("sha256").update(content).digest("hex"),
+    })),
+  });
+  expect(again.deduplicatedFiles).toBe(3);
+});

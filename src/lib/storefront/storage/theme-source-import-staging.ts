@@ -22,6 +22,7 @@ import {
   checkThemeBinaryPath,
   describeThemePublicProblem,
   isThemePublicPath,
+  requiresPublicAssetUpload,
   THEME_PUBLIC_LIMITS,
 } from "@/lib/storefront/theme-public-files";
 import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-store";
@@ -183,7 +184,7 @@ function detectInlineMimeType(path: string): string {
 }
 
 function validateInlineTextContent(path: string, content: string): Uint8Array {
-  if (isThemePublicPath(path) || classify(path) !== "text") {
+  if (requiresPublicAssetUpload(path) || classify(path) !== "text") {
     throw new Error(`INVALID_INPUT: Invalid text file path "${path}".`);
   }
   if (content.includes("\0")) {
@@ -330,7 +331,7 @@ export async function stageVerifiedImportBatch(
         }
         const active = activeInlineByDigest.get(item.digest);
         if (active) {
-          if (isThemePublicPath(item.path) || classify(item.path) !== "text") {
+          if (requiresPublicAssetUpload(item.path) || classify(item.path) !== "text") {
             throw new Error(`INVALID_INPUT: Invalid text file path "${item.path}".`);
           }
           deduplicatedFiles += 1;

@@ -39,7 +39,7 @@ import {
   starterPlanFilesRequiringStartPreview,
 } from "../starter-upgrade-start-preview";
 import { deriveThemeSourceIndex } from "../theme-source-index";
-import { isThemePublicPath } from "../theme-public-files";
+import { requiresPublicAssetUpload } from "../theme-public-files";
 import { paginationOf, type Pagination } from "@/lib/db/server-result";
 import { firstOrNull } from "@/lib/db/single-row";
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
@@ -1610,7 +1610,7 @@ export const storefrontThemeFileDal = {
     // stands in front of. A text file in public/ would be served as it is
     // without any of the byte checks — an SVG without `validateSvg` — so the
     // refusal is held at the write itself, not only at the edge.
-    const publicText = files.find((file) => isThemePublicPath(file.path));
+    const publicText = files.find((file) => requiresPublicAssetUpload(file.path));
     if (publicText) {
       throw new Error(
         `THEME_PUBLIC_FILE_REFUSED: ${publicText.path}: Files in public/ are uploaded, not written as text.`,

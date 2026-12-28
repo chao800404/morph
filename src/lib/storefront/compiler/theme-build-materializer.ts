@@ -40,6 +40,7 @@ import {
   describeThemePublicProblem,
   isThemeBinaryPath,
   isThemePublicPath,
+  requiresPublicAssetUpload,
 } from "../theme-public-files";
 
 export type MaterializeThemeBuildInputParams = {
@@ -222,10 +223,10 @@ export function normalizeRevisionSnapshot(
     }
     const path = parseResult.data;
 
-    // A revision is only ever given public/ files as bytes; a text one would
+    // Public assets other than Pages control files must be bytes. Text would
     // be served without the byte checks every write makes (for an SVG,
     // `validateSvg`), so it is refused here too, whatever wrote it.
-    if (isThemePublicPath(path)) {
+    if (requiresPublicAssetUpload(path)) {
       throw new Error(
         `PUBLIC_FILE_REFUSED: Source revision ${sourceRevisionId}: ${path}: Files in public/ are uploaded, not written as text.`,
       );

@@ -6,6 +6,7 @@ import {
   checkThemeBinaryPath,
   describeThemePublicProblem,
   isThemePublicPath,
+  isPagesPublicConfigPath,
   isThemeSourceAssetPath,
   isThemePublicSvgPath,
   THEME_PUBLIC_LIMITS,
@@ -161,6 +162,7 @@ export async function findPublishPublicFileProblems(
   }
   const problems: string[] = [];
   for (const entry of publicEntriesOf(revision)) {
+    if (entry.encoding === "text" && isPagesPublicConfigPath(entry.path)) continue;
     if (entry.encoding === "text" || entry.encoding === "utf8-blob") {
       problems.push(
         `${entry.path}: Files in public/ are uploaded, not written as text.`,

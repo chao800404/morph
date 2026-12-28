@@ -299,6 +299,7 @@ export function isCoreEditableSourcePath(path: string): boolean {
 
 /** Config/lockfile inputs read synchronously by toolchain selection & build planning. */
 export function isBuildCriticalTextPath(path: string): boolean {
+  if (isPagesPublicConfigPath(path)) return true;
   return /^(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig.*\.json|wrangler\.(?:toml|json|jsonc)|cloudflare\.config\.ts|astro\.config\.[cm]?[jt]s|vite\.config\.[cm]?[jt]s|morph\.theme\.json)$/i.test(
     path,
   );
