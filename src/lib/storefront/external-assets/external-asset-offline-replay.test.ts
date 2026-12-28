@@ -77,6 +77,22 @@ describe("tryReadCachedExternalAsset", () => {
   it("fails closed on uncached URL, wrong method, wrong nonce, corrupted blob, missing blob, and symlink escape", async () => {
     const root = await makeWorkspace(nonce, [baseEntry]);
 
+    // An otherwise valid blob for a different revision is not the requested image.
+    expect(() =>
+      tryReadCachedExternalAsset({
+        expectedDigest: "b".repeat(64),
+        request: new Request(baseEntry.requestUrl),
+        url: new URL(baseEntry.requestUrl),
+        workspaceRoot: root,
+        manifestFile: EXTERNAL_ASSET_MANIFEST_PATH,
+        blobsDir: EXTERNAL_ASSET_BLOBS_DIR,
+        nonce,
+        fs: nodeFs,
+        path,
+        crypto,
+      }),
+    ).toThrow(/SHA-256 mismatch/);
+
     // Uncached URL
     expect(() =>
       tryReadCachedExternalAsset({

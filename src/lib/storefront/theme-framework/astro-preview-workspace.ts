@@ -114,6 +114,7 @@ import {
   externalAssetPreloadSource,
   serializeOfflineExternalAssetsManifest,
 } from "../external-assets/external-asset-offline-replay";
+import { createOfflineImageHandler } from "./astro-preview-offline-images";
 import { validateExternalAssetManifestEntries } from "../external-assets/external-asset-types";
 
 /**
@@ -513,6 +514,7 @@ function previewWorkerEntryPluginSource(): string {
 }
 
 function integrationSource(options: {
+  images: { requestUrl: string; finalUrl: string; digest: string; mimeType: string }[];
   buildId: string;
   allowedPackages: readonly string[];
   /** Importable by Morph's preview Worker entry alone. */
@@ -533,7 +535,7 @@ ${
     : ""
 }import fs from "node:fs";
 ${
-  options.locateNonce
+  options.locateNonce || options.images.length
     ? `import { createRequire } from "node:module";
 `
     : ""
@@ -1001,7 +1003,7 @@ const installedComponentPlugin = {
   name: "morph:astro-installed-component",
   enforce: "pre",
   resolveId(source, importer) {
-    if (!source.includes("/node_modules/astro/components/")) return null;
+    if (!source.includes("/node_modules/") || !source.includes(".astro?")) return null;
     const id = source.startsWith("/@fs/") ? source.slice(4) : source;
     const [file, query] = id.split("?");
     if (!file.endsWith(".astro") || !query || !file.startsWith("/") || file.startsWith(workspaceRoot + "/")) return null;
@@ -1009,9 +1011,19 @@ const installedComponentPlugin = {
     if (!params.has("astro") || !["style", "script"].includes(params.get("type"))) return null;
     const from = importer?.split("?")[0];
     if (from !== file && from !== path.join(workspaceRoot, "index.html")) return null;
-    const dir = path.join(workspaceRoot, "node_modules/astro/components");
-    if (!fs.existsSync(dir) || path.dirname(file) !== fs.realpathSync(dir)) return null;
     if (!/^[A-Za-z0-9_-]+[.]astro$/.test(path.basename(file))) return null;
+    if (file.includes("/node_modules/astro/components/")) {
+      const dir = path.join(workspaceRoot, "node_modules/astro/components");
+      if (!fs.existsSync(dir) || path.dirname(file) !== fs.realpathSync(dir)) return null;
+    } else {
+      // pnpm packages such as Starlight also ship Astro components outside
+      // Vite's root. Verify the actual installation, not a path substring.
+      const pkg = packageNameFromNodeModulesPath(file);
+      if (!pkg || !allowedPackages.has(pkg) || path.normalize(file) !== file) return null;
+      const dir = path.join(workspaceRoot, "node_modules", pkg);
+      if (!fs.existsSync(dir) || !fs.existsSync(file) ||
+          fs.realpathSync(file) !== file || !isStrictlyInside(fs.realpathSync(dir), file)) return null;
+    }
     return "/@fs" + id;
   },
 };
@@ -1039,10 +1051,26 @@ export function morphAstroPreview(options = {}) {
   const nodePrerender = options.nodePrerender === true;
   const importGuard = ${previewImportGuardSource()};
   const i18nPrebundlePlugin = createI18nPrebundlePlugin(nodePrerender);
+${options.images.length ? `
+  let offlineImages;
+  function configureImages({ config }) {
+    if (!nodePrerender) return;
+    const fromWorkspace = createRequire(path.join(workspaceRoot, "package.json"));
+    const fromAstro = createRequire(fromWorkspace.resolve("astro/package.json"));
+    const { isRemoteAllowed } = fromAstro("@astrojs/internal-helpers/remote");
+    const { readOfflineAsset } = createRequire(import.meta.url)("./external-assets-preload.mjs");
+    offlineImages = (${createOfflineImageHandler.toString()})(
+      ${JSON.stringify(options.images)},
+      (url) => isRemoteAllowed(url, config.image),
+      readOfflineAsset,
+    );
+  }
+` : ""}
   const nodeProbePlugin = {
     name: "morph:astro-preview-node-probe",
     configureServer(server) {
       if (!nodePrerender) return;
+      ${options.images.length ? "server.middlewares.use(offlineImages);" : ""}
       server.middlewares.use((req, res, next) => {
         const pathname = (req.url || "/").split("?")[0];
         if (pathname !== ${JSON.stringify(START_PREVIEW_ADDRESS_PROBE_PATH)}) return next();
@@ -1071,6 +1099,7 @@ export function morphAstroPreview(options = {}) {
   return {
     name: "morph:astro-preview",
     hooks: {
+      ${options.images.length ? '"astro:config:done": configureImages,' : ""}
       "astro:config:setup": async ({ updateConfig, addMiddleware, command }) => {
         // Before Astro's content sync, which runs the content loaders.
         if (command === "dev") await startCollectionsSource();
@@ -1317,6 +1346,10 @@ export function planAstroPreviewWorkspace(
         !isBinaryWorkspaceFile(file),
     ),
   );
+  const validatedExternalAssets =
+    input.externalAssets && input.externalAssets.length > 0
+      ? validateExternalAssetManifestEntries(input.externalAssets)
+      : [];
   const generated: Array<{ path: string; content: string }> = [
     {
       path: ASTRO_PREVIEW_CONFIG_PATH,
@@ -1329,6 +1362,11 @@ export function planAstroPreviewWorkspace(
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
+        images: validatedExternalAssets
+          .filter((asset) => asset.kind === "image" && !asset.varyUserAgent)
+          .map(({ requestUrl, finalUrl, digest, mimeType }) => ({
+            requestUrl, finalUrl, digest, mimeType,
+          })),
         buildId: input.buildId,
         allowedPackages:
           input.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
@@ -1426,10 +1464,6 @@ export function planAstroPreviewWorkspace(
       ),
     },
   ];
-  const validatedExternalAssets =
-    input.externalAssets && input.externalAssets.length > 0
-      ? validateExternalAssetManifestEntries(input.externalAssets)
-      : [];
   const externalAssetsNonce =
     validatedExternalAssets.length > 0
       ? sha256(`morph-preview-ext-assets:${input.buildId}`).slice(0, 32)

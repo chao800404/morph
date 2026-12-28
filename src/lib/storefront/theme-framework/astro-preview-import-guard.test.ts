@@ -426,6 +426,20 @@ it("keeps installed Astro virtual modules under Vite's /@fs without opening othe
     expect(component.resolveId("/other" + style, entry)).toBeNull();
     expect(component.resolveId(file + "?raw", entry)).toBeNull();
     expect(component.resolveId(style.replace("ClientRouter", "../secret"), entry)).toBeNull();
+
+    const integration = path.join(external, "node_modules/@astrojs/cloudflare");
+    const local = path.join(workspace, "node_modules/@astrojs/cloudflare");
+    await fs.mkdir(path.dirname(local), { recursive: true });
+    await fs.mkdir(path.join(integration, "nested"), { recursive: true });
+    await fs.symlink(integration, local, "dir");
+    const nested = path.join(integration, "nested/Widget.astro");
+    await fs.writeFile(nested, "");
+    const virtual = nested + "?astro&type=style&index=0";
+    expect(component.resolveId(virtual, entry)).toBe("/@fs" + virtual);
+    expect(component.resolveId(nested + "?raw", entry)).toBeNull();
+    await fs.symlink(nested, path.join(integration, "Link.astro"));
+    expect(component.resolveId(virtual.replace("nested/Widget", "Link"), entry)).toBeNull();
+    expect(component.resolveId(virtual.replace("nested/", "nested/../nested/"), entry)).toBeNull();
   } finally {
     await fs.rm(external, { recursive: true, force: true });
   }

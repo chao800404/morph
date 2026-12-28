@@ -28,6 +28,7 @@ export type OfflineExternalAssetsManifestFile = Readonly<{
  * Self-contained for `.toString()` embedding inside generated runtime modules.
  */
 export function tryReadCachedExternalAsset(input: {
+  expectedDigest?: string;
   request: Request;
   url: URL;
   workspaceRoot: string;
@@ -210,7 +211,8 @@ export function tryReadCachedExternalAsset(input: {
     .createHash("sha256")
     .update(bytes)
     .digest("hex");
-  if (actualDigest !== invariantMatch.digest) {
+  if (actualDigest !== invariantMatch.digest ||
+      (input.expectedDigest !== undefined && actualDigest !== input.expectedDigest)) {
     throw new Error(
       `EXTERNAL_ASSET_INTEGRITY_FAILED: SHA-256 mismatch for ${redact(request.url)}.`,
     );
@@ -307,19 +309,25 @@ if (!globalThis[INSTALLED]) {
     if (isLoopbackHost(url.hostname)) {
       return realFetch(request);
     }
-    return tryReadCachedExternalAsset({
-      request,
-      url,
-      workspaceRoot: WORKSPACE_ROOT,
-      manifestFile: MANIFEST_FILE,
-      blobsDir: BLOBS_DIR,
-      nonce: NONCE,
-      fs: nodeFs,
-      path: nodePath,
-      crypto: nodeCrypto,
-    });
+    return readOfflineAsset(request);
   };
   globalThis[INSTALLED] = true;
+}
+
+export function readOfflineAsset(input, expectedDigest) {
+  const request = input instanceof Request ? input : new Request(input);
+  return tryReadCachedExternalAsset({
+    request,
+    expectedDigest,
+    url: new URL(request.url),
+    workspaceRoot: WORKSPACE_ROOT,
+    manifestFile: MANIFEST_FILE,
+    blobsDir: BLOBS_DIR,
+    nonce: NONCE,
+    fs: nodeFs,
+    path: nodePath,
+    crypto: nodeCrypto,
+  });
 }
 `;
 }
