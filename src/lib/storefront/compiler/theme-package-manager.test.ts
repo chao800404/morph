@@ -484,6 +484,19 @@ snapshots:
       ).not.toBe("accepted");
     },
   );
+  it("accepts the locked Astro 7.4.12 npm version set with pnpm too, without mixing pairs", () => {
+    const files = (vite: string, compiler: string) =>
+      astroFiles(false).map((file) => ({
+        ...file,
+        content: file.content.replaceAll("8.3.7", vite).replaceAll("0.5.2", compiler),
+      }));
+    expect(installed(files("8.3.8", "0.5.3")).suppliedPackages).toEqual([
+      "@astrojs/cloudflare",
+    ]);
+    expect(refusal(files("8.3.7", "0.5.3"))).not.toBe("accepted");
+    expect(refusal(files("8.3.8", "0.5.2"))).not.toBe("accepted");
+  });
+
   it("does not treat an arbitrary compiler consumer as a formatter", () => {
     expect(refusal(astroFiles(true, "runtime"))).toContain("compiler-rs");
   });

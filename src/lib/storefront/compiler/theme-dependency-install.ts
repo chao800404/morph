@@ -205,6 +205,14 @@ const earlierSecurityPatchWarning = (
  */
 const NESTED_COPY_ALLOWED: ReadonlySet<string> = new Set(["vite"]);
 
+// This complete adapterless version set is shared by npm and pnpm.
+// Each lockfile reader still verifies package identity and resolution.
+const ASTRO_STATIC_74 = {
+  astro: "7.4.12",
+  vite: "8.3.8",
+  "@astrojs/compiler-rs": "0.5.3",
+} as const;
+
 /**
  * Pinned packages certified by minor version, not exactly: Astro's compiler,
  * which `astro` itself asks for by range. Morph's own `.astro` parser stays
@@ -910,11 +918,12 @@ function planOwnPackages(
     pins.get("vite") === "8.3.8" &&
     !packages["node_modules/@astrojs/cloudflare"] &&
     !packages["node_modules/@cloudflare/vite-plugin"] &&
-    record(packages["node_modules/astro"])?.version === "7.4.12" &&
-    record(packages["node_modules/vite"])?.version === "8.3.8" &&
-    record(packages["node_modules/@astrojs/compiler-rs"])?.version === "0.5.3"
+    Object.entries(ASTRO_STATIC_74).every(
+      ([name, version]) =>
+        record(packages["node_modules/" + name])?.version === version,
+    )
   ) {
-    pins.set("astro", "7.4.12");
+    pins.set("astro", ASTRO_STATIC_74.astro);
   }
   if (alternate)
     pins.set(
@@ -1195,9 +1204,13 @@ function compatibleManagedGraph(
   const graph =
     pins.astro === "7.4.4" && pins.vite === "8.3.8"
       ? {
-          astro: ["7.4.12"],
-          vite: ["8.3.7"],
-          "@astrojs/compiler-rs": ["0.5.2"],
+          astro: [ASTRO_STATIC_74.astro],
+          ...(named("vite")[0]?.version === ASTRO_STATIC_74.vite
+            ? {
+                vite: [ASTRO_STATIC_74.vite],
+                "@astrojs/compiler-rs": [ASTRO_STATIC_74["@astrojs/compiler-rs"]],
+              }
+            : { vite: ["8.3.7"], "@astrojs/compiler-rs": ["0.5.2"] }),
         }
       : pins.astro === "7.5.2" && pins.vite === "8.4.4"
         ? {
