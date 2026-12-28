@@ -9,7 +9,10 @@ import {
   type ThemeBuildOutputFile,
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
-import { staticAstroConfig } from "./astro-static-output";
+import {
+  isAdapterlessAllStaticAstroCandidate,
+  staticAstroConfig,
+} from "./astro-static-output";
 import {
   ASTRO_STATIC_WORKER_ROUTE_PATH,
   planAstroStaticWorker,
@@ -55,6 +58,7 @@ import {
   ASTRO_WRAPPER_CONFIG_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
   NATIVE_PRERENDER_STAMPS_PATH,
+  NATIVE_STATIC_ADAPTERLESS_PATH,
   astroPrerenderedPagePaths,
   astroPrerenderWorkspaceFiles,
 } from "./astro-native-prerender";
@@ -73,6 +77,11 @@ import {
   PAGES_WORKER_BUNDLE_PATH,
   type PagesFunctionsMetadata,
 } from "./pages-functions";
+import {
+  parsePagesRoutesJson,
+  parseStaticHeadersFile,
+  splitWorkerStaticRedirects,
+} from "./pages-routing-config";
 import { parseJsonc } from "./jsonc";
 import { wranglerImagesBinding } from "./theme-images-binding";
 import { finishSiteBindingDeclaration, isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
@@ -196,6 +205,7 @@ const MORPH_OWNED = new Set<string>([
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   NATIVE_PRERENDER_STAMPS_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
+  NATIVE_STATIC_ADAPTERLESS_PATH,
   ASTRO_STATIC_WORKER_ROUTE_PATH,
 ]);
 
@@ -367,9 +377,12 @@ export function planNativeAstroBuild(
     });
   }
   const staticWorker = planAstroStaticWorker(authoredFiles);
+  const allowStaticAdapterless =
+    !pagesFunctions && isAdapterlessAllStaticAstroCandidate(authoredFiles);
   workspaceFiles.push(
     ...astroPrerenderWorkspaceFiles({
       staticWorker,
+      allowStaticAdapterless,
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),
@@ -539,6 +552,9 @@ export async function collectNativeAstroArtifact(
         `NATIVE_ARTIFACT_AMBIGUOUS: the build wrote both ${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} and ${NATIVE_DEPLOY_CONFIG_PATH}; Morph cannot tell which Worker it is to deploy.`,
       );
     }
+    if (!isStatic && (await isVerifiedAdapterlessStaticBuild(outputs, nonce, sources))) {
+      return collectAdapterlessStaticArtifact75(outputs);
+    }
     return collectAstroBuildOutputArtifact(
       outputs,
       isStatic,
@@ -546,6 +562,9 @@ export async function collectNativeAstroArtifact(
       collections,
       nonce,
     );
+  }
+  if (!isStatic && (await isVerifiedAdapterlessStaticBuild(outputs, nonce, sources))) {
+    return collectAdapterlessStaticArtifact74(outputs, deploy);
   }
   const authored = astroWranglerSiteBindings(sources);
   if (isStatic && authored && (authored.bindings.length || authored.secrets.length)) {
@@ -792,6 +811,270 @@ async function collectAstroBuildOutputArtifact(
     staticEntry: pages[0]!,
     clientAssetsDirectory: "runtime/client",
   };
+}
+
+const STATIC_ASSETS_WORKER_ENTRY = `export default {
+  fetch(request, env) {
+    if (env && env.ASSETS && typeof env.ASSETS.fetch === "function") {
+      return env.ASSETS.fetch(request);
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+};
+`;
+
+const ADAPTERLESS_IGNORED_CLIENT_FILES = new Set([
+  "wrangler.json",
+  ".dev.vars",
+  ".assetsignore",
+  "_headers",
+  "_redirects",
+  "_routes.json",
+]);
+
+async function isVerifiedAdapterlessStaticBuild(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+  nonce: string | undefined,
+  sources: readonly SourceFile[],
+): Promise<boolean> {
+  if (!isAdapterlessAllStaticAstroCandidate(sources)) return false;
+  const raw = await outputs.readText(NATIVE_STATIC_ADAPTERLESS_PATH);
+  if (!raw) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return false;
+  }
+  const record = parsed as { adapterlessStatic?: unknown; nonce?: unknown };
+  if (record.adapterlessStatic !== true) return false;
+  if (typeof record.nonce !== "string" || record.nonce.length < 16) {
+    return false;
+  }
+  if (nonce !== undefined && record.nonce !== nonce) return false;
+  return true;
+}
+
+async function finalizeAdapterlessStaticArtifact(args: {
+  outputs: ReturnType<typeof asThemeBuildOutputs>;
+  assetsPrefix: string;
+  serverSourceDirectory: string;
+  unexpectedPrefixes: readonly string[];
+  name: string;
+  compatibilityDate: string;
+  compatibilityFlags: readonly string[];
+  notices?: readonly NonNullable<NativeThemeArtifact["warnings"]>[number][];
+}): Promise<NativeThemeArtifact> {
+  const { outputs, assetsPrefix, unexpectedPrefixes } = args;
+  let staticHeaders: string | undefined;
+  let staticRedirects: string | undefined;
+  let notFoundHandling: "404-page" | undefined;
+
+  const headersRaw = await outputs.readText(`${assetsPrefix}_headers`);
+  if (headersRaw !== undefined) {
+    const parsed = parseStaticHeadersFile(headersRaw);
+    if (!parsed.ok) throw new Error(parsed.message);
+    staticHeaders = headersRaw;
+  }
+  const redirectsRaw = await outputs.readText(`${assetsPrefix}_redirects`);
+  if (redirectsRaw !== undefined) {
+    const split = splitWorkerStaticRedirects(redirectsRaw);
+    if (!split.ok) throw new Error(split.message);
+    staticRedirects = split.value.workerRedirects;
+    notFoundHandling = split.value.notFoundHandling;
+  }
+  const routesRaw = await outputs.readText(`${assetsPrefix}_routes.json`);
+  if (routesRaw !== undefined) {
+    const parsed = parsePagesRoutesJson(routesRaw);
+    if (!parsed.ok) throw new Error(parsed.message);
+  }
+
+  const files = new Map<string, ThemeBuildOutputFile>();
+  let hasHtml = false;
+  for (const value of outputs.values()) {
+    const key = value.path;
+    if (unexpectedPrefixes.some((prefix) => key.startsWith(prefix))) {
+      throw new Error("ASTRO_STATIC_UNEXPECTED_OUTPUT: " + key);
+    }
+    if (!key.startsWith(assetsPrefix)) continue;
+    const name = key.slice(assetsPrefix.length);
+    if (ADAPTERLESS_IGNORED_CLIENT_FILES.has(name) || /\.map$/i.test(name)) {
+      continue;
+    }
+    const targetPath = `runtime/client/${name}`;
+    if (/\.html?$/i.test(name)) hasHtml = true;
+    files.set(targetPath, value);
+  }
+  if (files.size === 0 || !hasHtml) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: the static build produced no HTML assets.",
+    );
+  }
+  if (notFoundHandling === "404-page" && !files.has("runtime/client/404.html")) {
+    throw new Error(
+      "STATIC_REDIRECTS_INVALID: _redirects routes 404 to /404.html, but no 404.html was built.",
+    );
+  }
+  if (!notFoundHandling && files.has("runtime/client/404.html")) {
+    notFoundHandling = "404-page";
+  }
+
+  const workerEntry = "runtime/server/entry.mjs";
+  const wranglerPath = "runtime/server/wrangler.json";
+  files.set(
+    workerEntry,
+    heldThemeBuildOutputFile(workerEntry, STATIC_ASSETS_WORKER_ENTRY),
+  );
+  files.set(
+    wranglerPath,
+    heldThemeBuildOutputFile(
+      wranglerPath,
+      `${JSON.stringify(
+        {
+          name: args.name,
+          main: "entry.mjs",
+          compatibility_date: args.compatibilityDate,
+          compatibility_flags: [...args.compatibilityFlags],
+          assets: {
+            directory: "../client",
+            binding: "ASSETS",
+            ...(notFoundHandling ? { not_found_handling: notFoundHandling } : {}),
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    ),
+  );
+
+  const metadata: Record<string, unknown> = {
+    ...(staticHeaders !== undefined ? { staticHeaders } : {}),
+    ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+    ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
+  };
+  const artifact: NativeThemeArtifact = {
+    files,
+    workerEntry,
+    clientAssetsDirectory: "runtime/client",
+    sourceDirectories: {
+      server: args.serverSourceDirectory,
+      client: args.assetsPrefix.replace(/\/$/, ""),
+    },
+    ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    ...(args.notices && args.notices.length > 0 ? { warnings: args.notices } : {}),
+  };
+  await refuseBuildMachineryInArtifact(artifact);
+  return artifact;
+}
+
+async function collectAdapterlessStaticArtifact75(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+): Promise<NativeThemeArtifact> {
+  const worker = await readCloudflareBuildOutputWorker(outputs);
+  if (
+    worker.siteBindings.bindings.length > 0 ||
+    worker.siteBindings.secrets.length > 0 ||
+    worker.imagesBinding !== null
+  ) {
+    const names = [
+      ...worker.siteBindings.bindings.map((entry) => entry.name),
+      ...worker.siteBindings.secrets.map((entry) => entry.name),
+      ...(worker.imagesBinding ? [worker.imagesBinding] : []),
+    ];
+    throw new Error(
+      `SITE_BINDING_STATIC: A pure-static adapterless build cannot carry Worker bindings (${names.join(", ")}).`,
+    );
+  }
+  if (worker.mainModule !== null) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: expected a client-only static build with no Worker entry.",
+    );
+  }
+  return finalizeAdapterlessStaticArtifact({
+    outputs,
+    assetsPrefix: `${CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY}/`,
+    serverSourceDirectory: CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY,
+    unexpectedPrefixes: [`${CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY}/`, "dist/"],
+    name: worker.name,
+    compatibilityDate: worker.compatibilityDate,
+    compatibilityFlags: worker.compatibilityFlags,
+    notices: worker.notices,
+  });
+}
+
+async function collectAdapterlessStaticArtifact74(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+  deploy: string | undefined,
+): Promise<NativeThemeArtifact> {
+  const config = await outputs.readText("dist/client/wrangler.json");
+  const worker = config ? parseJsonc(config) : null;
+  let deployConfigPath: unknown;
+  try {
+    deployConfigPath = deploy ? (JSON.parse(deploy) as { configPath?: unknown }).configPath : undefined;
+  } catch {
+    deployConfigPath = undefined;
+  }
+  if (
+    !deploy ||
+    deployConfigPath !== "../../dist/client/wrangler.json" ||
+    !worker ||
+    typeof worker !== "object" ||
+    Array.isArray(worker) ||
+    "main" in worker ||
+    !("assets" in worker) ||
+    JSON.stringify((worker as { assets?: unknown }).assets) !== '{"directory":"."}'
+  ) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: expected a client-only dist/client/wrangler.json deployment.",
+    );
+  }
+  const record = worker as WorkerConfig & {
+    name?: unknown;
+    compatibility_date?: unknown;
+    compatibility_flags?: unknown;
+  };
+  const site = astroSessionStore(record);
+  const { images: _images, ...others } = site.worker;
+  const unmapped = unmappedBindings(others);
+  if (
+    (site.siteBindings &&
+      (site.siteBindings.bindings.length > 0 || site.siteBindings.secrets.length > 0)) ||
+    record.images !== undefined ||
+    unmapped.length > 0
+  ) {
+    throw new Error(
+      `SITE_BINDING_STATIC: A pure-static adapterless build cannot carry Worker bindings (${[
+        ...(site.siteBindings?.bindings.map((entry) => entry.name) ?? []),
+        ...(site.siteBindings?.secrets.map((entry) => entry.name) ?? []),
+        ...(record.images !== undefined ? ["images"] : []),
+        ...unmapped,
+      ].join(", ")}).`,
+    );
+  }
+  const compatibilityDate =
+    typeof record.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.compatibility_date)
+      ? record.compatibility_date
+      : null;
+  if (!compatibilityDate) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: dist/client/wrangler.json sets no compatibility_date.",
+    );
+  }
+  const compatibilityFlags = Array.isArray(record.compatibility_flags)
+    ? record.compatibility_flags.filter((flag): flag is string => typeof flag === "string")
+    : [];
+  return finalizeAdapterlessStaticArtifact({
+    outputs,
+    assetsPrefix: "dist/client/",
+    serverSourceDirectory: "dist/server",
+    unexpectedPrefixes: ["dist/server/"],
+    name: typeof record.name === "string" ? record.name : "theme",
+    compatibilityDate,
+    compatibilityFlags,
+  });
 }
 
 /** Nothing of the prerender machinery or the build's tool state is deployed. */

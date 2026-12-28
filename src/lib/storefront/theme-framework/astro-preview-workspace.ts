@@ -26,10 +26,30 @@ import {
   themePreviewServerSourcePluginSource,
 } from "../compiler/theme-preview-dev-server";
 import {
+  PREVIEW_CONTENT_TICKET_HEADER,
+  PREVIEW_PIN_HEADER,
   THEME_PREVIEW_START_CLIENT_PATH,
+  THEME_PREVIEW_START_CONTENT_ORIGIN,
   THEME_PREVIEW_START_WORKER_PATH,
+  PREVIEW_INSTANCE_HEADER,
+  holdPinnedRender,
+  pinnedRenderForRead,
+  previewServedContentTiming,
+  releasePinWithBody,
   themePreviewStartWorkerSource,
 } from "../compiler/theme-preview-start-runtime";
+import { themePreviewDiagnosticScriptSource } from "../compiler/theme-preview-diagnostic-script";
+import { previewBridgePreloadLinks } from "../compiler/preview-bridge-preload";
+import {
+  PREVIEW_ADDRESS_PROBE_BODY,
+  START_PREVIEW_ADDRESS_PROBE_PATH,
+  START_PREVIEW_ID_HEADER,
+} from "../service/preview-address-probe";
+import {
+  THEME_PREVIEW_CONTENT_UNREADABLE_BODY,
+  THEME_PREVIEW_CONTENT_UNREADABLE_STATUS,
+} from "../compiler/theme-preview-content";
+import { isAdapterlessAllStaticAstroCandidate } from "./astro-static-output";
 import {
   isBinaryWorkspaceFile,
   themeWorkspaceFingerprint,
@@ -140,6 +160,9 @@ export const ASTRO_PREVIEW_INTEGRATION_PATH =
   ".morph/astro-preview-integration.mjs";
 /** The preview's Wrangler config; its `main` is the preview Worker entry. */
 export const ASTRO_PREVIEW_WRANGLER_PATH = ".morph/wrangler.preview.json";
+/** Node-prerender preview middleware (pins content snapshot, injects HEAD_SCRIPTS). */
+export const ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH =
+  ".morph/astro-preview-node-middleware.mjs";
 
 const ASTRO_CONFIG = /^astro\.config\.(mjs|js|ts|mts)$/;
 
@@ -216,7 +239,23 @@ await import("/${THEME_PREVIEW_BRIDGE_PATH}");
 `;
 }
 
-function wrapperConfigSource(themeConfigPath: string, supplied: boolean): string {
+function wrapperConfigSource(
+  themeConfigPath: string,
+  supplied: boolean,
+  staticAdapterlessCandidate: boolean,
+): string {
+  const adapterExpr = staticAdapterlessCandidate
+    ? `adapterlessStatic
+    ? cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false, imageService: "compile", prerenderEnvironment: "node" })
+    : ${supplied} && own.adapter === undefined && (own.output ?? "static") === "static"
+      ? cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false, imageService: "passthrough" })
+      : cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false })`
+    : `${supplied} && own.adapter === undefined && (own.output ?? "static") === "static"
+    ? cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false, imageService: "passthrough" })
+    : cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false })`;
+  const integrationCall = staticAdapterlessCandidate
+    ? "morphAstroPreview({ nodePrerender: adapterlessStatic })"
+    : "morphAstroPreview()";
   return `// Written by Morph for this Live Preview (astro-preview-workspace.ts). The
 // project's own config is imported unchanged; Morph replaces the adapter with
 // the preview's own and adds its integration, last. A build does neither.
@@ -229,16 +268,147 @@ import { createRequire } from "node:module";
 const { morphAstroPreview } = createRequire(import.meta.url)(${JSON.stringify(`./${ASTRO_PREVIEW_INTEGRATION_PATH.split("/").pop()}`)});
 
 const own = (await themeConfig) ?? {};
+const adapterlessStatic =
+  ${staticAdapterlessCandidate} &&
+  own.adapter === undefined &&
+  (own.output ?? "static") === "static" &&
+  !(own.redirects && typeof own.redirects === "object" && Object.keys(own.redirects).length > 0);
 
 export default {
   ...own,
   root: fileURLToPath(new URL("..", import.meta.url)),
-  adapter: ${supplied} && own.adapter === undefined && (own.output ?? "static") === "static"
-    ? cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false, imageService: "passthrough" })
-    : cloudflare({ inspectorPort: false, persistState: false, remoteBindings: false }),
+  adapter: ${adapterExpr},
   devToolbar: { enabled: false },
-  integrations: [...(own.integrations ?? []), morphAstroPreview()],
+  integrations: [...(own.integrations ?? []), ${integrationCall}],
 };
+`;
+}
+
+function previewContentResolverSource(): string {
+  const source = themePreviewContentModuleSource();
+  const bodyStart = source.indexOf("function templateTypeForPath");
+  const bodyEnd = source.indexOf("export function updatePreviewContent");
+  if (bodyStart < 0 || bodyEnd < 0) {
+    throw new Error("PREVIEW_CONTENT_RESOLVER_CONTRACT_CHANGED");
+  }
+  return source
+    .slice(bodyStart, bodyEnd)
+    .replace(
+      "export function previewContentForPath",
+      "function previewContentForPath",
+    );
+}
+
+function astroPreviewNodeMiddlewareSource(): string {
+  const headScripts =
+    `<script>${themePreviewDiagnosticScriptSource()}</script>` +
+    previewBridgePreloadLinks() +
+    `<script type="module" async src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>`;
+  return `// Written by Morph for this Live Preview (astro-preview-workspace.ts).
+// Active only for adapterless all-static Node-prerender previews.
+const CONTENT_ORIGIN_WORKER = ${JSON.stringify(THEME_PREVIEW_START_CONTENT_ORIGIN)};
+const PREVIEW_PIN_HEADER = ${JSON.stringify(PREVIEW_PIN_HEADER)};
+const HEAD_SCRIPTS = ${JSON.stringify(headScripts)};
+const NODE_CONTENT_KEY = Symbol.for("morph.preview.nodeContent");
+const PROBE_PATH = ${JSON.stringify(START_PREVIEW_ADDRESS_PROBE_PATH)};
+const PROBE_BODY = ${JSON.stringify(PREVIEW_ADDRESS_PROBE_BODY)};
+const PREVIEW_ID_HEADER = ${JSON.stringify(START_PREVIEW_ID_HEADER)};
+const TICKET_HEADER = ${JSON.stringify(PREVIEW_CONTENT_TICKET_HEADER)};
+const INSTANCE_HEADER = ${JSON.stringify(PREVIEW_INSTANCE_HEADER)};
+const releasePinWithBody = ${releasePinWithBody.toString()};
+
+function injectHeadScripts(html) {
+  if (html.includes("/${THEME_PREVIEW_START_CLIENT_PATH}")) return html;
+  const headMatch = /<head(?:\\s[^>]*)?>/i.exec(html);
+  if (headMatch) {
+    const at = headMatch.index + headMatch[0].length;
+    return html.slice(0, at) + HEAD_SCRIPTS + html.slice(at);
+  }
+  const bodyMatch = /<body(?:\\s[^>]*)?>/i.exec(html);
+  if (bodyMatch) {
+    const at = bodyMatch.index + bodyMatch[0].length;
+    return html.slice(0, at) + HEAD_SCRIPTS + html.slice(at);
+  }
+  return html + HEAD_SCRIPTS;
+}
+
+export async function onRequest(context, next) {
+  const nodeContent = globalThis[NODE_CONTENT_KEY];
+  const url = new URL(context.request.url);
+  if (url.pathname === PROBE_PATH) {
+    if (context.request.method !== "GET" && context.request.method !== "HEAD") {
+      return new Response(null, { status: 405, headers: { Allow: "GET, HEAD", "cache-control": "no-store" } });
+    }
+    const probe = nodeContent ? nodeContent.probe() : { previewId: "", ticket: 0, instance: "" };
+    return new Response(context.request.method === "GET" ? PROBE_BODY : null, {
+      status: 200,
+      headers: {
+        "cache-control": "no-store",
+        "content-type": "text/plain; charset=utf-8",
+        [PREVIEW_ID_HEADER]: probe.previewId,
+        [TICKET_HEADER]: String(probe.ticket),
+        [INSTANCE_HEADER]: probe.instance,
+      },
+    });
+  }
+  if (context.request.headers.get("x-morph-content-origin") === CONTENT_ORIGIN_WORKER) {
+    return next();
+  }
+  const pinned = nodeContent
+    ? nodeContent.pinRequest()
+    : { origin: null, token: null, timing: null };
+  const reqHeaders = new Headers(context.request.headers);
+  reqHeaders.delete("x-morph-content-origin");
+  reqHeaders.delete(PREVIEW_PIN_HEADER);
+  if (pinned.origin) reqHeaders.set("x-morph-content-origin", pinned.origin);
+  if (pinned.token) reqHeaders.set(PREVIEW_PIN_HEADER, pinned.token);
+  const patchedRequest = new Request(context.request, { headers: reqHeaders });
+  try {
+    Object.defineProperty(context, "request", {
+      value: patchedRequest,
+      configurable: true,
+      enumerable: true,
+    });
+  } catch {
+    context.request.headers.delete("x-morph-content-origin");
+    context.request.headers.delete(PREVIEW_PIN_HEADER);
+    if (pinned.origin) context.request.headers.set("x-morph-content-origin", pinned.origin);
+    if (pinned.token) context.request.headers.set(PREVIEW_PIN_HEADER, pinned.token);
+  }
+  let response;
+  try {
+    response = await next();
+  } catch (error) {
+    if (nodeContent && pinned.token) nodeContent.releasePin(pinned.token);
+    throw error;
+  }
+  const type = (response.headers.get("content-type") || "").toLowerCase();
+  if (!type.startsWith("text/html")) {
+    if (nodeContent && pinned.token) {
+      if (response.body && nodeContent.pins) {
+        return releasePinWithBody(nodeContent.pins, pinned.token, response);
+      }
+      nodeContent.releasePin(pinned.token);
+    }
+    return response;
+  }
+  let html;
+  try {
+    html = await response.text();
+  } finally {
+    if (nodeContent && pinned.token) nodeContent.releasePin(pinned.token);
+  }
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  if (pinned.timing && !(headers.get("server-timing") || "").includes("morph-content;")) {
+    headers.append("Server-Timing", pinned.timing);
+  }
+  return new Response(injectHeadScripts(html), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 `;
 }
 
@@ -272,6 +442,11 @@ function previewImportGuardSource(): string {
         if (bare.startsWith(".") || bare.startsWith("/") || path.isAbsolute(bare)) {
           // One pre-bundled chunk importing another.
           if (insideDepsCache(from.split("?")[0])) return resolved;
+          // Vite's optimizer can hand an absolute path inside .vite/deps_*
+          // directly (e.g. MDX astro/jsx-runtime). Admit it only when
+          // _metadata.json and realpath(node_modules) both prove the exact
+          // package and that package is approved for this importer.
+          if (bare === id && approvedOptimizedDep(id, from)) return resolved;
           throw new Error('UNAPPROVED_DEPENDENCY_PATH: Theme imports "' + source + '" by path from the dev server\\'s dependency cache.');
         }
         const segments = bare.split("/");
@@ -319,6 +494,7 @@ function previewWorkerEntryPluginSource(): string {
 }
 
 function integrationSource(options: {
+  buildId: string;
   allowedPackages: readonly string[];
   /** Importable by Morph's preview Worker entry alone. */
   platformPackages: readonly string[];
@@ -386,6 +562,180 @@ const approved = (name, importer) =>
   (platformPackages.has(name) &&
     (importer.split("?")[0] === platformEntry || insidePlatformPackage(importer)));
 
+function packageNameFromSpecifier(spec) {
+  if (typeof spec !== "string" || !spec) return null;
+  const parts = spec.split("/");
+  if (!parts[0]) return null;
+  if (parts[0].startsWith("@")) return parts[1] ? parts[0] + "/" + parts[1] : null;
+  return parts[0];
+}
+
+function packageNameFromNodeModulesPath(filePath) {
+  const normalized = filePath.replace(/\\\\/g, "/");
+  const idx = normalized.lastIndexOf("/node_modules/");
+  if (idx < 0) return null;
+  return packageNameFromSpecifier(normalized.slice(idx + "/node_modules/".length));
+}
+
+function packageNameFromOptimizedKey(depKey) {
+  if (typeof depKey !== "string" || !depKey) return null;
+  if (depKey.includes(" > ")) {
+    const tail = depKey.slice(depKey.lastIndexOf(" > ") + 3).trim();
+    return packageNameFromSpecifier(tail);
+  }
+  if (path.isAbsolute(depKey) || depKey.replace(/\\\\/g, "/").includes("/node_modules/")) {
+    return packageNameFromNodeModulesPath(depKey);
+  }
+  return packageNameFromSpecifier(depKey.split("?")[0]);
+}
+
+function isStrictlyInside(parentDir, candidate) {
+  const rel = path.relative(parentDir, candidate);
+  return rel !== "" && rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel);
+}
+
+function approvedOptimizedDep(id, from) {
+  const relative = path.relative(depsCacheDir, id);
+  const parts = relative.split(path.sep);
+  if (parts.length !== 2) return false;
+  const [subdir, filename] = parts;
+  if (!/^deps(?:_[A-Za-z0-9_-]+)?$/.test(subdir)) return false;
+  if (!filename.endsWith(".js") || filename.startsWith("chunk-") || filename === "_metadata.json") {
+    return false;
+  }
+  let cacheReal;
+  let idReal;
+  let metaReal;
+  let nodeModulesReal;
+  try {
+    cacheReal = fs.realpathSync(depsCacheDir);
+    idReal = fs.realpathSync(id);
+    if (!isStrictlyInside(cacheReal, idReal)) return false;
+    const metaPath = path.join(depsCacheDir, subdir, "_metadata.json");
+    metaReal = fs.realpathSync(metaPath);
+    if (!isStrictlyInside(cacheReal, metaReal)) return false;
+    nodeModulesReal = fs.realpathSync(path.join(workspaceRoot, "node_modules"));
+  } catch {
+    return false;
+  }
+  let metadata;
+  try {
+    metadata = JSON.parse(fs.readFileSync(metaReal, "utf8"));
+  } catch {
+    return false;
+  }
+  const optimized = metadata && metadata.optimized;
+  if (!optimized || typeof optimized !== "object" || Array.isArray(optimized)) return false;
+  let matchedPkg = null;
+  for (const [depKey, entry] of Object.entries(optimized)) {
+    if (!entry || typeof entry !== "object" || entry.file !== filename || typeof entry.src !== "string") {
+      continue;
+    }
+    let srcReal;
+    try {
+      srcReal = fs.realpathSync(path.resolve(path.join(depsCacheDir, subdir), entry.src));
+    } catch {
+      return false;
+    }
+    if (!isStrictlyInside(nodeModulesReal, srcReal)) return false;
+    const srcPkg = packageNameFromNodeModulesPath(srcReal);
+    const keyPkg = packageNameFromOptimizedKey(depKey);
+    if (!srcPkg || !keyPkg || srcPkg !== keyPkg) return false;
+    matchedPkg = srcPkg;
+    break;
+  }
+  if (matchedPkg) {
+    if (!approved(matchedPkg, from)) {
+      throw new Error('UNAPPROVED_DEPENDENCY: Theme imports "' + id + '" from package "' + matchedPkg + '", which is not an approved dependency.');
+    }
+    return true;
+  }
+  const chunks = metadata && metadata.chunks;
+  if (!chunks || typeof chunks !== "object" || Array.isArray(chunks)) return false;
+  const isListedChunk = Object.values(chunks).some(
+    (entry) => entry && typeof entry === "object" && entry.file === filename,
+  );
+  if (!isListedChunk) return false;
+  const metaDir = path.join(depsCacheDir, subdir);
+  // Every source in the chunk's sourcemap must resolve strictly inside node_modules.
+  // Vite 8 / Rolldown also emits one synthetic helper chunk (rolldown-runtime-*.js)
+  // with no sourcemap, marked by "// \\0rolldown/runtime.js"; both cases still must
+  // pass the provenance BFS from an approved optimized entry below.
+  let isSyntheticRolldownRuntime = false;
+  if (/^rolldown-runtime-[A-Za-z0-9_-]+\\.js$/.test(filename) && !fs.existsSync(idReal + ".map")) {
+    try {
+      const head = fs.readFileSync(idReal, "utf8").slice(0, 64);
+      isSyntheticRolldownRuntime = head.startsWith("// \\0rolldown/runtime.js\\n") || head.startsWith("// \\\\0rolldown/runtime.js\\n");
+    } catch {
+      return false;
+    }
+    if (!isSyntheticRolldownRuntime) return false;
+  }
+  if (!isSyntheticRolldownRuntime) {
+    let mapReal;
+    try {
+      mapReal = fs.realpathSync(idReal + ".map");
+      if (!isStrictlyInside(cacheReal, mapReal)) return false;
+      const map = JSON.parse(fs.readFileSync(mapReal, "utf8"));
+      if (!map || !Array.isArray(map.sources) || map.sources.length === 0) return false;
+      for (const src of map.sources) {
+        if (typeof src !== "string" || !src) return false;
+        const srcReal = fs.realpathSync(path.resolve(metaDir, src));
+        if (!isStrictlyInside(nodeModulesReal, srcReal)) return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  // Provenance: the chunk must be transitively imported by an approved optimized entry
+  // inside the exact same optimizer cache directory.
+  const queue = [];
+  const seen = new Set();
+  for (const [depKey, entry] of Object.entries(optimized)) {
+    if (!entry || typeof entry !== "object" || typeof entry.file !== "string" || typeof entry.src !== "string") {
+      continue;
+    }
+    let srcReal;
+    try {
+      srcReal = fs.realpathSync(path.resolve(metaDir, entry.src));
+    } catch {
+      continue;
+    }
+    if (!isStrictlyInside(nodeModulesReal, srcReal)) continue;
+    const srcPkg = packageNameFromNodeModulesPath(srcReal);
+    const keyPkg = packageNameFromOptimizedKey(depKey);
+    if (!srcPkg || !keyPkg || srcPkg !== keyPkg || !approved(srcPkg, from)) continue;
+    if (!seen.has(entry.file)) {
+      seen.add(entry.file);
+      queue.push(entry.file);
+    }
+  }
+  const relImportRe = /(?:import|export)\\s+(?:[^"']*?\\s+from\\s+)?["']\\.\\/([A-Za-z0-9_.@-]+\\.js)["']/g;
+  while (queue.length > 0 && seen.size <= 1000) {
+    const current = queue.shift();
+    if (!current || current.includes("/") || current.includes("\\\\")) continue;
+    let code;
+    try {
+      const curReal = fs.realpathSync(path.join(metaDir, current));
+      if (!isStrictlyInside(cacheReal, curReal)) continue;
+      code = fs.readFileSync(curReal, "utf8");
+    } catch {
+      continue;
+    }
+    relImportRe.lastIndex = 0;
+    let match;
+    while ((match = relImportRe.exec(code)) !== null) {
+      const nextFile = match[1];
+      if (nextFile === filename) return true;
+      if (!seen.has(nextFile)) {
+        seen.add(nextFile);
+        queue.push(nextFile);
+      }
+    }
+  }
+  return false;
+}
+
 const importGuard = ${previewImportGuardSource()};
 ${
   options.resolvesWorkerEntry
@@ -414,10 +764,95 @@ const morphSdkAliases = ${themeMorphSdkAliasesSource("workspaceRoot")};
 // file) is also served on a loopback port for it, and handed over as
 // @morph/sdk/astro's MORPH_COLLECTIONS_SOURCE.
 const COLLECTIONS_SOURCE = Symbol.for("morph.sdk.collectionsSource");
+const NODE_CONTENT_KEY = Symbol.for("morph.preview.nodeContent");
+const PREVIEW_ID = ${JSON.stringify(options.buildId)};
+const PREVIEW_PIN_HEADER = ${JSON.stringify(PREVIEW_PIN_HEADER)};
 const collectionsDataPath = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH)});
 // Each declared collection's schema for its loader, from the field types Morph
 // wrote for this preview (astro-collection-loaders.ts).
 ${astroCollectionSchemasSource("workspaceRoot", { keepUndeclared: true })}
+
+function createNodeContentController(origin) {
+  let snapshot = null;
+  const pinnedRenders = new Map();
+  ${previewContentResolverSource()}
+  const holdPinnedRender = ${holdPinnedRender.toString()};
+  const pinnedRenderForRead = ${pinnedRenderForRead.toString()};
+  const previewServedContentTiming = ${previewServedContentTiming.toString()};
+  const snapshotTicket = (value) => {
+    const ticket = value && value.contentTicket;
+    return Number.isSafeInteger(ticket) && ticket > 0 ? ticket : 0;
+  };
+  const readLatest = () => {
+    let read;
+    try {
+      read = JSON.parse(fs.readFileSync(collectionsDataPath, "utf8"));
+    } catch {
+      snapshot = null;
+      return null;
+    }
+    if (!isReadablePreviewSnapshot(read)) {
+      snapshot = null;
+      return null;
+    }
+    const ticket = snapshotTicket(read);
+    if (ticket === 0 && snapshotTicket(snapshot) > 0) {
+      snapshot = null;
+      return null;
+    }
+    if (ticket < snapshotTicket(snapshot)) return snapshot;
+    snapshot = JSON.parse(JSON.stringify(read));
+    return snapshot;
+  };
+  const answerPinned = (token, searchParams) => {
+    const read = pinnedRenderForRead(pinnedRenders, token);
+    if (read.refusal) {
+      return { status: ${THEME_PREVIEW_CONTENT_UNREADABLE_STATUS}, body: ${JSON.stringify(THEME_PREVIEW_CONTENT_UNREADABLE_BODY)} };
+    }
+    const live = snapshot;
+    snapshot = read.snapshot;
+    let content = null;
+    try {
+      content = previewContentForQuery(searchParams);
+    } catch {
+      content = null;
+    } finally {
+      snapshot = live;
+    }
+    return content
+      ? { status: 200, body: content }
+      : { status: ${THEME_PREVIEW_CONTENT_UNREADABLE_STATUS}, body: ${JSON.stringify(THEME_PREVIEW_CONTENT_UNREADABLE_BODY)} };
+  };
+  return Object.freeze({
+    origin,
+    pins: pinnedRenders,
+    pinRequest() {
+      const latest = readLatest();
+      const pinned = latest ? { ok: true, snapshot: latest } : { ok: false, snapshot: null };
+      const token = holdPinnedRender(pinnedRenders, pinned, Date.now());
+      return {
+        origin,
+        token,
+        timing: latest ? previewServedContentTiming(latest) : null,
+      };
+    },
+    releasePin(token) {
+      if (token) pinnedRenders.delete(token);
+    },
+    probe() {
+      const latest = readLatest();
+      if (!latest || !isReadablePreviewSnapshot(latest)) {
+        return { previewId: PREVIEW_ID, ticket: 0, instance: "" };
+      }
+      return {
+        previewId: PREVIEW_ID,
+        ticket: snapshotTicket(latest),
+        instance: typeof latest.previewInstance === "string" ? latest.previewInstance : "",
+      };
+    },
+    answerPinned,
+  });
+}
 
 async function startCollectionsSource() {
   // One for the life of the process: a dev server restart runs the setup
@@ -429,7 +864,19 @@ async function startCollectionsSource() {
     config: { root: workspaceRoot },
     middlewares: { use: (next) => { handler = next; } },
   });
+  let nodeContent = null;
   const server = http.createServer((req, res) => {
+    const pinToken = req.headers[PREVIEW_PIN_HEADER];
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (nodeContent && url.pathname === "/_morph/content" && typeof pinToken === "string") {
+      const answer = nodeContent.answerPinned(pinToken, url.searchParams);
+      res.writeHead(answer.status, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(JSON.stringify(answer.body));
+      return;
+    }
     handler(req, res, () => {
       res.statusCode = 404;
       res.end("Not found");
@@ -441,6 +888,16 @@ async function startCollectionsSource() {
   });
   // Never holds the process open.
   server.unref();
+  const origin = "http://127.0.0.1:" + server.address().port;
+  nodeContent = createNodeContentController(origin);
+  if (!globalThis[NODE_CONTENT_KEY]) {
+    Object.defineProperty(globalThis, NODE_CONTENT_KEY, {
+      value: nodeContent,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  }
   let schemas = await collectionSchemas();
   let declared = 0;
   let settled = 0;
@@ -448,7 +905,7 @@ async function startCollectionsSource() {
   // put another source (or origin) in its place.
   Object.defineProperty(globalThis, COLLECTIONS_SOURCE, {
     value: Object.freeze({
-      origin: "http://127.0.0.1:" + server.address().port,
+      origin,
       schema: (name) => (Object.hasOwn(schemas, name) ? schemas[name] : undefined),
       declared: () => { declared += 1; },
       loaded: () => { settled += 1; },
@@ -543,20 +1000,63 @@ const installedComponentPlugin = {
 // server modules it bundles before the first request. Found only when a page
 // imports it, it makes Vite start its server modules again, and that page's
 // first request answers 500.
-const i18nPrebundlePlugin = {
-  name: "morph:astro-i18n-prebundle",
-  configEnvironment(name) {
-    if (name !== "ssr" && name !== "prerender") return;
-    return { optimizeDeps: { include: ["astro/virtual-modules/i18n.js"] } };
-  },
-};
-export function morphAstroPreview() {
+function createI18nPrebundlePlugin(nodePrerender) {
+  return {
+    name: "morph:astro-i18n-prebundle",
+    configEnvironment(name) {
+      if (nodePrerender) {
+        if (name === "prerender") return;
+        if (name === "ssr") {
+          return { optimizeDeps: { noDiscovery: true, include: ["astro/virtual-modules/i18n.js"] } };
+        }
+        return;
+      }
+      if (name !== "ssr" && name !== "prerender") return;
+      return { optimizeDeps: { include: ["astro/virtual-modules/i18n.js"] } };
+    },
+  };
+}
+export function morphAstroPreview(options = {}) {
+  const nodePrerender = options.nodePrerender === true;
+  const i18nPrebundlePlugin = createI18nPrebundlePlugin(nodePrerender);
+  const nodeProbePlugin = {
+    name: "morph:astro-preview-node-probe",
+    configureServer(server) {
+      if (!nodePrerender) return;
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url || "/").split("?")[0];
+        if (pathname !== ${JSON.stringify(START_PREVIEW_ADDRESS_PROBE_PATH)}) return next();
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.writeHead(405, { Allow: "GET, HEAD", "cache-control": "no-store" }).end();
+          return;
+        }
+        const nodeContent = globalThis[NODE_CONTENT_KEY];
+        const probe = nodeContent
+          ? nodeContent.probe()
+          : { previewId: PREVIEW_ID, ticket: 0, instance: "" };
+        res.writeHead(200, {
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          [${JSON.stringify(START_PREVIEW_ID_HEADER)}]: probe.previewId,
+          [${JSON.stringify(PREVIEW_CONTENT_TICKET_HEADER)}]: String(probe.ticket),
+          [${JSON.stringify(PREVIEW_INSTANCE_HEADER)}]: probe.instance,
+        });
+        res.end(req.method === "GET" ? ${JSON.stringify(PREVIEW_ADDRESS_PROBE_BODY)} : undefined);
+      });
+    },
+  };
+  const routeManifestHooks = {
+    ${astroRouteManifestHookSource("workspaceRoot")},
+  };
   return {
     name: "morph:astro-preview",
     hooks: {
       "astro:config:setup": async ({ updateConfig, addMiddleware, command }) => {
         // Before Astro's content sync, which runs the content loaders.
         if (command === "dev") await startCollectionsSource();
+        if (nodePrerender) {
+          addMiddleware({ order: "pre", entrypoint: path.join(workspaceRoot, ${JSON.stringify(ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH)}) });
+        }
         // Each render runs as its own request's, so @morph/sdk/astro reads
         // the draft source this preview names; before the author's own.
         addMiddleware({ order: "pre", entrypoint: path.join(workspaceRoot, ${JSON.stringify(THEME_MORPH_SDK_ASTRO_MIDDLEWARE)}) });
@@ -570,7 +1070,8 @@ export function morphAstroPreview() {
               previewContentPlugin,
               previewHttpHmrPlugin,
               installedComponentPlugin,
-              i18nPrebundlePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
+              i18nPrebundlePlugin,
+              nodeProbePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
             server: {
@@ -590,11 +1091,24 @@ export function morphAstroPreview() {
           },
         });
       },
+      "astro:routes:resolved": async (resolved) => {
+        if (nodePrerender) {
+          const dynamicRoute = resolved.routes.find(
+            (route) => !route.isPrerendered && route.origin !== "internal",
+          );
+          if (dynamicRoute) {
+            throw new Error(
+              "ASTRO_ADAPTER_REQUIRED: " +
+                dynamicRoute.pattern +
+                " requires on-demand rendering, which is not allowed in an adapterless static preview. Add @astrojs/cloudflare to astro.config.",
+            );
+          }
+        }
+        await routeManifestHooks["astro:routes:resolved"](resolved);
+      },
       "astro:server:setup": ({ refreshContent, server }) => {
         watchCollections(refreshContent, server);
       },
-      // Runs again on every change under src/ while astro dev serves.
-      ${astroRouteManifestHookSource("workspaceRoot")},
     },
   };
 }
@@ -777,14 +1291,25 @@ export function planAstroPreviewWorkspace(
   const directory = target && normalizeSiteMigrationsDir(target.sourceDir);
   const fixedD1 = target && directory ? { binding: target.binding, directory } : undefined;
   const siteD1Migrations = setup === "cloudflare-config" || !!fixedD1;
+  const staticAdapterlessCandidate = isAdapterlessAllStaticAstroCandidate(
+    input.files.filter(
+      (file): file is Extract<typeof file, { content: string }> =>
+        !isBinaryWorkspaceFile(file),
+    ),
+  );
   const generated: Array<{ path: string; content: string }> = [
     {
       path: ASTRO_PREVIEW_CONFIG_PATH,
-      content: wrapperConfigSource(themeConfig.path, input.platformPackages?.includes("@astrojs/cloudflare") === true),
+      content: wrapperConfigSource(
+        themeConfig.path,
+        input.platformPackages?.includes("@astrojs/cloudflare") === true,
+        staticAdapterlessCandidate,
+      ),
     },
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
+        buildId: input.buildId,
         allowedPackages:
           input.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
         platformPackages: input.platformPackages ?? [],
@@ -794,6 +1319,10 @@ export function planAstroPreviewWorkspace(
         siteD1Migrations,
         ...(fixedD1 ? { fixedD1 } : {}),
       }),
+    },
+    {
+      path: ASTRO_PREVIEW_NODE_MIDDLEWARE_PATH,
+      content: astroPreviewNodeMiddlewareSource(),
     },
     // The adapter before 15 is given the preview Worker entry through a
     // Wrangler config; 15 reads none (see the header).

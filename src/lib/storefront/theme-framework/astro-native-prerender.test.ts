@@ -95,6 +95,27 @@ describe("Astro prerender workspace files", () => {
     expect(wrapper.content).toContain('own.adapter === undefined');
     expect(wrapper.content).toContain('"prerenderEnvironment":"node"');
   });
+
+  it("keeps output: static only for verified adapterless all-static candidates without redirects", () => {
+    const files = astroPrerenderWorkspaceFiles({
+      themeConfigPath: "astro.config.mjs",
+      nonce: NONCE,
+      allowStaticAdapterless: true,
+    });
+    const wrapper = files.find((file) => file.path === ".morph/astro.build.config.mjs")!;
+    expect(wrapper.content).toContain("const adapterlessStatic = true && adapterless && !hasRedirects;");
+    expect(wrapper.content).toContain('output: adapterlessStatic ? "static" : "server"');
+    const integration = files.find((file) => file.path === ".morph/astro-build-integration.mjs")!;
+    expect(integration.content).toContain("static-adapterless.json");
+    expect(integration.content).toContain("ASTRO_ADAPTER_REQUIRED");
+  });
+
+  it("keeps morphPrerenderFetch strict against external origins even when image.domains is set", () => {
+    const source = astroBuildIntegrationSource({ nonce: NONCE, testFaults: {} });
+    expect(source).toContain('if (url.origin !== CONTENT_ORIGIN || url.pathname !== "/_morph/content")');
+    expect(source).not.toContain("image.domains");
+    expect(source).toContain("is not allowed while prerendering");
+  });
   it("are refused without a usable nonce", () => {
     expect(() =>
       astroPrerenderWorkspaceFiles({

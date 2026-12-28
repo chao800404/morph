@@ -97,6 +97,8 @@ export const ASTRO_BUILD_INTEGRATION_PATH = ".morph/astro-build-integration.mjs"
 export const NATIVE_PRERENDER_STAMPS_PATH = ".morph/prerender-stamped.ndjson";
 /** The pages Astro says it prerendered, and a closing line when it is done. */
 export const NATIVE_PRERENDER_PAGES_PATH = ".morph/prerender-pages.ndjson";
+/** Written only when an adapterless static candidate resolved zero on-demand routes. */
+export const NATIVE_STATIC_ADAPTERLESS_PATH = ".morph/static-adapterless.json";
 /** In the wrapper's source, so a leak into the deployable Worker is found. */
 export const ASTRO_PRERENDER_SHIM_MARKER = "__MORPH_ASTRO_PRERENDER_WRAPPER__";
 /**
@@ -155,6 +157,8 @@ export function astroPrerenderWorkspaceFiles(options: {
   }>;
   /** Set for a project that may need Morph's route to get its Worker (`planAstroStaticWorker`). */
   staticWorker?: AstroStaticWorkerPlan | null;
+  /** True only for a verified adapterless all-static candidate (`isAdapterlessAllStaticAstroCandidate`). */
+  allowStaticAdapterless?: boolean;
   testFaults?: AstroPrerenderTestFaults;
 }): readonly Readonly<{ path: string; content: string }>[] {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(options.nonce)) {
@@ -166,6 +170,7 @@ export function astroPrerenderWorkspaceFiles(options: {
       content: astroWrapperConfigSource(
         options.themeConfigPath,
         options.staticWorker,
+        options.allowStaticAdapterless,
       ),
     },
     ...(options.staticWorker
@@ -254,6 +259,7 @@ export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = {
 export function astroWrapperConfigSource(
   themeConfigPath: string,
   staticWorker?: AstroStaticWorkerPlan | null,
+  allowStaticAdapterless?: boolean,
 ): string {
   return `// Written by Morph for this build (astro-native-prerender.ts). The
 // project's own config is imported unchanged; Morph adds only its
@@ -268,6 +274,8 @@ const { morphAstroBuild } = createRequire(import.meta.url)(${JSON.stringify(`./$
 const own = (await themeConfig) ?? {};
 // Astro's default project: no adapter, a static site.
 const adapterless = own.adapter === undefined && (own.output ?? "static") === "static";
+const hasRedirects = Boolean(own.redirects && typeof own.redirects === "object" && Object.keys(own.redirects).length > 0);
+const adapterlessStatic = ${allowStaticAdapterless === true} && adapterless && !hasRedirects;
 // A static site with an adapter and no route rendered on demand: given one
 // of Morph's, so the adapter writes the Worker it is published as.
 const staticWorker = own.adapter !== undefined && (own.output ?? "static") === "static"
@@ -276,7 +284,7 @@ const staticWorker = own.adapter !== undefined && (own.output ?? "static") === "
 const supplied = adapterless
   ? {
       adapter: (await import("@astrojs/cloudflare")).default(${JSON.stringify(ASTRO_SUPPLIED_ADAPTER_OPTIONS)}),
-      output: "server",
+      output: adapterlessStatic ? "static" : "server",
       ...(own.session === undefined ? { session: false } : {}),
     }
   : {};
@@ -285,7 +293,7 @@ export default {
   ...own,
   ...supplied,
   root: own.root ?? fileURLToPath(new URL("..", import.meta.url)),
-  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, staticWorker })],
+  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless, adapterlessStatic, staticWorker })],
 };
 `;
 }
@@ -365,6 +373,7 @@ const CONTENT_FILE = ${JSON.stringify(THEME_PRERENDER_CONTENT_FILE)};
 const REFUSED_READS = ${JSON.stringify(NATIVE_PRERENDER_REFUSED_READS_PATH)};
 const STAMPS = ${JSON.stringify(NATIVE_PRERENDER_STAMPS_PATH)};
 const PAGES = ${JSON.stringify(NATIVE_PRERENDER_PAGES_PATH)};
+const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
 const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
 const VITE_CACHE_PREFIX = ${JSON.stringify(ASTRO_BUILD_VITE_CACHE_PREFIX)};
 const MAX_STAMP_BYTES = ${MAX_STAMP_BYTES};
@@ -544,6 +553,9 @@ export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
   // prerendered, as \`astro build\` prerenders it outside Morph.
   const prerenderEveryRoute = options.prerenderEveryRoute === true;
+  const adapterlessStatic = options.adapterlessStatic === true && prerenderEveryRoute;
+  let verifiedAllPrerendered = false;
+  let resolvedRouteCount = 0;
   const entry = prerenderEveryRoute ? NODE_ENTRY : ENTRY;
   // A static site that gets its Worker through Morph's route (astro-static-worker.ts).
   const staticWorker = options.staticWorker ?? null;
@@ -753,6 +765,20 @@ export function morphAstroBuild(options = {}) {
         endpoints = new Set(resolved.routes.filter((route) => route.type === "endpoint").map((route) => route.pattern));
         redirects = new Set(resolved.routes.filter((route) => route.type === "redirect").map((route) => route.pattern));
         fallbacks = resolved.routes.flatMap((route) => route.fallbackRoutes ?? []);
+        if (adapterlessStatic) {
+          const dynamicRoute = resolved.routes.find(
+            (route) => !route.isPrerendered && route.origin !== "internal",
+          );
+          if (dynamicRoute) {
+            throw new Error(
+              "ASTRO_ADAPTER_REQUIRED: " +
+                dynamicRoute.pattern +
+                " requires on-demand rendering, which is not allowed in an adapterless static build. Add @astrojs/cloudflare to astro.config.",
+            );
+          }
+          verifiedAllPrerendered = true;
+          resolvedRouteCount = resolved.routes.length;
+        }
         // Decided from the routes Astro resolved, an integration's included:
         // the Worker of a site whose every page is a file renders none of the
         // project's code, so it needs none of the bindings the adapter adds
@@ -849,6 +875,18 @@ export function morphAstroBuild(options = {}) {
           }
         }
         record(PAGES, { done: true });
+        if (adapterlessStatic && verifiedAllPrerendered) {
+          const target = path.join(root, STATIC_ADAPTERLESS);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(
+            target,
+            JSON.stringify({
+              nonce: NONCE,
+              adapterlessStatic: true,
+              routeCount: resolvedRouteCount,
+            }) + "\\n",
+          );
+        }
         if (server) await new Promise((resolve) => server.close(resolve));
         server = null;
       },
