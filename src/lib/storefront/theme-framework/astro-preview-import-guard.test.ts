@@ -121,12 +121,12 @@ describe("the import guard of a Theme whose adapter the install plan supplied", 
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, integration.content);
     const { morphAstroPreview } = (await import(pathToFileURL(file).href)) as {
-      morphAstroPreview: () => {
+      morphAstroPreview: (options: { nodePrerender: boolean }) => {
         hooks: Record<string, (input: { updateConfig: (config: never) => void }) => void>;
       };
     };
     let plugins: Array<{ name: string }> = [];
-    morphAstroPreview().hooks["astro:config:setup"]!({
+    morphAstroPreview({ nodePrerender: true }).hooks["astro:config:setup"]!({
       updateConfig: (config: { vite: { plugins: Array<{ name: string }> } }) => {
         plugins = config.vite.plugins;
       },
@@ -212,6 +212,28 @@ describe("the import guard of a Theme whose adapter the install plan supplied", 
   // pre-bundled) imports its own subpath, and the dev server exited on
   // UNAPPROVED_DEPENDENCY for "@astrojs/cloudflare/image-service-workerd".
   const SUBPATH = "@astrojs/cloudflare/image-service-workerd";
+
+  it("allows only the SSR image service lookup from Vite's missing entry", async () => {
+    const workspace = path.join(root, "a");
+    const entry = path.join(workspace, "index.html");
+    const cached = path.join(workspace, ".vite/deps_ssr/@astrojs_cloudflare_image-service-workerd.js");
+    const lookup = (source = SUBPATH, ssr = true, id = cached) =>
+      supplied.resolveId.call({ resolve: async () => ({ id }) }, source, entry, { ssr });
+    await expect(lookup()).resolves.toEqual({ id: cached });
+    const installed = path.join(workspace, "node_modules/@astrojs/cloudflare/dist/entrypoints/image-service-workerd.js");
+    await fs.mkdir(path.dirname(installed), { recursive: true });
+    await fs.writeFile(installed, "");
+    await expect(lookup(SUBPATH, true, installed)).resolves.toEqual({ id: installed });
+    await expect(lookup(SUBPATH, false)).rejects.toThrow("UNAPPROVED_DEPENDENCY");
+    await expect(lookup(ENTRY)).rejects.toThrow("UNAPPROVED_DEPENDENCY");
+    await expect(lookup(SUBPATH, true, cached + ".other")).rejects.toThrow("UNAPPROVED_DEPENDENCY");
+    await fs.writeFile(entry, "<html></html>");
+    try {
+      await expect(lookup()).rejects.toThrow("UNAPPROVED_DEPENDENCY");
+    } finally {
+      await fs.unlink(entry);
+    }
+  });
 
   it("lets the supplied adapter import its own subpaths, pre-bundled or installed", async () => {
     const workspace = path.join(root, "a");

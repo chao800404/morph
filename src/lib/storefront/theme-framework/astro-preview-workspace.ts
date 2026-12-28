@@ -437,6 +437,16 @@ function previewImportGuardSource(): string {
       if (!resolved || resolved.external) return resolved ?? null;
       const id = resolved.id.split("?")[0].replace(/\\\\/g, "/");
       if (id.startsWith("\\0") || !path.isAbsolute(id)) return resolved;
+      // astro:assets resolves the adapter service without an importer.
+      // Vite substitutes its synthetic index.html on the SSR side only.
+      if (nodePrerender && options?.ssr === true &&
+          source === "@astrojs/cloudflare/image-service-workerd" &&
+          platformPackages.has("@astrojs/cloudflare") &&
+          from === path.join(workspaceRoot, "index.html") && !fs.existsSync(from)) {
+        const installed = path.join(workspaceRoot, "node_modules/@astrojs/cloudflare/dist/entrypoints/image-service-workerd.js");
+        if (id === path.join(depsCacheDir, "deps_ssr", "@astrojs_cloudflare_image-service-workerd.js") ||
+            (fs.existsSync(installed) && id === fs.realpathSync(installed))) return resolved;
+      }
       if (insideDepsCache(id)) {
         const bare = source.split("?")[0];
         if (bare.startsWith(".") || bare.startsWith("/") || path.isAbsolute(bare)) {
@@ -736,7 +746,7 @@ function approvedOptimizedDep(id, from) {
   return false;
 }
 
-const importGuard = ${previewImportGuardSource()};
+
 ${
   options.resolvesWorkerEntry
     ? `const previewWorkerEntry = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_START_WORKER_PATH)}).replace(/\\\\/g, "/");
@@ -1018,6 +1028,7 @@ function createI18nPrebundlePlugin(nodePrerender) {
 }
 export function morphAstroPreview(options = {}) {
   const nodePrerender = options.nodePrerender === true;
+  const importGuard = ${previewImportGuardSource()};
   const i18nPrebundlePlugin = createI18nPrebundlePlugin(nodePrerender);
   const nodeProbePlugin = {
     name: "morph:astro-preview-node-probe",
