@@ -811,5 +811,39 @@ export default defineConfig(cfg);`,
         { path: "astro.config.ts", content: "export default {};" },
       ]),
     ).toBe(false);
+    // Dynamic API endpoint with prerender = false must never downgrade to static.
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(undefined, [
+          {
+            path: "src/pages/api/submit.ts",
+            content: "export const prerender = false;\nexport const POST = () => new Response('ok');",
+          },
+        ]),
+      ),
+    ).toBe(false);
+    // Session config or Astro.session usage must never downgrade to static.
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(`import { defineConfig } from "astro/config";
+export default defineConfig({ session: { driver: "memory" } });`),
+      ),
+    ).toBe(false);
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(`import { defineConfig } from "astro/config";
+export default defineConfig({ session: false });`),
+      ),
+    ).toBe(true);
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(undefined, [
+          {
+            path: "src/pages/profile.astro",
+            content: "---\nconst user = await Astro.session?.get('user');\n---\n<p>{user}</p>",
+          },
+        ]),
+      ),
+    ).toBe(false);
   });
 });

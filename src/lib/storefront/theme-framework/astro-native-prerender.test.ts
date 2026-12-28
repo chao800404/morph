@@ -1,14 +1,21 @@
 // @vitest-environment node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { answerSealedContentRead } from "../compiler/theme-prerender-content";
 import { normalizeRoutePath } from "../theme-template-routes";
 import {
   ASTRO_PRERENDER_SHIM_MARKER,
+  NATIVE_PRERENDER_FONTS_PATH,
   astroArtifactLeaks,
   astroBuildIntegrationSource,
   astroPrerenderRecordsFailure,
   astroPrerenderWorkspaceFiles,
   astroRouteRegistry,
+  buildPrerenderFontsManifest,
+  parseAstroFontsResolverModule,
+  tryReadLocalBuildFont,
 } from "./astro-native-prerender";
 
 const NONCE = "a".repeat(32);
@@ -214,6 +221,7 @@ describe("astroArtifactLeaks", () => {
           ["dist/server/chunks/a.mjs", `const m = "${ASTRO_PRERENDER_SHIM_MARKER}";`],
           ["dist/server/.prerender/entry.mjs", ""],
           ["dist/client/.morph/prerender-stamped.ndjson", ""],
+          ["dist/client/.morph/prerender-fonts.json", ""],
           [".morph/prerender-stamped.ndjson", ""],
         ]),
       ),
@@ -221,6 +229,306 @@ describe("astroArtifactLeaks", () => {
       "dist/server/chunks/a.mjs (prerender wrapper)",
       "dist/server/.prerender/entry.mjs (prerender bundle)",
       "dist/client/.morph/prerender-stamped.ndjson (Morph record)",
+      "dist/client/.morph/prerender-fonts.json (Morph record)",
     ]);
+  });
+});
+
+describe("local build-generated font reading during Astro prerendering", () => {
+  const resolverModule = (
+    address: Record<string, unknown> | null,
+    urls: readonly string[],
+  ) => `import { RemoteRuntimeFontFileUrlResolver } from "file:///astro/remote.js";
+const __ASTRO_FONTS_SERVER_ADDRESS__ = ${JSON.stringify(address)};
+export const runtimeFontFileUrlResolver = new RemoteRuntimeFontFileUrlResolver({
+  urls: new Set(${JSON.stringify(urls)}),
+  address: __ASTRO_FONTS_SERVER_ADDRESS__,
+});`;
+
+  it("parses Astro's emitted resolver module and refuses malformed declarations", () => {
+    expect(
+      parseAstroFontsResolverModule(
+        resolverModule({ address: "::", family: "IPv6", port: 41057 }, [
+          "/_astro/fonts/abc123.ttf",
+        ]),
+      ),
+    ).toEqual({
+      origin: "http://[::]:41057",
+      urls: ["/_astro/fonts/abc123.ttf"],
+    });
+    expect(
+      parseAstroFontsResolverModule(
+        resolverModule({ address: "127.0.0.1", family: "IPv4", port: 41058 }, [
+          "/_astro/fonts/abc123.woff2",
+        ]),
+      ),
+    ).toEqual({
+      origin: "http://127.0.0.1:41058",
+      urls: ["/_astro/fonts/abc123.woff2"],
+    });
+    expect(
+      parseAstroFontsResolverModule(
+        resolverModule(null, ["/_astro/fonts/abc123.woff"]),
+      ),
+    ).toEqual({ origin: null, urls: ["/_astro/fonts/abc123.woff"] });
+    expect(parseAstroFontsResolverModule("export const foo = 1;")).toBeNull();
+    expect(
+      parseAstroFontsResolverModule(
+        resolverModule({ address: "::", family: "IPv6", port: 99999 }, [
+          "/_astro/fonts/abc123.ttf",
+        ]),
+      ),
+    ).toBeNull();
+  });
+
+  function setupFontWorkspace(
+    address: Record<string, unknown> | null,
+    options: {
+      base?: string;
+      buildAssets?: string;
+      urls?: readonly string[];
+      manifestOverride?: (manifest: Record<string, unknown>) => Record<string, unknown>;
+    } = {},
+  ) {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "morph-font-test-")));
+    const clientOutDir = path.join(tmp, "dist/client");
+    const buildAssets = options.buildAssets ?? "_astro";
+    const fontsDir = path.join(clientOutDir, buildAssets, "fonts");
+    fs.mkdirSync(fontsDir, { recursive: true });
+    fs.mkdirSync(path.join(tmp, ".morph"), { recursive: true });
+    const fontBytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+    fs.writeFileSync(path.join(fontsDir, "sample.ttf"), fontBytes);
+    fs.writeFileSync(path.join(fontsDir, "sample.woff2"), fontBytes);
+    fs.writeFileSync(path.join(fontsDir, "sample.woff"), fontBytes);
+    fs.writeFileSync(path.join(fontsDir, "sample.otf"), fontBytes);
+    fs.writeFileSync(path.join(fontsDir, "sample.eot"), fontBytes);
+    fs.writeFileSync(path.join(fontsDir, "secret.json"), "{}");
+    fs.writeFileSync(path.join(tmp, "package.json"), "{}");
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "morph-font-outside-")));
+    const outsideFont = path.join(outsideDir, "escape.ttf");
+    fs.writeFileSync(outsideFont, fontBytes);
+    fs.symlinkSync(outsideFont, path.join(fontsDir, "escape.ttf"));
+
+    const urls = options.urls ?? [
+      "/_astro/fonts/sample.ttf",
+      "/_astro/fonts/sample.woff2",
+      "/_astro/fonts/sample.woff",
+      "/_astro/fonts/sample.otf",
+      "/_astro/fonts/sample.eot",
+      "/_astro/fonts/escape.ttf",
+      "/_astro/fonts/secret.json",
+    ];
+    const manifest = buildPrerenderFontsManifest({
+      code: resolverModule(address, urls),
+      nonce: NONCE,
+      workspaceRoot: tmp,
+      clientOutDir,
+      base: options.base ?? "/",
+      buildAssets,
+      path,
+    });
+    const finalManifest =
+      manifest && options.manifestOverride
+        ? options.manifestOverride(manifest as Record<string, unknown>)
+        : manifest;
+    if (finalManifest) {
+      fs.writeFileSync(
+        path.join(tmp, NATIVE_PRERENDER_FONTS_PATH),
+        JSON.stringify(finalManifest),
+      );
+    }
+    return {
+      tmp,
+      outsideDir,
+      fontsDir,
+      fontBytes,
+      cleanup: () => {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("reads only verified local font files emitted by this build with exact MIME types and HEAD support", async () => {
+    const ws = setupFontWorkspace({ address: "::", family: "IPv6", port: 41057 });
+    try {
+      const mimes: readonly [string, string][] = [
+        ["ttf", "font/ttf"],
+        ["woff2", "font/woff2"],
+        ["woff", "font/woff"],
+        ["otf", "font/otf"],
+        ["eot", "font/eot"],
+      ];
+      for (const [ext, expectedMime] of mimes) {
+        const target = `http://[::]:41057/_astro/fonts/sample.${ext}`;
+        const getRes = tryReadLocalBuildFont({
+          request: new Request(target),
+          url: new URL(target),
+          requestOrigin: "http://127.0.0.1:4321",
+          workspaceRoot: ws.tmp,
+          manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+          nonce: NONCE,
+          fs,
+          path,
+        });
+        expect(getRes, ext).not.toBeNull();
+        expect(getRes!.status).toBe(200);
+        expect(getRes!.headers.get("content-type")).toBe(expectedMime);
+        expect(getRes!.headers.get("content-length")).toBe(String(ws.fontBytes.byteLength));
+        expect(new Uint8Array(await getRes!.arrayBuffer())).toEqual(ws.fontBytes);
+
+        const headRes = tryReadLocalBuildFont({
+          request: new Request(target, { method: "HEAD" }),
+          url: new URL(target),
+          requestOrigin: "http://127.0.0.1:4321",
+          workspaceRoot: ws.tmp,
+          manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+          nonce: NONCE,
+          fs,
+          path,
+        });
+        expect(headRes!.status).toBe(200);
+        expect(headRes!.body).toBeNull();
+        expect(headRes!.headers.get("content-length")).toBe(String(ws.fontBytes.byteLength));
+      }
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("supports custom base, assetsPrefix pathname extraction, and query parameters", async () => {
+    const ws = setupFontWorkspace(
+      { address: "127.0.0.1", family: "IPv4", port: 41059 },
+      {
+        base: "/docs/",
+        buildAssets: "_assets",
+        urls: ["https://cdn.example.com/docs/_assets/fonts/sample.ttf?dpl=abc"],
+      },
+    );
+    try {
+      for (const target of [
+        "http://127.0.0.1:41059/docs/_assets/fonts/sample.ttf?dpl=abc",
+        "http://127.0.0.1:41059/docs/_assets/fonts/sample.ttf",
+      ]) {
+        const res = tryReadLocalBuildFont({
+          request: new Request(target),
+          url: new URL(target),
+          requestOrigin: "http://127.0.0.1:41059",
+          workspaceRoot: ws.tmp,
+          manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+          nonce: NONCE,
+          fs,
+          path,
+        });
+        expect(res, target).not.toBeNull();
+        expect(new Uint8Array(await res!.arrayBuffer())).toEqual(ws.fontBytes);
+      }
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("accepts ONLY activeRequestOrigin when Astro's font server address is null", () => {
+    const ws = setupFontWorkspace(null);
+    try {
+      const target = "http://127.0.0.1:4321/_astro/fonts/sample.ttf";
+      expect(
+        tryReadLocalBuildFont({
+          request: new Request(target),
+          url: new URL(target),
+          requestOrigin: "http://127.0.0.1:4321",
+          workspaceRoot: ws.tmp,
+          manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+          nonce: NONCE,
+          fs,
+          path,
+        })?.status,
+      ).toBe(200);
+      expect(
+        tryReadLocalBuildFont({
+          request: new Request("http://127.0.0.1:9999/_astro/fonts/sample.ttf"),
+          url: new URL("http://127.0.0.1:9999/_astro/fonts/sample.ttf"),
+          requestOrigin: "http://127.0.0.1:4321",
+          workspaceRoot: ws.tmp,
+          manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+          nonce: NONCE,
+          fs,
+          path,
+        }),
+      ).toBeNull();
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("refuses wrong nonce, wrong origin/port, external URL, non-GET/HEAD, traversal, non-font files, symlinks, and tampered manifests", () => {
+    const ws = setupFontWorkspace({ address: "::", family: "IPv6", port: 41057 });
+    try {
+      const read = (rawUrl: string, method = "GET", nonce = NONCE) =>
+        tryReadLocalBuildFont({
+          request: new Request(rawUrl, { method }),
+          url: new URL(rawUrl),
+          requestOrigin: "http://[::]:41057",
+          workspaceRoot: ws.tmp,
+          manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+          nonce,
+          fs,
+          path,
+        });
+
+      const validUrl = "http://[::]:41057/_astro/fonts/sample.ttf";
+      expect(read(validUrl, "GET", "b".repeat(32))).toBeNull();
+      expect(read("http://127.0.0.1:9999/_astro/fonts/sample.ttf")).toBeNull();
+      expect(read("http://[::]:12345/_astro/fonts/sample.ttf")).toBeNull();
+      expect(read("https://images.unsplash.com/photo-1.jpg")).toBeNull();
+      expect(read("https://fonts.gstatic.com/s/font.woff2")).toBeNull();
+      expect(read(validUrl, "POST")).toBeNull();
+      expect(read(validUrl, "PUT")).toBeNull();
+      expect(read(validUrl, "DELETE")).toBeNull();
+      expect(read("http://[::]:41057/_astro/fonts/../../package.json")).toBeNull();
+      expect(read("http://[::]:41057/_astro/fonts/%2e%2e/secret.txt")).toBeNull();
+      expect(read("http://[::]:41057/_astro/fonts/other.ttf")).toBeNull();
+      expect(read("http://[::]:41057/_astro/fonts/secret.json")).toBeNull();
+      expect(read("http://[::]:41057/_astro/fonts/escape.ttf")).toBeNull();
+
+      // Tampered manifest with path traversal in fileName or escaping dirs.
+      for (const override of [
+        (m: Record<string, unknown>) => ({
+          ...m,
+          files: { "/_astro/fonts/sample.ttf": "../secret.ttf" },
+        }),
+        (m: Record<string, unknown>) => ({
+          ...m,
+          fontsDir: ws.outsideDir,
+        }),
+        (m: Record<string, unknown>) => ({
+          ...m,
+          clientOutDir: ws.outsideDir,
+        }),
+      ]) {
+        const tampered = setupFontWorkspace(
+          { address: "::", family: "IPv6", port: 41057 },
+          { manifestOverride: override },
+        );
+        try {
+          expect(
+            tryReadLocalBuildFont({
+              request: new Request(validUrl),
+              url: new URL(validUrl),
+              requestOrigin: "http://[::]:41057",
+              workspaceRoot: tampered.tmp,
+              manifestFile: NATIVE_PRERENDER_FONTS_PATH,
+              nonce: NONCE,
+              fs,
+              path,
+            }),
+          ).toBeNull();
+        } finally {
+          tampered.cleanup();
+        }
+      }
+    } finally {
+      ws.cleanup();
+    }
   });
 });

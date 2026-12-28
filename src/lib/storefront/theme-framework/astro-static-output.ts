@@ -13,7 +13,8 @@ function off(node?: Node) {
 }
 
 /** Astro's own reading of the export (core/routing/prerender.js). */
-const ON_DEMAND = /^\s*export\s+const\s+prerender\s*=\s*false;?/m;
+const ON_DEMAND = /^\s*export\s+(?:const|let|var)\s+prerender\s*=\s*false;?/m;
+const PAGE_SESSION_USAGE = /\b(?:Astro|context|ctx)\.session\b/;
 
 /**
  * Whether a file of `src/pages` asks to be rendered on demand. With one, a
@@ -199,6 +200,17 @@ export function isAdapterlessAllStaticAstroCandidate(
   ) {
     return false;
   }
+  if (
+    textFiles.some(
+      (file) =>
+        file.path.startsWith("src/pages/") &&
+        !file.path.split("/").some((segment) => segment.startsWith("_")) &&
+        /\.(?:astro|m?[jt]s)$/.test(file.path) &&
+        PAGE_SESSION_USAGE.test(file.content),
+    )
+  ) {
+    return false;
+  }
   try {
     const { program } = parse(configs[0]!.content, {
       sourceType: "module",
@@ -257,6 +269,13 @@ export function isAdapterlessAllStaticAstroCandidate(
         }
       } else if (key === "redirects") {
         if (value.type !== "ObjectExpression" || value.properties.length > 0) {
+          return false;
+        }
+      } else if (key === "session") {
+        if (
+          !off(value) &&
+          !(value.type === "Identifier" && value.name === "undefined")
+        ) {
           return false;
         }
       }

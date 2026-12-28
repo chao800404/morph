@@ -909,5 +909,21 @@ export default defineConfig({
     await expect(
       collectNativeAstroArtifact(noHtml, NONCE, starlightFiles()),
     ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+
+    // Explicit-adapter server build with missing Worker bundle is refused on both 7.5 and 7.4.
+    const serverSources = [
+      { path: "astro.config.mjs", content: astroConfig() },
+      { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+    ];
+    const missingWorker75 = built({ manifest: undefined });
+    missingWorker75.delete(`${OUT}/workers/default/bundle/entry.mjs`);
+    await expect(
+      collectNativeAstroArtifact(missingWorker75, NONCE, serverSources),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+    const missingWorker74 = build74();
+    missingWorker74.delete(".morph/static-adapterless.json");
+    await expect(
+      collectNativeAstroArtifact(missingWorker74, NONCE, serverSources),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
   });
 });
