@@ -843,6 +843,17 @@ describe("a native Start build's SDK resolution proof", () => {
     );
   });
 
+  it("requires the matching pnpm graph before accepting Vite 7.3.1", async () => {
+    expect(
+      await refusal(
+        build({
+          clientRecord: { vite: "7.3.1" },
+          serverRecord: { vite: "7.3.1" },
+        }),
+      ),
+    ).toContain("pnpm-lock.yaml");
+  });
+
   it("requires the admitted Bun graph for Vite 8.4 and one Vite across outputs", async () => {
     expect(await refusal(build({ clientRecord: { vite: "8.4.0" }, serverRecord: { vite: "8.4.0" } })))
       .toContain("bun.lock");

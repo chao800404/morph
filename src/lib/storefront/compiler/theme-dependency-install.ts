@@ -1169,6 +1169,31 @@ function compatibleManagedGraph(
       );
     });
   if (
+    manager === "pnpm" &&
+    toolchain.framework === "tanstack-start" &&
+    pins["@tanstack/react-start"] === "1.170.0" &&
+    pins.vite === "8.3.8"
+  ) {
+    const graph = {
+      "@tanstack/react-start": ["1.159.5"],
+      "@tanstack/react-router": ["1.159.5"],
+      "@tanstack/router-core": ["1.159.4"],
+      "@tanstack/router-plugin": ["1.159.5"],
+      "@tanstack/start-server-core": ["1.159.4"],
+      "@tanstack/start-client-core": ["1.159.4"],
+      "@tanstack/react-start-client": ["1.159.5"],
+      "@tanstack/react-start-server": ["1.159.5"],
+      "@tanstack/start-plugin-core": ["1.159.5"],
+      rollup: ["4.57.1"],
+      "@cloudflare/vite-plugin": ["1.45.0"],
+      react: ["19.2.4"],
+      "react-dom": ["19.2.4"],
+      vite: ["7.3.1"],
+      wrangler: ["4.111.0"],
+    };
+    if (matches(graph)) return graph;
+  }
+  if (
     manager === "bun" &&
     toolchain.framework === "tanstack-start" &&
     pins["@tanstack/react-start"] === "1.170.0" &&

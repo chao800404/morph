@@ -111,11 +111,11 @@ export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
   // a module's tree by parsing its code, since Rolldown keeps none.
   "np-2": ["8.3.3", "8.3.8"],
   // Standalone browser worker builds with a verified precache manifest.
-  "np-3": ["8.3.3", "8.3.8", "8.4.0"],
+  "np-3": ["8.3.3", "8.3.8", "8.4.0", "7.3.1"],
 };
 
 // Historical tuples remain readable even after an install profile is retired.
-const CURRENT_PROOF_VITE = [...SUPPORTED_THEME_START_VITE_VERSIONS, "8.4.0"];
+const CURRENT_PROOF_VITE = [...SUPPORTED_THEME_START_VITE_VERSIONS, "8.4.0", "7.3.1"];
 
 /**
  * Which proofs a reader accepts: `current` for a build being stored or
@@ -656,6 +656,7 @@ type ResolutionRecord = {
   outDir: string;
   publicDir: string | null;
   vite: string | null;
+  rollup?: string | null;
   edges: RecordedEdge[];
   unparsed: string[];
   computed: Array<{ importer: string; kind: string }>;
@@ -1335,16 +1336,35 @@ export async function verifyNativeStartSdkProof(args: {
     if (record.nonce !== args.nonce) {
       return refuse(`${path} was not written by this build. Rebuild the Theme.`);
     }
-    if (vite === null && (record.vite === "8.4.0" || args.sources.has("bun.lock"))) {
+    if (
+      vite === null &&
+      (record.vite === "8.4.0" ||
+        record.vite === "7.3.1" ||
+        args.sources.has("bun.lock") ||
+        args.sources.has("pnpm-lock.yaml"))
+    ) {
       // Only immutable build inputs can authorize the alternate plugin graph.
       const plan = planThemeDependencyInstall(
         Array.from(args.sources, ([path, content]) => ({ path, content })),
         themeToolchainForFramework("tanstack-start"),
       );
       const alternate = plan.ok ? plan.install?.alternateStartVite : undefined;
-      if ((record.vite === "8.4.0" || alternate) && alternate !== record.vite) {
-        return refuse("Vite 8.4.0 requires the matching Cloudflare dependency set in bun.lock.");
+      if (
+        (record.vite === "7.3.1" || alternate === "7.3.1") &&
+        alternate !== record.vite
+      ) {
+        return refuse(
+          "Vite 7.3.1 requires the matching Cloudflare dependency set in pnpm-lock.yaml.",
+        );
       }
+      if ((record.vite === "8.4.0" || alternate) && alternate !== record.vite) {
+        return refuse(
+          "Vite 8.4.0 requires the matching Cloudflare dependency set in bun.lock.",
+        );
+      }
+    }
+    if (record.vite === "7.3.1" && record.rollup !== "4.57.1") {
+      return refuse("Vite 7.3.1 requires Rollup 4.57.1 in every build environment.");
     }
     if (!CURRENT_PROOF_VITE.includes(record.vite ?? "")) {
       return refuse(

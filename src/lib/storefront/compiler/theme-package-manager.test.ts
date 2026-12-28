@@ -501,6 +501,86 @@ snapshots:
     expect(refusal(astroFiles(true, "runtime"))).toContain("compiler-rs");
   });
 
+  it("certifies the pnpm Start 1.159 and Vite 7 set only as a unit", () => {
+    const testGraph = (change: Record<string, string>) => {
+      const deps = {
+        "@tanstack/react-start": "1.159.5",
+        "@tanstack/react-router": "1.159.5",
+        "@tanstack/router-core": "1.159.4",
+        "@tanstack/router-plugin": "1.159.5",
+        "@tanstack/start-server-core": "1.159.4",
+        "@tanstack/start-client-core": "1.159.4",
+        "@tanstack/react-start-client": "1.159.5",
+        "@tanstack/react-start-server": "1.159.5",
+        "@tanstack/start-plugin-core": "1.159.5",
+        "@cloudflare/vite-plugin": "1.45.0",
+        rollup: "4.57.1",
+        react: "19.2.4",
+        "react-dom": "19.2.4",
+        vite: "7.3.1",
+        wrangler: "4.111.0",
+        ...change,
+      };
+      const entries = Object.entries(deps);
+      const files = [
+        {
+          path: "package.json",
+          content: JSON.stringify({ dependencies: deps }),
+        },
+        {
+          path: "pnpm-lock.yaml",
+          content:
+            [
+              "lockfileVersion: '9.0'",
+              "importers:",
+              "  .:",
+              "    dependencies:",
+              ...entries.map(
+                ([k, v]) =>
+                  "      '" +
+                  k +
+                  "': {specifier: " +
+                  v +
+                  ", version: " +
+                  v +
+                  "}",
+              ),
+              "packages:",
+              ...entries.map(
+                ([k, v]) =>
+                  "  '" +
+                  k +
+                  "@" +
+                  v +
+                  "': {resolution: {integrity: sha512-test}}",
+              ),
+              "snapshots:",
+              ...entries.map(([k, v]) => "  '" + k + "@" + v + "': {}"),
+            ].join("\n") + "\n",
+        },
+      ];
+      return planThemeDependencyInstall(
+        files,
+        selectThemeToolchain("tanstack-start", files),
+      );
+    };
+    expect(testGraph({})).toMatchObject({
+      ok: true,
+      install: { alternateStartVite: "7.3.1" },
+    });
+    const variants: Record<string, string>[] = [
+      { rollup: "4.57.2" },
+      { vite: "7.3.2" },
+      { "@tanstack/start-client-core": "1.159.3" },
+    ];
+    for (const change of variants) {
+      expect(testGraph(change)).toMatchObject({
+        ok: true,
+        install: null,
+        notUsed: { code: "UNSUPPORTED_THEME_TOOLCHAIN" },
+      });
+    }
+  });
   function bunPlan(server = "1.169.45", nested = "4.168.0") {
     const deps = {
       "@cloudflare/vite-plugin": "1.70.2",
