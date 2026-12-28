@@ -91,6 +91,7 @@ describe("an Astro Live Preview workspace", () => {
     );
     expect(wrapper).toContain("devToolbar: { enabled: false }");
     expect(wrapper).toContain("morphAstroPreview()");
+    expect(wrapper).toContain('createRequire(import.meta.url)("./astro-preview-integration.mjs")');
   });
 
   it("enters through the preview Worker entry wrapping Astro's own server entry", () => {

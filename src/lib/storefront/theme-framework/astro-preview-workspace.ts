@@ -223,7 +223,10 @@ function wrapperConfigSource(themeConfigPath: string): string {
 import { fileURLToPath } from "node:url";
 import cloudflare from "@astrojs/cloudflare";
 import themeConfig from ${JSON.stringify(`../${themeConfigPath}`)};
-import { morphAstroPreview } from ${JSON.stringify(`./${ASTRO_PREVIEW_INTEGRATION_PATH.split("/").pop()}`)};
+// Astro closes the Vite config runner before setup and route hooks import
+// their modules. Keep those hooks on Node's loader, as in the build.
+import { createRequire } from "node:module";
+const { morphAstroPreview } = createRequire(import.meta.url)(${JSON.stringify(`./${ASTRO_PREVIEW_INTEGRATION_PATH.split("/").pop()}`)});
 
 const own = (await themeConfig) ?? {};
 
