@@ -37,16 +37,26 @@ test.describe("unsaved work when the signed-in account changes", () => {
       const saves = countFileSaves(page, hero);
       // The save's request fails in the network, with no answer at all.
       // Only the save: the preview's own sync is left alone.
-      await page.route("**/_serverFn/**", (route) =>
-        isFileSave(
-          route.request().url(),
-          route.request().postData() ?? "",
-          hero,
-        )
-          ? route.abort("internetdisconnected")
-          : route.fallback(),
-      );
-      await editAndSave(page, hero, `${original}\n/* ${MARKER} offline */`);
+      // On a busy runner autosave can start before Playwright presses Ctrl+S.
+      // Fail only after the shortcut, otherwise it becomes an explicit retry
+      // of an already unconfirmed save (and correctly triggers a readback).
+      let release!: () => void;
+      const shortcutSent = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route("**/_serverFn/**", async (route) => {
+        const request = route.request();
+        if (!isFileSave(request.url(), request.postData() ?? "", hero)) {
+          return route.fallback();
+        }
+        await shortcutSent;
+        return route.abort("internetdisconnected");
+      });
+      try {
+        await editAndSave(page, hero, `${original}\n/* ${MARKER} offline */`);
+      } finally {
+        release();
+      }
       await expect.poll(() => saves.sent, { timeout: 15_000 }).toBe(1);
       // Long enough for autosave (700 ms, 250 ms behind a save in flight) to
       // have gone several times over, had it been allowed to.
