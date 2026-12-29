@@ -47,6 +47,12 @@ const THEME_INSTALL_HOME = {
 } as const;
 
 /**
+ * The one file that has a manager write a lockfile again, for a change the
+ * author confirmed. It installs nothing into a Theme and runs no script.
+ */
+const THEME_RELOCK_FILE = "src/lib/storefront/compiler/theme-relock.ts";
+
+/**
  * `npm rebuild` lines the image may run after an install without scripts,
  * each named here with its reason. None: the image smoke
  * (sandbox/toolchain-smoke.mjs) shows esbuild and workerd, the only
@@ -239,7 +245,27 @@ describe("a package is installed while Morph runs in one place only", () => {
         site.line < home.start ||
         site.line > home.end,
     );
-    expect(outside).toEqual([]);
+    expect(
+      outside.filter((site) => site.file !== THEME_RELOCK_FILE),
+    ).toEqual([]);
+  });
+
+  it("the one file that writes a lockfile again resolves only, runs no script and holds no credential", () => {
+    const source = withoutComments(read(THEME_RELOCK_FILE));
+    const commands = source
+      .split(/(?=\b(?:npm|pnpm|yarn|bun) install\b)/)
+      .filter((text) => /^(?:npm|pnpm|yarn|bun) install\b/.test(text))
+      .map((text) => text.split(/[`"\n;]/)[0]!);
+    expect(commands).toHaveLength(5);
+    for (const command of commands) {
+      expect(command, command).toMatch(
+        /^npm install --prefix \$\{ROOT\}\/manager --no-save --ignore-scripts \$\{spec\}|^npm install --package-lock-only --ignore-scripts |^(?:pnpm|bun) install --lockfile-only .*--ignore-scripts|^yarn install --mode=update-lockfile$/,
+      );
+    }
+    expect(source).toMatch(/YARN_ENABLE_SCRIPTS=0 [^`]*yarn install/);
+    expect(source).toContain("env: themeInstallEnvironment(ROOT)");
+    expect(source.match(/session\s*\.exec\(/g)).toHaveLength(1);
+    expect(source).not.toMatch(/process\.env|cloudflare:workers/);
   });
 
   it("the one home installs a frozen lockfile only, with the fixed environment", () => {

@@ -744,7 +744,7 @@ What the lockfile must satisfy:
 
 | Packages | Rule |
 | --- | --- |
-| `@tanstack/react-start`, `@tanstack/react-router`, `@tanstack/router-core`, `@tanstack/router-plugin`, `@cloudflare/vite-plugin`, `vite`, and `wrangler` when installed | Exactly the toolchain's version at the top level. Morph's build and preview wrap these |
+| `@tanstack/react-start`, `@tanstack/react-router`, `@tanstack/router-core`, `@tanstack/router-plugin`, `@cloudflare/vite-plugin`, `vite`, and `wrangler` when installed | A stable version of the toolchain's major, from the oldest release proven (Start and Router 1.159, the Cloudflare plugin 1.45; Vite 8.3.7). The build log names each one that differs from the tested baseline, and the build is refused if it ran another Vite than the lockfile's |
 | `react`, `react-dom` | One copy each, of the same version. Any version: a second React breaks hooks |
 | Everything else | The author's choice, from the npm registry and with integrity |
 

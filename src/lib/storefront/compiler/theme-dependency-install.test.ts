@@ -1119,7 +1119,7 @@ describe("a TanStack Start Theme's own packages", () => {
     expect(
       linked(
         editedStartPackages((lock) => {
-          lock.packages["node_modules/@tanstack/react-start"]!.version = "1.168.0";
+          lock.packages["node_modules/@tanstack/react-start"]!.version = "1.158.0";
         }),
       ),
     ).toMatchObject({
@@ -1317,7 +1317,54 @@ it("checks a native Start project's own ranges against its lock even when all na
   expect(() => materialize(files, "tanstack-start")).not.toThrow();
 });
 
-it("accepts the tested Start 1.169 client and Cloudflare pair only as a complete graph", () => {
+describe("a Start project on its own versions, from package-lock.json", () => {
+  const own = (versions: Record<string, string>) =>
+    plan(
+      editedStartPackages(({ packages }) => {
+        for (const [name, version] of Object.entries(versions)) {
+          const pkg = name.split("/node_modules/").at(-1)!;
+          packages["node_modules/" + name] = {
+            ...packages["node_modules/" + name],
+            version,
+            integrity: "sha512-test",
+            resolved: `https://registry.npmjs.org/${pkg}/-/${pkg.split("/").at(-1)}-${version}.tgz`,
+          };
+        }
+      }),
+      START,
+    );
+
+  it("installs them, says so, and binds the build to the Vite it locks", () => {
+    expect(
+      own({ "@tanstack/react-start": "1.167.58", vite: "8.4.2" }),
+    ).toMatchObject({
+      ok: true,
+      install: {
+        alternateStartVite: "8.4.2",
+        warnings: expect.arrayContaining([
+          expect.stringContaining("@tanstack/react-start 1.167.58"),
+          expect.stringContaining("vite 8.4.2"),
+        ]),
+      },
+    });
+  });
+
+  it.each([
+    ["a Vite before the release that holds the security fix", { vite: "8.3.4" }],
+    ["another major of Vite", { vite: "9.0.0" }],
+    ["a prerelease", { "@tanstack/react-start": "1.171.0-beta.1" }],
+    ["a Start older than any proven", { "@tanstack/react-start": "1.150.0" }],
+    ["another major of the Cloudflare plugin", { "@cloudflare/vite-plugin": "2.0.3" }],
+  ])("does not install %s", (_label, versions) => {
+    expect(own(versions as Record<string, string>)).toMatchObject({
+      ok: true,
+      install: null,
+      notUsed: { code: "UNSUPPORTED_THEME_TOOLCHAIN" },
+    });
+  });
+});
+
+it("installs Start 1.169 with the Wrangler its Cloudflare plugin asks for", () => {
   const files = (server: string) =>
     editedStartPackages(({ packages }) => {
       for (const [name, version] of Object.entries({
@@ -1336,12 +1383,25 @@ it("accepts the tested Start 1.169 client and Cloudflare pair only as a complete
         };
       }
     });
-  expect(plan(files("1.167.7"), START)).toMatchObject({
-    ok: true,
-    install: null,
-  });
-  const good = plan(files("1.169.45"), START);
-  if (!good.ok || !good.install) throw Error(JSON.stringify(good));
+  for (const server of ["1.167.7", "1.169.45"]) {
+    expect(plan(files(server), START)).toMatchObject({
+      ok: true,
+      install: { mode: "install" },
+    });
+  }
+});
+
+it("installs the plugin's own Wrangler from Wrangler's address only", () => {
+  const files = (address: string) =>
+    editedStartPackages(({ packages }) => {
+      packages["node_modules/@cloudflare/vite-plugin/node_modules/wrangler"] = {
+        version: "4.164.0",
+        integrity: "sha512-test",
+        resolved: `https://registry.npmjs.org/${address}-4.164.0.tgz`,
+      };
+    });
+  expect(plan(files("wrangler/-/wrangler"), START)).toMatchObject({ ok: true, install: { mode: "install" } });
+  expect(plan(files("other/-/other"), START)).not.toMatchObject({ install: { mode: "install" } });
 });
 
 describe("adapterless npm Astro 7.4 static toolchain", () => {

@@ -671,8 +671,11 @@ snapshots:
   }
   it("keeps the plugin CLI distinct from Bun's root CLI", () => {
     expect(bunPlan()).toMatchObject({ ok: true, install: { mode: "install" } });
-    expect(bunPlan("1.169.44")).toMatchObject({ ok: true, install: null });
-    expect(bunPlan(undefined, "4.166.0")).toMatchObject({
+    expect(bunPlan("1.169.44", "4.166.0")).toMatchObject({
+      ok: true,
+      install: { alternateStartVite: "8.4.0" },
+    });
+    expect(bunPlan(undefined, "3.99.0")).toMatchObject({
       ok: true,
       install: null,
     });

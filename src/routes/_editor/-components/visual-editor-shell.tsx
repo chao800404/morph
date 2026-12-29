@@ -455,6 +455,11 @@ import {
 import { PreviewCompileErrorAlert } from "./preview-compile-error-alert";
 import { isThemeRoutesRefused } from "@/lib/storefront/theme-route-refusal";
 import {
+  CLOUDFLARE_SETUP_IMPORT_FLAG_PREFIX,
+  EditorCloudflareSetupDialog,
+  lacksCloudflareSetup,
+} from "./editor-cloudflare-setup-dialog";
+import {
   PreviewPackagesNotInstalledNotice,
   isThemePackagesNotInstalled,
   themePackagesNoticeReason,
@@ -16079,6 +16084,26 @@ export function VisualEditorShell({
 
   handleBuildPreviewRef.current = handleBuildPreview;
 
+  // A project made for another host: asked about once after its import, and
+  // offered again wherever its preview is refused for want of a setup.
+  const [cloudflareSetup, setCloudflareSetup] = useState<
+    "closed" | "imported" | "asked"
+  >("closed");
+  useEffect(() => {
+    try {
+      const key = `${CLOUDFLARE_SETUP_IMPORT_FLAG_PREFIX}${context.theme.id}`;
+      if (window.sessionStorage.getItem(key) !== "1") return;
+      window.sessionStorage.removeItem(key);
+      setCloudflareSetup("imported");
+    } catch {
+      // sessionStorage unavailable: the refused preview still offers it.
+    }
+  }, [context.theme.id]);
+  const handleCloudflareSetupOpenChange = useCallback(
+    (open: boolean) => setCloudflareSetup(open ? "asked" : "closed"),
+    [],
+  );
+
   /**
    * The build a Theme with a new or changed lockfile needs before its Live
    * Preview can start (`PreviewPackagesNotInstalledNotice`): of the source
@@ -28166,19 +28191,36 @@ export function VisualEditorShell({
                 <CircleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
                 <div className="min-w-0">
                   <p className="text-foreground">{previewLifecycle.message}</p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="mt-2"
-                    onClick={retryLivePreview}
-                  >
-                    Retry Preview
-                  </Button>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {lacksCloudflareSetup(previewLifecycle.message) ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setCloudflareSetup("asked")}
+                      >
+                        Set up Cloudflare
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={retryLivePreview}
+                    >
+                      Retry Preview
+                    </Button>
+                  </div>
                 </div>
               </div>
             ) : null}
           </div>
+          <EditorCloudflareSetupDialog
+            open={cloudflareSetup !== "closed"}
+            onOpenChange={handleCloudflareSetupOpenChange}
+            storefrontId={context.storefront.id}
+            themeId={context.theme.id}
+            quietWhenNone={cloudflareSetup === "imported"}
+          />
 
           <EditorControls
             context={context}

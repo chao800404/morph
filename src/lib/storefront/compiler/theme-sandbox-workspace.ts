@@ -757,7 +757,8 @@ function planThemeWorkspace(
         code: diagnostic.code,
       }),
     );
-    const firstError = errors[0]?.message ?? "Theme import protection failed.";
+    const first = errors[0]!;
+    const firstError = `${first.file}:${first.line}: ${first.message}`;
     return {
       ok: false,
       stage: "import-protection",

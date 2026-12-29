@@ -467,6 +467,16 @@ export async function collectNativeStartArtifact(
       prepareSourcesForBuild(files).files.map((file) => [file.path, file.content]),
     ),
   });
+  const deployed = new Map(artifact.files);
+  const warnings = [...(artifact.warnings ?? [])];
+  for (const path of sdk.leftOut) {
+    const name = path.slice(artifact.sourceDirectories.server.length + 1);
+    deployed.delete(`runtime/server/${name}`);
+    warnings.push({
+      code: "NATIVE_UNUSED_COPY",
+      message: `The build copied ${name} beside the Worker, and nothing in the Worker loads it, so it is not published. A file meant for a Node server's --import does not run on Cloudflare.`,
+    });
+  }
   // The Worker was built by a checked cloudflare() call of this pass, whose
   // options Morph holds to the table again here, and whose environment is
   // the one that built the Worker.
@@ -494,7 +504,7 @@ export async function collectNativeStartArtifact(
       routePaths: spa
         ? buildThemeRouteRegistry(files).routes.map((route) => route.path)
         : undefined,
-      artifactFiles: artifact.files,
+      artifactFiles: deployed,
       outputs,
       publicDir: sdk.publicDir,
     }),
@@ -508,6 +518,8 @@ export async function collectNativeStartArtifact(
   const siteBindings = nativeStartSiteBindings(files);
   return {
     ...artifact,
+    files: deployed,
+    ...(warnings.length > 0 ? { warnings } : {}),
     metadata: {
       nativeProof,
       ...(runWorkerFirst ? { runWorkerFirst } : {}),

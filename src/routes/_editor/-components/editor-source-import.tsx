@@ -48,6 +48,7 @@ import {
 } from "@/server/storefront/source-import.serverFn";
 import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
 import { hasStaticBuildTimeExternalAssetDemand } from "@/lib/storefront/external-assets/external-asset-static-plan";
+import { CLOUDFLARE_SETUP_IMPORT_FLAG_PREFIX } from "./editor-cloudflare-setup-dialog";
 import { EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX } from "./editor-external-assets-dialog";
 import { THEME_BINARY_FILE_ENDPOINT } from "../-queries/theme-binary-files";
 
@@ -430,6 +431,28 @@ export function EditorSourceImport({
     return statusRes.data.status;
   }
 
+  /** What the editor asks about once it has reloaded on the imported site. */
+  async function markImportPrompts(activePlan: Plan) {
+    // Whether anything is to be asked is the server's to say; a project with
+    // a Cloudflare config of its own is not even looked at.
+    if (
+      activePlan.files.some((f) => f.path === "package.json") &&
+      !activePlan.files.some((f) =>
+        /^(?:wrangler\.(?:jsonc?|toml)|cloudflare\.config\.ts)$/.test(f.path),
+      )
+    ) {
+      try {
+        window.sessionStorage.setItem(
+          `${CLOUDFLARE_SETUP_IMPORT_FLAG_PREFIX}${themeId}`,
+          "1",
+        );
+      } catch {
+        // Non-fatal: the preview offers it too.
+      }
+    }
+    await markExternalAssetsPromptIfNeeded(activePlan);
+  }
+
   async function markExternalAssetsPromptIfNeeded(activePlan: Plan) {
     try {
       const decoder = new TextDecoder();
@@ -604,7 +627,7 @@ export function EditorSourceImport({
       if (isAuthOrPauseError(err)) throw err;
       const status = await verifyLostCommitOutcome(activePlan, sessionId);
       if (status === "committed") {
-        await markExternalAssetsPromptIfNeeded(activePlan);
+        await markImportPrompts(activePlan);
         window.location.reload();
         return;
       }
@@ -625,7 +648,7 @@ export function EditorSourceImport({
       setSmallSessionId(undefined);
       throw Error(result.message);
     }
-    await markExternalAssetsPromptIfNeeded(activePlan);
+    await markImportPrompts(activePlan);
     window.location.reload();
   }
 
@@ -882,7 +905,7 @@ export function EditorSourceImport({
         session.sessionId,
       );
       if (status === "committed") {
-        await markExternalAssetsPromptIfNeeded(activePlan);
+        await markImportPrompts(activePlan);
         window.location.reload();
         return;
       }
@@ -903,7 +926,7 @@ export function EditorSourceImport({
       setStagedSession(undefined);
       throw Error(result.message);
     }
-    await markExternalAssetsPromptIfNeeded(activePlan);
+    await markImportPrompts(activePlan);
     window.location.reload();
   }
 

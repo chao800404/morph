@@ -87,8 +87,10 @@ function isSourceFile(path: string): boolean {
 function moduleBoundary(path: string): ModuleBoundary {
   const normalized = normalizePath(path);
   const fileName = normalized.slice(normalized.lastIndexOf("/") + 1);
-  if (/(?:^|\.)server(?:\..+)?$/.test(fileName)) return "server";
-  if (/(?:^|\.)client(?:\..+)?$/.test(fileName)) return "client";
+  // Start's defaults, `**/*.server.*` and `**/*.client.*`: a file only called
+  // `server.ts` or `client.ts` belongs to neither side.
+  if (/\.server(?:\..+)?$/.test(fileName)) return "server";
+  if (/\.client(?:\..+)?$/.test(fileName)) return "client";
   return null;
 }
 
