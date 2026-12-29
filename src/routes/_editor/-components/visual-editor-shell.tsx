@@ -14610,15 +14610,25 @@ export function VisualEditorShell({
         return;
       }
 
+      // The layout revision this publish's own preparation left stands for
+      // the one the author confirmed; kept so a rebuild repeats this scope.
+      const sealedScope = publishScopeAfterPreparation(
+        scope,
+        layoutPreparationRef.current,
+      );
+      lastPublishScopeRef.current = sealedScope;
       // The site's own script may check the site or write part of it. Going
-      // live without that is the author's decision, never a default.
+      // live without that is the author's decision, never a default. Asked
+      // once the scope above is kept, which publishing anyway repeats.
       const leftOut = incompleteBuildNotes(publishBuild?.diagnosticsJson);
       if (
         leftOut.some((note) => !acceptedIncompleteBuildRef.current.has(note))
       ) {
+        for (const note of leftOut) toast.dismiss(note);
         toast.warning(`Not published. ${leftOut.join(" ")}`, {
           id: "publish-incomplete-build",
           duration: Infinity,
+          closeButton: true,
           action: {
             label: "Publish anyway",
             onClick: () => {
@@ -14630,14 +14640,6 @@ export function VisualEditorShell({
         });
         return;
       }
-
-      // The layout revision this publish's own preparation left stands for
-      // the one the author confirmed; kept so a rebuild repeats this scope.
-      const sealedScope = publishScopeAfterPreparation(
-        scope,
-        layoutPreparationRef.current,
-      );
-      lastPublishScopeRef.current = sealedScope;
       await publishMutation.mutateAsync({
         templateId: publishTemplate.id,
         sourceRevisionId: publishBuild?.sourceRevisionId,
@@ -15967,6 +15969,7 @@ export function VisualEditorShell({
             toast.warning(note.message, {
               id: note.key,
               duration: note.incomplete ? Infinity : 20_000,
+              closeButton: note.incomplete,
             });
           }
           let token = (buildResult.data as StorefrontThemeBuildPreviewDTO)
