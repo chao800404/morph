@@ -90,6 +90,32 @@ Morph's side:
   `dist/`, as outside Morph, whichever directory the adapter Morph adds used
   (`site-author-output.ts`). A search index written there is published.
 
+## A site with no Cloudflare setup
+
+A site made for another host is stopped with the reason and offered a setup,
+the changes Cloudflare's own
+[automatic configuration](https://developers.cloudflare.com/workers/framework-guides/automatic-configuration/)
+makes (`cloudflare-setup.ts`). Every file and package is listed first. Nothing
+is written until the author confirms, only Morph's copy is changed, and the
+result is one version ("Set up Cloudflare") that Release history takes back.
+
+- TanStack Start: `@cloudflare/vite-plugin` before `tanstackStart()`, a
+  `wrangler.jsonc`, and a direct `nitro()` or `netlify()` without settings of
+  its own taken out.
+- Astro 7 with a page that needs a server: `@astrojs/cloudflare` in place of the
+  Node, Vercel or Netlify adapter. An all-static Astro site needs nothing.
+- A locked Vite 8 below 8.3.7 is raised, and the list says from what.
+- The project's own package manager writes the lockfile again in a build
+  container (`theme-relock.ts`): it resolves only, runs no script, and is refused
+  if a package the site already locked would move. Yarn 1 cannot do this.
+
+It is refused, naming the file, when a part of the site only works on its
+present host (Nitro's route rules, storage or server files, crons, redirects in
+`vercel.json` or `netlify.toml`, functions), when the config cannot be read
+with certainty, when there is no lockfile, or when the framework version is not
+supported. A site that has a Cloudflare config of its own, right or wrong, is
+left to its author.
+
 ## Build scripts
 
 `scripts.build` (and `prebuild`, `postbuild`) may run steps before and after the
@@ -123,8 +149,12 @@ log names both; Vite 8 must be at least 8.3.7 (GHSA-p4f5-76q4-ffq7), and
 refused with `UNSUPPORTED_THEME_TOOLCHAIN`, which names the package and the
 reason, and the site's source is left as it is. Astro 5 is not
 supported and is refused before the build. Astro 6 projects are outside this,
-except the static graph already listed, and so are TanStack Start projects,
-whose versions stay exact.
+except the static graph already listed.
+
+A TanStack Start 1 site is built with its own versions too, from Start 1.159
+and `@cloudflare/vite-plugin` 1.45, with the same rule for Vite 8. What makes
+that safe is the check of the build's own output (`native-start-proof.ts`): the
+build must have run the Vite its lockfile installs, or it is refused.
 
 Which Cloudflare config file a site needs follows what its own build would
 accept. With `@astrojs/cloudflare` 15 that is `cloudflare.config.ts`; a site
