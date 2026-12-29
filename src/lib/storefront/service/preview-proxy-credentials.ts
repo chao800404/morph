@@ -1,4 +1,8 @@
-import { isPlatformCredentialCookieName } from "@/lib/auth/platform-cookies";
+import {
+  isPlatformCredentialCookieName,
+  platformNameOfThemeCookie,
+  themeCookieName,
+} from "@/lib/auth/platform-cookies";
 import { parseSecretApiKeyAuthorization } from "@/server/admin-api/secret-api-key-auth";
 import { previewHostKind } from "./platform-hostnames";
 
@@ -81,7 +85,11 @@ export function previewRequestHeaders(headers: Headers): Headers {
       .map((pair) => pair.trim())
       .filter(
         (pair) => pair !== "" && !isPlatformCredentialCookieName(cookieName(pair)),
-      );
+      )
+      .map((pair) => {
+        const own = platformNameOfThemeCookie(cookieName(pair));
+        return own ? own + pair.slice(pair.indexOf("=")) : pair;
+      });
     if (kept.length > 0) forwarded.set("cookie", kept.join("; "));
     else forwarded.delete("cookie");
   }
@@ -91,6 +99,10 @@ export function previewRequestHeaders(headers: Headers): Headers {
 /**
  * The response without any `Set-Cookie` under a platform credential's name,
  * including a nameless one whose value would come back under such a name.
+ *
+ * A Better Auth name is not dropped but stored under the Theme's own
+ * (`themeCookieName`), and given back under the name the Theme set it by: a
+ * site may run Better Auth itself, whose default names are the platform's.
  *
  * Every other `Set-Cookie` is kept, each as its own header, in order: they
  * are never joined, since a joined `Set-Cookie` is not one a browser can read
@@ -102,10 +114,13 @@ export function previewRequestHeaders(headers: Headers): Headers {
  */
 export function withoutPlatformCookies(response: Response): Response {
   const setCookies = response.headers.getSetCookie();
-  const kept = setCookies.filter(
-    (value) => !isPlatformCredentialCookieName(setCookieSentName(value)),
-  );
-  if (kept.length === setCookies.length) return response;
+  const kept = setCookies.flatMap((value) => {
+    if (!isPlatformCredentialCookieName(setCookieSentName(value))) return [value];
+    const stored = themeCookieName(cookieName(value.split(";")[0]!));
+    return stored ? [stored + value.slice(value.indexOf("="))] : [];
+  });
+  if (kept.every((value, index) => value === setCookies[index]) &&
+      kept.length === setCookies.length) return response;
 
   const headers = new Headers(response.headers);
   headers.delete("set-cookie");

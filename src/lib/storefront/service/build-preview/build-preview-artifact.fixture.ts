@@ -35,7 +35,7 @@ export const FIXTURE_WORKER = `export default {
     if (url.pathname === "/cookies") {
       const headers = new Headers();
       headers.append("set-cookie", "theme_a=1; Path=/");
-      headers.append("set-cookie", "better-auth.session_token=planted; Path=/");
+      headers.append("set-cookie", "verify_access=planted; Path=/");
       headers.append("set-cookie", "theme_b=2; Path=/");
       return new Response("cookies", { headers });
     }

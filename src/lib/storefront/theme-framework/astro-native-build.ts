@@ -74,7 +74,7 @@ import {
 } from "./tanstack-start-native-wrapper";
 import {
   coreServedRouteWarnings,
-  rootServiceWorkerWarnings,
+  serviceWorkerWarnings,
 } from "./core-served-routes";
 import {
   collectPagesFunctionsArtifact,
@@ -269,7 +269,7 @@ export function planNativeAstroBuild(
       themeNpmrcUse(files),
     ),
     ...coreServedRouteWarnings(files.map((file) => file.path)),
-    ...rootServiceWorkerWarnings(files),
+    ...serviceWorkerWarnings(files),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),

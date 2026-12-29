@@ -2458,7 +2458,7 @@ describe("Theme Worker responses on the public storefront", () => {
     return { service, handle, seen };
   }
 
-  it("drops every Set-Cookie under a platform credential's name", async () => {
+  it("lets no Set-Cookie through under a platform credential's name", async () => {
     const platform = [
       "better-auth.session_token=planted; Path=/; HttpOnly",
       "__Secure-better-auth.session_token=planted; Path=/; Secure",
@@ -2476,8 +2476,13 @@ describe("Theme Worker responses on the public storefront", () => {
 
     const res = await service.handleRequest(req("/about"));
 
-    expect(res.headers.getSetCookie()).toEqual([]);
-    expect(res.headers.get("set-cookie")).toBeNull();
+    // A site's own Better Auth keeps its cookies, apart from the platform's.
+    expect(res.headers.getSetCookie()).toEqual([
+      "theme.better-auth.session_token=planted; Path=/; HttpOnly",
+      "__Secure-theme.better-auth.session_token=planted; Path=/; Secure",
+      "__Host-theme.better-auth.session_data=planted; Path=/; Secure",
+      "theme.better-auth-dont_remember=planted; Path=/",
+    ]);
   });
 
   it("drops a nameless Set-Cookie whose value would come back under a platform name", async () => {
@@ -2508,7 +2513,7 @@ describe("Theme Worker responses on the public storefront", () => {
     ]);
   });
 
-  it("drops the CMS's own __Host- session name and a site-wide Domain one", async () => {
+  it("keeps a Theme's cookie off the CMS's own __Host- session name, site-wide Domain or not", async () => {
     // A storefront shares a site with the CMS (stg.example and
     // admin-stg.example): a Theme answering with either would put a session
     // cookie where the platform reads it.
@@ -2529,6 +2534,8 @@ describe("Theme Worker responses on the public storefront", () => {
     const res = await service.handleRequest(req("/about"));
 
     expect(res.headers.getSetCookie()).toEqual([
+      "__Host-theme.better-auth.session_token=x; Path=/; Secure; HttpOnly",
+      "__Secure-theme.better-auth.session_token=y; Domain=showtrue.com.tw; Path=/; Secure",
       "cart=abc; Path=/; SameSite=Lax",
     ]);
   });
@@ -2550,9 +2557,9 @@ describe("Theme Worker responses on the public storefront", () => {
     const { service } = serviceAnswering(() => {
       const headers = new Headers();
       headers.append("set-cookie", "cart=abc; Path=/");
-      headers.append("set-cookie", "better-auth.session_token=planted; Path=/");
+      headers.append("set-cookie", "verify_access=planted; Path=/");
       headers.append("set-cookie", "theme_pref=dark; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT");
-      headers.append("set-cookie", "__Secure-better-auth.session_token=planted; Secure");
+      headers.append("set-cookie", "__Host-morph-staff=planted; Secure");
       headers.append("set-cookie", "locale=en; Path=/");
       return new Response("<p>", { headers });
     });
@@ -2566,7 +2573,7 @@ describe("Theme Worker responses on the public storefront", () => {
     ]);
   });
 
-  it("leaves status, body and every other header as the Theme sent them, but no-store", async () => {
+  it("leaves status, body and every other header as the Theme sent them", async () => {
     const { service } = serviceAnswering(
       () =>
         new Response("not here", {
@@ -2574,10 +2581,10 @@ describe("Theme Worker responses on the public storefront", () => {
           statusText: "Not Found",
           headers: [
             ["content-type", "text/html; charset=utf-8"],
-            ["cache-control", "public, max-age=30"],
+            ["cache-control", "private, max-age=30"],
             ["x-theme-trace", "t-1"],
             ["vary", "accept-language"],
-            ["set-cookie", "better-auth.session_token=planted; Path=/"],
+            ["set-cookie", "verify_access=planted; Path=/"],
             ["set-cookie", "cart=abc; Path=/"],
           ],
         }),
@@ -2589,8 +2596,7 @@ describe("Theme Worker responses on the public storefront", () => {
     expect(res.statusText).toBe("Not Found");
     expect(await res.text()).toBe("not here");
     expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    // Until ISR, a Theme's own caching never reaches a shared cache.
-    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("cache-control")).toBe("private, max-age=30");
     expect(res.headers.get("x-theme-trace")).toBe("t-1");
     expect(res.headers.get("vary")).toBe("accept-language");
     expect(res.headers.getSetCookie()).toEqual(["cart=abc; Path=/"]);
@@ -2606,7 +2612,7 @@ describe("Theme Worker responses on the public storefront", () => {
     const { service } = serviceAnswering(
       () =>
         new Response(body, {
-          headers: { "set-cookie": "better-auth.session_token=planted" },
+          headers: { "set-cookie": "verify_access=planted" },
         }),
     );
 
@@ -2627,7 +2633,7 @@ describe("Theme Worker responses on the public storefront", () => {
         new Response("<svg/>", {
           headers: [
             ["content-type", "image/svg+xml"],
-            ["set-cookie", "better-auth.session_token=planted"],
+            ["set-cookie", "verify_access=planted"],
             ["set-cookie", "cart=abc"],
           ],
         }),
@@ -2641,7 +2647,7 @@ describe("Theme Worker responses on the public storefront", () => {
     expect(await res.text()).toBe("<svg/>");
   });
 
-  describe("caching until ISR ships", () => {
+  describe("caching", () => {
     const themeCaching: [string, string][] = [
       ["cache-control", "public, s-maxage=600, max-age=600"],
       ["cdn-cache-control", "max-age=600"],
@@ -2650,7 +2656,7 @@ describe("Theme Worker responses on the public storefront", () => {
     ];
 
     it.each(["GET", "HEAD"])(
-      "answers a %s with private, no-store and no CDN cache header, whatever the Theme set",
+      "answers a %s that sets a cookie with private, no-store, whatever the Theme set",
       async (method) => {
         const { service } = serviceAnswering(
           () =>
@@ -2669,8 +2675,8 @@ describe("Theme Worker responses on the public storefront", () => {
 
         expect(res.status).toBe(200);
         expect(res.headers.get("cache-control")).toBe("private, no-store");
-        expect(res.headers.get("cdn-cache-control")).toBeNull();
-        expect(res.headers.get("cloudflare-cdn-cache-control")).toBeNull();
+        expect(res.headers.get("cdn-cache-control")).toBe("no-store");
+        expect(res.headers.get("cloudflare-cdn-cache-control")).toBe("no-store");
         expect(res.headers.get("surrogate-control")).toBeNull();
         // Validators are harmless without a stored copy, and kept.
         expect(res.headers.get("etag")).toBe('"theme-etag"');
@@ -2682,7 +2688,7 @@ describe("Theme Worker responses on the public storefront", () => {
       },
     );
 
-    it("applies to a Theme's error answers too", async () => {
+    it("keeps a Theme's own on its error answers too", async () => {
       const { service } = serviceAnswering(
         () =>
           new Response("down", {
@@ -2695,8 +2701,8 @@ describe("Theme Worker responses on the public storefront", () => {
 
       expect(res.status).toBe(503);
       expect(res.headers.get("retry-after")).toBe("30");
-      expect(res.headers.get("cache-control")).toBe("private, no-store");
-      expect(res.headers.get("cdn-cache-control")).toBeNull();
+      expect(res.headers.get("cache-control")).toBe(themeCaching[0]![1]);
+      expect(res.headers.get("cdn-cache-control")).toBe("no-store");
       expect(await res.text()).toBe("down");
     });
 
@@ -2722,8 +2728,8 @@ describe("Theme Worker responses on the public storefront", () => {
       // Resolves while the Theme's stream is still open.
       const res = await service.handleRequest(req("/stream"));
       expect(res.bodyUsed).toBe(false);
-      expect(res.headers.get("cache-control")).toBe("private, no-store");
-      expect(res.headers.get("cdn-cache-control")).toBeNull();
+      expect(res.headers.get("cache-control")).toBe(themeCaching[0]![1]);
+      expect(res.headers.get("cdn-cache-control")).toBe("no-store");
 
       controller.enqueue(new TextEncoder().encode("shell "));
       controller.enqueue(new TextEncoder().encode("suspense"));

@@ -53,3 +53,32 @@ export function carriesPlatformCredentialCookie(headers: Headers): boolean {
     );
   });
 }
+
+/** What a Theme's own Better Auth cookie is stored under in the browser. */
+const THEME_COOKIE_STEM = "theme.";
+const COOKIE_PREFIX = /^__(?:secure|host)-/i;
+
+const isBetterAuthName = (bare: string) =>
+  bare.startsWith(`${AUTH_COOKIE_PREFIX}.`) ||
+  bare.startsWith(`${AUTH_COOKIE_PREFIX}-`);
+
+/**
+ * The browser-side name of a cookie a Theme sets under a Better Auth name, or
+ * null for any other. `__Secure-` and `__Host-` stay in front, where the
+ * browser enforces them. The result is no platform name, so neither side can
+ * read or plant the other's.
+ */
+export function themeCookieName(name: string): string | null {
+  const prefix = COOKIE_PREFIX.exec(name.trim())?.[0] ?? "";
+  const bare = name.trim().slice(prefix.length);
+  return isBetterAuthName(bare) ? `${prefix}${THEME_COOKIE_STEM}${bare}` : null;
+}
+
+/** The name the Theme set such a cookie by, or null for any other cookie. */
+export function platformNameOfThemeCookie(name: string): string | null {
+  const prefix = COOKIE_PREFIX.exec(name.trim())?.[0] ?? "";
+  const bare = name.trim().slice(prefix.length);
+  if (!bare.startsWith(THEME_COOKIE_STEM)) return null;
+  const own = bare.slice(THEME_COOKIE_STEM.length);
+  return isBetterAuthName(own) ? prefix + own : null;
+}

@@ -19,7 +19,19 @@ import {
   resolveSubdomainMapping,
   type SubdomainResolution,
 } from "../subdomain-mapping";
-import { isRootServiceWorkerRequest, isPlatformPath, retireRootServiceWorker } from "../storefront-path";
+import {
+  isPlatformPath,
+  isRootServiceWorkerRequest,
+  isServiceWorkerRequest,
+  retireRootServiceWorker,
+} from "../storefront-path";
+import {
+  guardServiceWorker,
+  isScriptResponse,
+  SERVICE_WORKER_GUARD_PATH,
+  serviceWorkerGuardResponse,
+} from "../service-worker-guard";
+import { siteAnswers } from "../theme-framework/core-served-routes";
 import { auditStaffAccess, dispatchApi, grantCookie } from "./storefront-api";
 import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
@@ -378,17 +390,13 @@ function privateSameOriginResponse(response: Response): Response {
 }
 
 /**
- * What every Theme Worker response on a storefront host is sent with: no
- * shared cache, and no browser copy, may keep it.
- *
- * Core cannot tell from a Theme's answer whether it was personalised (a
- * session, a cart, a `Set-Cookie`) or which release it was rendered from, so
- * a Theme's own `Cache-Control` or CDN header could put one shopper's page,
- * or an old release's, in Cloudflare's edge for everyone. An author's TTL is
- * honoured one step earlier, in the Theme Worker's own cache, which Core keys
- * by release and content (theme-worker-page-cache.ts).
+ * What a Theme Worker response is sent with when its author says nothing of
+ * caching, or says what may not hold for this response.
  */
 export const THEME_RESPONSE_CACHE_CONTROL = "private, no-store";
+
+/** Read again on every request, never answered from a copy. */
+const REVALIDATION_HEADERS = ["if-none-match", "if-modified-since", "range", "if-range"];
 
 /** Headers that would let a CDN cache a response beyond `Cache-Control`. */
 const THEME_CDN_CACHE_HEADERS = [
@@ -397,16 +405,29 @@ const THEME_CDN_CACHE_HEADERS = [
   "Surrogate-Control",
 ] as const;
 
+/** Whether a shared cache may keep a response with this `Cache-Control`. */
+const sharedCacheable = (value: string) =>
+  !/(?:^|[\s,])(?:private|no-store|no-cache)(?:$|[\s,=])/i.test(value);
+
 /**
- * Applies THEME_RESPONSE_CACHE_CONTROL to a Theme Worker response, whatever
- * its status, and drops the CDN cache headers. Only headers change: the body
- * stream is handed on unread, so a streamed render stays streamed. `ETag` and
- * `Last-Modified` are kept; with `no-store` nothing stores them.
+ * Sends a Theme Worker response with its author's `Cache-Control`, which the
+ * browser obeys as it would without Morph, and keeps it out of every cache in
+ * between: Core cannot tell which release or which session an edge copy came
+ * from. An author's shared TTL is honoured one step earlier, in the Theme
+ * Worker's own cache, keyed by release and content
+ * (theme-worker-page-cache.ts).
  *
- * A WebSocket upgrade is passed on untouched: it is answered with its socket,
- * is never cached, and a rebuilt 101 response cannot be constructed.
+ * A route behind Core's own access check, and a response that sets a cookie
+ * while letting a shared cache keep it, are `private, no-store`.
+ *
+ * Only headers change: the body stream is handed on unread, so a streamed
+ * render stays streamed. A WebSocket upgrade is passed on untouched: it is
+ * never cached, and a rebuilt 101 response cannot be constructed.
  */
-function withThemeResponseCachePolicy(response: Response): Response {
+function withThemeResponseCachePolicy(
+  response: Response,
+  accessVerified: boolean,
+): Response {
   if (
     response.status === 101 ||
     (response as { webSocket?: unknown }).webSocket
@@ -415,7 +436,15 @@ function withThemeResponseCachePolicy(response: Response): Response {
   }
   const headers = new Headers(response.headers);
   for (const name of THEME_CDN_CACHE_HEADERS) headers.delete(name);
-  headers.set("Cache-Control", THEME_RESPONSE_CACHE_CONTROL);
+  headers.set("CDN-Cache-Control", "no-store");
+  headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+  const authored = headers.get("cache-control");
+  if (
+    !authored?.trim() ||
+    accessVerified ||
+    (headers.has("set-cookie") && sharedCacheable(authored))
+  )
+    headers.set("Cache-Control", THEME_RESPONSE_CACHE_CONTROL);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -592,6 +621,26 @@ export class StorefrontProductionService {
   }
 
   async handleRequest(incoming: Request): Promise<Response> {
+    if (incoming.method !== "GET" || !isServiceWorkerRequest(incoming))
+      return this.answer(incoming);
+    const { pathname } = new URL(incoming.url);
+    if (isPlatformPath(pathname)) return this.answer(incoming);
+    // The whole script, never a 304: a copy the browser holds may be one from
+    // before the guard.
+    const headers = new Headers(incoming.headers);
+    for (const name of REVALIDATION_HEADERS) headers.delete(name);
+    const response = await this.answer(new Request(incoming, { headers }));
+    if (isScriptResponse(response)) return guardServiceWorker(response);
+    // The release has no service worker here. One an earlier release left in
+    // a browser goes on answering its pages, so it is replaced by one that
+    // unregisters itself. An error is no such answer.
+    return isRootServiceWorkerRequest(incoming, pathname) &&
+      (response.status === 200 || response.status === 404 || response.status === 410)
+      ? retireRootServiceWorker()
+      : response;
+  }
+
+  private async answer(incoming: Request): Promise<Response> {
     // Strip any client-supplied internal Access proof header immediately.
     let request = incoming.headers.has(MORPH_ACCESS_PROOF_HEADER)
       ? (() => {
@@ -611,6 +660,8 @@ export class StorefrontProductionService {
     }
 
     const resolved = resolution.value;
+    if (url.pathname === SERVICE_WORKER_GUARD_PATH && request.method === "GET")
+      return serviceWorkerGuardResponse();
     if (isPlatformPath(url.pathname)) {
       if (this.options.staffHandler && resolved.hostname === url.hostname) {
         try {
@@ -623,9 +674,6 @@ export class StorefrontProductionService {
         }
       }
       return dispatchApi(request, { storefrontId: resolved.storefrontId });
-    }
-    if (isRootServiceWorkerRequest(request, url.pathname)) {
-      return retireRootServiceWorker();
     }
     if (resolved.routePath && resolved.routeState === "missing") {
       return errorResponse(
@@ -707,111 +755,12 @@ export class StorefrontProductionService {
     resolved: ResolvedStorefrontHost,
     accessVerified = false,
   ): Promise<Response> {
-    if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
-      const authPath = url.pathname.slice("/api/auth".length);
-      const allowed =
-        (request.method === "GET" && authPath === "/get-session") ||
-        (request.method === "POST" && STOREFRONT_AUTH_POST_PATHS.has(authPath));
-      if (!allowed) return errorResponse(404, "Not found.");
-      if (!this.options.storefrontAuthHandler) {
-        return errorResponse(503, "Storefront authentication unavailable.");
-      }
-      return privateSameOriginResponse(
-        await this.options.storefrontAuthHandler(request, resolved),
-      );
-    }
-
-    const customerApiPath = /^\/api\/store\/customers\/me(?:\/|$)/.test(
-      url.pathname,
-    );
-    if (customerApiPath) {
-      if (!STOREFRONT_CUSTOMER_PATH.test(
-        url.pathname.replace(/^\/api\/store\//, "").replace(/\/$/, ""),
-      )) {
-        return errorResponse(404, "Not found.");
-      }
-      if (
-        request.method !== "GET" &&
-        request.method !== "POST" &&
-        request.method !== "PATCH" &&
-        request.method !== "DELETE"
-      ) {
-        return errorResponse(405, "Method not allowed.");
-      }
-      const refused = await refuseCredentialedCrossOriginWrite(request);
-      if (refused) return refused;
-      if (!this.options.storefrontCustomerApiHandler) {
-        return errorResponse(503, "Store customer API unavailable.");
-      }
-      const response = await this.options.storefrontCustomerApiHandler(
-        request.method,
-        url.pathname.replace(/^\/api\/store\//, "").replace(/\/$/, ""),
-        request,
-        resolved,
-      );
-      return response
-        ? privateSameOriginResponse(response)
-        : errorResponse(404, "Not found.");
-    }
-
-    const transferPath =
-      /^\/api\/store\/orders\/([A-Za-z0-9_-]{1,128})\/transfer\/(request|accept|decline|cancel)$/.exec(
-        url.pathname,
-      );
-    if (
-      transferPath ||
-      /^\/api\/store\/orders\/[^/]+\/transfer(?:\/|$)/.test(url.pathname)
-    ) {
-      if (!transferPath) return errorResponse(404, "Not found.");
-      if (request.method !== "POST") {
-        return errorResponse(405, "Method not allowed.");
-      }
-      const refused = await refuseCredentialedCrossOriginWrite(request);
-      if (refused) return refused;
-      const action = transferPath[2] as
-        | "request"
-        | "accept"
-        | "decline"
-        | "cancel";
-      if (action === "request" || action === "cancel") {
-        if (!this.options.storefrontCustomerApiHandler) {
-          return errorResponse(503, "Store customer API unavailable.");
-        }
-        const response = await this.options.storefrontCustomerApiHandler(
-          "POST",
-          `orders/${transferPath[1]}/transfer/${action}`,
-          request,
-          resolved,
-        );
-        return response
-          ? privateSameOriginResponse(response)
-          : errorResponse(404, "Not found.");
-      }
-      if (!this.options.orderTransferConfirmationHandler) {
-        return errorResponse(503, "Order transfer confirmation unavailable.");
-      }
-      const response = await this.options.orderTransferConfirmationHandler(
-        request,
-        resolved,
-        transferPath[1]!,
-        action,
-      );
-      return response
-        ? privateSameOriginResponse(response)
-        : errorResponse(404, "Not found.");
-    }
-
-    // Merchant hosts never enter the dashboard router. Only resolved catalog,
-    // account/authentication, and transfer capabilities are exposed here.
-    if (/^\/api\/store\/(?:products(?:\/|$)|assets\/)/.test(url.pathname)) {
-      if (request.method !== "GET")
-        return errorResponse(405, "Method not allowed.");
-      if (!this.options.catalogHandler)
-        return errorResponse(503, "Catalog unavailable.");
-      return (
-        (await this.options.catalogHandler(request, resolved)) ??
-        errorResponse(404, "Not found.")
-      );
+    // A release with its own route at one of Core's Store API addresses keeps
+    // it. Its code gets the request as it gets any other: without a platform
+    // cookie, so a shopper's Core session is no more within its reach there.
+    if (!siteAnswers(resolved.manifest.runtime?.siteRoutes, url.pathname)) {
+      const store = await this.serveStoreApi(request, url, resolved);
+      if (store) return store;
     }
 
     if (url.pathname === STOREFRONT_CONTENT_PATH) {
@@ -924,8 +873,10 @@ export class StorefrontProductionService {
     // any other the storefront sends. Its Set-Cookie may not carry a platform
     // credential's name, and Clear-Site-Data is stripped as in Live and Build
     // Preview so a Theme on the shared site cannot wipe CMS host-only cookies.
-    // Whatever the Theme said about caching, nothing may store it past Core.
-    return withThemeResponseCachePolicy(
+    const scope = isServiceWorkerRequest(request)
+      ? runtimeResult.response.headers.get("service-worker-allowed")
+      : null;
+    const answered = withThemeResponseCachePolicy(
       withoutClearSiteData(
         withoutPlatformCookies(
           isolateSvgResponse(
@@ -933,7 +884,127 @@ export class StorefrontProductionService {
           ),
         ),
       ),
+      accessVerified,
     );
+    // Only on a script `handleRequest` guards.
+    if (scope !== null && answered.status === 200)
+      answered.headers.set("service-worker-allowed", scope);
+    return answered;
+  }
+
+  /** Core's Store API on a merchant host, or null for any other address. */
+  private async serveStoreApi(
+    request: Request,
+    url: URL,
+    resolved: ResolvedStorefrontHost,
+  ): Promise<Response | null> {
+    if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
+      const authPath = url.pathname.slice("/api/auth".length);
+      const allowed =
+        (request.method === "GET" && authPath === "/get-session") ||
+        (request.method === "POST" && STOREFRONT_AUTH_POST_PATHS.has(authPath));
+      if (!allowed) return errorResponse(404, "Not found.");
+      if (!this.options.storefrontAuthHandler) {
+        return errorResponse(503, "Storefront authentication unavailable.");
+      }
+      return privateSameOriginResponse(
+        await this.options.storefrontAuthHandler(request, resolved),
+      );
+    }
+
+    const customerApiPath = /^\/api\/store\/customers\/me(?:\/|$)/.test(
+      url.pathname,
+    );
+    if (customerApiPath) {
+      if (!STOREFRONT_CUSTOMER_PATH.test(
+        url.pathname.replace(/^\/api\/store\//, "").replace(/\/$/, ""),
+      )) {
+        return errorResponse(404, "Not found.");
+      }
+      if (
+        request.method !== "GET" &&
+        request.method !== "POST" &&
+        request.method !== "PATCH" &&
+        request.method !== "DELETE"
+      ) {
+        return errorResponse(405, "Method not allowed.");
+      }
+      const refused = await refuseCredentialedCrossOriginWrite(request);
+      if (refused) return refused;
+      if (!this.options.storefrontCustomerApiHandler) {
+        return errorResponse(503, "Store customer API unavailable.");
+      }
+      const response = await this.options.storefrontCustomerApiHandler(
+        request.method,
+        url.pathname.replace(/^\/api\/store\//, "").replace(/\/$/, ""),
+        request,
+        resolved,
+      );
+      return response
+        ? privateSameOriginResponse(response)
+        : errorResponse(404, "Not found.");
+    }
+
+    const transferPath =
+      /^\/api\/store\/orders\/([A-Za-z0-9_-]{1,128})\/transfer\/(request|accept|decline|cancel)$/.exec(
+        url.pathname,
+      );
+    if (
+      transferPath ||
+      /^\/api\/store\/orders\/[^/]+\/transfer(?:\/|$)/.test(url.pathname)
+    ) {
+      if (!transferPath) return errorResponse(404, "Not found.");
+      if (request.method !== "POST") {
+        return errorResponse(405, "Method not allowed.");
+      }
+      const refused = await refuseCredentialedCrossOriginWrite(request);
+      if (refused) return refused;
+      const action = transferPath[2] as
+        | "request"
+        | "accept"
+        | "decline"
+        | "cancel";
+      if (action === "request" || action === "cancel") {
+        if (!this.options.storefrontCustomerApiHandler) {
+          return errorResponse(503, "Store customer API unavailable.");
+        }
+        const response = await this.options.storefrontCustomerApiHandler(
+          "POST",
+          `orders/${transferPath[1]}/transfer/${action}`,
+          request,
+          resolved,
+        );
+        return response
+          ? privateSameOriginResponse(response)
+          : errorResponse(404, "Not found.");
+      }
+      if (!this.options.orderTransferConfirmationHandler) {
+        return errorResponse(503, "Order transfer confirmation unavailable.");
+      }
+      const response = await this.options.orderTransferConfirmationHandler(
+        request,
+        resolved,
+        transferPath[1]!,
+        action,
+      );
+      return response
+        ? privateSameOriginResponse(response)
+        : errorResponse(404, "Not found.");
+    }
+
+    // Merchant hosts never enter the dashboard router. Only resolved catalog,
+    // account/authentication, and transfer capabilities are exposed here.
+    if (/^\/api\/store\/(?:products(?:\/|$)|assets\/)/.test(url.pathname)) {
+      if (request.method !== "GET")
+        return errorResponse(405, "Method not allowed.");
+      if (!this.options.catalogHandler)
+        return errorResponse(503, "Catalog unavailable.");
+      return (
+        (await this.options.catalogHandler(request, resolved)) ??
+        errorResponse(404, "Not found.")
+      );
+    }
+    return null;
   }
 
   /**

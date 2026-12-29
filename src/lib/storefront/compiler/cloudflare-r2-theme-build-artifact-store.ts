@@ -1,3 +1,4 @@
+import { siteOwnedRoutes } from "../theme-framework/core-served-routes";
 import {
   isPagesRunWorkerFirstList,
   isWorkerFirstList,
@@ -709,7 +710,14 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         throw new Error("INVALID_PROTECTED_ROUTES: invalid protectedRoutes metadata.");
       }
     }
+    // From the build's own input, never from what the runner reports.
+    const siteRoutes =
+      runtime.kind === "cloudflare-worker" &&
+      (nativeAstro || buildInput.compilerId === NATIVE_START_COMPILER_ID)
+        ? siteOwnedRoutes(buildInput.files)
+        : [];
     const pagesExtras = {
+      ...(siteRoutes.length > 0 ? { siteRoutes } : {}),
       ...(runWorkerFirst ? { runWorkerFirst } : {}),
       ...(staticHeaders !== undefined ? { staticHeaders } : {}),
       ...(staticRedirects !== undefined ? { staticRedirects } : {}),

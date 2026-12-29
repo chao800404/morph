@@ -48,7 +48,7 @@ import {
 import { configDeclaresViteProxy } from "./config-source";
 import {
   coreServedRouteWarnings,
-  rootServiceWorkerWarnings,
+  serviceWorkerWarnings,
 } from "./core-served-routes";
 import { parseJsonc } from "./jsonc";
 import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
@@ -149,7 +149,7 @@ export function planNativeStartBuild(
       themeNpmrcUse(files),
     ),
     ...coreServedRouteWarnings(files.map((file) => file.path)),
-    ...rootServiceWorkerWarnings(files),
+    ...serviceWorkerWarnings(files),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),

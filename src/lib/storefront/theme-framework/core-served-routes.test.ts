@@ -2,26 +2,40 @@ import { describe, expect, it } from "vitest";
 
 import {
   coreServedRouteWarnings,
-  rootServiceWorkerWarnings,
+  serviceWorkerWarnings,
+  siteOwnedRoutes,
 } from "./core-served-routes";
 
-const flagged = (...paths: string[]) =>
-  coreServedRouteWarnings(paths).map(({ path }) => path);
+const owned = (...files: (string | [string, string])[]) =>
+  siteOwnedRoutes(
+    files.map((file) =>
+      typeof file === "string"
+        ? { path: file, content: "" }
+        : { path: file[0], content: file[1] },
+    ),
+  );
+const SDK: [string, string] = ["src/a.ts", 'import { morph } from "@morph/sdk";'];
+const ALL = [
+  "/api/auth",
+  "/api/store/customers/me",
+  "/api/store/products",
+  "/api/store/assets",
+  "/api/store/orders",
+];
 
-describe("a Theme route at an address Core answers itself", () => {
+describe("an address a site answers itself", () => {
   it.each([
-    "src/pages/api/auth/[...all].ts",
-    "src/pages/api/auth.ts",
-    "src/pages/api/store/products/[id].ts",
-    "src/routes/api/auth/$.ts",
-    "src/routes/api.auth.$.ts",
-    "src/routes/_site/api/auth_/$.ts",
-    "src/routes/(shop)/api/store/customers/me.tsx",
-    "src/routes/[_]morph/content.ts",
-  ])("%s is reported", (path) => {
-    expect(coreServedRouteWarnings([path])).toEqual([
-      expect.objectContaining({ code: "NATIVE_ROUTE_SERVED_BY_MORPH", path }),
-    ]);
+    ["src/pages/api/auth/[...all].ts", "/api/auth"],
+    ["src/pages/api/auth.ts", "/api/auth"],
+    ["src/pages/api/store/products/[id].ts", "/api/store/products"],
+    ["src/routes/api/auth/$.ts", "/api/auth"],
+    ["src/routes/api.auth.$.ts", "/api/auth"],
+    ["src/routes/_site/api/auth_/$.ts", "/api/auth"],
+    ["src/routes/(shop)/api/store/customers/me.tsx", "/api/store/customers/me"],
+    ["functions/api/auth/[[path]].ts", "/api/auth"],
+  ])("%s, with the Morph SDK or without", (path, address) => {
+    expect(owned(path)).toEqual([address]);
+    expect(owned(path, SDK)).toEqual([address]);
   });
 
   it.each([
@@ -35,29 +49,38 @@ describe("a Theme route at an address Core answers itself", () => {
     "src/routes/api/-auth/client.ts",
     "src/routes/_site/account.tsx",
     "src/server/api/auth/index.ts",
-  ])("%s is not", (path) => {
-    expect(flagged(path)).toEqual([]);
+    // A page for whatever is not found is no API.
+    "src/routes/$.tsx",
+    "src/pages/[...slug].astro",
+  ])("%s is not one", (path) => {
+    expect(owned(path)).toEqual([]);
   });
 
-  it("names the address, and the cookie prefix only for sign-in", () => {
-    const [auth, products] = coreServedRouteWarnings([
-      "src/pages/api/auth/[...all].ts",
-      "src/pages/api/store/products/index.ts",
+  it.each([
+    ["src/pages/api/[...path].ts", ALL],
+    ["src/routes/api/$.ts", ALL],
+    ["src/routes/api.$.ts", ALL],
+    ["functions/api/[[path]].ts", ALL],
+    ["functions/api/_middleware.ts", []],
+    // One segment: /api/auth only, never a path below it.
+    ["src/pages/api/[name].ts", ["/api/auth"]],
+    ["src/routes/api/$name.ts", ["/api/auth"]],
+    ["src/pages/api/store/[...path].ts", ALL.slice(1)],
+  ])("%s answers them when the site does not use the Morph SDK", (path, expected) => {
+    expect(owned(path)).toEqual(expected);
+    // With it, those addresses are the Core API its pages may call.
+    expect(owned(path, SDK)).toEqual([]);
+  });
+
+  it("only what Core keeps is reported", () => {
+    expect(
+      coreServedRouteWarnings(["src/routes/[_]morph/content.ts", "src/pages/api/auth.ts"]),
+    ).toEqual([
+      expect.objectContaining({
+        code: "NATIVE_ROUTE_SERVED_BY_MORPH",
+        path: "src/routes/[_]morph/content.ts",
+      }),
     ]);
-    expect(auth!.message).toContain("Morph answers /api/auth on");
-    expect(auth!.message).toContain("better-auth");
-    expect(products!.message).toContain("Morph answers /api/store/products on");
-    expect(products!.message).not.toContain("better-auth");
-  });
-
-  it("says it once for all the files at one address", () => {
-    const files = [
-      "src/pages/api/auth/[...all].ts",
-      "src/pages/api/auth/me.ts",
-    ];
-    const warnings = coreServedRouteWarnings(files);
-    expect(warnings).toHaveLength(1);
-    for (const file of files) expect(warnings[0]!.message).toContain(file);
   });
 });
 
@@ -68,9 +91,9 @@ describe("a site that registers a service worker", () => {
     ["public/app.js", "navigator.serviceWorker?.register('/sw.js')"],
     ["src/main.ts", 'import { registerSW } from "virtual:pwa-register";'],
     ["astro.config.mjs", 'import pwa from "@vite-pwa/astro";'],
-  ])("is told at %s that it does not run", (path, content) => {
-    expect(rootServiceWorkerWarnings([{ path, content }])).toMatchObject([
-      { code: "NATIVE_SERVICE_WORKER_NOT_RUN", path },
+  ])("is told at %s that previews do not run it", (path, content) => {
+    expect(serviceWorkerWarnings([{ path, content }])).toMatchObject([
+      { code: "NATIVE_SERVICE_WORKER_PUBLISHED_ONLY", path },
     ]);
   });
 
@@ -79,6 +102,6 @@ describe("a site that registers a service worker", () => {
     ["README.md", 'navigator.serviceWorker.register("/sw.js")'],
     ["src/b.ts", "export {}"],
   ])("%s says nothing", (path, content) => {
-    expect(rootServiceWorkerWarnings([{ path, content }])).toEqual([]);
+    expect(serviceWorkerWarnings([{ path, content }])).toEqual([]);
   });
 });

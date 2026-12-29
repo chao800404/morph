@@ -450,9 +450,13 @@ describe("registered static pages on the production storefront", () => {
       );
       expect(res.status).toBe(200);
       expect(await res.text()).toBe(expectedBody);
-      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
-      expect(res.headers.get("CDN-Cache-Control")).toBeNull();
-      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBeNull();
+      // One shopper's page is kept by nobody; the anonymous one by the
+      // browser alone, as its author asked.
+      expect(res.headers.get("Cache-Control")).toBe(
+        expectSetCookie ? "private, no-store" : "public, max-age=3600",
+      );
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
       if (expectSetCookie) {
         expect(res.headers.get("Set-Cookie")).toContain(cookie!);
       }
@@ -876,8 +880,8 @@ describe("reserved Core API namespace", () => {
   });
 });
 
-it("retires a root service worker before any asset or Worker", async () => {
-  const { service: core, theme, bucket } = service();
+it("retires a root service worker the release has none for", async () => {
+  const { service: core } = service();
   const response = await core.handleRequest(
     new Request("https://" + HOST + "/sw.js", {
       headers: { "Service-Worker": "script" },
@@ -887,8 +891,6 @@ it("retires a root service worker before any asset or Worker", async () => {
   expect(response.headers.get("content-type")).toContain("javascript");
   expect(response.headers.get("cache-control")).toContain("no-store");
   expect(await response.text()).toContain("registration.unregister()");
-  expect(theme.handle).not.toHaveBeenCalled();
-  expect(bucket.get).not.toHaveBeenCalled();
 });
 
 it.each(["/100%25ab", "/x%3Fy"])(

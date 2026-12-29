@@ -73,6 +73,11 @@ export type CanonicalThemeBuildManifest = {
     notFoundHandling?: "404-page";
     /** Fail-closed Pages Functions routes requiring Access or staff auth. */
     protectedRoutes?: readonly PagesProtectedRoute[];
+    /**
+     * Store API addresses the site answers itself (theme-framework/
+     * core-served-routes.ts). Native builds only; absent, Core answers them.
+     */
+    siteRoutes?: string[];
     clientAssetsDirectory?: string;
     previewEntry?: string;
     /**
