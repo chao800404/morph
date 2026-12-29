@@ -710,17 +710,13 @@ packages:
     },
   ];
 
-  it("keeps the project's static renderer and rejects server routes and drift", () => {
-    expect(installed(source()).manager?.version).toBe("8.15.9");
-    expect(refusal(source("server"))).not.toBe("accepted");
-    for (const [from, to] of [
-      ["vite: 6.0.3", "vite: 6.0.4"],
-      ["compiler': 2.10.3", "compiler': 2.7.0"],
-      ["/rollup@4.28.1", "/rollup@4.28.2"],
-    ] as const) {
-      expect(refusal(source().map((file) => ({
-        ...file, content: file.content.replace(from, to),
-      })))).not.toBe("accepted");
+  it("refuses the project before its build, whatever it renders", () => {
+    for (const output of ["static", "server"]) {
+      expect(plan(source(output))).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+        message: expect.stringContaining("astro 5.0.5"),
+      });
     }
   });
 });

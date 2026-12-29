@@ -918,17 +918,8 @@ export function morphAstroBuild(options = {}) {
       },
       "astro:build:start": async () => {
         try {
-          // Astro 5 renders static pages directly without an exported
-          // prerender entry. Still require its resolved all-static route proof.
           const native = options.nativeStatic && adapterlessStatic;
-          const legacyStatic = native && createRequire(import.meta.url)("astro/package.json").version === "5.0.5";
-          if (legacyStatic) {
-            if (!verifiedAllPrerendered || EXPECTED_COLLECTIONS.length || collections.declared.size) {
-              throw new Error("Astro 5 requires verified static routes without Morph collections");
-            }
-          } else {
-            import.meta.resolve(native ? NODE_ENTRY : ADAPTER_ENTRY);
-          }
+          import.meta.resolve(native ? NODE_ENTRY : ADAPTER_ENTRY);
         } catch {
           throw new Error("ASTRO_ADAPTER_INCOMPATIBLE: " + JSON.stringify(ADAPTER_ENTRY) + " does not resolve; the project does not build with an @astrojs/cloudflare Morph can give prerendered pages their content.");
         }

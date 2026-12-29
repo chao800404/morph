@@ -19,10 +19,10 @@ probes only.
 | [astrowind](https://github.com/arthelokyo/astrowind/tree/14e1a691f80548dcc36370847b1a02c0d0b12821) | 175 | @astrojs/compiler-rs 0.3.2 |
 | [astro-paper](https://github.com/satnaing/astro-paper/tree/217c4e3362aa481951a6e1cc8ebde4a468f1074c) | 150 | astro 7.4.12 |
 | [ScrewFast](https://github.com/mearashadowfax/ScrewFast/tree/6e5be2404c073dcca4d4a3f3e175548bf9c3bac3) | 250 | @astrojs/compiler-rs 0.5.2 |
-| [astro-nano](https://github.com/markhorn-dev/astro-nano/tree/66aa017d614828ba5dba02a9e51a1a714850ad31) | 67 | astro 5.0.5 |
-| [fuwari](https://github.com/saicaca/fuwari/tree/6d39b0dec41282e7852e23e032998a5789abee28) | Blocked | JPEG signature on a PNG path |
+| [astro-nano](https://github.com/markhorn-dev/astro-nano/tree/66aa017d614828ba5dba02a9e51a1a714850ad31) | 67 | Not supported: Astro 5 (5.0.5) |
+| [fuwari](https://github.com/saicaca/fuwari/tree/6d39b0dec41282e7852e23e032998a5789abee28) | Blocked | Not supported: Astro 5; also a JPEG signature on a PNG path |
 | [tanstack-start-dashboard](https://github.com/Kiranism/tanstack-start-dashboard/tree/95cb452f1ff4501bc6da19171515e429fc550973) | 317 | @tanstack/react-start 1.169.3 |
-| [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | Blocked | SVG DOCTYPE |
+| [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | 1381 | No Cloudflare config (Nitro); the SVG DOCTYPE is a one-click fix on import |
 | [octochangelog](https://github.com/Belco90/octochangelog/tree/b5a7b1ff6587ca76a738ec062d29081cbd773aef) | 154 | @tanstack/react-start 1.167.58 |
 
 ## Staging acceptance, 2026-12-29
@@ -90,9 +90,10 @@ version of the same major as the image's toolchain is accepted and the build
 log names both; Vite 8 must be at least 8.3.7 (GHSA-p4f5-76q4-ffq7), and
 `@astrojs/compiler-rs` must share the editor parser's minor. Anything else is
 refused with `UNSUPPORTED_THEME_TOOLCHAIN`, which names the package and the
-reason, and the site's source is left as it is. Astro 5 and 6 projects are
-outside this, except the static graphs already listed, and so are TanStack
-Start projects, whose versions stay exact.
+reason, and the site's source is left as it is. Astro 5 is not
+supported and is refused before the build. Astro 6 projects are outside this,
+except the static graph already listed, and so are TanStack Start projects,
+whose versions stay exact.
 
 Which Cloudflare config file a site needs follows what its own build would
 accept. With `@astrojs/cloudflare` 15 that is `cloudflare.config.ts`; a site
