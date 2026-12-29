@@ -464,6 +464,36 @@ function extensionOf(path: string): string {
 }
 
 /**
+ * Extensible allowlist of typed, non-executable public web and agent discovery
+ * documents permitted directly under `public/.well-known/`.
+ *
+ * All other hidden files and paths (e.g., `secrets.json`, `config.json`,
+ * images, scripts, or nested `.well-known/` folders) remain refused as
+ * `"hidden-file"`, and every admitted file still goes through MIME, JSON/UTF-8,
+ * size, and route-collision checks.
+ */
+const ALLOWED_WELL_KNOWN_EXACT_PATHS: ReadonlySet<string> = new Set([
+  "/.well-known/security.txt",
+  "/.well-known/gpc.json",
+  "/.well-known/assetlinks.json",
+  "/.well-known/ai-plugin.json",
+  "/.well-known/glama.json",
+  "/.well-known/mcp.json",
+  "/.well-known/mcp/server-card.json",
+  "/.well-known/agent-skills/index.json",
+]);
+
+const ALLOWED_WELL_KNOWN_SKILL_RE =
+  /^\/\.well-known\/agent-skills\/[a-z0-9][a-z0-9-]{0,63}\/SKILL\.md$/;
+
+export function isAllowedWellKnownPublicPath(urlPath: string): boolean {
+  return (
+    ALLOWED_WELL_KNOWN_EXACT_PATHS.has(urlPath) ||
+    ALLOWED_WELL_KNOWN_SKILL_RE.test(urlPath)
+  );
+}
+
+/**
  * Whether a file may be served from `public/`, and at which URL.
  *
  * `routePaths` are the Theme's routes as the registry names them. Only a
@@ -485,9 +515,7 @@ export function checkThemePublicPath(
   // Discovery documents still go through normal MIME, byte and route checks.
   if (
     segments.some((segment) => segment.startsWith(".")) &&
-    !/^\/\.well-known\/(?:security\.txt|agent-skills\/(?:index\.json|[a-z0-9][a-z0-9-]{0,63}\/SKILL\.md))$/.test(
-      urlPath,
-    )
+    !isAllowedWellKnownPublicPath(urlPath)
   ) {
     return { ok: false, reason: "hidden-file" };
   }
