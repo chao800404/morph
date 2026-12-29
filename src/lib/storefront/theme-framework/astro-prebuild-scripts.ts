@@ -118,15 +118,23 @@ export function planAuthorSteps(
 } {
   const pkg = files.find(f => f.path === "package.json");
   if (!pkg) return { ok: true };
-  const notRun = (detail: string) => ({
-    ok: true as const,
-    warning: {
-      code: "NATIVE_BUILD_STEPS_NOT_RUN",
-      path: "package.json",
-      message: `${detail}. Only \`${framework} build\` was run; nothing else in the build script was, so its output may be missing files.`,
-    },
-  });
   let scripts: Record<string, unknown>;
+  const notRun = (detail: string) => {
+    // Astro's own prebuild plan runs or refuses `prebuild` by itself.
+    const steps = [framework === "vite" ? scripts.prebuild : undefined, scripts.build, scripts.postbuild]
+      .flatMap((text) => (typeof text === "string" ? text.split("&&") : []))
+      .map((step) => step.trim())
+      .filter((step) => step && step !== `${framework} build`)
+      .map((step) => `\`${step.length > 120 ? `${step.slice(0, 120)}…` : step}\``);
+    return {
+      ok: true as const,
+      warning: {
+        code: "NATIVE_BUILD_STEPS_NOT_RUN",
+        path: "package.json",
+        message: `${detail}. Morph ran only \`${framework} build\`. Not run: ${steps.slice(0, 8).join(", ")}${steps.length > 8 ? `, and ${steps.length - 8} more` : ""}. Files they write or checks they make are missing from this build.`,
+      },
+    };
+  };
   try {
     scripts = JSON.parse(pkg.content)?.scripts ?? {};
   } catch {

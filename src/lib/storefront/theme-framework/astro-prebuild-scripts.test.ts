@@ -338,6 +338,16 @@ describe("ordered author steps", () => {
     expect(plan.command.slice(0, 2)).toEqual(["astro", "build"]);
     expect(plan.warnings?.map((w) => w.code)).toContain("NATIVE_BUILD_STEPS_NOT_RUN");
   });
+  it("names every step it did not run, through the pre and post scripts", () => {
+    const plan = planNativeAstroBuild(astroBaseFiles({
+      build: "astro check && astro build | cat && node verify.mjs",
+      postbuild: "node copy.mjs",
+    }));
+    if (!plan.ok) throw new Error(plan.message);
+    const message = plan.warnings?.find((w) => w.code === "NATIVE_BUILD_STEPS_NOT_RUN")?.message;
+    for (const step of ["`astro check`", "`astro build | cat`", "`node verify.mjs`", "`node copy.mjs`"])
+      expect(message).toContain(step);
+  });
   it.each([
     ["rm -rf dist && astro build", [["rm", "-rf", "dist"]], []],
     ["astro build && cp -r extra dist/extra", [], [["cp", "-r", "extra", "dist/extra"]]],

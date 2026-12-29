@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { takeNewBuildNotes } from "./build-notes";
+import { incompleteBuildNotes, takeNewBuildNotes } from "./build-notes";
 
 const messages = (diagnostics: unknown, shown = new Set<string>()) =>
   takeNewBuildNotes(diagnostics, shown).map(({ message }) => message);
@@ -14,6 +14,24 @@ describe("the notes of a successful build", () => {
     expect(
       messages({ warnings: [{ message: "one" }, { message: "two" }] }, shown),
     ).toEqual(["two"]);
+  });
+
+  it("repeats, until dismissed, that steps of the build script were not run", () => {
+    const shown = new Set<string>();
+    const build = {
+      warnings: [
+        { code: "NATIVE_BUILD_STEPS_NOT_RUN", message: "not run" },
+        { code: "A", message: "one" },
+      ],
+    };
+    expect(takeNewBuildNotes(build, shown)).toEqual([
+      { key: "not run", message: "not run", incomplete: true },
+      { key: "one", message: "one", incomplete: false },
+    ]);
+    expect(messages(build, shown)).toEqual(["not run"]);
+    expect(incompleteBuildNotes(build)).toEqual(["not run"]);
+    expect(incompleteBuildNotes({ warnings: [{ code: "A", message: "one" }] })).toEqual([]);
+    expect(incompleteBuildNotes(null)).toEqual([]);
   });
 
   it("leaves the notes that ask nothing of the author to the build log", () => {

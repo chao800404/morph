@@ -47,11 +47,16 @@ control, never staging evidence.
   against the first release.
 - A rollback is live in the database at once; Cloudflare took up to about a
   minute to stop answering some requests with the previous Worker version, as it
-  does for any Worker deployment.
+  does for any Worker deployment. During that minute two requests can get
+  different releases. No cache is purged: Core's page cache key holds the
+  release, build and content publication, so a rollback reads other entries.
+  `MORPH_RELEASE_WORKER_MATCH=1` would answer 503 instead of the wrong release;
+  it is off, because a minute of errors is worse for a shopper.
 - A root-scope service worker (Web-Osu-Mania's `/sw.js`) is answered with one
   that unregisters itself. It would otherwise stand between the browser and
   Core's own `/__morph` routes on the same host, so offline play is not
-  supported.
+  supported yet. The build says so (`NATIVE_SERVICE_WORKER_NOT_RUN`). Running
+  one needs staff sign-in and storage moved off the site's host first.
 - The Atlas site needs its Git history to build and is not covered.
 
 ## Build scripts
@@ -61,7 +66,9 @@ framework's own build: the site's tools, its Node or Bun scripts, `cp`, `mkdir`,
 `mv`, `rm`, and aliases of these. They run in order, without a shell and without
 network, and a step that fails stops the build. A script that cannot be read
 whole (a pipe, a variable, `wrangler types`) runs the framework's build alone,
-and the build carries `NATIVE_BUILD_STEPS_NOT_RUN` naming the step.
+and the build carries `NATIVE_BUILD_STEPS_NOT_RUN` listing every step that was
+not run. The editor shows it after each such build, and publishing one asks the
+author first: a step left out may be the site's own check.
 
 ## Release exercise
 

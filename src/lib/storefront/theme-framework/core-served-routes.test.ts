@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { coreServedRouteWarnings } from "./core-served-routes";
+import {
+  coreServedRouteWarnings,
+  rootServiceWorkerWarnings,
+} from "./core-served-routes";
 
 const flagged = (...paths: string[]) =>
   coreServedRouteWarnings(paths).map(({ path }) => path);
@@ -55,5 +58,27 @@ describe("a Theme route at an address Core answers itself", () => {
     const warnings = coreServedRouteWarnings(files);
     expect(warnings).toHaveLength(1);
     for (const file of files) expect(warnings[0]!.message).toContain(file);
+  });
+});
+
+describe("a site that registers a service worker", () => {
+  it.each([
+    ["src/routes/__root.tsx", 'const s = new Serwist("/sw.js", { scope: "/" });'],
+    ["src/layouts/Base.astro", 'navigator.serviceWorker.register("/sw.js")'],
+    ["public/app.js", "navigator.serviceWorker?.register('/sw.js')"],
+    ["src/main.ts", 'import { registerSW } from "virtual:pwa-register";'],
+    ["astro.config.mjs", 'import pwa from "@vite-pwa/astro";'],
+  ])("is told at %s that it does not run", (path, content) => {
+    expect(rootServiceWorkerWarnings([{ path, content }])).toMatchObject([
+      { code: "NATIVE_SERVICE_WORKER_NOT_RUN", path },
+    ]);
+  });
+
+  it.each([
+    ["src/a.ts", "navigator.serviceWorker.getRegistrations()"],
+    ["README.md", 'navigator.serviceWorker.register("/sw.js")'],
+    ["src/b.ts", "export {}"],
+  ])("%s says nothing", (path, content) => {
+    expect(rootServiceWorkerWarnings([{ path, content }])).toEqual([]);
   });
 });

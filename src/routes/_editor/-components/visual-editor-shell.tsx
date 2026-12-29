@@ -1,5 +1,5 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
-import { takeNewBuildNotes } from "./build-notes";
+import { incompleteBuildNotes, takeNewBuildNotes } from "./build-notes";
 import { IsolatedPreviewFrame } from "./isolated-preview-frame";
 import { loadOrExplain } from "./lazy-workspace";
 import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
@@ -7911,6 +7911,10 @@ export function VisualEditorShell({
   const buildWaitAbortRef = useRef<AbortController | null>(null);
   const buildIdRef = useRef<string | null>(null);
   const shownBuildNotesRef = useRef(new Set<string>());
+  /** What the author agreed, this session, to publish without. */
+  const acceptedIncompleteBuildRef = useRef(new Set<string>());
+  /** Set once `handlePublish` exists: publishes again after that. */
+  const publishAgainRef = useRef<() => Promise<void>>(async () => {});
   const abortBuildWait = useCallback((reason: "user" | "unmount") => {
     const controller = buildWaitAbortRef.current;
     if (!controller || controller.signal.aborted) return;
@@ -14606,6 +14610,27 @@ export function VisualEditorShell({
         return;
       }
 
+      // The site's own script may check the site or write part of it. Going
+      // live without that is the author's decision, never a default.
+      const leftOut = incompleteBuildNotes(publishBuild?.diagnosticsJson);
+      if (
+        leftOut.some((note) => !acceptedIncompleteBuildRef.current.has(note))
+      ) {
+        toast.warning(`Not published. ${leftOut.join(" ")}`, {
+          id: "publish-incomplete-build",
+          duration: Infinity,
+          action: {
+            label: "Publish anyway",
+            onClick: () => {
+              for (const note of leftOut)
+                acceptedIncompleteBuildRef.current.add(note);
+              void publishAgainRef.current();
+            },
+          },
+        });
+        return;
+      }
+
       // The layout revision this publish's own preparation left stands for
       // the one the author confirmed; kept so a rebuild repeats this scope.
       const sealedScope = publishScopeAfterPreparation(
@@ -14649,6 +14674,12 @@ export function VisualEditorShell({
       workspaceScope,
     ],
   );
+
+  publishAgainRef.current = async () => {
+    const scope = lastPublishScopeRef.current;
+    if (!scope) return;
+    await handlePublish(scope, lastPublishNoteRef.current);
+  };
 
   rebuildAndPublishRef.current = async () => {
     const scope = lastPublishScopeRef.current;
@@ -15933,7 +15964,10 @@ export function VisualEditorShell({
             build.diagnosticsJson,
             shownBuildNotesRef.current,
           )) {
-            toast.warning(note.message, { id: note.key, duration: 20_000 });
+            toast.warning(note.message, {
+              id: note.key,
+              duration: note.incomplete ? Infinity : 20_000,
+            });
           }
           let token = (buildResult.data as StorefrontThemeBuildPreviewDTO)
             .previewToken;
