@@ -1595,11 +1595,21 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       });
     }
     // A build that succeeded is held to the per-file limit over everything
-    // it left, before anything is read. A failed build's workspace is only
-    // asked for its records, and no read is larger than the limit either way.
+    // it left, before anything is read. Exact admitted binary source inputs
+    // under `src/` (e.g., high-res images resized into smaller outputs) are
+    // not build outputs and are exempt; all outputs remain strictly bounded.
     if (!buildFailure) {
+      const admittedSourceInputs = new Set(
+        (input.binaryFiles ?? [])
+          .filter((file) => file.path.startsWith("src/"))
+          .map((file) => `${file.path}\0${file.sizeBytes}\0${file.digest}`),
+      );
       const oversized = listed.find(
-        (file) => file.size > this.maxOutputFileBytes,
+        (file) =>
+          file.size > this.maxOutputFileBytes &&
+          !admittedSourceInputs.has(
+            `${file.path}\0${file.size}\0${file.sha256}`,
+          ),
       );
       if (oversized) {
         return fail(

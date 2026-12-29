@@ -16,9 +16,12 @@ import {
   checkThemeBinaryPath,
   checkThemePublicFiles,
   isPagesPublicConfigPath,
+  maxBinaryFileBytesForPath,
   THEME_PUBLIC_LIMITS as limits,
+  THEME_SOURCE_ASSET_LIMITS,
 } from "./theme-public-files";
 import { checkThemePublicBytes } from "./theme-public-bytes";
+import { validateLosslessUtf8SourceBytes } from "./utf8-source-validation";
 
 const excluded =
   /^(?:node_modules|\.git|dist|\.astro|\.wrangler|__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini|\.env.*|\.dev\.vars.*|\._.*)$/i;
@@ -310,6 +313,8 @@ export type TextStoragePlan = Readonly<{
   textBlobPaths: ReadonlySet<string>;
   inlineJsonBytes: number;
   estimatedRequestBodyBytes: number;
+  /** Source files containing sparse literal NUL bytes preserved verbatim in R2. */
+  nulPreservedPaths?: ReadonlySet<string>;
 }>;
 
 /**
@@ -637,13 +642,15 @@ export function validateImport(
     seen.add(f.path);
     if (kind === "binary") {
       // Bound each file before cumulative size so one oversized file is not
-      // misreported as a total-size failure.
-      if (f.size > limits.maxFileBytes)
+      // misreported as a total-size failure. src/ build inputs allow 64 MiB;
+      // public/ static outputs stay bound to Cloudflare's 25 MiB limit.
+      const fileLimit = maxBinaryFileBytesForPath(f.path);
+      if (f.size > fileLimit)
         throw singleFileTooLargeRefusal(
           "binary",
           f.path,
           f.size,
-          limits.maxFileBytes,
+          fileLimit,
         );
       binaries.push(f);
       binary += f.size;
@@ -816,7 +823,8 @@ export async function reviewImport(
   options?: ReviewImportOptions,
 ): Promise<ReadyImport | ImportProblems> {
   function oversizedImportMessage(path: string): string {
-    const limit = formatSizeWithBytes(limits.maxFileBytes);
+    const fileLimit = maxBinaryFileBytesForPath(path);
+    const limit = formatSizeWithBytes(fileLimit);
     return path.startsWith("src/")
       ? `Exceeds Morph's ${limit} source import limit. Cloudflare checks the built output separately. Excluding source files may invalidate build integrity checks.`
       : `Exceeds Cloudflare's ${limit} static asset limit. Optimize/resize this image, serve it from R2, or explicitly exclude it from this import if it is an unused archive file.`;
@@ -836,6 +844,7 @@ export async function reviewImport(
   const skipped: string[] = [];
   const excludedItems: Sized[] = [];
   const files: Planned[] = [];
+  const nulPreservedPaths = new Set<string>();
   const textEntriesForPlan: Array<{ path: string; size: number; content?: string }> = [];
   const otherPathsForPlan: string[] = [];
   const roots = new Set(
@@ -956,7 +965,8 @@ export async function reviewImport(
     }
     const size = bytes.length;
     if (kind === "binary") {
-      if (size > limits.maxFileBytes) {
+      const binaryMaxBytes = maxBinaryFileBytesForPath(path);
+      if (size > binaryMaxBytes) {
         if (largeSite) {
           issues.push({
             path,
@@ -969,7 +979,7 @@ export async function reviewImport(
           "binary",
           path,
           size,
-          limits.maxFileBytes,
+          binaryMaxBytes,
         );
       }
       if (binaryCount + 1 > limits.maxFiles) {
@@ -1046,6 +1056,16 @@ export async function reviewImport(
         continue;
       }
       if (content.includes("\0")) {
+        // Preserve legitimate UTF-8 source files with sparse literal NUL bytes
+        // verbatim in R2 (`encoding = "utf8-blob"`) so upstream SHA-256 checks
+        // never break. Refuse binaries or control-byte-heavy payloads.
+        const losslessCheck = validateLosslessUtf8SourceBytes(bytes);
+        if (losslessCheck.ok) {
+          nulPreservedPaths.add(path);
+          files[count - 1] = storedTextBlob(path, bytes, textBytes);
+          textEntriesForPlan.push({ path, size });
+          continue;
+        }
         const lines = findNullByteLines(content);
         const action = safeTextImportFix(path, content);
         const lineText =
@@ -1054,7 +1074,7 @@ export async function reviewImport(
             : `${lines.slice(0, 6).join(", ")} (+${lines.length - 6} more)`;
         const issue: ImportIssue = {
           path,
-          message: `Contains literal NUL byte(s) at ${lines.length === 1 ? "line" : "lines"} ${lineText}; changing source bytes can invalidate integrity checks. Do not apply repairs to hash-verified sources.`,
+          message: `Contains literal NUL byte(s) at ${lines.length === 1 ? "line" : "lines"} ${lineText}; ${losslessCheck.reason}`,
           fix: action?.label,
         };
         issues.push(issue);
@@ -1084,13 +1104,31 @@ export async function reviewImport(
       skipped,
       ...(hasExplicitExclusions ? { excluded: excludedItems } : {}),
     };
-    if (largeSite) {
+    if (largeSite || nulPreservedPaths.size > 0) {
       const storagePlan = planTextStorageSplit(
         textEntriesForPlan,
         otherPathsForPlan,
       );
-      ready.textStoragePlan = storagePlan;
-      if (storagePlan.textBlobPaths.size > 0 || hasExplicitExclusions) {
+      if (nulPreservedPaths.size > 0) {
+        const inlinePaths = new Set(storagePlan.inlinePaths);
+        const textBlobPaths = new Set(storagePlan.textBlobPaths);
+        for (const p of nulPreservedPaths) {
+          inlinePaths.delete(p);
+          textBlobPaths.add(p);
+        }
+        ready.textStoragePlan = {
+          ...storagePlan,
+          inlinePaths,
+          textBlobPaths,
+          nulPreservedPaths,
+        };
+      } else {
+        ready.textStoragePlan = storagePlan;
+      }
+      if (
+        largeSite &&
+        (ready.textStoragePlan.textBlobPaths.size > 0 || hasExplicitExclusions)
+      ) {
         const textPathSet = new Set<string>();
         for (const t of textEntriesForPlan) textPathSet.add(t.path);
         const breakdownItems: Array<{
@@ -1152,8 +1190,9 @@ export async function reviewImport(
           continue;
         }
         const nextSize = binaryBytes - size + bytes.length;
+        const binaryMaxBytes = maxBinaryFileBytesForPath(path);
         if (
-          bytes.length > limits.maxFileBytes ||
+          bytes.length > binaryMaxBytes ||
           nextSize > limits.maxTotalBytes
         )
           throw Error("Size limit");
@@ -1194,7 +1233,11 @@ export async function reviewImport(
 
 // JSZip exposes internalStream in its public API but omits it on JSZipObject's TS declaration.
 // Bound inflated output even when the archive lies about its original size.
-function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
+function inflate(
+  file: JSZip.JSZipObject,
+  path: string,
+  maxBytes: number = limits.maxFileBytes,
+): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -1206,9 +1249,9 @@ function inflate(file: JSZip.JSZipObject, path: string): Promise<Uint8Array> {
     stream
       .on("data", (chunk) => {
         size += chunk.length;
-        if (size > limits.maxFileBytes) {
+        if (size > maxBytes) {
           stream.pause();
-          reject(new OversizedZipEntryError(path, limits.maxFileBytes));
+          reject(new OversizedZipEntryError(path, maxBytes));
           return;
         }
         chunks.push(chunk);
@@ -1254,7 +1297,16 @@ export async function zipEntries(data: ArrayBuffer) {
     .filter((f) => !f.dir)
     .map((f) => {
       const path = f.unsafeOriginalName ?? f.name;
-      return { path, read: () => inflate(f, path) };
+      // Single-pass zero-regex fast check; reviewImport/validateImport enforce
+      // exact normalized maxBinaryFileBytesForPath(path) (so public/ stays 25 MiB).
+      const maxBytes =
+        path.startsWith("src/") ||
+        path.includes("/src/") ||
+        path.startsWith("assets/audio/") ||
+        path.includes("/assets/audio/")
+          ? THEME_SOURCE_ASSET_LIMITS.maxFileBytes
+          : limits.maxFileBytes;
+      return { path, read: () => inflate(f, path, maxBytes) };
     });
 }
 

@@ -5916,18 +5916,36 @@ const EditorCodeWorkspaceContent = forwardRef<
                     </Button>
                   </div>
                 ) : textBlobQuery.data && MonacoEditor ? (
-                  <MonacoEditor
-                    height="100%"
-                    path={getThemeModelUri(workspaceScope, activeFilePath)}
-                    language={getLanguage(activeFilePath)}
-                    value={textBlobQuery.data.content}
-                    theme="vs-dark"
-                    options={{
-                      ...MONACO_BASE_EDITOR_OPTIONS,
-                      readOnly: true,
-                      domReadOnly: true,
-                    }}
-                  />
+                  <div className="flex h-full flex-col">
+                    {textBlobQuery.data.content.includes("\0") ? (
+                      <div
+                        className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200"
+                        role="status"
+                      >
+                        Read-only: contains literal NUL (<code>\x00</code>)
+                        bytes preserved verbatim in R2 to keep its original
+                        SHA-256 hash intact for build integrity checks.
+                      </div>
+                    ) : null}
+                    <div className="min-h-0 flex-1">
+                      <MonacoEditor
+                        height="100%"
+                        path={getThemeModelUri(workspaceScope, activeFilePath)}
+                        language={getLanguage(activeFilePath)}
+                        value={
+                          textBlobQuery.data.content.includes("\0")
+                            ? textBlobQuery.data.content.replace(/\0/g, "\\x00")
+                            : textBlobQuery.data.content
+                        }
+                        theme="vs-dark"
+                        options={{
+                          ...MONACO_BASE_EDITOR_OPTIONS,
+                          readOnly: true,
+                          domReadOnly: true,
+                        }}
+                      />
+                    </div>
+                  </div>
                 ) : monacoLoad.status !== "ready" ? (
                   <EditorCodeMonacoStatus
                     state={monacoLoad}
