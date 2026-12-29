@@ -1,5 +1,5 @@
 import { rasterOutputMime } from "./build-public-files";
-import { withAuthorSiteOutput } from "./author-site-output";
+import { withAuthorSiteOutput } from "./site-author-output";
 import { runLocalAuthorSteps, runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {

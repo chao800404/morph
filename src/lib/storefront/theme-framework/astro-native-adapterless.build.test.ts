@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { collectNativeAstroArtifact } from "./astro-native-build";
-import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/author-site-output";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/site-author-output";
 import { heldThemeBuildOutputFiles } from "../compiler/theme-build-artifact-file.test-support";
 import {
   astroArtifactLeaks,

@@ -40,7 +40,7 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import { nativeImportGuardPluginSource } from "./tanstack-start-native-wrapper";
-import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/author-site-output";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/site-author-output";
 import { themeWorkerBundleGuardPluginSource } from "../compiler/theme-worker-graph-guard";
 import {
   astroRouteManifestHookSource,
@@ -999,7 +999,7 @@ export function morphAstroBuild(options = {}) {
         }
         record(PAGES, { done: true });
         // The project names no adapter: its own steps look for these files in
-        // dist/ (author-site-output.ts).
+        // dist/ (site-author-output.ts).
         if (prerenderEveryRoute && !options.nativeStatic) {
           fs.writeFileSync(
             path.join(root, AUTHOR_SITE_OUTPUT),

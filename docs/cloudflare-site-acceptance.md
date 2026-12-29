@@ -88,7 +88,7 @@ Morph's side:
   raised limits and `exports` are refused by name.
 - **Steps after the build.** A site that names no adapter finds its files in
   `dist/`, as outside Morph, whichever directory the adapter Morph adds used
-  (`author-site-output.ts`). A search index written there is published.
+  (`site-author-output.ts`). A search index written there is published.
 
 ## Build scripts
 

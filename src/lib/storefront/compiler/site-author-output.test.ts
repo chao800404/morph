@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AUTHOR_SITE_OUTPUT_PATH,
   withAuthorSiteOutput,
-} from "./author-site-output";
+} from "./site-author-output";
 import { CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY } from "../theme-framework/cloudflare-build-output";
 
 const roots: string[] = [];

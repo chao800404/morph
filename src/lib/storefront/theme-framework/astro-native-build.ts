@@ -23,7 +23,7 @@ import {
   astroNonCollectionDynamicTemplates,
   astroStaticPagePaths,
 } from "../compiler/astro-static-page-paths";
-import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/author-site-output";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/site-author-output";
 import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";

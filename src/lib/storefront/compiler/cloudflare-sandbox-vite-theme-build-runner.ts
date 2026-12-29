@@ -1,4 +1,4 @@
-import { withAuthorSiteOutput } from "./author-site-output";
+import { withAuthorSiteOutput } from "./site-author-output";
 import { runContainerAuthorSteps, runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";

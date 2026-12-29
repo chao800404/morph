@@ -330,10 +330,15 @@ export function resolveAstroDesignSelection(
   }
   if (!instance || instance.componentDigest !== request.sourceDigest) {
     // The location never confirms anything; it only words a refusal. Another
-    // file than the instance's component is a component inside it, which a
-    // reload cannot change.
+    // file than the page's or the instance's component is a component inside
+    // it, which a reload cannot change.
     const clickedFile = request.sourceLocation.replace(/:\d+:\d+$/, "");
-    if (instance && clickedFile && clickedFile !== instance.componentPath) {
+    if (
+      instance &&
+      clickedFile &&
+      clickedFile !== instance.componentPath &&
+      clickedFile !== view.routeFile
+    ) {
       return { status: "refused", hint: OUTSIDE_SECTION_HINT };
     }
     return {
