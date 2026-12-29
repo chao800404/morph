@@ -448,4 +448,63 @@ fs.writeFileSync(path.join(process.cwd(), "public/out-c/s0.txt"), "SCRIPT_C_V2")
       expect(badRes.code).toBe("NATIVE_PREBUILD_UNSUPPORTED");
     }
   });
+
+  it("keeps a reused workspace's outputs current across steps and complete in the cache", async () => {
+    const root = await makeTmp("morph-prebuild-warm-");
+    const stores = createDiskPrebuildStores(await makeTmp("morph-prebuild-warm-store-"));
+    const site = (data: string, note = "") => [
+      {
+        path: "package.json",
+        content: JSON.stringify({
+          type: "module",
+          scripts: { prebuild: "node scripts/a.mjs && node scripts/b.mjs" },
+        }),
+      },
+      { path: "data/in.txt", content: data },
+      {
+        path: "scripts/a.mjs",
+        content: `import fs from "node:fs";
+fs.mkdirSync("public/a", { recursive: true });
+fs.writeFileSync("public/a/one.txt", fs.readFileSync("data/in.txt", "utf8"));
+`,
+      },
+      {
+        // Leaves an output that already exists alone, as image generators do.
+        path: "scripts/b.mjs",
+        content: `import fs from "node:fs";
+${note}
+fs.mkdirSync("public/b", { recursive: true });
+fs.writeFileSync("public/b/two.txt", "b:" + fs.readFileSync("public/a/one.txt", "utf8"));
+if (!fs.existsSync("public/b/once.txt")) fs.writeFileSync("public/b/once.txt", "once");
+`,
+      },
+    ];
+    const run = async (workspaceRoot: string, files: ReturnType<typeof site>) => {
+      await writeFiles(workspaceRoot, files);
+      const result = await ensurePrebuildGeneratedAssets({
+        workspaceRoot,
+        files,
+        scope: "warm",
+        ...stores,
+      });
+      expect(["generated", "cache-hit"]).toContain(result.status);
+    };
+    const seen: string[] = [];
+    const listed: boolean[] = [];
+    for (const value of ["1", "2", "3", "4", "5"]) {
+      await run(root, site(value));
+      seen.push(await fs.readFile(path.join(root, "public/b/two.txt"), "utf8"));
+      listed.push((await readGeneratedPrebuildPaths(root)).has("public/b/once.txt"));
+    }
+    expect.soft(seen).toEqual(["b:1", "b:2", "b:3", "b:4", "b:5"]);
+    // Unlisted, a generated file would pass for one the author wrote.
+    expect.soft(listed).toEqual([true, true, true, true, true]);
+    // Step b changes, so it runs again beside its own earlier outputs; what it
+    // caches must still fill an empty workspace.
+    const edited = site("5", "// edited");
+    await run(root, edited);
+    const fresh = await makeTmp("morph-prebuild-fresh-");
+    await run(fresh, edited);
+    expect(await fs.readFile(path.join(fresh, "public/b/once.txt"), "utf8")).toBe("once");
+  }, 60_000);
 });

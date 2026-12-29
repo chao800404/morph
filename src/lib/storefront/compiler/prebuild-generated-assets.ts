@@ -1504,6 +1504,32 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
   const nodeExe = args.nodeExecutable ?? process.execPath;
 
   const prevMarkerPaths = await readGeneratedPrebuildPaths(rootReal);
+  /**
+   * What an earlier run left in this workspace that no step of this run has
+   * produced yet. An earlier step's output is an input of the next one, so it
+   * stops being stale (and starts counting in cache keys) once written.
+   */
+  const stalePaths = () =>
+    new Set(
+      [...prevMarkerPaths].filter(
+        (rel) =>
+          !priorOutputs.has(rel) &&
+          !authoredPaths.has(rel) &&
+          isSafeGeneratedRelativePath(rel),
+      ),
+    );
+  const removeStaleOutputs = async () => {
+    for (const rel of stalePaths()) {
+      const target = path.join(rootReal, rel);
+      const parentReal = await fs.realpath(path.dirname(target)).catch(() => null);
+      if (
+        parentReal &&
+        (parentReal === rootReal || isStrictlyInside(rootReal, parentReal))
+      ) {
+        await fs.rm(target, { force: true });
+      }
+    }
+  };
 
   for (let i = 0; i < prebuild.scripts.length; i += 1) {
     const script = prebuild.scripts[i]!;
@@ -1538,7 +1564,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
         textDigests,
         binaryDigests,
         priorOutputs,
-        excludedGeneratedPaths: prevMarkerPaths,
+        excludedGeneratedPaths: stalePaths(),
       });
       stepCacheKey = computed.cacheKey;
       stepDependsOnSrc = computed.dependsOnSrc;
@@ -1608,6 +1634,8 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       };
     }
 
+    // A script that skips outputs it finds would leave them out of the cache.
+    await removeStaleOutputs();
     const before = await listWorkspaceFilesWithStats(rootReal);
     const traceFilePath = path.join(
       rootReal,
@@ -1780,7 +1808,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       textDigests,
       binaryDigests,
       priorOutputs,
-      excludedGeneratedPaths: new Set([...prevMarkerPaths, ...selfOutputSet]),
+      excludedGeneratedPaths: new Set([...stalePaths(), ...selfOutputSet]),
     });
     stepCacheKey = computedNew.cacheKey;
     stepDependsOnSrc = computedNew.dependsOnSrc;
@@ -1890,6 +1918,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       );
     }
   }
+  await removeStaleOutputs();
   await writeGeneratedMarker(rootReal, compositeCacheKey, allGeneratedFiles);
   args.onProgress?.({
     phase: "done",
