@@ -25,6 +25,44 @@ probes only.
 | [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | Blocked | SVG DOCTYPE |
 | [octochangelog](https://github.com/Belco90/octochangelog/tree/b5a7b1ff6587ca76a738ec062d29081cbd773aef) | 154 | @tanstack/react-start 1.167.58 |
 
+## Staging acceptance, 2026-12-29
+
+Six of the sites above, imported from their own ZIP and run on the staging
+deployment. Nothing in a site was changed to make it pass. "Native" is what the
+same source does under its own toolchain or on its author's own site; it is a
+control, never staging evidence.
+
+| Site | Import | Live Preview | Visual editing | Build | Publish | Rollback | The site's own features | Left |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| karngyan.com | pass | pass | pass | pass | pass | pass | pages, client navigation, sitemap | none known |
+| mkgame-sudoku | pass | pass | pass | pass | pass | pass | `/play` runs; a React text mismatch when the browser is Chinese is the site's (it renders English on the server) | none known |
+| effect-institute | pass | pass | pass | pass | pass | pass | chapters, fonts, OG images; its `narrate` and `check-dist` steps run in the build | none known |
+| AstroWind | pass | pass | pass | pass | pass | pass | pages, colour scheme, RSS, sitemap, 404, `_headers` | none known |
+| cocktail.glass | pass | pass | pass | pass | pass | pass | filters, Pages Functions, middleware, `_redirects`, `_headers`, Markdown answers, MCP; `/admin/stats` is refused without Cloudflare Access | `/api/photos` needs the site's own storage |
+| Web-Osu-Mania | pass | pass | pass | pass | pass | pass | pages, updates, settings | beatmap API needs osu! credentials, 500 natively too; its offline worker is retired, see below |
+
+- **Visual editing** means the edit was saved, shown, and still there after the
+  editor was reloaded. **Publish** compared the public page before and after the
+  second release: its text or asset names changed. **Rollback** compared it again
+  against the first release.
+- A rollback is live in the database at once; Cloudflare took up to about a
+  minute to stop answering some requests with the previous Worker version, as it
+  does for any Worker deployment.
+- A root-scope service worker (Web-Osu-Mania's `/sw.js`) is answered with one
+  that unregisters itself. It would otherwise stand between the browser and
+  Core's own `/__morph` routes on the same host, so offline play is not
+  supported.
+- The Atlas site needs its Git history to build and is not covered.
+
+## Build scripts
+
+`scripts.build` (and `prebuild`, `postbuild`) may run steps before and after the
+framework's own build: the site's tools, its Node or Bun scripts, `cp`, `mkdir`,
+`mv`, `rm`, and aliases of these. They run in order, without a shell and without
+network, and a step that fails stops the build. A script that cannot be read
+whole (a pipe, a variable, `wrangler types`) runs the framework's build alone,
+and the build carries `NATIVE_BUILD_STEPS_NOT_RUN` naming the step.
+
 ## Release exercise
 
 Web-Osu-Mania declares a single offline document. Its Vite configuration and
