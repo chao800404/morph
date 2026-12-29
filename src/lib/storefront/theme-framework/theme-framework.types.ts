@@ -221,6 +221,8 @@ export type ThemeFrameworkAdapter = Readonly<{
       artifactEntry: string;
       verifyArtifact(input: {
         staticEntry?: string;
+        /** The entry the collected Worker config names. */
+        workerEntry?: string;
         artifactPaths: ReadonlySet<string>;
         routeRegistry: ThemeRouteRegistry | null;
         contentSnapshot: ThemeBuildContentSnapshot | undefined;
@@ -228,6 +230,7 @@ export type ThemeFrameworkAdapter = Readonly<{
       manifestMetadata(
         routeRegistry: ThemeRouteRegistry | null,
         staticEntry?: string,
+        workerEntry?: string,
       ): Record<string, unknown>;
     }>;
   }>;

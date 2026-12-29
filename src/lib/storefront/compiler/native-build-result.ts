@@ -335,9 +335,13 @@ export async function nativeBuildResult(options: {
 
   const staticEntry =
     "staticEntry" in collected ? collected.staticEntry : undefined;
+  // The collector read it from the Worker config the build wrote and checked
+  // it: Nitro names `index.mjs` where the Cloudflare plugin names `index.js`.
+  const workerEntry = collected.workerEntry;
   try {
     native.verifyArtifact({
       staticEntry,
+      workerEntry,
       artifactPaths: new Set(artifacts.map((artifact) => artifact.path)),
       routeRegistry,
       contentSnapshot: input.contentSnapshot,
@@ -351,7 +355,7 @@ export async function nativeBuildResult(options: {
 
   const manifest: ThemeBuildArtifactManifest = {
     entry: input.entry,
-    artifactEntry: staticEntry ?? native.artifactEntry,
+    artifactEntry: staticEntry ?? workerEntry ?? native.artifactEntry,
     filesCount: input.files.length,
     inputHash: input.inputHash,
     bundleFiles: artifacts.map((artifact) => ({
@@ -370,8 +374,11 @@ export async function nativeBuildResult(options: {
     // manifest as it was.
     metadata:
       "metadata" in collected && collected.metadata
-        ? { ...native.manifestMetadata(routeRegistry), ...collected.metadata }
-        : native.manifestMetadata(routeRegistry, staticEntry),
+        ? {
+            ...native.manifestMetadata(routeRegistry, undefined, workerEntry),
+            ...collected.metadata,
+          }
+        : native.manifestMetadata(routeRegistry, staticEntry, workerEntry),
   };
   addLog(
     "info",

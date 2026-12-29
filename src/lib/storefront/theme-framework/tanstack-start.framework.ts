@@ -137,7 +137,12 @@ export const tanstackStartFramework: ThemeFrameworkAdapter = {
       },
       collect: collectNativeStartArtifact,
       artifactEntry: WORKER_ENTRY,
-      verifyArtifact({ artifactPaths, routeRegistry, contentSnapshot }) {
+      verifyArtifact({
+        artifactPaths,
+        routeRegistry,
+        contentSnapshot,
+        workerEntry = WORKER_ENTRY,
+      }) {
         // The pages the build's content says are prerendered, by the same
         // rule as a platform build; whether to prerender is the project's
         // own config's to say, and a build that does not is refused here.
@@ -148,9 +153,9 @@ export const tanstackStartFramework: ThemeFrameworkAdapter = {
             artifactPaths,
           );
         }
-        if (!artifactPaths.has(WORKER_ENTRY)) {
+        if (!artifactPaths.has(workerEntry)) {
           throw new Error(
-            `INCOMPLETE_START_ARTIFACT: The native build did not produce ${WORKER_ENTRY}.`,
+            `INCOMPLETE_START_ARTIFACT: The native build did not produce ${workerEntry}.`,
           );
         }
         if (
@@ -163,11 +168,15 @@ export const tanstackStartFramework: ThemeFrameworkAdapter = {
           );
         }
       },
-      manifestMetadata: (routeRegistry) => ({
+      manifestMetadata: (
+        routeRegistry,
+        _staticEntry,
+        workerEntry = WORKER_ENTRY,
+      ) => ({
         router: "tanstack-start",
         runtime: "cloudflare-worker",
         build: "native",
-        workerEntry: WORKER_ENTRY,
+        workerEntry,
         clientAssetsDirectory: CLIENT_ASSETS_DIRECTORY,
         ...(routeRegistry ? { routes: routeRegistry.routes } : {}),
       }),
