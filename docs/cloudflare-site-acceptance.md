@@ -85,9 +85,14 @@ two starts after the container had stopped, from the site snapshot.
 
 ## Toolchain versions
 
-A site's lockfile must resolve to a Vite and Astro version the image carries;
-any other is refused with `UNSUPPORTED_THEME_TOOLCHAIN` and its source is left
-as it is. A site created today can resolve to a newer Vite than that.
+An Astro 7 site is built with the versions its own lockfile names. A stable
+version of the same major as the image's toolchain is accepted and the build
+log names both; Vite 8 must be at least 8.3.7 (GHSA-p4f5-76q4-ffq7), and
+`@astrojs/compiler-rs` must share the editor parser's minor. Anything else is
+refused with `UNSUPPORTED_THEME_TOOLCHAIN`, which names the package and the
+reason, and the site's source is left as it is. Astro 5 and 6 projects are
+outside this, except the static graphs already listed, and so are TanStack
+Start projects, whose versions stay exact.
 
 ## Release exercise
 
