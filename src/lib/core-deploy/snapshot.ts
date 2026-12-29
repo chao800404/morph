@@ -11,8 +11,8 @@ import path from "node:path";
  *
  * - the build output (`dist/`: the Worker, its assets, the config itself);
  * - the D1 `migrations_dir`;
- * - each container's Dockerfile, and every file its `COPY`/`ADD` instructions
- *   take from the build context.
+ * - each container's Dockerfile, and everything its `COPY`/`ADD` instructions
+ *   and `RUN --mount=type=bind` mounts take from the build context.
  *
  * The config written into the snapshot is the checked artifact with exactly
  * one change: the paths of container image builds (`image` and
@@ -93,8 +93,40 @@ function moveImageBuilds(config: Json, root: string, configDir: string, dir: str
   return builds.length > 0;
 }
 
+/** A context path as the snapshot can hold it, or a refusal. */
+function contextSource(source: string, line: string): string {
+  if (/[*?[\]]/.test(source)) throw new SnapshotRefusal(`Dockerfile: "${line}" uses a wildcard source; list the files.`);
+  const normalized = path.posix.normalize(source);
+  if (normalized.startsWith("..") || path.posix.isAbsolute(normalized)) {
+    throw new SnapshotRefusal(`Dockerfile: "${line}" copies from outside the build context.`);
+  }
+  return normalized;
+}
+
 /**
- * The context paths a Dockerfile copies in. Only plain sources are accepted:
+ * The context path one `RUN --mount=` reads, or null for a mount that does not
+ * read the context (cache, tmpfs, secret, ssh, or a bind `from` another
+ * stage). `type` defaults to bind, as in BuildKit.
+ */
+function bindMountSource(mount: string, line: string): string | null {
+  if (/["'$]/.test(mount)) throw new SnapshotRefusal(`Dockerfile: cannot parse the mount in "${line}".`);
+  const options = new Map(
+    mount.split(",").map((option): [string, string] => {
+      const equals = option.indexOf("=");
+      return equals < 0 ? [option.toLowerCase(), ""] : [option.slice(0, equals).toLowerCase(), option.slice(equals + 1)];
+    }),
+  );
+  if ((options.get("type") ?? "bind") !== "bind" || options.has("from")) return null;
+  const source = options.get("source") ?? options.get("src");
+  if (!source || path.posix.normalize(source).replace(/\/$/, "") === ".") {
+    throw new SnapshotRefusal(`Dockerfile: "${line}" mounts the whole build context; name what it reads.`);
+  }
+  return contextSource(source, line);
+}
+
+/**
+ * The context paths a Dockerfile copies in or bind-mounts. Only plain sources
+ * are accepted:
  * `COPY --from=` reads another stage or image (not the context) and is
  * skipped; a wildcard, a remote URL or a path leaving the context is refused.
  */
@@ -103,6 +135,17 @@ export function dockerfileSources(dockerfile: string): string[] {
   const sources: string[] = [];
   for (const raw of lines) {
     const line = raw.trim();
+    const run = /^RUN\s+(.*)$/i.exec(line);
+    if (run) {
+      // Flags come before the command; a later `--mount=` belongs to the command.
+      for (const word of run[1]!.split(/\s+/)) {
+        if (!word.startsWith("--")) break;
+        if (!word.toLowerCase().startsWith("--mount=")) continue;
+        const source = bindMountSource(word.slice("--mount=".length), line);
+        if (source !== null) sources.push(source);
+      }
+      continue;
+    }
     const match = /^(COPY|ADD)\s+(.*)$/i.exec(line);
     if (!match) continue;
     const instruction = match[1]!.toUpperCase();
@@ -126,15 +169,10 @@ export function dockerfileSources(dockerfile: string): string[] {
     }
     if (args.length < 2) throw new SnapshotRefusal(`Dockerfile: "${line}" has no source.`);
     for (const source of args.slice(0, -1)) {
-      if (/[*?[\]]/.test(source)) throw new SnapshotRefusal(`Dockerfile: "${line}" uses a wildcard source; list the files.`);
       if (instruction === "ADD" && /^[a-z]+:\/\//i.test(source)) {
         throw new SnapshotRefusal(`Dockerfile: "${line}" adds a remote URL; the snapshot cannot verify it.`);
       }
-      const normalized = path.posix.normalize(source);
-      if (normalized.startsWith("..") || path.posix.isAbsolute(normalized)) {
-        throw new SnapshotRefusal(`Dockerfile: "${line}" copies from outside the build context.`);
-      }
-      sources.push(normalized);
+      sources.push(contextSource(source, line));
     }
   }
   return sources;

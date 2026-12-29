@@ -158,8 +158,33 @@ describe("the deploy snapshot holds every path the built config references", () 
     ["a wildcard COPY source", "FROM x\nCOPY sandbox/*.json /opt/\n", /wildcard/],
     ["a remote ADD", "FROM x\nADD https://example.com/a.tgz /opt/\n", /remote URL/],
     ["a source outside the context", "FROM x\nCOPY ../secret /opt/\n", /outside the build context/],
+    ["a bind mount of the whole context", "FROM x\nRUN --mount=type=bind,target=/ctx true\n", /whole build context/],
+    ["a bind mount outside the context", "FROM x\nRUN --mount=type=bind,source=../secret,target=/s true\n", /outside the build context/],
+    ["a bind mount of a variable", "FROM x\nRUN --mount=type=bind,source=$DIR,target=/s true\n", /cannot parse/],
+    ["a quoted bind mount", "FROM x\nRUN --mount=type=bind,\"source=a,b\",target=/s true\n", /cannot parse/],
   ])("refuses %s", (_label, dockerfile, message) => {
     expect(() => dockerfileSources(dockerfile)).toThrow(message);
+  });
+
+  it("takes what RUN bind mounts read from the context", () => {
+    expect(
+      dockerfileSources(
+        "FROM a AS build\nRUN --mount=type=bind,source=src,target=/b/src \\\n    --mount=type=bind,src=tsconfig.json,target=/b/tsconfig.json \\\n    --mount=source=./sandbox/acquire,target=/in \\\n    --network=none npm ci --mount=type=bind,source=not-a-flag\n",
+      ),
+    ).toEqual(["src", "tsconfig.json", "sandbox/acquire"]);
+    expect(
+      dockerfileSources(
+        "FROM a\nRUN --mount=type=cache,target=/c --mount=type=secret,id=x --mount=type=tmpfs,target=/t --mount=type=bind,from=build,source=/out,target=/o true\nRUN echo ok\n",
+      ),
+    ).toEqual([]);
+  });
+
+  it("the real image's downloader sources reach the snapshot", () => {
+    const { root, artifactPath, artifactText } = realShapeCheckout();
+    const snapshot = createSnapshot({ root, artifactPath, artifactText, parent: tempDir("morph-snapshot-parent-") });
+    for (const file of ["tsconfig.json", "sandbox/acquire/run.mjs", "src/lib/storefront/external-assets/external-asset-acquire.ts"]) {
+      expect(existsSync(path.join(snapshot.dir, file)), file).toBe(true);
+    }
   });
 
   it("skips COPY --from, which reads another stage, and joins continued lines", () => {
