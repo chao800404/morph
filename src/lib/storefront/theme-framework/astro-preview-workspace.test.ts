@@ -835,3 +835,17 @@ export default defineConfig({ site: "https://example.com" });
     }
   });
 });
+
+it("previews an Astro 7.5 site with no adapter beside its wrangler.jsonc, as its own `astro dev` does", () => {
+  const { file } = planned([
+    { path: "package.json", content: '{ "type": "module", "dependencies": { "astro": "^7.5.4" } }' },
+    { path: "astro.config.mjs", content: 'import { defineConfig } from "astro/config";\nexport default defineConfig({});\n' },
+    { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+    {
+      path: "wrangler.jsonc",
+      content: '{ "name": "site", "compatibility_date": "2026-09-01", "assets": { "directory": "./dist" } }',
+    },
+  ]);
+  expect(file(ASTRO_PREVIEW_CONFIG_PATH)).not.toContain("@astrojs/cloudflare");
+  expect(file(ASTRO_PREVIEW_INTEGRATION_PATH)).not.toContain("const previewWorkerEntryPlugin");
+});

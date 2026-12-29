@@ -1230,8 +1230,17 @@ export function planAstroPreviewWorkspace(
   const setup = astroCloudflareSetup(toolchain);
   const authoredPaths = new Set(input.files.map((file) => file.path));
   const adapterVersion = toolchain.directDependencies["@astrojs/cloudflare"] ?? "";
+  const previewSources = input.files.filter(
+      (file): file is Extract<typeof file, { content: string }> =>
+        !isBinaryWorkspaceFile(file),
+  );
+  const pagesFunctions = detectPagesFunctionsProject(previewSources).kind === "pages-functions";
+  const staticAdapterlessCandidate = !pagesFunctions && isAdapterlessAllStaticAstroCandidate(previewSources);
+  const nativeStatic = pagesFunctions || (staticAdapterlessCandidate && usesStaticNodeRenderer(previewSources));
   if (
     setup === "cloudflare-config" &&
+    // Such a site runs without an adapter, here and in its build.
+    !nativeStatic &&
     !authoredPaths.has(ASTRO_CLOUDFLARE_CONFIG_PATH)
   ) {
     const wranglerFile = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"].find(
@@ -1354,13 +1363,6 @@ export function planAstroPreviewWorkspace(
   const directory = target && normalizeSiteMigrationsDir(target.sourceDir);
   const fixedD1 = target && directory ? { binding: target.binding, directory } : undefined;
   const siteD1Migrations = setup === "cloudflare-config" || !!fixedD1;
-  const previewSources = input.files.filter(
-      (file): file is Extract<typeof file, { content: string }> =>
-        !isBinaryWorkspaceFile(file),
-  );
-  const pagesFunctions = detectPagesFunctionsProject(previewSources).kind === "pages-functions";
-  const staticAdapterlessCandidate = !pagesFunctions && isAdapterlessAllStaticAstroCandidate(previewSources);
-  const nativeStatic = pagesFunctions || (staticAdapterlessCandidate && usesStaticNodeRenderer(previewSources));
   const validatedExternalAssets =
     input.externalAssets && input.externalAssets.length > 0
       ? validateExternalAssetManifestEntries(input.externalAssets)
@@ -1393,7 +1395,8 @@ export function planAstroPreviewWorkspace(
         platformPackages: input.platformPackages ?? [],
         fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
         locateNonce,
-        resolvesWorkerEntry: setup === "cloudflare-config",
+        // Without an adapter there is no preview Worker to find.
+        resolvesWorkerEntry: setup === "cloudflare-config" && !nativeStatic,
         siteD1Migrations,
         ...(fixedD1 ? { fixedD1 } : {}),
       }),

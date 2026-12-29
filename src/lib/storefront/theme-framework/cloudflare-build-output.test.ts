@@ -608,6 +608,53 @@ describe("an Astro plan on the cloudflare.config.ts toolchain", () => {
     }
   });
 
+  describe("a site that names no adapter, which `astro build` never loads one for", () => {
+    const site = (
+      wrangler: Record<string, unknown>,
+      extra: readonly { path: string; content: string }[] = [],
+      dependencies: Record<string, string> = {},
+      config = 'import { defineConfig } from "astro/config";\nexport default defineConfig({});\n',
+    ) => [
+      {
+        path: "package.json",
+        content: JSON.stringify({ type: "module", dependencies: { astro: "^7.5.4", ...dependencies } }),
+      },
+      { path: "astro.config.mjs", content: config },
+      { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+      { path: "wrangler.jsonc", content: JSON.stringify({ name: "site", compatibility_date: "2026-09-01", ...wrangler }) },
+      ...extra,
+    ];
+    const plan = (files: ReturnType<typeof site>) => planNativeAstroBuild(files, { toolchain: ASTRO_75 });
+    const wrapper = (built: ReturnType<typeof plan>) => {
+      if (!built.ok) throw new Error(built.message);
+      expect(built.warnings ?? []).not.toContainEqual(
+        expect.objectContaining({ code: "NATIVE_WRANGLER_CONFIG_IGNORED" }),
+      );
+      return built.workspaceFiles.find((file) => file.path === ".morph/astro.build.config.mjs")!.content;
+    };
+
+    it("builds a static site whose wrangler.jsonc only names its files", () => {
+      expect(wrapper(plan(site({ assets: { directory: "./dist" } })))).not.toContain("@astrojs/cloudflare");
+    });
+
+    it("builds a Pages Functions site", () => {
+      const files = site({ pages_build_output_dir: "./dist" }, [
+        { path: "functions/_middleware.js", content: "export const onRequest = (c) => c.next();" },
+      ]);
+      expect(wrapper(plan(files))).not.toContain("@astrojs/cloudflare");
+    });
+
+    it.each([
+      ["a Worker of its own", site({ main: "src/worker.ts", assets: { directory: "./dist" } })],
+      ["the adapter as a package", site({ assets: { directory: "./dist" } }, [], { "@astrojs/cloudflare": "^15.0.0" })],
+      ["a page rendered on demand", site({ assets: { directory: "./dist" } }, [
+        { path: "src/pages/live.astro", content: "---\nexport const prerender = false;\n---\n<p>live</p>" },
+      ])],
+    ])("still refuses %s", (_label, files) => {
+      expect(plan(files)).toMatchObject({ ok: false, code: "NATIVE_CLOUDFLARE_CONFIG" });
+    });
+  });
+
   it("says a wrangler.jsonc beside cloudflare.config.ts is not read, and copies nothing from it", () => {
     const plan = planNativeAstroBuild([...astroThemeFiles(), CLOUDFLARE_CONFIG], {
       toolchain: ASTRO_75,

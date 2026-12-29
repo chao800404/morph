@@ -1432,6 +1432,29 @@ export default defineConfig({
       },
     );
 
+    it("builds a site with no adapter, whose wrangler.jsonc only names its files", BUILD, async () => {
+      const files = [
+        ...project({ config: 'import { defineConfig } from "astro/config";\nexport default defineConfig({});\n', pages: [], plain: true })
+          .filter(({ path }) => !path.startsWith("src/pages/") && !["cloudflare.config.ts", "package.json"].includes(path)),
+        { path: "package.json", content: '{ "type": "module", "dependencies": { "astro": "^7.5.0" } }\n' },
+        { path: "src/pages/index.astro", content: "<h1>Plain home</h1>\n" },
+        { path: "src/pages/404.astro", content: "<h1>Nothing here</h1>\n" },
+        {
+          path: "wrangler.jsonc",
+          content: '{ "name": "plain-site", "compatibility_date": "2026-09-01", "assets": { "directory": "./dist" } }\n',
+        },
+      ];
+      const result = await run(input75("astro75-static-wrangler", files, null));
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(file(result, "runtime/client/index.html")).toContain("Plain home");
+      expect(result.artifacts.map(({ path }) => path).some((path) => path.includes(".cloudflare"))).toBe(false);
+      expect(JSON.parse(file(result, "runtime/server/wrangler.json")!)).toMatchObject({
+        name: "plain-site",
+        compatibility_date: "2026-09-01",
+        assets: { directory: "../client", not_found_handling: "404-page" },
+      });
+    });
+
     it("is refused before any build when it still has wrangler.jsonc and no cloudflare.config.ts", () => {
       const files = [
         ...astroThemeFiles({ plain: true }).filter((entry) => entry.path !== "package.json"),

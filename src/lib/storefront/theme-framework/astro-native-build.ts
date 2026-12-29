@@ -334,8 +334,16 @@ export function planNativeAstroBuild(
       `The project has ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it is built with Astro ${astroVersion} and @astrojs/cloudflare ${adapterVersion}, which reads wrangler.jsonc and would ignore that file. Move the project to Astro 7.5 with @astrojs/cloudflare 15 (package.json and package-lock.json together), or write its settings in wrangler.jsonc and remove ${ASTRO_CLOUDFLARE_CONFIG_PATH}.`,
     );
   }
+  const allowStaticAdapterless =
+    !pagesFunctions && isAdapterlessAllStaticAstroCandidate(authoredFiles);
+  // Built without an adapter, as outside Morph: what an adapter reads or
+  // refuses is no concern of this project's.
+  const nativeStatic =
+    !!pagesFunctions ||
+    (allowStaticAdapterless && usesStaticNodeRenderer(authoredFiles));
   if (
     setup === "cloudflare-config" &&
+    !nativeStatic &&
     !hasCloudflareConfig &&
     rootWranglerFiles.length > 0
   ) {
@@ -404,7 +412,7 @@ export function planNativeAstroBuild(
       : null;
   if (wrangler && !wrangler.ok) return wrangler;
   if (wrangler?.notices) warnings.push(...wrangler.notices);
-  if (setup === "cloudflare-config" && hasOwnWranglerConfig) {
+  if (setup === "cloudflare-config" && !nativeStatic && hasOwnWranglerConfig) {
     const ignored = byPath.has("wrangler.jsonc") ? "wrangler.jsonc" : "wrangler.json";
     warnings.push({
       code: "NATIVE_WRANGLER_CONFIG_IGNORED",
@@ -424,13 +432,11 @@ export function planNativeAstroBuild(
     });
   }
   const staticWorker = planAstroStaticWorker(authoredFiles);
-  const allowStaticAdapterless =
-    !pagesFunctions && isAdapterlessAllStaticAstroCandidate(authoredFiles);
   workspaceFiles.push(
     ...astroPrerenderWorkspaceFiles({
       staticWorker,
       allowStaticAdapterless,
-      nativeStatic: !!pagesFunctions || (allowStaticAdapterless && usesStaticNodeRenderer(authoredFiles)),
+      nativeStatic,
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),

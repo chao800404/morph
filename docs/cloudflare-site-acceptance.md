@@ -94,6 +94,13 @@ reason, and the site's source is left as it is. Astro 5 and 6 projects are
 outside this, except the static graphs already listed, and so are TanStack
 Start projects, whose versions stay exact.
 
+Which Cloudflare config file a site needs follows what its own build would
+accept. With `@astrojs/cloudflare` 15 that is `cloudflare.config.ts`; a site
+that has only a Wrangler file is refused before the build, as the adapter
+refuses it. A site that names no adapter keeps its `wrangler.jsonc`: it is
+built and previewed without one, as `astro build` and `wrangler deploy` do
+outside Morph.
+
 ## Release exercise
 
 Web-Osu-Mania declares a single offline document. Its Vite configuration and
