@@ -161,8 +161,8 @@ type CloudflareEnvelope<T> = {
   result?: T;
 };
 
-/** Waits between reads of a deployment list older than the deployment. */
-const DEPLOYMENT_LIST_REREAD_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000];
+/** Waits between reads that still answer from before a write Cloudflare took. */
+const STALE_READ_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000];
 
 type DeploymentRecord = {
   versions?: Array<{ version_id?: unknown; percentage?: unknown }>;
@@ -1174,6 +1174,8 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         headers?: Record<string, string>;
         authToken?: string;
         allowNotFound?: boolean;
+        /** Cloudflare's error codes that mean "not found" for this read. */
+        notFoundCodes?: readonly number[];
         duplex?: "half";
       } = {},
     ): Promise<T | typeof CF_NOT_FOUND> => {
@@ -1227,7 +1229,9 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         method === "GET" &&
         response.status === 404 &&
         payload.success === false &&
-        errorCodes.some((code) => code === 10090 || code === 10007)
+        errorCodes.some((code) =>
+          (options.notFoundCodes ?? [10090, 10007]).includes(code),
+        )
       ) {
         return CF_NOT_FOUND;
       }
@@ -1264,10 +1268,22 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       expectedBindings: readonly DirectUploadWorkerBinding[],
       phaseLabel: string,
     ) => {
-      const candidate = await apiCall<{
-        id?: unknown;
-        resources?: { bindings?: DirectUploadActualBinding[] };
-      }>(`${scriptPath}/versions/${versionId}`);
+      const read = () =>
+        apiCall<{
+          id?: unknown;
+          resources?: { bindings?: DirectUploadActualBinding[] };
+        }>(`${scriptPath}/versions/${versionId}`, {
+          allowNotFound: true,
+          notFoundCodes: [100146],
+        });
+      let candidate = await read();
+      // Cloudflare gave this id for the upload just now, and can still answer
+      // that it has no such version for a moment.
+      for (const delayMs of STALE_READ_DELAYS_MS) {
+        if (candidate !== CF_NOT_FOUND) break;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        candidate = await read();
+      }
       if (candidate === CF_NOT_FOUND || candidate?.id !== versionId) {
         throw new DeployFailureError(
           "UPLOAD_REJECTED",
@@ -1365,7 +1381,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       // from before it for a moment. A list without the version is that one
       // and is read again; one that has it under a newer deployment is
       // another writer's, and is refused below at once.
-      for (const delayMs of DEPLOYMENT_LIST_REREAD_DELAYS_MS) {
+      for (const delayMs of STALE_READ_DELAYS_MS) {
         if (
           expectedVersionId === null ||
           deployments.some((deployment) =>

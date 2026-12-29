@@ -1953,6 +1953,8 @@ describe("prepare: a version uploaded now and activated later", () => {
       uploadRefused: false,
       /** Reads after the activation that still answer from before it. */
       staleReads: 0,
+      /** Reads of the version just uploaded that answer it is not there. */
+      missingReads: 0,
       newer: null as string | null,
     };
     const calls: string[] = [];
@@ -1973,6 +1975,15 @@ describe("prepare: a version uploaded now and activated later", () => {
       }
       if (method === "POST" && url.endsWith("/versions")) {
         return site.uploadRefused ? new Response("{}", { status: 500 }) : jsonResponse({ id: "ver-cand" });
+      }
+      if (method === "GET" && url.includes("/versions/") && site.missingReads-- > 0) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 100146, message: "The requested Worker version could not be found" }],
+          }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
       }
       if (url.endsWith("/versions/ver-cand")) {
         return jsonResponse({
@@ -2026,6 +2037,32 @@ describe("prepare: a version uploaded now and activated later", () => {
     const post = activation.indexOf("POST /deployments");
     expect(activation.slice(0, post).sort()).toEqual(["/domains", "/subdomain"].map((route) => `GET ${route}`));
     expect(activation.slice(post + 1).sort()).toEqual(["GET /deployments", "GET /domains", "GET /subdomain"]);
+  });
+
+  it("reads a version again while Cloudflare does not show the upload yet", async () => {
+    const { site, calls, deployer, request } = world();
+    site.missingReads = 2;
+    expect(await deployer.prepare(request)).toMatchObject({ success: true });
+    expect(
+      calls.filter((call) => /^GET .*\/versions\//.test(call)),
+    ).toHaveLength(3);
+  });
+
+  it("refuses a version Cloudflare never shows, and activates nothing", async () => {
+    vi.useFakeTimers();
+    try {
+      const { site, calls, deployer, request } = world();
+      site.missingReads = Number.POSITIVE_INFINITY;
+      const prepared = deployer.prepare(request);
+      await vi.runAllTimersAsync();
+      expect(await prepared).toMatchObject({
+        success: false,
+        message: expect.stringContaining("not_found"),
+      });
+      expect(calls.some((call) => /^POST .*\/deployments/.test(call))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the deployment list again while it is older than the activation", async () => {
