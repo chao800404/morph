@@ -161,6 +161,9 @@ type CloudflareEnvelope<T> = {
   result?: T;
 };
 
+/** Waits between reads of a deployment list older than the deployment. */
+const DEPLOYMENT_LIST_REREAD_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000];
+
 type DeploymentRecord = {
   versions?: Array<{ version_id?: unknown; percentage?: unknown }>;
 };
@@ -1349,14 +1352,34 @@ export class CloudflareDirectUploadThemeWorkerDeployer
     const verifyActiveDeployment = async (
       expectedVersionId: string | null,
     ): Promise<string> => {
-      const listed = await apiCall<{ deployments?: DeploymentRecord[] }>(
-        `${scriptPath}/deployments`,
-      );
-      const latest =
-        listed !== CF_NOT_FOUND && Array.isArray(listed?.deployments)
-          ? listed.deployments[0]
-          : undefined;
-      const versions = latest?.versions;
+      const list = async (): Promise<DeploymentRecord[]> => {
+        const listed = await apiCall<{ deployments?: DeploymentRecord[] }>(
+          `${scriptPath}/deployments`,
+        );
+        return listed !== CF_NOT_FOUND && Array.isArray(listed?.deployments)
+          ? listed.deployments
+          : [];
+      };
+      let deployments = await list();
+      // Cloudflare accepted this deployment, and its list can still answer
+      // from before it for a moment. A list without the version is that one
+      // and is read again; one that has it under a newer deployment is
+      // another writer's, and is refused below at once.
+      for (const delayMs of DEPLOYMENT_LIST_REREAD_DELAYS_MS) {
+        if (
+          expectedVersionId === null ||
+          deployments.some((deployment) =>
+            deployment?.versions?.some(
+              (version) => version?.version_id === expectedVersionId,
+            ),
+          )
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        deployments = await list();
+      }
+      const versions = deployments[0]?.versions;
       if (
         !Array.isArray(versions) ||
         versions.length !== 1 ||
