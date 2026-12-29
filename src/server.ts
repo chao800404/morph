@@ -448,6 +448,17 @@ async function forwardToPreviewSandbox(
               const state = await session.getState();
               return state?.status ?? null;
             },
+            readServerOutput: async (sandboxId) => {
+              const session = await previewSession(bindings, sandboxId);
+              const server = [...(await session.listProcesses())].reverse().find(
+                (process) =>
+                  process.status === "running" &&
+                  /\/\.bin\/(?:vite|astro dev)\b/.test(process.command ?? ""),
+              );
+              if (!server?.id || !session.getProcessLogs) return null;
+              const logs = await session.getProcessLogs(server.id);
+              return `${logs.stdout}\n${logs.stderr}`;
+            },
           }).catch(() => {}),
         );
       }

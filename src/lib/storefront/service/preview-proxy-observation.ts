@@ -1,4 +1,5 @@
 import { logPreviewServerEvent } from "@/lib/storefront/compiler/preview-server-observation";
+import { redactDiagnosticText } from "@/lib/storefront/compiler/preview-server-failure-diagnostics";
 import type { PreviewModuleRetry } from "./preview-proxy-response";
 
 /**
@@ -21,6 +22,9 @@ export const SLOW_PREVIEW_RESPONSE_MS = 5_000;
 const STATE_LOOKUP_INTERVAL_MS = 2_000;
 const STATE_LOOKUP_TIMEOUT_MS = 2_000;
 const MAX_PATH_LENGTH = 300;
+/** At most one read of the dev server's own output per sandbox in this window. */
+const SERVER_ERROR_INTERVAL_MS = 10_000;
+const MAX_SERVER_ERROR_LENGTH = 1_500;
 
 /**
  * The port and sandbox a preview host names, read the way the SDK reads it.
@@ -88,6 +92,29 @@ export function claimStateLookup(sandboxId: string, now = Date.now()): boolean {
   return true;
 }
 
+const lastServerErrorAt = new Map<string, number>();
+
+function claimServerErrorRead(sandboxId: string, now = Date.now()): boolean {
+  const last = lastServerErrorAt.get(sandboxId);
+  if (last !== undefined && now - last < SERVER_ERROR_INTERVAL_MS) return false;
+  lastServerErrorAt.set(sandboxId, now);
+  return true;
+}
+
+/** The last error a dev server printed, redacted; null when it printed none. */
+export function lastPreviewServerError(output: string): string | null {
+  // Colours first: they would part the word from its bracket.
+  // eslint-disable-next-line no-control-regex
+  const text = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const starts = [...text.matchAll(/^.*(?:\[ERROR\]|\bError: ).*$/gm)];
+  const last = starts.at(-1);
+  if (!last) return null;
+  // An error's message line follows its [ERROR] line in some servers' output.
+  const tagged = starts.filter((match) => match[0].includes("[ERROR]")).at(-1);
+  const from = (tagged ?? last).index;
+  return redactDiagnosticText(text.slice(from, from + MAX_SERVER_ERROR_LENGTH));
+}
+
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -110,6 +137,8 @@ export type PreviewProxyObservationInput = Readonly<{
   durationMs: number;
   /** Asks the sandbox what state its container is in. */
   readContainerState: (sandboxId: string) => Promise<string | null>;
+  /** The dev server's own output, read only when a page itself answered 5xx. */
+  readServerOutput?: (sandboxId: string) => Promise<string | null>;
 }>;
 
 export async function observePreviewProxyResponse(
@@ -136,6 +165,27 @@ export async function observePreviewProxyResponse(
     }
   }
 
+  // A page the dev server failed to render says nothing in its response; the
+  // reason is in the server's output, which is gone once it is restarted.
+  let serverError: string | null = null;
+  if (
+    input.status >= 500 &&
+    route &&
+    input.readServerOutput &&
+    /\btext\/html\b/.test(input.request.headers.get("accept") ?? "") &&
+    claimServerErrorRead(route.sandboxId)
+  ) {
+    try {
+      const output = await withTimeout(
+        input.readServerOutput(route.sandboxId),
+        STATE_LOOKUP_TIMEOUT_MS,
+      );
+      serverError = output ? lastPreviewServerError(output) : null;
+    } catch (error) {
+      serverError = `lookup-failed:${error instanceof Error ? error.message : "error"}`;
+    }
+  }
+
   logPreviewServerEvent("proxy", {
     kind,
     previewId: route?.sandboxId ?? null,
@@ -146,6 +196,7 @@ export async function observePreviewProxyResponse(
     code,
     durationMs: input.durationMs,
     containerState,
+    ...(serverError ? { serverError } : {}),
   });
 }
 

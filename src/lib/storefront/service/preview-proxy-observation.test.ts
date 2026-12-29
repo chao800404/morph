@@ -199,3 +199,45 @@ describe("observePreviewModuleRetry", () => {
     expect(text).not.toContain("t=1");
   });
 });
+
+describe("a page the dev server failed to render", () => {
+  const observe = (accept: string, sandbox: string, output: string | null) =>
+    observePreviewProxyResponse({
+      request: new Request(
+        `http://5173-${sandbox}-oyoqfh6fzfykvtz2.preview.localhost/`,
+        { headers: { accept } },
+      ),
+      responseForBody: null,
+      status: 500,
+      durationMs: 10,
+      readContainerState: async () => null,
+      readServerOutput: async () => output,
+    });
+
+  it("records the server's last error, redacted", async () => {
+    const log = observedLines();
+    await observe(
+      "text/html,*/*",
+      "0000000000000000000000000000000a",
+      "10:00 [200] / 5ms\n10:01 \u001b[31m[ERROR]\u001b[39m old\n10:02 [ERROR] MorphError: store down\n  Bearer abcdefghijklmnop\n    at page.astro:3\n",
+    );
+    const [line] = log.fields() as Array<{ serverError?: string }>;
+    expect(line?.serverError).toContain("MorphError: store down");
+    expect(line?.serverError).toContain("page.astro:3");
+    expect(line?.serverError).not.toContain("old");
+    expect(line?.serverError).not.toContain("abcdefghijklmnop");
+  });
+
+  it("reads nothing for a module or a second failure at once", async () => {
+    const log = observedLines();
+    const sandbox = "0000000000000000000000000000000b";
+    await observe("*/*", sandbox, "[ERROR] module");
+    await observe("text/html", sandbox, "[ERROR] first");
+    await observe("text/html", sandbox, "[ERROR] second");
+    expect(
+      (log.fields() as Array<{ serverError?: string }>).map(
+        (line) => line.serverError,
+      ),
+    ).toEqual([undefined, "[ERROR] first", undefined]);
+  });
+});
