@@ -243,6 +243,7 @@ import {
   bindThemeRouteSection,
   createThemeRouteSectionAnalysis,
   deriveThemeRouteSections,
+  themeSourceCannotReadMorphContent,
   listThemeRouteSectionOptions,
   removeThemeRouteSection,
   replaceThemeRouteSectionComponent,
@@ -8962,6 +8963,14 @@ export function VisualEditorShell({
     ],
   );
   const activeRouteSections = activeRouteStructure.sections;
+  // Sections kept from before a whole site was imported are on no page of
+  // it. Presenting them would wait for a frame that can never confirm them.
+  const sourceCannotReadContent = useMemo(
+    () =>
+      !sectionsUnavailableForFramework &&
+      themeSourceCannotReadMorphContent(effectiveThemeFiles),
+    [effectiveThemeFiles, sectionsUnavailableForFramework],
+  );
   // A source-authored route is the structure owner even when it does not use
   // `content(...)` slots.  The editor still needs to scope the Sections panel
   // to that route; otherwise the template document's legacy sections (for
@@ -9076,7 +9085,9 @@ export function VisualEditorShell({
         pageSections: activeRouteSections,
         pageUnboundSections: activeRouteStructure.unboundSections,
         pageOwnsStructure:
-          activeRouteStructure.hasContentImport || routeOwnsStructure,
+          activeRouteStructure.hasContentImport ||
+          routeOwnsStructure ||
+          sourceCannotReadContent,
         shellSections: layoutSections,
         shellUnboundSections: layoutStructure.unboundSections,
       }),
@@ -9090,6 +9101,7 @@ export function VisualEditorShell({
       layoutTemplate,
       pageTemplateId,
       routeOwnsStructure,
+      sourceCannotReadContent,
     ],
   );
   /**
