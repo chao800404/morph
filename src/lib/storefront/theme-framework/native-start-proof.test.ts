@@ -981,7 +981,7 @@ describe("the resolution record plugin's identity", () => {
     expect({
       version: NATIVE_PROOF_VERSION,
       sha256: hash(nativeResolutionPluginSource()),
-    }).toEqual({ version: "np-3", sha256: PLUGIN_SHA256 });
+    }).toEqual({ version: "np-4", sha256: PLUGIN_SHA256 });
   });
 });
 
@@ -1082,6 +1082,7 @@ describe("a proof sealed under an earlier toolchain", () => {
     expect(THEME_START_TOOLCHAIN.vite).not.toBe("7.3.5");
     expect(SEALED_NATIVE_PROOF_TUPLES["np-1"]).toEqual(["7.3.5"]);
     expect(SEALED_NATIVE_PROOF_TUPLES["np-2"]).toEqual(["8.3.3", "8.3.8"]);
+    expect(SEALED_NATIVE_PROOF_TUPLES["np-3"]).toEqual(["8.3.3", "8.3.8", "8.4.0", "7.3.1"]);
     // Today's tuple is a sealed one too: a release made now is rolled back
     // to later by the same list.
     expect(SEALED_NATIVE_PROOF_TUPLES[NATIVE_PROOF_VERSION]).toContain(
@@ -1325,4 +1326,34 @@ describe("the native production admission", () => {
 
 /** sha256 of `nativeResolutionPluginSource()`. */
 const PLUGIN_SHA256 =
-  "f8dea8a6b2a126f611ae20a59da41cf8e4208d4d17547d291ecefbb341b11aae";
+  "68593d9dfda0ebda40c74c0c702790b249ec0025524beee4a71ae64864d16fcf";
+
+it("rejects a Nitro Worker that consumed a different SSR service chunk", async () => {
+  const dir = "node_modules/.nitro/vite/services/ssr";
+  const entry = dir + "/index.js";
+  const outputs = build({
+    server: [{ file: "index.js", code: "export default {}", modules: [], isEntry: true }],
+    serverEdges: [],
+    serverRecord: { outDir: dir, vite: "8.0.3" },
+    serverBundle: { outDir: dir },
+    clientRecord: { outDir: ".output/public", vite: "8.0.3" },
+  });
+  const nitro = { environment: "nitro", nonce: NONCE, outDir: "dist" };
+  outputs.set(".morph/records/resolution.nitro.json", JSON.stringify({
+    ...nitro, consumer: "server", vite: "8.0.3", publicDir: "public",
+    modules: [entry], edges: [], unparsed: [], computed: [],
+    serviceHashes: { [entry]: hash("different code") },
+  }));
+  outputs.set(".morph/records/bundle.nitro.json", JSON.stringify({
+    ...nitro, chunks: [{
+      fileName: "index.mjs", isEntry: true, isDynamicEntry: false,
+      modules: [entry], sha256: hash("export default {}"),
+    }],
+  }));
+  await expect(verifyNativeStartSdkProof({
+    outputs, nonce: NONCE,
+    directories: { client: ".output/public", server: ".output/server" },
+    workerEntry: ".output/server/index.mjs",
+    sources: new Map(),
+  })).rejects.toThrow("Nitro consumed a changed or unverified SSR service chunk");
+});

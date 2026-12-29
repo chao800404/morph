@@ -1,3 +1,4 @@
+import { startAssetScript } from "../theme-framework/start-asset-script";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -44,28 +45,6 @@ const REMOTE_IMAGE_CONFIG_RE =
   /\b(?:domains|remotePatterns)\s*:/;
 const REMOTE_FONT_CONFIG_RE = /\b(?:fontProviders|fonts)\s*[:.(]/;
 const INFER_REMOTE_IMAGE_RE = /\b(?:inferSize|inferRemoteSize)\b/;
-
-// Only recognize a literal prebuild command. Never forward a shell string,
-// package-manager lifecycle hooks or flags to the isolated probe.
-function startAssetScript(files: readonly SourceFile[]): string | undefined {
-  const pkg = files.find((file) => file.path === "package.json");
-  if (!pkg || files.some((file) => ASTRO_CONFIG_RE.test(file.path))) return;
-  let manifest;
-  try {
-    manifest = JSON.parse(pkg.content);
-  } catch {
-    return;
-  }
-  if (!manifest?.dependencies?.["@tanstack/react-start"]) return;
-  const scripts = manifest.scripts;
-  if (typeof scripts?.build !== "string") return;
-  const name = /^(?:pnpm|npm|bun) run ([\w:-]+) && vite build$/.exec(scripts.build)?.[1];
-  if (!name || !Object.hasOwn(scripts, name) || typeof scripts[name] !== "string") return;
-  const script = /^tsx (scripts\/[\w-]+\.[cm]?[jt]sx?)$/.exec(scripts[name])?.[1];
-  if (script && files.some((file) =>
-    file.path === script && /\bfetch\s*\(\s*['"]https:\/\/fonts\.googleapis\.com\/css2?\?/.test(file.content)
-  )) return script;
-}
 
 /**
  * Pure fast-path pre-check (`<2ms`) so sites without build-time remote image
@@ -616,6 +595,9 @@ export async function orchestrateControlledExternalAssetAcquisition(args: {
 
     // If any acquired stylesheet revealed font URLs whose origins aren't yet
     // approved, confirm and acquire them in the same round.
+    // A Start script selects a face from CSS at run time. Replay the CSS
+    // first so only fonts actually requested by the script are acquired.
+    if (startAssetScript(args.files)) continue;
     const uncachedFontUrls = acquired.discoveredFontUrls.filter((u) => {
       try {
         const parsed = validateExternalAssetUrl(u);

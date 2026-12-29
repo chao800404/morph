@@ -521,6 +521,7 @@ function previewWorkerEntryPluginSource(): string {
 }
 
 function integrationSource(options: {
+  registeredToolchainRoot: string;
   nativeStatic: boolean;
   images: { requestUrl: string; finalUrl: string; digest: string; mimeType: string }[];
   buildId: string;
@@ -1000,7 +1001,7 @@ const loadMagicString = () => {
   const loaded = fromAstro("magic-string");
   return loaded.default ?? loaded.MagicString ?? loaded;
 };
-const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, options.nativeStatic)};
+const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, options.nativeStatic ? options.registeredToolchainRoot : undefined)};
 `
     : ""
 }
@@ -1372,6 +1373,7 @@ export function planAstroPreviewWorkspace(
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
+        registeredToolchainRoot: toolchain.root,
         nativeStatic,
         images: validatedExternalAssets
           .filter((asset) => asset.kind === "image" && !asset.varyUserAgent)

@@ -501,6 +501,84 @@ snapshots:
     expect(refusal(astroFiles(true, "runtime"))).toContain("compiler-rs");
   });
 
+  function lockedStartPlan(deps: Record<string, string>, config?: string) {
+    const entries = Object.entries(deps);
+    const files = [
+      ...(config ? [{ path: "vite.config.ts", content: config }] : []),
+      {
+        path: "package.json",
+        content: JSON.stringify({ dependencies: deps }),
+      },
+      {
+        path: "pnpm-lock.yaml",
+        content:
+          [
+            "lockfileVersion: '9.0'",
+            "importers:",
+            "  .:",
+            "    dependencies:",
+            ...entries.map(
+              ([k, v]) =>
+                "      '" +
+                k +
+                "': {specifier: " +
+                v +
+                ", version: " +
+                v +
+                "}",
+            ),
+            "packages:",
+            ...entries.map(
+              ([k, v]) =>
+                "  '" +
+                k +
+                "@" +
+                v +
+                "': {resolution: {integrity: sha512-test}}",
+            ),
+            "snapshots:",
+            ...entries.map(([k, v]) => "  '" + k + "@" + v + "': {}"),
+          ].join("\n") + "\n",
+      },
+    ];
+    return planThemeDependencyInstall(
+      files,
+      selectThemeToolchain("tanstack-start", files),
+    );
+  }
+  it("binds the pnpm Nitro graph to one literal Cloudflare module target", () => {
+    const deps = {
+      "@tanstack/react-start": "1.167.13",
+      "@tanstack/react-router": "1.168.8",
+      "@tanstack/router-core": "1.168.7",
+      "@tanstack/router-plugin": "1.167.9",
+      "@tanstack/start-server-core": "1.167.7",
+      "@tanstack/start-client-core": "1.167.7",
+      "@tanstack/react-start-client": "1.166.23",
+      "@tanstack/react-start-server": "1.166.23",
+      "@tanstack/start-plugin-core": "1.167.14",
+      "@vitejs/plugin-react": "6.0.1",
+      react: "19.2.4",
+      "react-dom": "19.2.4",
+      vite: "8.0.3",
+      nitro: "3.0.260311-beta",
+      rolldown: "1.0.0-rc.12",
+      rollup: "4.59.0",
+      wrangler: "4.107.1",
+    };
+    const config = 'import {nitro} from "nitro/vite";export default {plugins:[nitro({preset:"cloudflare-module",cloudflare:{wrangler:{name:"app",compatibility_date:"2026-07-02"}}})]}';
+    expect(lockedStartPlan(deps, config)).toMatchObject({
+      ok: true, install: { alternateStartVite: "8.0.3" },
+    });
+    for (const plan of [
+      lockedStartPlan(deps),
+      lockedStartPlan(deps, config.replace("cloudflare-module", "node-server")),
+      lockedStartPlan(deps, config.replace('name:"app"', 'name:"app",vars:{}')),
+      lockedStartPlan({ ...deps, nitro: "3.0.0" }, config),
+      lockedStartPlan({ ...deps, vite: "8.0.4" }, config),
+    ]) expect(plan).toMatchObject({ ok: true, install: null });
+  });
+
   it("certifies the pnpm Start 1.159 and Vite 7 set only as a unit", () => {
     const testGraph = (change: Record<string, string>) => {
       const deps = {
@@ -521,48 +599,7 @@ snapshots:
         wrangler: "4.111.0",
         ...change,
       };
-      const entries = Object.entries(deps);
-      const files = [
-        {
-          path: "package.json",
-          content: JSON.stringify({ dependencies: deps }),
-        },
-        {
-          path: "pnpm-lock.yaml",
-          content:
-            [
-              "lockfileVersion: '9.0'",
-              "importers:",
-              "  .:",
-              "    dependencies:",
-              ...entries.map(
-                ([k, v]) =>
-                  "      '" +
-                  k +
-                  "': {specifier: " +
-                  v +
-                  ", version: " +
-                  v +
-                  "}",
-              ),
-              "packages:",
-              ...entries.map(
-                ([k, v]) =>
-                  "  '" +
-                  k +
-                  "@" +
-                  v +
-                  "': {resolution: {integrity: sha512-test}}",
-              ),
-              "snapshots:",
-              ...entries.map(([k, v]) => "  '" + k + "@" + v + "': {}"),
-            ].join("\n") + "\n",
-        },
-      ];
-      return planThemeDependencyInstall(
-        files,
-        selectThemeToolchain("tanstack-start", files),
-      );
+      return lockedStartPlan(deps);
     };
     expect(testGraph({})).toMatchObject({
       ok: true,

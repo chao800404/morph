@@ -122,6 +122,12 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   ],
   [
     "rules",
+    [{ type: "ESModule", globs: ["**/*.mjs", "**/*.js"] }],
+    "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+    "ok",
+  ],
+  [
+    "rules",
     [{ type: "Text", globs: ["**/*.txt"] }],
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",

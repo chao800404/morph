@@ -1,3 +1,4 @@
+import { startWorkersPreset } from "../theme-framework/start-workers-preset";
 import { staticAstro5Graph } from "./static-astro5-graph";
 import { isAdapterlessAllStaticAstroCandidate } from "../theme-framework/astro-static-output";
 import { parseWranglerConfigFile } from "../theme-framework/wrangler-toml";
@@ -1227,6 +1228,7 @@ function compatibleManagedGraph(
   manager: string,
   toolchain: PlanToolchain,
   packages: readonly LockedThemePackage[],
+  files: ReadonlyMap<string, string>,
 ): Readonly<Record<string, readonly string[]>> | undefined {
   const pins = toolchain.directDependencies;
   const named = (name: string) =>
@@ -1255,6 +1257,29 @@ function compatibleManagedGraph(
     pins["@tanstack/react-start"] === "1.170.0" &&
     pins.vite === "8.3.8"
   ) {
+    if (named("nitro").length && !named("@cloudflare/vite-plugin").length &&
+      startWorkersPreset(files)?.nativeNitro) {
+      const nitro = {
+        "@tanstack/react-start": ["1.167.13"],
+        "@tanstack/react-router": ["1.168.8"],
+        "@tanstack/router-core": ["1.168.7"],
+        "@tanstack/router-plugin": ["1.167.9"],
+        "@tanstack/start-server-core": ["1.167.7"],
+        "@tanstack/start-client-core": ["1.167.7"],
+        "@tanstack/react-start-client": ["1.166.23"],
+        "@tanstack/react-start-server": ["1.166.23"],
+        "@tanstack/start-plugin-core": ["1.167.14"],
+        "@vitejs/plugin-react": ["6.0.1"],
+        react: ["19.2.4"],
+        "react-dom": ["19.2.4"],
+        vite: ["8.0.3"],
+        nitro: ["3.0.260311-beta"],
+        rolldown: ["1.0.0-rc.12"],
+        rollup: ["4.59.0"],
+        wrangler: ["4.107.1"],
+      };
+      if (matches(nitro)) return nitro;
+    }
     const graph = {
       "@tanstack/react-start": ["1.159.5"],
       "@tanstack/react-router": ["1.159.5"],
@@ -1440,7 +1465,7 @@ function planManagedPackages(
     toolchain.directDependencies.astro === "7.4.4"
       ? staticAstro5Graph(packages)
       : undefined;
-  const alternate = compatibleManagedGraph(by, toolchain, packages) ??
+  const alternate = compatibleManagedGraph(by, toolchain, packages, files) ??
     (legacyStatic && isAdapterlessAllStaticAstroCandidate(
       Array.from(files, ([path, content]) => ({ path, content })),
     ) ? legacyStatic : undefined);
@@ -1524,7 +1549,9 @@ function planManagedPackages(
       ? toolchain.root
       : null;
   const required = [
-    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []),
+    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []).map((name) =>
+      alternate?.nitro && name === "@cloudflare/vite-plugin" ? "nitro" : name,
+    ),
     ...(supplied && !supplyFrom ? [supplied] : []),
   ].find((name) => !declared.has(name) || versionsOf(name).length === 0);
   if (required) {

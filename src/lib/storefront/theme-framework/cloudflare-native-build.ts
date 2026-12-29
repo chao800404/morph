@@ -83,6 +83,8 @@ export type NativeThemeBuildPlan =
       /** Environment the build runs with. */
       env: Readonly<Record<string, string>>;
       command: readonly string[];
+      /** A validated project-relative entry, never a shell command. */
+      assetScript?: string;
       /** Optional post-build official Wrangler Pages Functions compile step. */
       pagesFunctionsCompile?: Readonly<{ args: readonly string[] }>;
       /** Non-blocking notices for the author, reported with the build. */
@@ -814,7 +816,11 @@ const WRANGLER_KEY_TABLE: Readonly<
  */
 const PINNED_ADAPTER_DEFAULTS: Readonly<Record<string, readonly unknown[]>> = {
   no_bundle: [true],
-  rules: [[{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }]],
+  // The Cloudflare plugin and Nitro emit the same positive globs in opposite orders.
+  rules: [
+    [{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }],
+    [{ type: "ESModule", globs: ["**/*.mjs", "**/*.js"] }],
+  ],
   jsx_factory: ["React.createElement"],
   jsx_fragment: ["React.Fragment"],
   python_modules: [{ exclude: ["**/*.pyc"] }],

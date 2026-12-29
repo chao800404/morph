@@ -5170,7 +5170,7 @@ describe("publish build resolution", () => {
   describe("a native Start build's production admission (render plan v2 step 1)", () => {
     const NATIVE_BUILD = "66666666-6666-4666-8666-666666666666";
     const proof = {
-      version: "np-3",
+      version: "np-4",
       sdk: {
         environments: [
           { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },

@@ -587,9 +587,12 @@ export function planNativeStartPreviewWorkspace(
   const workspaceFiles: ThemeWorkspacePlanFile[] = [...base.workspaceFiles];
   const add = (relative: string, content: string) =>
     workspaceFiles.push({ path: at(relative), content });
-  // Match the build adapter without stripping preview editor markers.
+  // Nitro calls Start directly in dev, bypassing the preview Worker's
+  // content and outbound guards. Only the disposable preview uses Morph's
+  // checked workerd host. The source revision and Nitro build stay intact.
   const preset = startWorkersPreset(
     new Map(textFiles.map(({ path, content }) => [path, content])),
+    "file://" + SANDBOX_TOOLCHAIN_ROOT + "/node_modules/@cloudflare/vite-plugin/dist/index.mjs",
   );
   for (const path of configPaths) {
     add(

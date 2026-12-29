@@ -4,7 +4,10 @@ import { literalOptions } from "./literal-config";
 
 // Project only a literal Workers target. Never evaluate the author's config
 // in Core or silently discard other Nitro plugins, hooks or bindings.
-export function startWorkersPreset(files: ReadonlyMap<string, string>) {
+export function startWorkersPreset(
+  files: ReadonlyMap<string, string>,
+  previewPlugin?: string,
+) {
   if ([...files.keys()].some((path) => /^(?:server|\.nitro)\//.test(path)))
     return null;
   if (
@@ -30,7 +33,13 @@ export function startWorkersPreset(files: ReadonlyMap<string, string>) {
       [manifest?.dependencies, manifest?.devDependencies].some(
         (group) => typeof group?.[name] === "string",
       );
-    if (!has("nitro") || !has("@cloudflare/vite-plugin")) return null;
+    if (!has("nitro")) return null;
+    const nativeNitro = !has("@cloudflare/vite-plugin");
+    if (
+      nativeNitro &&
+      (!has("@tanstack/react-start") || !files.has("pnpm-lock.yaml"))
+    )
+      return null;
     const body = parse(source, {
       sourceType: "module",
       plugins: ["typescript"],
@@ -163,16 +172,19 @@ export function startWorkersPreset(files: ReadonlyMap<string, string>) {
       return null;
     const content =
       source.slice(0, from) +
-      "import { cloudflare as " +
-      local +
-      ' } from "@cloudflare/vite-plugin";' +
+      (nativeNitro && previewPlugin
+        ? // Keep the platform plugin external to Vite's config bundle so the
+          // checked loader sees the import and verifies the adapter options.
+          `const { cloudflare: ${local} } = await import(new URL(${JSON.stringify(previewPlugin)}).href);`
+        : `import { cloudflare as ${local} } from "@cloudflare/vite-plugin";`) +
       source.slice(to, call.start) +
       local +
       '({viteEnvironment:{name:"ssr"}})' +
       source.slice(call.end);
     return {
       path,
-      content,
+      nativeNitro,
+      content: nativeNitro && !previewPlugin ? source : content,
       worker: {
         name: name.value,
         compatibility_date: date.value,

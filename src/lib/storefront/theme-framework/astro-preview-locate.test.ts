@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
 import {
   ASTRO_BOUNDARY_RULE_VERSION,
   ASTRO_PREVIEW_BOUNDARY_MARKER,
@@ -148,6 +149,32 @@ describe("the Astro preview locate pass", () => {
     });
     expect(typeof plugin.load).toBe("function");
     expect(() => astroPreviewLocatePluginSource('x"); evil();//')).toThrow();
+  });
+
+  it.each([
+    ["5.0.5", "/registered/package.json"],
+    ["7.4.4", "/installed/astro/package.json"],
+  ])("resolves the editor parser for Astro %s without changing the site", async (version, expected) => {
+    const bases: string[] = [];
+    const manifest = "/installed/astro/package.json";
+    const source = astroPreviewLocatePluginSource(NONCE, "/registered");
+    const plugin = new Function(
+      "fs", "path", "crypto", "workspaceRoot", "createRequire", "loadMagicString",
+      `return ${source}`,
+    )(
+      { promises: { readFile: async (file: string) => file.endsWith(".astro")
+        ? "<p>Hello</p>"
+        : JSON.stringify({ version: ASTRO_HIDE_GUARD_VERSION, pages: [], sources: {} }) } },
+      path, crypto, "/workspace",
+      (base: string) => Object.assign((id: string) => {
+        if (id === manifest) return { version };
+        if (id === "@astrojs/compiler-rs") bases.push(base);
+        throw new Error("unavailable");
+      }, { resolve: () => manifest }),
+      () => class {},
+    );
+    await plugin.load("/workspace/src/pages/index.astro");
+    expect(bases).toEqual([expected]);
   });
 
   it("is added to every Astro Live Preview's integration and client", () => {

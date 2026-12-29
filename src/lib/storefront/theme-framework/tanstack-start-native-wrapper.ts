@@ -418,6 +418,7 @@ export function nativeImportGuardPluginSource(
      * either kind resolves an import before it (the Web Worker plugins).
      */
     hookOrderPre?: boolean;
+    nativeNitro?: boolean;
   }> = {},
 ): string {
   const open = options.hookOrderPre
@@ -444,6 +445,9 @@ export function nativeImportGuardPluginSource(
       if (packages >= 0) {
         const parts = id.slice(packages + "/node_modules/".length).split("/");
         const name = parts[0].startsWith("@") ? parts[0] + "/" + parts[1] : parts[0];
+        ${options.nativeNitro ? `// Nitro's final Worker build reads the Start SSR entry built by Vite.
+        const entry = path.join(fs.realpathSync(path.join(workspaceRoot, "node_modules")), ".nitro/vite/services/ssr/index.js");
+        if (id === entry && (source === entry || source === path.join(workspaceRoot, "node_modules/.nitro/vite/services/ssr/index.js")) && fs.realpathSync(id) === entry) return resolved;` : ""}
         if (!allowedPackages.has(name)) {
           throw new Error('UNAPPROVED_DEPENDENCY: Theme imports "' + source + '" from package "' + name + '", which is not an approved dependency.');
         }
@@ -461,6 +465,7 @@ export function nativeImportGuardPluginSource(
 /** The wrapper's source, importing the project's config at `themeConfigPath`. */
 export function nativeWrapperConfigSource(options: {
   themeConfigPath: string;
+  nativeNitro?: boolean;
   allowedPackages: readonly string[];
   /**
    * The build pass's nonce: with it, the wrapper adds Morph's SDK
@@ -470,13 +475,13 @@ export function nativeWrapperConfigSource(options: {
   resolutionNonce?: string;
 }): string {
   const plugins = [
-    nativeImportGuardPluginSource(),
+    nativeImportGuardPluginSource({ nativeNitro: options.nativeNitro }),
     // Relative to the build's working directory, the workspace root.
     themePrerenderContentPluginSource(".", {
       refusedReadsPath: NATIVE_PRERENDER_REFUSED_READS_PATH,
     }),
     ...(options.resolutionNonce !== undefined
-      ? ["morphNativeResolution({ workspaceRoot, nonce: morphBuildNonce })"]
+      ? [options.nativeNitro ? "morphNativeResolution({ workspaceRoot, nonce: morphBuildNonce, nativeNitro: true })" : "morphNativeResolution({ workspaceRoot, nonce: morphBuildNonce })"]
       : []),
   ];
   const allowed = [...new Set(options.allowedPackages)].sort();

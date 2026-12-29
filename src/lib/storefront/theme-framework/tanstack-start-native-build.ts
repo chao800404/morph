@@ -1,6 +1,8 @@
+import { themeToolchainForFramework } from "./theme-toolchains";
+import { startAssetScript } from "./start-asset-script";
 import { instrumentServiceWorker } from "./native-service-worker";
 import { startWorkersPreset } from "./start-workers-preset";
-import { themeNpmrcUse } from "../compiler/theme-dependency-install";
+import { planThemeDependencyInstall, themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { buildThemeRouteRegistry } from "../compiler/theme-route-registry";
 import {
   asThemeBuildOutputs,
@@ -174,6 +176,20 @@ export function planNativeStartBuild(
   if (!wrangler.ok) return wrangler;
 
   const preset = startWorkersPreset(byPath);
+  const assetScript = preset?.nativeNitro ? startAssetScript(authoredFiles) : undefined;
+  if (preset?.nativeNitro) {
+    const deps = planThemeDependencyInstall(authoredFiles, themeToolchainForFramework("tanstack-start"));
+    if (!deps.ok || deps.install?.alternateStartVite !== "8.0.3") {
+      return refuseNativeBuild("UNSUPPORTED_THEME_TOOLCHAIN", "Nitro Workers requires the verified pnpm Start dependency graph.");
+    }
+    // The preset recognizer already parsed this manifest. Don't silently
+    // skip custom build steps or run a project-provided shell command.
+    const scripts = JSON.parse(byPath.get("package.json")!).scripts;
+    if (scripts?.prebuild || scripts?.postbuild ||
+        (scripts?.build && scripts.build !== "vite build" && !assetScript)) {
+      return refuseNativeBuild("NATIVE_COMMAND", "Unsupported Nitro build steps. No project scripts were executed.");
+    }
+  }
   const stripped = prepareSourcesForBuild(
     preset
       ? authoredFiles.map((file) =>
@@ -215,6 +231,7 @@ export function planNativeStartBuild(
     path: NATIVE_WRAPPER_CONFIG_PATH,
     content: nativeWrapperConfigSource({
       themeConfigPath: viteConfigs[0]!,
+      nativeNitro: preset?.nativeNitro,
       allowedPackages,
       resolutionNonce: nonce,
     }),
@@ -267,6 +284,7 @@ export function planNativeStartBuild(
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
     },
     command: ["vite", "build", "--config", NATIVE_WRAPPER_CONFIG_PATH],
+    ...(assetScript ? { assetScript } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -392,6 +410,25 @@ export async function collectNativeStartArtifact(
   } catch {
     // Refused below as not a JSON object.
   }
+  const preset = startWorkersPreset(new Map(files.map(f => [f.path, f.content])));
+  if (preset?.nativeNitro) {
+    const metadata = JSON.parse(await outputs.readText(".output/nitro.json") ?? "null");
+    const config = worker as Record<string, unknown> | null;
+    const adapter = metadata?.config?.cloudflare;
+    if (metadata?.preset !== "cloudflare-module" ||
+        metadata?.versions?.nitro !== "3.0.260311-beta" ||
+        metadata?.serverEntry !== "server/index.mjs" || metadata?.publicDir !== "public" ||
+        adapter?.deployConfig !== true || adapter?.nodeCompat !== true ||
+        adapter.wrangler?.name !== preset.worker.name ||
+        adapter.wrangler?.compatibility_date !== preset.worker.compatibility_date ||
+        !config || config.main !== "index.mjs" || config.name !== preset.worker.name ||
+        config.compatibility_date !== preset.worker.compatibility_date ||
+        JSON.stringify(config.compatibility_flags) !== JSON.stringify(preset.worker.compatibility_flags) ||
+        config.no_bundle !== true ||
+        JSON.stringify(config.rules) !== JSON.stringify([{ type: "ESModule", globs: ["**/*.mjs", "**/*.js"] }])) {
+      throw new Error("NATIVE_ADAPTER_OPTION: Nitro output differs from the declared Workers preset.");
+    }
+  }
   const refused = checkNativeWranglerConfig(worker, {
     shape: "emitted",
     allowWorkerFirst: true,
@@ -424,7 +461,10 @@ export async function collectNativeStartArtifact(
   // The Worker was built by a checked cloudflare() call of this pass, whose
   // options Morph holds to the table again here, and whose environment is
   // the one that built the Worker.
-  const unchecked = nativeAdapterCallsRefusal(
+  const unchecked = preset?.nativeNitro
+    ? (sdk.vite === "8.0.3" && sdk.environments.some(e => e.output === "server" && e.name === "nitro")
+      && !outputs.has(NATIVE_ADAPTER_CALLS_PATH) ? null : "requires a verified Nitro Workers build")
+    : nativeAdapterCallsRefusal(
     await outputs.read(NATIVE_ADAPTER_CALLS_PATH),
     nonce,
     sdk.environments.find((environment) => environment.output === "server")

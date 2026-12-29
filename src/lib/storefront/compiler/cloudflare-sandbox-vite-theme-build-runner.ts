@@ -1687,7 +1687,20 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const compileStart = Date.now();
-    let built = await sandbox.exec(commandLine, {
+    // Run the checked script only inside the installed workspace, with
+    // the same deadline, credential-free environment and offline asset replay.
+    let buildCommand = commandLine;
+    if (plan.assetScript) {
+      if (!context.dependencyInstall?.packageNames.includes("tsx") ||
+          !/^scripts\/[\w-]+\.[cm]?[jt]sx?$/.test(plan.assetScript)) {
+        return fail("native-plan", "NATIVE_COMMAND: missing locked tsx or invalid asset script.");
+      }
+      if (!externalAssets.length) {
+        return fail("external-assets", "EXTERNAL_ASSET_APPROVAL_REQUIRED: confirm the build script's font assets before building.");
+      }
+      buildCommand = `${binRoot}/node_modules/.bin/tsx '${plan.assetScript}' && ${commandLine}`;
+    }
+    let built = await sandbox.exec(buildCommand, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
       timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
