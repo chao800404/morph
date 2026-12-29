@@ -421,7 +421,11 @@ it("keeps installed Astro virtual modules under Vite's /@fs without opening othe
     const entry = workspace + "/index.html";
     expect(component.resolveId(style, file)).toBe("/@fs" + style);
     expect(component.resolveId("/@fs" + style, entry)).toBe("/@fs" + style);
-    expect(component.resolveId(script, entry)).toBe("/@fs" + script);
+    // Astro asks for a script's address this way and adds /@fs itself; the
+    // browser's request for that address is the one that needs the prefix.
+    expect(component.resolveId(script, entry)).toBe(script);
+    expect(component.resolveId("/@fs" + script, entry)).toBe("/@fs" + script);
+    expect(component.resolveId(script, file)).toBe("/@fs" + script);
     expect(component.resolveId(style, workspace + "/src/page.ts")).toBeNull();
     expect(component.resolveId("/other" + style, entry)).toBeNull();
     expect(component.resolveId(file + "?raw", entry)).toBeNull();

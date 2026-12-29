@@ -1035,6 +1035,9 @@ const installedComponentPlugin = {
       if (!fs.existsSync(dir) || !fs.existsSync(file) ||
           fs.realpathSync(file) !== file || !isStrictlyInside(fs.realpathSync(dir), file)) return null;
     }
+    // Asked with no importer for a component script's address, Astro adds the
+    // prefix to the answer itself; the browser then asks for that address.
+    if (params.get("type") === "script" && from !== file && id === source) return id;
     return "/@fs" + id;
   },
 };
