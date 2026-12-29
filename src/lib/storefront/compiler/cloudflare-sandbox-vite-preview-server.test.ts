@@ -744,7 +744,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
   // `astro dev` never runs an author's `prebuild`, so neither a form Morph does
   // not run nor a failing script may keep a preview from opening.
   it.each([
-    ["an unsupported prebuild", "astro check", false],
+    ["an unsupported prebuild", "npm run generate", false],
     ["a prebuild script that fails", "node scripts/gen.mjs", true],
   ])("opens an Astro preview despite %s, and says so", async (_case, prebuild, runs) => {
     const harness = createSession("ready");

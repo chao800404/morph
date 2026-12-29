@@ -115,7 +115,6 @@ describe("planAstroPrebuildScripts", () => {
 
   it.each([
     "astro check",
-    "npx astro check",
     "astro sync",
     "tsc --noEmit",
     "rm -rf dist",
@@ -127,6 +126,14 @@ describe("planAstroPrebuildScripts", () => {
       kind: "none",
       skippedSteps: prebuild.split(" && "),
       hasPredev: false,
+    });
+  });
+
+  it("refuses a step that goes through a package runner", () => {
+    const files = astroBaseFiles({ prebuild: "npx astro check", build: "astro build" });
+    expect(planAstroPrebuildScripts(files)).toMatchObject({
+      kind: "refused",
+      refusal: { code: "NATIVE_PREBUILD_UNSUPPORTED" },
     });
   });
 

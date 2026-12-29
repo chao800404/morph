@@ -33,9 +33,9 @@ const SAFE_NODE_SCRIPT_STEP_RE = /^node (scripts\/[\w.-]+\.(?:mjs|cjs|js))$/;
  * build` syncs its own types.
  */
 const SKIPPABLE_STEP_RES: readonly RegExp[] = [
-  /^(?:npx |pnpm exec |yarn )?astro (?:check|sync)$/,
-  /^(?:npx |pnpm exec |yarn )?tsc --noEmit$/,
-  /^(?:rm -rf|(?:npx )?rimraf) (?:\.\/)?(?:dist|\.astro)\/?$/,
+  /^astro (?:check|sync)$/,
+  /^tsc --noEmit$/,
+  /^(?:rm -rf|rimraf) (?:\.\/)?(?:dist|\.astro)\/?$/,
 ];
 const FORBIDDEN_SHELL_META_RE = /[|;`"'\n\r<>\\$()]|(?<!&)&(?!&)/;
 
