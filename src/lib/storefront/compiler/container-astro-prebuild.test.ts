@@ -236,3 +236,15 @@ describe.skipIf(!hasGnuTar)("a preview's steps", () => {
     ).toMatchObject({ ok: false, unusable: true });
   });
 });
+
+it("stops author steps on a failed offline command and includes the step", async () => {
+  const { runContainerAuthorSteps } = await import("./container-astro-prebuild");
+  const commands:string[]=[];
+  const result=await runContainerAuthorSteps({exec:async (cmd:string)=>{
+    commands.push(cmd);
+    return {success:false,exitCode:1,stderr:"missing file"};
+  }},"/workspace",[["node","tasks/check.mjs"],["never"]],"/opt/deps",()=>5000);
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).toContain("author-offline.mjs");
+  expect(result).toMatchObject({ok:false,reason:expect.stringContaining("node tasks/check.mjs")});
+});

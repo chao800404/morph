@@ -1,4 +1,5 @@
-import { runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
+import { rasterOutputMime } from "./build-public-files";
+import { runLocalAuthorSteps, runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   listStaticFiles,
@@ -1214,9 +1215,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
+      const outputMime = rasterOutputMime(input.binaryFiles, getMimeType);
       const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
         ...file,
-        mimeType: getMimeType(file.path),
+        mimeType: outputMime(file.path, file.sha256),
       }));
 
       // One rule with the sandbox runner. That runner checks prerendered pages
@@ -1571,6 +1573,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           );
         }
       }
+      if (plan.authorSteps) {
+        await runLocalAuthorSteps(plan.authorSteps.before, tempDir, toolchainModules, () =>
+          this.maxDurationMs - (Date.now() - startTime));
+      }
       await promisify(execFile)(
         process.execPath,
         ["--unhandled-rejections=strict", ...cli],
@@ -1600,6 +1606,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           maxBuffer: 16 * 1024 * 1024,
         },
       );
+      if (plan.authorSteps) {
+        await runLocalAuthorSteps(plan.authorSteps.after, tempDir, toolchainModules, () =>
+          this.maxDurationMs - (Date.now() - startTime));
+      }
       if (plan.pagesFunctionsCompile) {
         await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });
         const wranglerEntry = path.join(

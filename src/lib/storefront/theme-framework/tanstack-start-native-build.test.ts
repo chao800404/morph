@@ -726,3 +726,10 @@ it("seals only the source's Worker-first routes, never a build override", async 
   expect(accepted.metadata?.runWorkerFirst).toEqual(["/content/*"]);
   await expect(collectNativeStartArtifact(outputs, NONCE, [])).rejects.toThrow("NATIVE_WRANGLER_ASSET_ROUTING");
 });
+
+it("expands a local Bun script and keeps the final check after Vite", () => {
+  const scripts = { build:"bun generate --published && vite build && bun scripts/check/main.ts", generate:"bun src/cli.ts" };
+  expect(planNativeStartBuild(project({ "package.json": JSON.stringify({ scripts }), "src/cli.ts":"export {}", "scripts/check/main.ts":"export {}" }))).toMatchObject({
+    ok:true,authorSteps:{ before:[["bun","src/cli.ts","--published"]],after:[["bun","scripts/check/main.ts"]] }
+  });
+});

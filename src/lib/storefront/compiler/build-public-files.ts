@@ -278,3 +278,17 @@ export function withPublicCopies(
       : artifact,
   );
 }
+
+/** Hashed output names can retain an incorrect extension. A verified MIME
+ * follows the bytes only for identical copies at raster destinations. */
+export function rasterOutputMime(
+  files: readonly { digest: string; mimeType: string }[] | undefined,
+  byPath: (path:string) => string,
+) {
+  const types = new Map<string,string>();
+  for (const file of files ?? []) {
+    if (/^image\/(jpeg|png|webp|gif)$/.test(file.mimeType)) types.set(file.digest,file.mimeType);
+  }
+  return (path:string,digest:string) =>
+    (/\.(png|jpe?g|webp|gif|avif)$/i.test(path) ? types.get(digest) : undefined) ?? byPath(path);
+}

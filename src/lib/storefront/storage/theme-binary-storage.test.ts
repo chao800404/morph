@@ -1701,6 +1701,15 @@ describe("the check before a publish activates a revision", () => {
     reads = 0;
   });
 
+  it("stores the decoded MIME and rechecks mismatched rasters at publication", async () => {
+    seedSource();
+    const bytes = Uint8Array.from(Buffer.from("/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKWAaI//2Q==", "base64"));
+    await upload("public/images/hero.png", bytes);
+    expect(fileRow("public/images/hero.png")).toMatchObject({mime_type:"image/jpeg"});
+    expect(await findPublishPublicFileProblems(deps, latestRevisionId())).toEqual([]);
+    expect(reads).toBe(1);
+  });
+
   it("passes raster files without reading their bytes", async () => {
     seedSource();
     await upload("public/images/hero.png", png());

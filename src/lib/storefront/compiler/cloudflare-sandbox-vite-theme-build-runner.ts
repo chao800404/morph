@@ -1,4 +1,4 @@
-import { runContainerAstroPrebuild } from "./container-astro-prebuild";
+import { runContainerAuthorSteps, runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
 import {
@@ -14,6 +14,7 @@ import {
   markPublicFiles,
   publicCopyDirectories,
   readUnreadFiles,
+  rasterOutputMime,
   withPublicCopies,
 } from "./build-public-files";
 import {
@@ -1351,10 +1352,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const metadata = themeFramework(input.framework).build.manifestMetadata(
         routeRegistry ?? null,
       );
+      const outputMime = rasterOutputMime(input.binaryFiles, getMimeType);
       const artifacts = withPublicCopies(
         listed.map((file) => ({
           path: file.path,
-          mimeType: getMimeType(file.path),
+          mimeType: outputMime(file.path, file.sha256),
           size: file.size,
           sha256: file.sha256,
           read: () => readOutput(file.path),
@@ -1743,6 +1745,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
       buildCommand = `${binRoot}/node_modules/.bin/tsx '${plan.assetScript}' && ${commandLine}`;
     }
+    if (plan.authorSteps) {
+      const before = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.before, binRoot,
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs));
+      if (!before.ok) return fail("native-prebuild", "NATIVE_COMMAND: " + before.reason);
+    }
     let built = await sandbox.exec(buildCommand, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
@@ -1765,6 +1772,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           .join(" "),
       },
     });
+    if ((built.success ?? built.exitCode === 0) && plan.authorSteps) {
+      const after = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.after, binRoot,
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs));
+      if (!after.ok) return fail("native-postbuild", "NATIVE_COMMAND: " + after.reason);
+    }
     if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {
       addLog("info", "Compiling Cloudflare Pages Functions with platform Wrangler in Sandbox.");
       const wranglerArgs = plan.pagesFunctionsCompile.args

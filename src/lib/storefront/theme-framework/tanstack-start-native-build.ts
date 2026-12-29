@@ -1,3 +1,4 @@
+import { planAuthorSteps } from "./astro-prebuild-scripts";
 import { themeToolchainForFramework } from "./theme-toolchains";
 import { startAssetScript } from "./start-asset-script";
 import { instrumentServiceWorker } from "./native-service-worker";
@@ -190,6 +191,8 @@ export function planNativeStartBuild(
       return refuseNativeBuild("NATIVE_COMMAND", "Unsupported Nitro build steps. No project scripts were executed.");
     }
   }
+  const author = assetScript ? undefined : planAuthorSteps(authoredFiles, "vite");
+  if (author && !author.ok) return author;
   const stripped = prepareSourcesForBuild(
     preset
       ? authoredFiles.map((file) =>
@@ -283,6 +286,7 @@ export function planNativeStartBuild(
       CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: NATIVE_WRANGLER_CONFIG_PATH,
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
     },
+    ...(author?.authorSteps ? {authorSteps: author.authorSteps} : {}),
     command: ["vite", "build", "--config", NATIVE_WRAPPER_CONFIG_PATH],
     ...(assetScript ? { assetScript } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
