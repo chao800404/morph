@@ -1,3 +1,4 @@
+import { THEME_LOCKFILE_PATHS } from "./theme-package-files";
 import { planThemeDependencyInstall } from "../compiler/theme-dependency-install";
 import { themeToolchainForFramework } from "./theme-toolchains";
 import { beforePrecache } from "./native-service-worker";
@@ -87,7 +88,7 @@ import {
  * sentinel statement or `verifyNativeStartSdkProof` changes after a release
  * (native-start-proof.test.ts pins the plugin's hash).
  */
-export const NATIVE_PROOF_VERSION = "np-4";
+export const NATIVE_PROOF_VERSION = "np-5";
 
 /**
  * Every proof schema Morph has sealed into an artifact, with the Vite
@@ -114,10 +115,22 @@ export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
   // Standalone browser worker builds with a verified precache manifest.
   "np-3": ["8.3.3", "8.3.8", "8.4.0", "7.3.1"],
   "np-4": ["8.3.3", "8.3.8", "8.4.0", "7.3.1", "8.0.3"],
+  // And any stable Vite 8 a project's own lockfile installs, from the release
+  // that holds GHSA-p4f5-76q4-ffq7 (`isOwnStartVite`).
+  "np-5": ["8.3.3", "8.3.8", "8.4.0", "7.3.1", "8.0.3"],
 };
+const OWN_VITE_PROOFS: ReadonlySet<string> = new Set(["np-5"]);
+
+/** A Vite only the project's own lockfile can authorize. */
+function isOwnStartVite(version: string): boolean {
+  const [, minor, patch] = /^8\.(\d{1,6})\.(\d{1,6})$/.exec(version) ?? [];
+  if (minor === undefined) return false;
+  return Number(minor) > 3 || (minor === "3" && Number(patch) >= 7);
+}
 
 // Historical tuples remain readable even after an install profile is retired.
-const CURRENT_PROOF_VITE = [...SUPPORTED_THEME_START_VITE_VERSIONS, "8.4.0", "7.3.1", "8.0.3"];
+const TOOLCHAIN_VITE = SUPPORTED_THEME_START_VITE_VERSIONS;
+const CURRENT_PROOF_VITE = [...TOOLCHAIN_VITE, "8.4.0", "7.3.1", "8.0.3"];
 
 /**
  * Which proofs a reader accepts: `current` for a build being stored or
@@ -1400,38 +1413,33 @@ export async function verifyNativeStartSdkProof(args: {
     }
     if (
       vite === null &&
-      (record.vite === "8.0.3" || record.vite === "8.4.0" ||
-        record.vite === "7.3.1" ||
-        args.sources.has("bun.lock") ||
-        args.sources.has("pnpm-lock.yaml"))
+      (!TOOLCHAIN_VITE.includes(record.vite ?? "") ||
+        THEME_LOCKFILE_PATHS.some((path) => args.sources.has(path)))
     ) {
-      // Only immutable build inputs can authorize the alternate plugin graph.
+      // Only immutable build inputs can authorize another Vite than the
+      // toolchain's.
       const plan = planThemeDependencyInstall(
         Array.from(args.sources, ([path, content]) => ({ path, content })),
         themeToolchainForFramework("tanstack-start"),
       );
-      const alternate = plan.ok ? plan.install?.alternateStartVite : undefined;
+      const own = plan.ok ? plan.install?.alternateStartVite : undefined;
       if (
-        (record.vite === "7.3.1" || alternate === "7.3.1") &&
-        alternate !== record.vite
+        own
+          ? own !== record.vite
+          : !TOOLCHAIN_VITE.includes(record.vite ?? "")
       ) {
         return refuse(
-          "Vite 7.3.1 requires the matching Cloudflare dependency set in pnpm-lock.yaml.",
-        );
-      }
-      if ((record.vite === "8.0.3" || alternate === "8.0.3") && alternate !== record.vite) {
-        return refuse("Vite 8.0.3 requires the matching locked Nitro Workers dependency set.");
-      }
-      if ((record.vite === "8.4.0" || alternate) && alternate !== record.vite) {
-        return refuse(
-          "Vite 8.4.0 requires the matching Cloudflare dependency set in bun.lock.",
+          `the ${name} environment ran Vite ${record.vite ?? "(unknown)"}, and ${own ? `the project's lockfile installs ${own}` : `only a lockfile that installs it lets a build use another Vite than ${THEME_START_TOOLCHAIN.vite}`}.`,
         );
       }
     }
     if (record.vite === "7.3.1" && record.rollup !== "4.57.1") {
       return refuse("Vite 7.3.1 requires Rollup 4.57.1 in every build environment.");
     }
-    if (!CURRENT_PROOF_VITE.includes(record.vite ?? "")) {
+    if (
+      !CURRENT_PROOF_VITE.includes(record.vite ?? "") &&
+      !isOwnStartVite(record.vite ?? "")
+    ) {
       return refuse(
         `the ${name} environment ran Vite ${record.vite ?? "(unknown)"}, not the certified ${THEME_START_TOOLCHAIN.vite}. Use vite ${THEME_START_TOOLCHAIN.vite}.`,
       );
@@ -2022,7 +2030,10 @@ export function readNativeBuildProof(
   if (
     !isRecordObject(toolchain) ||
     typeof toolchain.vite !== "string" ||
-    !certifiedVite.includes(toolchain.vite)
+    !(
+      certifiedVite.includes(toolchain.vite) ||
+      (OWN_VITE_PROOFS.has(version) && isOwnStartVite(toolchain.vite))
+    )
   ) {
     return null;
   }

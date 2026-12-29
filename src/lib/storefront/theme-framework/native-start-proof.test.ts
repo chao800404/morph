@@ -843,7 +843,7 @@ describe("a native Start build's SDK resolution proof", () => {
     );
   });
 
-  it("requires the matching pnpm graph before accepting Vite 7.3.1", async () => {
+  it("requires the project's lockfile before accepting Vite 7.3.1", async () => {
     expect(
       await refusal(
         build({
@@ -851,12 +851,12 @@ describe("a native Start build's SDK resolution proof", () => {
           serverRecord: { vite: "7.3.1" },
         }),
       ),
-    ).toContain("pnpm-lock.yaml");
+    ).toContain("only a lockfile that installs it");
   });
 
-  it("requires the admitted Bun graph for Vite 8.4 and one Vite across outputs", async () => {
+  it("requires the project's lockfile for Vite 8.4 and one Vite across outputs", async () => {
     expect(await refusal(build({ clientRecord: { vite: "8.4.0" }, serverRecord: { vite: "8.4.0" } })))
-      .toContain("bun.lock");
+      .toContain("only a lockfile that installs it");
     expect(await refusal(build({ serverRecord: { vite: "8.3.3" } })))
       .toContain("different Vite versions");
   });
@@ -874,7 +874,7 @@ describe("a native Start build's SDK resolution proof", () => {
       /imports "@morph\/sdk\/other", which is not a Morph SDK entry/,
     );
     expect((await refusal(build({ serverRecord: { vite: "8.0.0" } })))).toMatch(
-      `ran Vite 8.0.0, not the certified ${THEME_START_TOOLCHAIN.vite}`,
+      "ran Vite 8.0.0, not the certified 8.3.8",
     );
   });
 });
@@ -981,7 +981,7 @@ describe("the resolution record plugin's identity", () => {
     expect({
       version: NATIVE_PROOF_VERSION,
       sha256: hash(nativeResolutionPluginSource()),
-    }).toEqual({ version: "np-4", sha256: PLUGIN_SHA256 });
+    }).toEqual({ version: "np-5", sha256: PLUGIN_SHA256 });
   });
 });
 
@@ -1095,6 +1095,16 @@ describe("a proof sealed under an earlier toolchain", () => {
     expect(readNativeBuildProof(proof)).toEqual(proof);
     expect(readNativeBuildProof(proof, "sealed")).toEqual(proof);
     expect(readNativeBuildProof({ ...proof, version: "np-2" }, "sealed")).toBeNull();
+  });
+
+  it("reads a project's own Vite 8 only where today's checks bound it to a lockfile", () => {
+    const proof = { ...PROOF, toolchain: { vite: "8.5.1" } };
+    expect(readNativeBuildProof(proof)).toEqual(proof);
+    expect(readNativeBuildProof(proof, "sealed")).toEqual(proof);
+    expect(readNativeBuildProof({ ...proof, version: "np-4" }, "sealed")).toBeNull();
+    for (const vite of ["8.3.6", "9.0.0", "8.5.1-beta.0"]) {
+      expect(readNativeBuildProof({ ...PROOF, toolchain: { vite } })).toBeNull();
+    }
   });
 
   it("the toolchain's Vite of a patch ago is still today's: a Theme's own packages may hold it", () => {

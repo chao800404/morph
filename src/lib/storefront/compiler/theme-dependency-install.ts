@@ -246,9 +246,8 @@ function declaresPagesOutput(files: readonly SourceFile[]) {
  */
 const CERTIFIED_BY_MINOR: ReadonlySet<string> = new Set(["@astrojs/compiler-rs"]);
 
-// Only the Astro install path can opt into a different stable version.
-// Start resolution proofs and pre-1.0 compiler bindings have separate
-// version contracts. Never turn an old compatibility graph into a range.
+// Pre-1.0 compiler bindings have a version contract of their own. Never turn
+// an old compatibility graph into a range.
 function sameCompilerMinor(version: string, baseline: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(version) &&
     version.startsWith(baseline.split(".").slice(0, 2).join(".") + ".");
@@ -270,10 +269,58 @@ function compatibleAstroVersion(
   return true;
 }
 
+/** The oldest release line of each package a Start build was proven with. */
+const START_OLDEST_MINOR: Readonly<Record<string, number>> = {
+  "@tanstack/react-start": 159,
+  "@tanstack/react-router": 159,
+  "@tanstack/router-core": 159,
+  "@tanstack/router-plugin": 159,
+  "@cloudflare/vite-plugin": 45,
+};
+
+/**
+ * Whether a Start project builds on its own version of a platform package.
+ * Same major, stable, and Vite at the release that holds GHSA-p4f5-76q4-ffq7,
+ * as for Astro. That such a build is sound is not assumed from its versions:
+ * the resolution proof reads what it wrote and refuses it otherwise
+ * (native-start-proof.ts).
+ */
+function compatibleStartVersion(
+  name: string,
+  baseline: string,
+  locked: string,
+): boolean {
+  if (!compatibleAstroVersion(name, baseline, locked)) return false;
+  return Number(locked.split(".")[1]) >= (START_OLDEST_MINOR[name] ?? 0);
+}
+
+function compatibleVersion(
+  framework: ThemeToolchain["framework"],
+  name: string,
+  baseline: string,
+  locked: string,
+): boolean {
+  return framework === "tanstack-start"
+    ? compatibleStartVersion(name, baseline, locked)
+    : compatibleAstroVersion(name, baseline, locked);
+}
+
+/** Wrangler comes with the Cloudflare plugin, at the version it asks for,
+ * beside the project's own; no Start build runs either. */
+const isStartWrangler = (
+  framework: ThemeToolchain["framework"],
+  name: string,
+  baseline: string,
+  locked: string,
+) =>
+  framework === "tanstack-start" &&
+  name === "wrangler" &&
+  compatibleStartVersion(name, baseline, locked);
+
 function compatibilityHint(framework: string, name: string, baseline: string): string {
-  if (framework !== "astro") return "";
   if (name === "vite" && baseline.startsWith("8."))
     return " New Vite 8 resolutions must be stable and at least 8.3.7 (GHSA-p4f5-76q4-ffq7).";
+  if (framework !== "astro") return "";
   if (name === "@astrojs/compiler-rs")
     return " The compiler minor must match the editor parser.";
   if (name === "@astrojs/cloudflare")
@@ -324,7 +371,8 @@ export type ThemeDependencyRefusalCode =
 
 export type ThemeDependencyInstall = Readonly<{
   mode: "install";
-  /** Vite bound to an alternate Start dependency graph, if selected. */
+  /** The Vite a Start project's own lockfile installs, where it is not the
+   * toolchain's. A build that ran another one is refused. */
   alternateStartVite?: string;
   policyVersion: number;
   /** Identity of the installed set: policy, lockfile, manifest, toolchain. */
@@ -1013,12 +1061,14 @@ function planOwnPackages(
   const warnings: string[] = [];
   // Resolve the root before checking nested consumers, independent of
   // package-lock key order. The normal canonical URL check still follows.
-  if (toolchain.framework === "astro" && !pages61 && !static73) {
+  if (!alternate && !pages61 && !static73) {
     for (const [name, baseline] of pins) {
       const entry = record(packages["node_modules/" + name]);
       const locked = entry?.version;
       if (typeof locked !== "string" || locked === baseline ||
-          !compatibleAstroVersion(name, baseline, locked)) continue;
+          !compatibleVersion(toolchain.framework, name, baseline, locked)) continue;
+      // Said with its own warning below.
+      if (isEarlierSecurityPatch(toolchain, name, baseline, locked)) continue;
       if (entry?.name !== undefined && entry.name !== name) {
         return refuse("UNSUPPORTED_THEME_TOOLCHAIN", `package-lock.json aliases ${name} instead of installing ${name} ${locked}.`);
       }
@@ -1052,6 +1102,11 @@ function planOwnPackages(
       : undefined;
     if (!name || certified === undefined) continue;
     const locked = typeof entry.version === "string" ? entry.version : "";
+    if (
+      key === `node_modules/@cloudflare/vite-plugin/node_modules/${name}` &&
+      isStartWrangler(toolchain.framework, name, certified, locked)
+    )
+      continue;
     // The copy the Theme builds on. An alias is never it, wherever it sits.
     const topLevel = key === `node_modules/${name}`;
     // One copy of each pinned package, at the top: a second copy of the
@@ -1187,9 +1242,15 @@ function planOwnPackages(
       ...(supplyFrom ? { supplied } : {}),
     }),
   );
+  const ownVite = pins.get("vite");
   return {
     ok: true,
     install: {
+      ...(toolchain.framework === "tanstack-start" &&
+      ownVite &&
+      ownVite !== toolchain.directDependencies.vite
+        ? { alternateStartVite: ownVite }
+        : {}),
       mode: "install",
       policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
       installKey,
@@ -1488,6 +1549,7 @@ function planManagedPackages(
   ]);
   const warnings: string[] = [];
   const alternate = compatibleManagedGraph(by, toolchain, packages, files);
+  let startVite = alternate?.vite?.[0];
   const platform = [...pinned.framework, ...pinned.tools];
   for (const name of platform) {
     const certified = toolchain.directDependencies[name];
@@ -1511,21 +1573,35 @@ function planManagedPackages(
     // Multiple Vites are meaningful only if Astro's own dependency is
     // unambiguous. Keep the platform-consumer checks below: its adapter
     // and plugins cannot load a different Vite. Never infer a direct pin.
+    if (
+      versions.length > 0 &&
+      versions.every(
+        ({ version, source }) =>
+          source === null &&
+          isStartWrangler(toolchain.framework, name, certified, version),
+      )
+    ) {
+      continue;
+    }
     let candidate = only;
-    if (toolchain.framework === "astro" && name === "vite" &&
-        versions.length > 1 && !declared.has(name)) {
-      const resolved = versionsOf("astro")[0]?.dependency(name);
+    if (name === "vite" && versions.length > 1 &&
+        (toolchain.framework !== "astro" || !declared.has(name))) {
+      const resolved = versionsOf(
+        toolchain.framework === "astro" ? "astro" : "@tanstack/react-start",
+      )[0]?.dependency(name);
       if (resolved?.length === 1) {
         candidate = versions.find(entry => entry.version === resolved[0]);
       }
     }
     let expected = certified;
-    if (toolchain.framework === "astro" &&
-        candidate?.source === null && candidate.version !== certified &&
-        compatibleAstroVersion(name, certified, candidate.version) &&
+    if (candidate?.source === null && candidate.version !== certified &&
+        !isEarlierSecurityPatch(toolchain, name, certified, candidate.version) &&
+        compatibleVersion(toolchain.framework, name, certified, candidate.version) &&
         packages.every(p => (p.name !== name && p.installedAs !== name) ||
           (p.name === name && p.installedAs === name && p.source === null))) {
       expected = candidate.version;
+      if (toolchain.framework === "tanstack-start" && name === "vite")
+        startVite = expected;
       warnings.push(versionNotice(lock, name, expected, certified));
     }
     const fits = ({ version, source }: LockedThemePackage) =>
@@ -1641,8 +1717,8 @@ function planManagedPackages(
   return {
     ok: true,
     install: {
-      ...(alternate && toolchain.framework === "tanstack-start"
-        ? { alternateStartVite: alternate.vite![0]! }
+      ...(startVite && toolchain.framework === "tanstack-start"
+        ? { alternateStartVite: startVite }
         : {}),
       mode: "install",
       policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
