@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { staticAssetFor } from "./build-preview-static";
+import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { planBuildPreview } from "./build-preview-artifact";
+import {
+  answerBuildPreviewStatic,
+  openBuildPreviewStaticFile,
+  staticAssetFor,
+} from "./build-preview-static";
+
+vi.mock("./build-preview-artifact", () => ({ planBuildPreview: vi.fn() }));
 
 /**
  * The paths Cloudflare's static assets answer before a Worker runs, with the
@@ -57,5 +65,64 @@ describe("staticAssetFor", () => {
     "/IMG/a.webp",
   ])("leaves %s to the instance", (pathname) => {
     expect(answer(pathname)).toBeNull();
+  });
+});
+
+/**
+ * `run_worker_first: ["/content/*"]`: the site's Worker answers those paths
+ * and reads the files from its own assets, so its container needs them.
+ */
+describe("a file the Worker answers for first", () => {
+  const body = "chapter";
+  const sha256 = createHash("sha256").update(body).digest("hex");
+  const args = {
+    buildId: "build-1",
+    readBuild: async () => ({ id: "build-1" }) as never,
+    r2Bucket: {
+      get: async () => ({
+        size: body.length,
+        checksums: { sha256: Buffer.from(sha256, "hex").buffer.slice(0) },
+        body: new Response(body).body,
+        arrayBuffer: () => new Response(body).arrayBuffer(),
+      }),
+    } as never,
+  };
+  beforeEach(() => {
+    vi.mocked(planBuildPreview).mockResolvedValue({
+      ok: true,
+      artifactPrefix: "builds/build-1",
+      manifest: {
+        files: ["content/a.json", "icon.png"].map((path) => ({
+          path: `runtime/client/${path}`,
+          sizeBytes: body.length,
+          sha256,
+        })),
+      },
+      plan: {
+        runWorkerFirst: ["/content/*"],
+        assets: ["content/a.json", "icon.png"].map((path) => ({
+          servedPath: `/${path}`,
+          artifactPath: `runtime/client/${path}`,
+          contentType: "application/octet-stream",
+        })),
+      },
+    } as never);
+  });
+
+  it("is given to the build's own container", async () => {
+    for (const path of ["/content/a.json", "/icon.png"]) {
+      expect(await openBuildPreviewStaticFile({ ...args, path })).toMatchObject({
+        ok: true,
+      });
+    }
+  });
+
+  it("is never answered from storage in the Worker's place", async () => {
+    const ask = (path: string) => {
+      const url = new URL(path, "https://bp-1.example.com");
+      return answerBuildPreviewStatic({ ...args, request: new Request(url), url });
+    };
+    expect(await ask("/content/a.json")).toBeNull();
+    expect((await ask("/icon.png"))?.status).toBe(200);
   });
 });

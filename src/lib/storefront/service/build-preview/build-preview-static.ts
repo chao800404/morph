@@ -81,6 +81,9 @@ type StaticFile = Readonly<{
  */
 const KEPT_BUILDS = 4;
 type CachedStaticBuild = Readonly<{
+  /** Every file of the build, for its own container. */
+  stored: ReadonlyMap<string, StaticFile>;
+  /** Those a request reaches before the Worker does. */
   files: ReadonlyMap<string, StaticFile>;
   headerRules: readonly StaticHeaderRule[];
   redirectRules: readonly StaticRedirectRule[];
@@ -105,12 +108,12 @@ async function staticFiles(args: {
   const recorded = new Map(
     planned.manifest.files.map((file) => [file.path, file]),
   );
+  const stored = new Map<string, StaticFile>();
   const files = new Map<string, StaticFile>();
   for (const asset of planned.plan.assets) {
-    if (workerFirst(planned.plan.runWorkerFirst, asset.servedPath)) continue;
     const file = recorded.get(asset.artifactPath);
     if (!file || typeof file.sha256 !== "string") continue;
-    files.set(asset.servedPath, {
+    const entry: StaticFile = {
       key: artifactStorageKey(
         planned.artifactPrefix,
         asset.artifactPath,
@@ -119,7 +122,11 @@ async function staticFiles(args: {
       sizeBytes: file.sizeBytes,
       sha256: file.sha256.toLowerCase(),
       contentType: asset.contentType,
-    });
+    };
+    stored.set(asset.servedPath, entry);
+    if (!workerFirst(planned.plan.runWorkerFirst, asset.servedPath)) {
+      files.set(asset.servedPath, entry);
+    }
   }
   const parsedHeaders = planned.plan.staticHeaders
     ? parseStaticHeadersFile(planned.plan.staticHeaders)
@@ -128,6 +135,7 @@ async function staticFiles(args: {
     ? parseStaticRedirectsFile(planned.plan.staticRedirects)
     : null;
   const cached: CachedStaticBuild = {
+    stored,
     files,
     headerRules: parsedHeaders?.ok ? parsedHeaders.value : [],
     redirectRules: parsedRedirects?.ok ? parsedRedirects.value : [],
@@ -159,7 +167,7 @@ export async function openBuildPreviewStaticFile(args: {
 }): Promise<BuildPreviewStaticFile> {
   const { r2Bucket } = args;
   if (!r2Bucket) return { ok: false, reason: "ARTIFACT_UNREADABLE" };
-  const file = (await staticFiles({ ...args, r2Bucket }))?.files.get(args.path);
+  const file = (await staticFiles({ ...args, r2Bucket }))?.stored.get(args.path);
   if (!file) return { ok: false, reason: "NOT_IN_BUILD" };
   const opened = await openStoredArtifact(r2Bucket, file.key, file);
   if (opened.ok) return { ok: true, body: opened.body };
