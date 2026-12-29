@@ -25,9 +25,9 @@ probes only.
 | [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | 1381 | No Cloudflare config (Nitro); the SVG DOCTYPE is a one-click fix on import |
 | [octochangelog](https://github.com/Belco90/octochangelog/tree/b5a7b1ff6587ca76a738ec062d29081cbd773aef) | 154 | @tanstack/react-start 1.167.58 |
 
-## Staging acceptance, 2026-12-29
+## Staging acceptance, 2026-12-29 and 2026-12-30
 
-Six of the sites above, imported from their own ZIP and run on the staging
+Eight of the sites above, imported from their own ZIP and run on the staging
 deployment. Nothing in a site was changed to make it pass. "Native" is what the
 same source does under its own toolchain or on its author's own site; it is a
 control, never staging evidence.
@@ -39,7 +39,9 @@ control, never staging evidence.
 | effect-institute | pass | pass | pass | pass | pass | pass | chapters, fonts, OG images; its `narrate` and `check-dist` steps run in the build | none known |
 | AstroWind | pass | pass | pass | pass | pass | pass | pages, colour scheme, RSS, sitemap, 404, `_headers` | none known |
 | cocktail.glass | pass | pass | pass | pass | pass | pass | filters, Pages Functions, middleware, `_redirects`, `_headers`, Markdown answers, MCP; `/admin/stats` is refused without Cloudflare Access | `/api/photos` needs the site's own storage |
-| Web-Osu-Mania | pass | pass | pass | pass | pass | pass | pages, updates, settings | beatmap API needs osu! credentials, 500 natively too; its offline worker is retired, see below |
+| Web-Osu-Mania | pass | pass | pass | pass | pass | pass | pages, updates, settings; its own offline worker runs, and `/` and `/faq` open offline | beatmap API needs osu! credentials, 500 natively too |
+| astro-paper | pass | pass | pass | pass | pass | pass | pages, RSS, sitemap, search (its Pagefind step runs after the build) | none known; `/favicon.ico` and one video in a post are missing from its source |
+| ScrewFast | pass | pass | pass | pass | pass | pass | pages in two languages, Starlight docs, its HTML minify step | none known; two relative links in the French guides are broken in its source |
 
 - **Visual editing** means the edit was saved, shown, and still there after the
   editor was reloaded. **Publish** compared the public page before and after the
@@ -52,9 +54,8 @@ control, never staging evidence.
   release, build and content publication, so a rollback reads other entries.
   `MORPH_RELEASE_WORKER_MATCH=1` would answer 503 instead of the wrong release;
   it is off, because a minute of errors is worse for a shopper.
-- A root-scope service worker (Web-Osu-Mania's `/sw.js`) is answered with one
-  that unregisters itself on the version these runs used. A published site now
-  runs its own; see "What a native site keeps".
+- astro-nano (Astro 5) and gitscout (no Cloudflare configuration) are refused
+  before a build, with the reason.
 - The Atlas site needs its Git history to build and is not covered.
 
 ## What a native site keeps
