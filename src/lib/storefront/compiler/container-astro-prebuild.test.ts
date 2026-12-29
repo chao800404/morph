@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -165,7 +165,10 @@ fs.writeFileSync("public/out/seen.json", JSON.stringify({
   });
 });
 
-describe("a preview's steps", () => {
+// The preview container is Linux; comparing with `tar -d` is GNU tar's.
+const hasGnuTar = spawnSync("tar", ["--version"], { encoding: "utf8" }).stdout?.includes("GNU tar");
+
+describe.skipIf(!hasGnuTar)("a preview's steps", () => {
   const run = (root: string, names: string[], remaining = 30_000) =>
     runPreviewContainerAstroPrebuild(
       session,
