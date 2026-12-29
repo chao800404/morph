@@ -163,6 +163,42 @@ describe("EditorExternalAssetsDialog", () => {
     await waitFor(() => expect(mocks.inspect).toHaveBeenCalledTimes(2));
   });
 
+  it("shows a font file host as saved once its files are", async () => {
+    const host = (hostname: string, cachedCount: number) => ({
+      origin: `https://${hostname}`,
+      hostname,
+      purposes: ["web-font"],
+      assetCount: cachedCount,
+      cachedCount,
+      newCount: 0,
+      knownBytes: cachedCount * 1024,
+      estimatedAddedBytes: 0,
+      companion: true,
+      sampleRedactedUrls: [],
+    });
+    mocks.inspect.mockResolvedValue({
+      success: true,
+      data: {
+        sourceGeneration: 7,
+        hasDemand: true,
+        status: "cached",
+        origins: [host("saved.example", 1), host("pending.example", 0)],
+        requiredOrigins: [],
+        cachedCount: 1,
+        newCount: 0,
+        totalCachedBytes: 1024,
+        estimatedAddedBytes: 0,
+        warnings: [],
+        precheckMs: 1,
+      },
+    });
+    renderDialog();
+    const row = async (name: string) =>
+      (await screen.findByText(name)).closest("tr")!.textContent;
+    expect(await row("saved.example")).not.toContain("Needs confirmation");
+    expect(await row("pending.example")).toContain("Needs confirmation");
+  });
+
   it("surfaces additional origins discovered in font stylesheets before committing", async () => {
     mocks.inspect.mockResolvedValue({
       success: true,

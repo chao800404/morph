@@ -65,7 +65,9 @@ function purposeLabel(purpose: ExternalAssetPurpose): string {
 }
 
 function OriginRow({ origin }: { origin: ExternalAssetOriginSummary }) {
-  const isCached = origin.newCount === 0 && !origin.companion;
+  // A companion host's files are only known once they have been fetched.
+  const isCached =
+    origin.newCount === 0 && (!origin.companion || origin.cachedCount > 0);
   return (
     <TableRow>
       <TableCell className="align-top font-medium">
@@ -284,7 +286,10 @@ export function EditorExternalAssetsDialog({
               ) : null}
             </div>
 
-            <ScrollArea className="max-h-64 rounded-md border">
+            <ScrollArea
+              className="rounded-md border"
+              viewportClassName="max-h-64"
+            >
               <Table>
                 <TableHeader>
                   <TableRow>

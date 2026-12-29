@@ -15,6 +15,16 @@ import type {
 } from "./theme-build-runner.types";
 
 describe("a failed native build's message", () => {
+  it("says where to save an external file the build could not read", () => {
+    const output =
+      "FailedToFetchRemoteImageDimensions: Failed to get the dimensions for https://cdn.example/a.png";
+    const message = nativeBuildFailureMessage(output);
+    expect(message).toMatch(
+      /^NATIVE_BUILD_FAILED: The build needs an external image or font .*External build assets/,
+    );
+    expect(message).toContain(output);
+  });
+
   it("is what the build printed, when that is short", () => {
     expect(nativeBuildFailureMessage("✘ [ERROR] Could not resolve")).toBe(
       "NATIVE_BUILD_FAILED: ✘ [ERROR] Could not resolve",

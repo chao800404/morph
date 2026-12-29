@@ -121,18 +121,28 @@ export async function runNativeBuildPasses(options: {
 const FAILURE_HEAD_CHARS = 6_000;
 const FAILURE_TAIL_CHARS = 2_000;
 
+const UNSAVED_EXTERNAL_ASSET_RE =
+  /EXTERNAL_ASSET_NOT_CACHED|FailedToFetchRemoteImageDimensions/;
+const UNSAVED_EXTERNAL_ASSET_HINT =
+  "The build needs an external image or font that is not saved with this site. Open Code, choose External build assets, and save them.\n";
+
 /**
  * A failed native build's message, from what the build printed. The first
  * error printed is usually the cause and the last its consequence — the
  * prerender server's stack, then the Response Start threw on seeing a 500 —
- * so a long output keeps both ends, not just the tail.
+ * so a long output keeps both ends, not just the tail. A build reads external
+ * files only from what the author saved, which the framework's own error
+ * cannot say, so that comes first.
  */
 export function nativeBuildFailureMessage(output: string): string {
+  const hint = UNSAVED_EXTERNAL_ASSET_RE.test(output)
+    ? UNSAVED_EXTERNAL_ASSET_HINT
+    : "";
   if (output.length <= FAILURE_HEAD_CHARS + FAILURE_TAIL_CHARS) {
-    return `NATIVE_BUILD_FAILED: ${output}`;
+    return `NATIVE_BUILD_FAILED: ${hint}${output}`;
   }
   const omitted = output.length - FAILURE_HEAD_CHARS - FAILURE_TAIL_CHARS;
-  return `NATIVE_BUILD_FAILED: ${output.slice(0, FAILURE_HEAD_CHARS)}\n… ${omitted} characters omitted …\n${output.slice(-FAILURE_TAIL_CHARS)}`;
+  return `NATIVE_BUILD_FAILED: ${hint}${output.slice(0, FAILURE_HEAD_CHARS)}\n… ${omitted} characters omitted …\n${output.slice(-FAILURE_TAIL_CHARS)}`;
 }
 
 /**
