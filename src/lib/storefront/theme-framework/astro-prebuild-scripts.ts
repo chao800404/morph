@@ -1,5 +1,14 @@
-import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-build";
-import type { AuthorStep, AuthorSteps, NativePrebuildStep } from "./native-prebuild-step";
+import {
+  refuseNativeBuild,
+  type NativeBuildRefusal,
+  type NativeBuildWarning,
+} from "./cloudflare-native-build";
+import {
+  AUTHOR_FILE_COMMANDS,
+  type AuthorStep,
+  type AuthorSteps,
+  type NativePrebuildStep,
+} from "./native-prebuild-step";
 
 /**
  * Controlled Astro `prebuild` script recognizer.
@@ -87,19 +96,41 @@ export function previewPrebuildSteps(
   return kept.some((step) => step.kind === "script") ? kept : [];
 }
 
-/** Resolve package aliases to literal argv. Never run an author-supplied shell. */
+/** `NAME=value` before a command, whose value Morph's own build sets anyway. */
+const PLATFORM_ASSIGNMENT_RE = /^(?:NODE_ENV=production|NODE_OPTIONS=\S*)$/;
+
+/**
+ * Resolves `scripts.build` and its aliases to literal argv: what the author
+ * runs before and after the framework's own build, never through a shell.
+ *
+ * A script Morph cannot read whole is not run in part, and does not stop a
+ * site that builds without it: the framework's build runs alone, as it does
+ * for a site with no such script, and the warning names the step that is
+ * missing. A step that does run and fails stops the build.
+ */
 export function planAuthorSteps(
   files: readonly Readonly<{ path: string; content: string }>[],
   framework: "astro" | "vite",
-): NativeBuildRefusal | { ok: true; authorSteps?: AuthorSteps } {
+): NativeBuildRefusal | {
+  ok: true;
+  authorSteps?: AuthorSteps;
+  warning?: NativeBuildWarning;
+} {
   const pkg = files.find(f => f.path === "package.json");
   if (!pkg) return { ok: true };
-  const reject = (detail: string) => refuseNativeBuild("NATIVE_COMMAND", detail);
+  const notRun = (detail: string) => ({
+    ok: true as const,
+    warning: {
+      code: "NATIVE_BUILD_STEPS_NOT_RUN",
+      path: "package.json",
+      message: `${detail}. Only \`${framework} build\` was run; nothing else in the build script was, so its output may be missing files.`,
+    },
+  });
   let scripts: Record<string, unknown>;
   try {
     scripts = JSON.parse(pkg.content)?.scripts ?? {};
   } catch {
-    return reject("Cannot read package.json scripts.");
+    return refuseNativeBuild("NATIVE_COMMAND", "Cannot read package.json scripts.");
   }
   const main = framework + " build";
   const build = scripts.build === undefined ? main : scripts.build;
@@ -116,7 +147,14 @@ export function planAuthorSteps(
     for (const raw of chain) {
       const label = raw.trim();
       if (--budget < 0) throw new Error("Too many steps or recursive script: " + scope);
-      const [name, ...args] = label.split(/[ \t]+/);
+      const words = label.split(/[ \t]+/);
+      if (words[0] === "cross-env") words.shift();
+      while (PLATFORM_ASSIGNMENT_RE.test(words[0] ?? "")) words.shift();
+      // A package runner naming an installed tool is that tool.
+      if (words[0] === "npx" || words[0] === "bunx") words.shift();
+      else if (/^(?:pnpm|yarn|npm)$/.test(words[0] ?? "") && words[1] === "exec")
+        words.splice(0, words[2] === "--" ? 3 : 2);
+      const [name, ...args] = words;
       args.push(...extra);
       if (!name || !/^[\w][\w.-]*$/.test(name) || args.some(a =>
         !/^[\w.-][\w./:-]*$/.test(a) || a.includes("..") || a.includes(":/") || a.includes("//")))
@@ -135,10 +173,12 @@ export function planAuthorSteps(
         continue;
       }
       if (name === "node" || name === "bun") {
+        if (name === "bun" && args[0] === "run") args.shift();
         const file = args[0]?.replace(/^\.\//, "");
         if (!file || file.startsWith("-") || !/\.[cm]?[jt]s$/.test(file) || !paths.has(file))
           throw new Error("Expected an existing project script: " + label);
       } else if (/^(?:np|bun|pnpm|yarn)x$/.test(name) || ["npm","pnpm","yarn","sh","bash","curl","wget","wrangler","sudo","eval"].includes(name) ||
+        (AUTHOR_FILE_COMMANDS.has(name) && args.length === 0) ||
         (name === "astro" && !["check","sync"].includes(args[0] ?? "")) || name === "vite") {
         throw new Error("Unsupported build step: " + label);
       }
@@ -147,13 +187,13 @@ export function planAuthorSteps(
   }
   try {
     if (pre !== undefined) visit(pre,"prebuild");
-    if (found) return reject("Framework command in prebuild");
+    if (found) return notRun("Framework command in prebuild");
     visit(build,"build");
-    if (!found) return reject("Missing " + main + " in scripts.build");
+    if (!found) return notRun("Missing " + main + " in scripts.build");
     if (scripts.postbuild !== undefined) visit(scripts.postbuild,"postbuild");
     return { ok:true, authorSteps:{before,after} };
   } catch (error) {
-    return reject(error instanceof Error ? error.message : "Unsupported build steps");
+    return notRun(error instanceof Error ? error.message : "Unsupported build steps");
   }
 }
 

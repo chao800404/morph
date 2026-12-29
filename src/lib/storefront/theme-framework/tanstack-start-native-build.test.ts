@@ -733,3 +733,11 @@ it("expands a local Bun script and keeps the final check after Vite", () => {
     ok:true,authorSteps:{ before:[["bun","src/cli.ts","--published"]],after:[["bun","scripts/check/main.ts"]] }
   });
 });
+
+it("still builds a site whose build script it cannot read whole, and says so", () => {
+  const scripts = { build: "wrangler types && vite build" };
+  const plan = planNativeStartBuild(project({ "package.json": JSON.stringify({ scripts }) }));
+  if (!plan.ok) throw new Error(plan.message);
+  expect(plan.authorSteps).toBeUndefined();
+  expect(plan.warnings?.map((w) => w.code)).toContain("NATIVE_BUILD_STEPS_NOT_RUN");
+});

@@ -91,7 +91,7 @@ export async function runLocalAuthorSteps(
     await new Promise<void>((resolve, reject) => {
       const child = spawn(program, args, {
         cwd, detached: true, stdio: ["ignore","pipe","pipe"],
-        env: { HOME: cwd, PATH: process.env.PATH, CI: "true", NODE_ENV: "production",
+        env: { HOME: cwd, PATH: `${modules}/.bin:${process.env.PATH ?? ""}`, CI: "true", NODE_ENV: "production",
           BUN_CONFIG_NO_INSTALL:"1", ASTRO_TELEMETRY_DISABLED:"1", WRANGLER_SEND_METRICS:"false" },
       });
       let tail = "";

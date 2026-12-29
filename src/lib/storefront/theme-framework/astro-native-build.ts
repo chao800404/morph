@@ -360,6 +360,7 @@ export function planNativeAstroBuild(
   }
   const author = planAuthorSteps(authoredFiles, "astro");
   if (!author.ok) return author;
+  if (author.warning) warnings.push(author.warning);
   if (prebuild.hasPredev) {
     warnings.push({
       code: "NATIVE_PREDEV_NOT_AUTO_RUN",

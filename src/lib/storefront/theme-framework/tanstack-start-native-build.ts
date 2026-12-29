@@ -278,6 +278,7 @@ export function planNativeStartBuild(
   }
   // Routing settings the author's wrangler.jsonc sets, ignored (plan §3 c).
   warnings.push(...(wrangler.notices ?? []));
+  if (author?.warning) warnings.push(author.warning);
 
   return {
     ok: true,

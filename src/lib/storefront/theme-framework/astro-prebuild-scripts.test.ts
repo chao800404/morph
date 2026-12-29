@@ -331,7 +331,23 @@ describe("ordered author steps", () => {
       authorSteps: { before: [["astro","check"]], after: [["indexer","--site","dist"],["node","copy.mjs"]] },
     });
   });
-  it.each(["astro build && node ../bad.js", "astro build | cat", "astro build && curl http://host", "astro build && astro build", "astro build && node $(echo)", "astro build &&"])("rejects %s", build => {
-    expect(planNativeAstroBuild(astroBaseFiles({ build }))).toMatchObject({ ok:false,code:"NATIVE_COMMAND" });
+  it.each(["astro build && node ../bad.js", "astro build | cat", "astro build && curl http://host", "astro build && astro build", "astro build && node $(echo)", "astro build &&", "wrangler types && astro build", "PUBLIC_X=1 astro build"])("runs no part of %s, and says so", build => {
+    const plan = planNativeAstroBuild(astroBaseFiles({ build }));
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.authorSteps).toBeUndefined();
+    expect(plan.command.slice(0, 2)).toEqual(["astro", "build"]);
+    expect(plan.warnings?.map((w) => w.code)).toContain("NATIVE_BUILD_STEPS_NOT_RUN");
+  });
+  it.each([
+    ["rm -rf dist && astro build", [["rm", "-rf", "dist"]], []],
+    ["astro build && cp -r extra dist/extra", [], [["cp", "-r", "extra", "dist/extra"]]],
+    ["cross-env NODE_ENV=production astro build", [], []],
+    ["NODE_OPTIONS=--max-old-space-size=8192 astro build && npx indexer --site dist", [], [["indexer", "--site", "dist"]]],
+    ["pnpm exec astro check && astro build", [["astro", "check"]], []],
+  ] as const)("runs the steps of %s", (build, before, after) => {
+    const plan = planNativeAstroBuild(astroBaseFiles({ build }));
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.authorSteps).toEqual({ before, after });
+    expect(plan.warnings?.map((w) => w.code) ?? []).not.toContain("NATIVE_BUILD_STEPS_NOT_RUN");
   });
 });

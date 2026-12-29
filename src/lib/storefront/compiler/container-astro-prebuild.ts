@@ -208,6 +208,8 @@ export async function runContainerAuthorSteps(
       const result = await session.exec(
         `timeout -k 1 ${ms / 1000} ${bun} ./author-offline.mjs ${quote(cwd)} ${argv}`,
         { cwd: "/opt/morph-platform", timeout: ms, timeoutMs: ms, env: {
+          // As a package manager runs a script: the site's own tools are on the path.
+          PATH: `${binRoot}/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
           CI:"true", NODE_ENV:"production", NODE_OPTIONS:"", ASTRO_TELEMETRY_DISABLED:"1",
           BUN_CONFIG_NO_INSTALL:"1", WRANGLER_SEND_METRICS:"false",
         } },
