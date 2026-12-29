@@ -275,6 +275,29 @@ describe("the container Build Preview transport", () => {
     expect(session.writeFile).not.toHaveBeenCalled();
   });
 
+  it("lays out the names build tools and authors give files", async () => {
+    const { session, written, commands } = fakeSession();
+    const { server: target } = server(session as never);
+    await target.start({
+      instanceId: "cap-1",
+      artifact: {
+        ...artifact,
+        modules: [
+          ...artifact.modules,
+          fixturePreviewFile("_libs/@base-ui/react+[...].mjs", "export {};"),
+        ],
+        assets: [fixturePreviewFile("/photos/photo (1).png", "png")],
+      },
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+    expect(
+      [...written.keys(), ...commands].some((said) =>
+        said.includes("/server/_libs/@base-ui/react+[...].mjs"),
+      ),
+    ).toBe(true);
+    expect(commands.some((command) => command.includes("/client/photos'"))).toBe(true);
+  });
+
   it("lays out a page whose path has letters of any script", async () => {
     const { session, written, commands } = fakeSession();
     const { server: target } = server(session as never);
@@ -305,7 +328,6 @@ describe("the container Build Preview transport", () => {
   it("refuses a file path with a character the shell or a path reads", async () => {
     for (const path of [
       "/a'b/x",
-      "/a b/x",
       "/$(x)/y",
       "/a;b",
       "/a\\b",
