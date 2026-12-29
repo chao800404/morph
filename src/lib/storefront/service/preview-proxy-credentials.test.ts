@@ -231,7 +231,7 @@ describe("what of a response reaches the browser", () => {
     return new Response("body", { ...init, headers });
   };
 
-  it("removes a Set-Cookie under a platform credential's name", () => {
+  it("removes a Set-Cookie under a platform credential's name, or keeps a Better Auth one apart", () => {
     const result = withoutPlatformCookies(
       response([
         "better-auth.session_token=planted; Path=/",
@@ -239,7 +239,10 @@ describe("what of a response reaches the browser", () => {
         "verify_access=planted",
       ]),
     );
-    expect(result.headers.getSetCookie()).toEqual([]);
+    expect(result.headers.getSetCookie()).toEqual([
+      "theme.better-auth.session_token=planted; Path=/",
+      "__Host-theme.better-auth.session_data=planted; Path=/; Secure",
+    ]);
   });
 
   it("keeps every other Set-Cookie, separately and in order", () => {
@@ -249,7 +252,7 @@ describe("what of a response reaches the browser", () => {
       "c=3; SameSite=None; Secure",
     ];
     const result = withoutPlatformCookies(
-      response([theme[0], "better-auth.session_token=x", theme[1], theme[2]]),
+      response([theme[0], "verify_access=x", theme[1], theme[2]]),
     );
     expect(result.headers.getSetCookie()).toEqual(theme);
   });
@@ -302,7 +305,7 @@ describe("what of a response reaches the browser", () => {
       { status: 200 },
     ]) {
       const result = finishPreviewResponse(
-        response([...theme, "better-auth.session_token=x"], init),
+        response([...theme, "verify_access=x"], init),
       );
       expect(result.headers.getSetCookie()).toEqual(theme);
     }

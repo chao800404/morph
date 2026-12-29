@@ -215,21 +215,6 @@ describe("the HTTP HMR relay's edit to Vite's client", () => {
     );
   });
 
-  it("relays the Vite 6 client only with its matching reload timer", () => {
-    const { id } = viteClient();
-    const code = [
-      "transport.connect(handleMessage);",
-      "warnFailedUpdate(err, path) {",
-      "timer = setTimeout(() => {",
-      "      location.reload();",
-    ].join("\n");
-    const edited = relayPlugin().transform(code, id)!.code;
-    expect(edited).toContain("globalThis.__morphApplyViteHmrPayload");
-    expect(edited).not.toContain("transport.connect(");
-    expect(() => relayPlugin().transform(code.replace("      ", "  "), id))
-      .toThrow("MORPH_PREVIEW_HMR_CLIENT_CONTRACT_CHANGED");
-  });
-
   it("refuses a client it no longer recognises rather than serve it unedited", () => {
     const { id, code } = viteClient();
     for (const changed of [

@@ -2114,3 +2114,23 @@ describe("prepare: a version uploaded now and activated later", () => {
     expect(site.active).toBe("ver-prev");
   });
 });
+
+describe("a project's own placement and limits", () => {
+  const placed = (placement: Record<string, unknown>) =>
+    buildDirectUploadWorkerMetadata({
+      ...makePlan(),
+      native: { vars: {}, observabilityEnabled: false, limits: { cpu_ms: 50 }, placement },
+    }).metadata;
+
+  it("are uploaded in the API's form, as Wrangler writes them", () => {
+    expect(placed({ mode: "smart" })).toMatchObject({
+      limits: { cpu_ms: 50 },
+      placement: { mode: "smart" },
+    });
+    expect(placed({ region: "aws:us-east-1" }).placement).toEqual({
+      mode: "targeted",
+      region: "aws:us-east-1",
+    });
+    expect(placed({ mode: "off" })).not.toHaveProperty("placement");
+  });
+});

@@ -19,15 +19,15 @@ probes only.
 | [astrowind](https://github.com/arthelokyo/astrowind/tree/14e1a691f80548dcc36370847b1a02c0d0b12821) | 175 | @astrojs/compiler-rs 0.3.2 |
 | [astro-paper](https://github.com/satnaing/astro-paper/tree/217c4e3362aa481951a6e1cc8ebde4a468f1074c) | 150 | astro 7.4.12 |
 | [ScrewFast](https://github.com/mearashadowfax/ScrewFast/tree/6e5be2404c073dcca4d4a3f3e175548bf9c3bac3) | 250 | @astrojs/compiler-rs 0.5.2 |
-| [astro-nano](https://github.com/markhorn-dev/astro-nano/tree/66aa017d614828ba5dba02a9e51a1a714850ad31) | 67 | astro 5.0.5 |
-| [fuwari](https://github.com/saicaca/fuwari/tree/6d39b0dec41282e7852e23e032998a5789abee28) | Blocked | JPEG signature on a PNG path |
+| [astro-nano](https://github.com/markhorn-dev/astro-nano/tree/66aa017d614828ba5dba02a9e51a1a714850ad31) | 67 | Not supported: Astro 5 (5.0.5) |
+| [fuwari](https://github.com/saicaca/fuwari/tree/6d39b0dec41282e7852e23e032998a5789abee28) | Blocked | Not supported: Astro 5; also a JPEG signature on a PNG path |
 | [tanstack-start-dashboard](https://github.com/Kiranism/tanstack-start-dashboard/tree/95cb452f1ff4501bc6da19171515e429fc550973) | 317 | @tanstack/react-start 1.169.3 |
-| [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | Blocked | SVG DOCTYPE |
+| [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | 1381 | No Cloudflare config (Nitro); the SVG DOCTYPE is a one-click fix on import |
 | [octochangelog](https://github.com/Belco90/octochangelog/tree/b5a7b1ff6587ca76a738ec062d29081cbd773aef) | 154 | @tanstack/react-start 1.167.58 |
 
-## Staging acceptance, 2026-12-29
+## Staging acceptance, 2026-12-29 and 2026-12-30
 
-Six of the sites above, imported from their own ZIP and run on the staging
+Eight of the sites above, imported from their own ZIP and run on the staging
 deployment. Nothing in a site was changed to make it pass. "Native" is what the
 same source does under its own toolchain or on its author's own site; it is a
 control, never staging evidence.
@@ -39,7 +39,9 @@ control, never staging evidence.
 | effect-institute | pass | pass | pass | pass | pass | pass | chapters, fonts, OG images; its `narrate` and `check-dist` steps run in the build | none known |
 | AstroWind | pass | pass | pass | pass | pass | pass | pages, colour scheme, RSS, sitemap, 404, `_headers` | none known |
 | cocktail.glass | pass | pass | pass | pass | pass | pass | filters, Pages Functions, middleware, `_redirects`, `_headers`, Markdown answers, MCP; `/admin/stats` is refused without Cloudflare Access | `/api/photos` needs the site's own storage |
-| Web-Osu-Mania | pass | pass | pass | pass | pass | pass | pages, updates, settings | beatmap API needs osu! credentials, 500 natively too; its offline worker is retired, see below |
+| Web-Osu-Mania | pass | pass | pass | pass | pass | pass | pages, updates, settings; its own offline worker runs, and `/` and `/faq` open offline | beatmap API needs osu! credentials, 500 natively too |
+| astro-paper | pass | pass | pass | pass | pass | pass | pages, RSS, sitemap, search (its Pagefind step runs after the build) | none known; `/favicon.ico` and one video in a post are missing from its source |
+| ScrewFast | pass | pass | pass | pass | pass | pass | pages in two languages, Starlight docs, its HTML minify step | none known; two relative links in the French guides are broken in its source |
 
 - **Visual editing** means the edit was saved, shown, and still there after the
   editor was reloaded. **Publish** compared the public page before and after the
@@ -52,12 +54,41 @@ control, never staging evidence.
   release, build and content publication, so a rollback reads other entries.
   `MORPH_RELEASE_WORKER_MATCH=1` would answer 503 instead of the wrong release;
   it is off, because a minute of errors is worse for a shopper.
-- A root-scope service worker (Web-Osu-Mania's `/sw.js`) is answered with one
-  that unregisters itself. It would otherwise stand between the browser and
-  Core's own `/__morph` routes on the same host, so offline play is not
-  supported yet. The build says so (`NATIVE_SERVICE_WORKER_NOT_RUN`). Running
-  one needs staff sign-in and storage moved off the site's host first.
+- astro-nano (Astro 5) and gitscout (no Cloudflare configuration) are refused
+  before a build, with the reason.
 - The Atlas site needs its Git history to build and is not covered.
+
+## What a native site keeps
+
+A project that already deploys to Cloudflare is published with the same code
+and the same behaviour. What Morph needs on the site's host is kept apart on
+Morph's side:
+
+- **Routes.** A site's own route under a Store API prefix (`/api/auth`,
+  `/api/store/...`) is the site's. The build's manifest records it
+  (`runtime.siteRoutes`), so a rollback gives the address back to whoever had
+  it in that release. Only `/__morph` and `/_morph/content` are always
+  Morph's. In Live Preview the public catalog reads (`/api/store/products`,
+  `assets`, `collections`, `categories`, `regions`) still come from Morph; the
+  rest of `/api/store/` reaches the site.
+- **Cookies.** A site's own `better-auth.*` cookies are stored under another
+  name in the browser and given back to the site under their own. Morph's
+  shopper and staff cookies never reach the site's code.
+- **Caching.** The site's `Cache-Control` reaches the browser. The CDN is
+  always told not to store the response, and a response with no policy, behind
+  access control, or setting a cookie stays `private, no-store`.
+- **Service worker.** A published site's root service worker runs. Morph puts
+  a guard before it that sends `/__morph` requests to the network. The guard
+  prevents accidents; it is not a security boundary, which is the staff grant
+  those routes check. When a release has no such file, browsers that installed
+  one are given a script that removes it. Previews never run one.
+- **Worker settings.** Variables, `placement`, `observability.enabled`, and
+  `limits` up to Cloudflare's defaults (30,000 ms of CPU, 10,000 subrequests)
+  are deployed as written. Cron triggers, queue consumers, log destinations,
+  raised limits and `exports` are refused by name.
+- **Steps after the build.** A site that names no adapter finds its files in
+  `dist/`, as outside Morph, whichever directory the adapter Morph adds used
+  (`site-author-output.ts`). A search index written there is published.
 
 ## Build scripts
 
@@ -90,9 +121,10 @@ version of the same major as the image's toolchain is accepted and the build
 log names both; Vite 8 must be at least 8.3.7 (GHSA-p4f5-76q4-ffq7), and
 `@astrojs/compiler-rs` must share the editor parser's minor. Anything else is
 refused with `UNSUPPORTED_THEME_TOOLCHAIN`, which names the package and the
-reason, and the site's source is left as it is. Astro 5 and 6 projects are
-outside this, except the static graphs already listed, and so are TanStack
-Start projects, whose versions stay exact.
+reason, and the site's source is left as it is. Astro 5 is not
+supported and is refused before the build. Astro 6 projects are outside this,
+except the static graph already listed, and so are TanStack Start projects,
+whose versions stay exact.
 
 Which Cloudflare config file a site needs follows what its own build would
 accept. With `@astrojs/cloudflare` 15 that is `cloudflare.config.ts`; a site

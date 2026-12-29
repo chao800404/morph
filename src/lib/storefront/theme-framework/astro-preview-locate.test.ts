@@ -153,7 +153,6 @@ describe("the Astro preview locate pass", () => {
   });
 
   it.each([
-    ["5.0.5", "/registered", "/registered/package.json"],
     ["7.3.1", "/registered", "/registered/package.json"],
     ["7.4.4", undefined, "/installed/astro/package.json"],
   ])("resolves the editor parser for Astro %s without changing the site", async (version, parserRoot, expected) => {

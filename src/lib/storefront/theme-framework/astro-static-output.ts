@@ -1,5 +1,3 @@
-import { readThemeLockfile } from "../compiler/theme-lockfiles";
-import { staticAstro5Graph } from "../compiler/static-astro5-graph";
 import { parseWranglerConfigFile } from "./wrangler-toml";
 import { parse } from "@babel/parser";
 import type { Node } from "@babel/types";
@@ -325,11 +323,6 @@ function keepsWranglerFileWithoutAdapter(
 /** A static site built by its own Astro, with no adapter supplied. */
 export function usesStaticNodeRenderer(files: readonly { path: string; content: string }[]) {
   if (keepsWranglerFileWithoutAdapter(files)) return true;
-  const pnpm = files.find((file) => file.path === "pnpm-lock.yaml");
-  if (pnpm?.content.includes("astro@5.0.5")) {
-    const lock = readThemeLockfile("pnpm", pnpm.content);
-    return lock.ok && !!staticAstro5Graph(lock.packages);
-  }
   const lock = files.find((file) => file.path === "package-lock.json");
   if (!lock || !lock.content.includes("7.3.1")) return false;
   try {

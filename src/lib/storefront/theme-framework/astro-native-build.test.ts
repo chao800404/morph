@@ -195,7 +195,7 @@ describe("an Astro config's options", () => {
         extra: [
           { path: ".env.example", content: "SECRET=example" },
           { path: ".npmrc", content: "//registry/:_authToken=secret-token" },
-          { path: "src/pages/api/auth/[...all].ts", content: "" },
+          { path: "src/pages/_x.ts", content: 'navigator.serviceWorker.register("/sw.js")' },
         ],
       }),
     );
@@ -203,8 +203,8 @@ describe("an Astro config's options", () => {
     const paths = plan.workspaceFiles.map((file) => file.path);
     expect(plan.warnings).toContainEqual(
       expect.objectContaining({
-        code: "NATIVE_ROUTE_SERVED_BY_MORPH",
-        path: "src/pages/api/auth/[...all].ts",
+        code: "NATIVE_SERVICE_WORKER_PUBLISHED_ONLY",
+        path: "src/pages/_x.ts",
       }),
     );
     expect(paths).not.toContain(".env.example");

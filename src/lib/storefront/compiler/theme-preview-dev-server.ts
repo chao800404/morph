@@ -425,21 +425,14 @@ export function previewHttpHmrPluginSource(): string {
         );
       return own.includes("__vite_react_currentExports") ? null : { code: own, map: null };
     }
-    // Vite 6 uses a direct handler and a space-indented reload timer.
-    // Match the pair together, never mix contracts or patch two clients.
-    const modern = "transport.connect(createHMRHandler(handleMessage));";
-    const direct = "transport.connect(handleMessage);";
-    const legacy = code.includes(direct) && !code.includes("createHMRHandler");
-    const connect = legacy ? direct : modern;
+    const connect = "transport.connect(createHMRHandler(handleMessage));";
     const failedUpdate = "warnFailedUpdate(err, path) {";
-    const reload = legacy
-      ? "timer = setTimeout(() => {\\n      location.reload();"
-      : "timer = setTimeout(() => {\\n\\t\\t\\tlocation.reload();";
+    const reload = "timer = setTimeout(() => {\\n\\t\\t\\tlocation.reload();";
     // Each edit lands on exactly one place it was written for. A client that
     // lost one, or grew a second, is not the one these edits fit: serving
     // it refuses loudly instead of editing the wrong line.
     const once = (needle) => code.split(needle).length === 2;
-    if (code.includes(legacy ? modern : direct) || !once(connect) || !once(failedUpdate) || !once(reload)) {
+    if (!once(connect) || !once(failedUpdate) || !once(reload)) {
       throw new Error("MORPH_PREVIEW_HMR_CLIENT_CONTRACT_CHANGED");
     }
     return {

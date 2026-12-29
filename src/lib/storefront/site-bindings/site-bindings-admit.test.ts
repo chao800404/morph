@@ -150,13 +150,15 @@ describe("an Astro build output that declares the site's own resources (守拙)"
       expect(everything).not.toContain(id);
       expect(config).not.toContain(id);
     }
-    // The Worker config the plan reads carries no binding and no route.
+    // The Worker config the plan reads carries no binding and no route, and
+    // the settings the site wrote.
     expect(JSON.parse(config)).toEqual({
       name: "shouzhuo-site",
       main: "entry.mjs",
       compatibility_date: "2026-12-01",
       compatibility_flags: ["nodejs_compat"],
       assets: { directory: "../client", binding: "ASSETS" },
+      observability: { enabled: true },
     });
   });
 

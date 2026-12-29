@@ -1,4 +1,5 @@
 import { rasterOutputMime } from "./build-public-files";
+import { withAuthorSiteOutput } from "./site-author-output";
 import { runLocalAuthorSteps, runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
@@ -1607,8 +1608,19 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         },
       );
       if (plan.authorSteps) {
-        await runLocalAuthorSteps(plan.authorSteps.after, tempDir, toolchainModules, () =>
-          this.maxDurationMs - (Date.now() - startTime));
+        const { after } = plan.authorSteps;
+        const placed = after.length === 0 ? { ok: true as const } : await withAuthorSiteOutput(
+          (command) => promisify(execFile)("sh", ["-c", command], { cwd: tempDir }).then(
+            ({ stdout }) => ({ ok: true, stdout }),
+            () => ({ ok: false }),
+          ),
+          async () => {
+            await runLocalAuthorSteps(after, tempDir, toolchainModules, () =>
+              this.maxDurationMs - (Date.now() - startTime));
+            return { ok: true };
+          },
+        );
+        if (!placed.ok) throw new Error("NATIVE_COMMAND: " + placed.reason);
       }
       if (plan.pagesFunctionsCompile) {
         await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });

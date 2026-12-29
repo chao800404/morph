@@ -23,6 +23,7 @@ import {
   astroNonCollectionDynamicTemplates,
   astroStaticPagePaths,
 } from "../compiler/astro-static-page-paths";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/site-author-output";
 import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";
@@ -36,6 +37,7 @@ import {
 import {
   NATIVE_DEPLOY_CONFIG_PATH,
   NATIVE_WRANGLER_CONFIG_PATH,
+  checkKeptWorkerSettings,
   collectNativeCloudflareArtifact,
   declareNativeWranglerSiteBindings,
   checkedWranglerResources,
@@ -74,7 +76,7 @@ import {
 } from "./tanstack-start-native-wrapper";
 import {
   coreServedRouteWarnings,
-  rootServiceWorkerWarnings,
+  serviceWorkerWarnings,
 } from "./core-served-routes";
 import {
   collectPagesFunctionsArtifact,
@@ -224,6 +226,7 @@ const MORPH_OWNED = new Set<string>([
   NATIVE_PRERENDER_STAMPS_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
   NATIVE_PRERENDER_FONTS_PATH,
+  AUTHOR_SITE_OUTPUT_PATH,
   NATIVE_STATIC_ADAPTERLESS_PATH,
   ASTRO_STATIC_WORKER_ROUTE_PATH,
   EXTERNAL_ASSET_MANIFEST_PATH,
@@ -269,7 +272,7 @@ export function planNativeAstroBuild(
       themeNpmrcUse(files),
     ),
     ...coreServedRouteWarnings(files.map((file) => file.path)),
-    ...rootServiceWorkerWarnings(files),
+    ...serviceWorkerWarnings(files),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),
@@ -669,6 +672,11 @@ export async function collectNativeAstroArtifact(
       const worker = parseJsonc(serverConfig);
       if (worker && typeof worker === "object" && !Array.isArray(worker)) {
         refuseAstroWorkerConfig(worker as WorkerConfig);
+        const refused = checkKeptWorkerSettings(
+          worker as WorkerConfig,
+          "The Worker config the build wrote",
+        );
+        if (refused) throw new Error(refused.message);
         // Whatever wrote it — the project's config, or the adapter's defaults
         // when there is none — the Worker config the build produced declares
         // no binding Morph cannot map. Checked here, on the build's output,

@@ -1,3 +1,4 @@
+import { withAuthorSiteOutput } from "./site-author-output";
 import { runContainerAuthorSteps, runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
@@ -1777,8 +1778,16 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       },
     });
     if ((built.success ?? built.exitCode === 0) && plan.authorSteps) {
-      const after = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.after, binRoot,
-        () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep);
+      const { after: steps } = plan.authorSteps;
+      const after = steps.length === 0 ? { ok: true as const } : await withAuthorSiteOutput(
+        async (command) => {
+          const timeout = this.deadlineOf(startTime).bound(60_000);
+          const done = await sandbox.exec(command, { cwd: root, timeout, timeoutMs: timeout });
+          return { ok: done.success ?? done.exitCode === 0, stdout: done.stdout };
+        },
+        () => runContainerAuthorSteps(sandbox, root, steps, binRoot,
+          () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep),
+      );
       if (!after.ok) return fail("native-postbuild", "NATIVE_COMMAND: " + after.reason);
     }
     if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {

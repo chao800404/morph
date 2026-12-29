@@ -40,6 +40,7 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import { nativeImportGuardPluginSource } from "./tanstack-start-native-wrapper";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/site-author-output";
 import { themeWorkerBundleGuardPluginSource } from "../compiler/theme-worker-graph-guard";
 import {
   astroRouteManifestHookSource,
@@ -412,6 +413,7 @@ const STAMPS = ${JSON.stringify(NATIVE_PRERENDER_STAMPS_PATH)};
 const PAGES = ${JSON.stringify(NATIVE_PRERENDER_PAGES_PATH)};
 const FONTS_MANIFEST = ${JSON.stringify(NATIVE_PRERENDER_FONTS_PATH)};
 const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
+const AUTHOR_SITE_OUTPUT = ${JSON.stringify(AUTHOR_SITE_OUTPUT_PATH)};
 const EXTERNAL_ASSETS_CFG = ${JSON.stringify(options.externalAssets ?? null)};
 const PROBE_DEMANDS_FILE = ${JSON.stringify(options.probeDemandsFile ?? null)};
 const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
@@ -918,17 +920,8 @@ export function morphAstroBuild(options = {}) {
       },
       "astro:build:start": async () => {
         try {
-          // Astro 5 renders static pages directly without an exported
-          // prerender entry. Still require its resolved all-static route proof.
           const native = options.nativeStatic && adapterlessStatic;
-          const legacyStatic = native && createRequire(import.meta.url)("astro/package.json").version === "5.0.5";
-          if (legacyStatic) {
-            if (!verifiedAllPrerendered || EXPECTED_COLLECTIONS.length || collections.declared.size) {
-              throw new Error("Astro 5 requires verified static routes without Morph collections");
-            }
-          } else {
-            import.meta.resolve(native ? NODE_ENTRY : ADAPTER_ENTRY);
-          }
+          import.meta.resolve(native ? NODE_ENTRY : ADAPTER_ENTRY);
         } catch {
           throw new Error("ASTRO_ADAPTER_INCOMPATIBLE: " + JSON.stringify(ADAPTER_ENTRY) + " does not resolve; the project does not build with an @astrojs/cloudflare Morph can give prerendered pages their content.");
         }
@@ -1005,6 +998,14 @@ export function morphAstroBuild(options = {}) {
           }
         }
         record(PAGES, { done: true });
+        // The project names no adapter: its own steps look for these files in
+        // dist/ (site-author-output.ts).
+        if (prerenderEveryRoute && !options.nativeStatic) {
+          fs.writeFileSync(
+            path.join(root, AUTHOR_SITE_OUTPUT),
+            path.relative(root, fileURLToPath(dir)).split(path.sep).join("/"),
+          );
+        }
         if (adapterlessStatic && verifiedAllPrerendered) {
           const target = path.join(root, STATIC_ADAPTERLESS);
           fs.mkdirSync(path.dirname(target), { recursive: true });
