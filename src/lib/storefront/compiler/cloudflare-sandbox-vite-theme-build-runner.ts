@@ -14,6 +14,7 @@ import {
   markPublicFiles,
   publicCopyDirectories,
   readUnreadFiles,
+  rasterOutputMime,
   withPublicCopies,
 } from "./build-public-files";
 import {
@@ -1351,10 +1352,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const metadata = themeFramework(input.framework).build.manifestMetadata(
         routeRegistry ?? null,
       );
+      const outputMime = rasterOutputMime(input.binaryFiles, getMimeType);
       const artifacts = withPublicCopies(
         listed.map((file) => ({
           path: file.path,
-          mimeType: getMimeType(file.path),
+          mimeType: outputMime(file.path, file.sha256),
           size: file.size,
           sha256: file.sha256,
           read: () => readOutput(file.path),

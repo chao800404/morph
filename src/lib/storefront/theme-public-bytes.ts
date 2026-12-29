@@ -12,6 +12,7 @@ import {
   themePublicTextMimeType,
 } from "./theme-public-files";
 import {
+  completeRasterContainer,
   isMeasurableImageExtension,
   readImageDimensions,
 } from "./theme-image-dimensions";
@@ -22,7 +23,7 @@ import {
  * project import — and that publish repeats on the frozen revision.
  *
  * An SVG is parsed by `validateSvg` and refused with its reason; it is never
- * rewritten, so what passes is stored byte for byte. Anything else must carry
+ * rewritten, so what passes is stored byte for byte. Only bounded, verified raster-to-raster mismatches may override MIME. Otherwise require
  * the signature of the format its name says. The path itself is the
  * contract's to judge first (`checkThemePublicPath`), which is also where SVG
  * is still refused while `themePublicSvgGate` is closed.
@@ -33,7 +34,7 @@ import {
 export function checkThemePublicBytes(
   path: string,
   bytes: Uint8Array,
-): { ok: true } | { ok: false; message: string } {
+): { ok: true; mimeType?: string } | { ok: false; message: string } {
   const textType = themePublicTextMimeType(path);
   if (textType) {
     if (bytes.byteLength > THEME_PUBLIC_LIMITS.maxFileBytes) {
@@ -135,6 +136,18 @@ export function checkThemePublicBytes(
       : { ok: false, message: describeSvgRefusal(verdict) };
   }
   if (!themePublicBytesMatch(path, bytes)) {
+    if (/\.(?:png|jpe?g|gif|webp|avif)$/i.test(path)) {
+      for (const ext of ["jpg", "png", "gif", "webp"]) {
+        if (!themePublicBytesMatch("image." + ext, bytes)) continue;
+        const dimensions = readImageDimensions(ext, bytes);
+        const { maxDimension, maxPixels } = THEME_SOURCE_IMAGE_LIMITS;
+        if (dimensions && dimensions.width <= maxDimension && dimensions.height <= maxDimension &&
+            dimensions.width * dimensions.height <= maxPixels && completeRasterContainer(ext, bytes)) {
+          return {ok:true, mimeType: ext === "jpg" ? "image/jpeg" : "image/" + ext};
+        }
+        break;
+      }
+    }
     if (/\.png$/i.test(path) && themePublicBytesMatch("image.jpg", bytes)) {
       return {
         ok: false,

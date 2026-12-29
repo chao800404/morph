@@ -177,3 +177,109 @@ export function readImageDimensions(
     ? dimensions
     : null;
 }
+
+/** Additional framing checks for an extension mismatch only. Work in place:
+ * a Worker must not allocate a pixel buffer from untrusted dimensions. */
+function completeJpeg(b: Uint8Array) {
+  let frame = false, scan = false, quantization = false, huffman = false;
+  let at = 2;
+  while (at < b.length) {
+    if (b[at++] !== 255) return false;
+    while (b[at] === 255) at++;
+    const marker = b[at++];
+    if (marker === 0xd9) return scan && at === b.length;
+    if (marker === undefined || marker < 0xc0 || marker === 0xd8) return false;
+    const length = u16be(b, at);
+    if (length < 2 || at + length > b.length) return false;
+    if (SOF.has(marker)) {
+      if (frame || length < 11 || length !== 8 + 3 * b[at + 7]!) return false;
+      frame = true;
+    }
+    if (marker === 0xdb && length >= 67) quantization = true;
+    if (marker === 0xc4 && length >= 20) huffman = true;
+    at += length;
+    if (marker !== 0xda) continue;
+    if (!frame || !quantization || !huffman || length < 8 ||
+        length !== 6 + 2 * b[at - length + 2]!) return false;
+    const start = at;
+    while (at < b.length) {
+      if (b[at] !== 255) { at++; continue; }
+      const next = b[at + 1]!;
+      if (next !== 0 && (next < 0xd0 || next > 0xd7)) break;
+      at += 2;
+    }
+    if (at === start) return false;
+    scan = true;
+  }
+  return false;
+}
+
+function completePng(b: Uint8Array) {
+  let data = false;
+  for (let at = 8; at + 12 <= b.length;) {
+    const length = u32be(b, at), end = at + length + 8;
+    if (end + 4 > b.length) return false;
+    const type = tag(b, at + 4);
+    if ((at === 8) !== (type === "IHDR") || (at === 8 && length !== 13)) return false;
+    let crc = -1;
+    for (let i = at + 4; i < end; i++) {
+      crc ^= b[i]!;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    if ((~crc >>> 0) !== u32be(b, end)) return false;
+    at = end + 4;
+    if (type === "IDAT" && length > 0) data = true;
+    if (type === "IEND") return data && !length && at === b.length;
+  }
+  return false;
+}
+
+function completeGif(b: Uint8Array) {
+  const palette = (flags: number) => (flags & 128) ? 6 << (flags & 7) : 0;
+  let at = 13 + palette(b[10]!);
+  let image = false;
+  while (at < b.length) {
+    const kind = b[at++];
+    if (kind === 0x3b) return image && at === b.length;
+    if (kind === 0x21) at++;
+    else if (kind === 0x2c) {
+      if (at + 10 >= b.length || image) return false;
+      const width = u16le(b, at + 4), height = u16le(b, at + 6);
+      if (!width || !height || u16le(b, at) + width > u16le(b, 6) ||
+          u16le(b, at + 2) + height > u16le(b, 8)) return false;
+      at += 9 + palette(b[at + 8]!);
+      if (b[at]! < 2 || b[at]! > 8 || !b[at + 1]) return false;
+      at++;
+      image = true;
+    } else return false;
+    while (b[at]) at += 1 + b[at]!;
+    at++;
+  }
+  return false;
+}
+
+function completeWebp(b: Uint8Array) {
+  const view = new DataView(b.buffer, b.byteOffset, b.length);
+  if (b.length < 30 || view.getUint32(4, true) !== b.length - 8) return false;
+  let at = 12, image = false;
+  while (at + 8 <= b.length) {
+    const length = view.getUint32(at + 4, true);
+    const kind = tag(b, at);
+    if (kind === "VP8 " || kind === "VP8L") {
+      if (image || length < 6 || at !== 12) return false;
+      image = true;
+    }
+    at += 8 + length + (length & 1);
+  }
+  return image && at === b.length;
+}
+
+export function completeRasterContainer(extension: string, bytes: Uint8Array): boolean {
+  switch (extension) {
+    case "jpg": return completeJpeg(bytes);
+    case "png": return completePng(bytes);
+    case "gif": return completeGif(bytes);
+    case "webp": return completeWebp(bytes);
+    default: return false;
+  }
+}

@@ -459,7 +459,7 @@ export async function stageVerifiedImportBatch(
         putsByDigest.set(digest, {
           digest,
           content: item.bytes,
-          mimeType: pathCheck.mimeType,
+          mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
         });
       }
       entries[index] = {
@@ -467,7 +467,7 @@ export async function stageVerifiedImportBatch(
         path: item.path,
         digest,
         sizeBytes: item.bytes.byteLength,
-        mimeType: pathCheck.mimeType,
+        mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
       };
     } else {
       if (!SHA256_PATTERN.test(item.digest)) {
@@ -617,7 +617,7 @@ export async function stageVerifiedImportBatch(
         path: pending.path,
         digest: pending.digest,
         sizeBytes: bytes.byteLength,
-        mimeType: pending.mimeType,
+        mimeType: bytesCheck.mimeType ?? pending.mimeType,
       };
     }
   }

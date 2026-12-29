@@ -447,3 +447,11 @@ describe("a native build's Worker entry", () => {
     });
   });
 });
+
+it("preserves a verified raster MIME only for identical bytes at a raster URL", async () => {
+  const { rasterOutputMime } = await import("./build-public-files");
+  const mime = rasterOutputMime([{digest:"original",mimeType:"image/jpeg"}], () => "fallback");
+  expect(mime("_astro/banner.x.png","original")).toBe("image/jpeg");
+  expect(mime("_astro/banner.x.png","converted")).toBe("fallback");
+  expect(mime("page.html","original")).toBe("fallback");
+});
