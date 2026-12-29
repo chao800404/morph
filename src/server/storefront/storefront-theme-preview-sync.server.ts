@@ -596,7 +596,11 @@ export async function tryWarmAddPagePreviewSync(input: {
     const framework = resolveThemeFramework(read.editorContext.theme.framework, {
       astroThemes,
     });
-    const previewEntry = themePreviewEntry(workspace.entry, framework);
+    const previewEntry = themePreviewEntry(
+      workspace.entry,
+      framework,
+      workspace.files,
+    );
     if (!previewEntry.ok) {
       return logOutcome({
         status: "fallback",

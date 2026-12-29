@@ -50,8 +50,28 @@ export function themePreviewWorkspaceInput(
 }
 
 /**
+ * Where a Start site begins when nothing marks an entry: its home route, else
+ * its root route, which every Start project has. Only Morph's Starter marks
+ * one; an imported project does not.
+ */
+const START_ENTRY_FILES = [
+  "src/routes/index",
+  "src/routes/__root",
+  "app/routes/index",
+  "app/routes/__root",
+].flatMap((path) => ["tsx", "jsx", "ts", "js"].map((ext) => `${path}.${ext}`));
+
+function conventionalStartEntry(
+  files: readonly Readonly<{ path: string }>[],
+): string | null {
+  const paths = new Set(files.map((file) => file.path));
+  return START_ENTRY_FILES.find((path) => paths.has(path)) ?? null;
+}
+
+/**
  * The entry a Live Preview starts from, or `null` where the Theme's framework
- * does not use one; `ok: false` when the Theme needs one and has none.
+ * does not use one; `ok: false` when the Theme needs one and has none. A
+ * Start site that marks none starts from its route files.
  *
  * Asked of the framework the Theme records, resolved as the preview server
  * resolves it. A recorded framework this server cannot serve keeps the
@@ -64,10 +84,15 @@ export function themePreviewWorkspaceInput(
 export function themePreviewEntry(
   entry: string | null,
   framework: ThemeFrameworkResolution,
+  files: readonly Readonly<{ path: string }>[],
 ): Readonly<{ ok: true; entry: string | null }> | Readonly<{ ok: false }> {
   if (entry !== null) return { ok: true, entry };
   if (framework.ok && framework.framework.preview.entryFile === "unused") {
     return { ok: true, entry: null };
+  }
+  if (framework.ok && framework.framework.id === "tanstack-start") {
+    const conventional = conventionalStartEntry(files);
+    if (conventional !== null) return { ok: true, entry: conventional };
   }
   return { ok: false };
 }

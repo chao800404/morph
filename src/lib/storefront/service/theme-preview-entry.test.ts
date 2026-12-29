@@ -48,7 +48,7 @@ describe("the entry a Live Preview starts from", () => {
     expect(workspace.entry).toBeNull();
     const astro = resolveThemeFramework("astro", { astroThemes: true });
 
-    expect(themePreviewEntry(workspace.entry, astro)).toEqual({
+    expect(themePreviewEntry(workspace.entry, astro, workspace.files)).toEqual({
       ok: true,
       entry: null,
     });
@@ -64,14 +64,28 @@ describe("the entry a Live Preview starts from", () => {
     expect(plan.ok, plan.ok ? "" : plan.errorMessage).toBe(true);
   });
 
+  it.each([
+    ["its home route", ["src/routes/__root.tsx", "src/routes/index.tsx", "src/routes/about/index.tsx"], "src/routes/index.tsx"],
+    ["its root route when home is in a group", ["src/routes/(main)/index.tsx", "src/routes/__root.tsx"], "src/routes/__root.tsx"],
+    ["an app/ source folder", ["app/routes/__root.tsx", "app/routes/index.tsx"], "app/routes/index.tsx"],
+  ])("an imported Start site that marks none starts from %s", (_name, paths, entry) => {
+    const workspace = themePreviewWorkspaceInput(
+      paths.map((path) => source(path, "export default 1;")),
+      noRead,
+    );
+    const start = resolveThemeFramework(null, { astroThemes: true });
+    expect(workspace.entry).toBeNull();
+    expect(themePreviewEntry(workspace.entry, start, workspace.files)).toEqual({ ok: true, entry });
+  });
+
   it("is still required of a Start Theme, and refused when it has none", () => {
     const workspace = themePreviewWorkspaceInput(
-      [source("src/routes/index.tsx", "export default 1;")],
+      [source("src/lib/site.ts", "export default 1;")],
       noRead,
     );
     const start = resolveThemeFramework(null, { astroThemes: true });
 
-    expect(themePreviewEntry(workspace.entry, start)).toEqual({ ok: false });
+    expect(themePreviewEntry(workspace.entry, start, workspace.files)).toEqual({ ok: false });
     // Nor does Start's planner start without one, whoever asks it.
     if (!start.ok) throw new Error(start.message);
     expect(
@@ -97,6 +111,7 @@ describe("the entry a Live Preview starts from", () => {
       themePreviewEntry(
         workspace.entry,
         resolveThemeFramework("tanstack-start", { astroThemes: true }),
+        workspace.files,
       ),
     ).toEqual({ ok: true, entry: "src/routes/index.tsx" });
   });
@@ -109,12 +124,14 @@ describe("the entry a Live Preview starts from", () => {
       themePreviewEntry(
         workspace.entry,
         resolveThemeFramework("astro", { astroThemes: false }),
+        workspace.files,
       ),
     ).toEqual({ ok: false });
     expect(
       themePreviewEntry(
         workspace.entry,
         resolveThemeFramework("not-a-framework", { astroThemes: true }),
+        workspace.files,
       ),
     ).toEqual({ ok: false });
   });
