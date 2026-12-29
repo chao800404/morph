@@ -1,4 +1,5 @@
 import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-build";
+import type { NativePrebuildStep } from "./native-prebuild-step";
 
 /**
  * Controlled Astro `prebuild` script recognizer.
@@ -14,8 +15,14 @@ import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-
  * Executing the validated list once before `astro build` guarantees zero
  * duplicate execution.
  *
- * Steps that write nothing a build reads (type checks, clearing the build's
- * own output) are skipped rather than refused, and reported to the author.
+ * Besides scripts it reads four fixed forms, kept in the author's order,
+ * because a later step may read what an earlier one wrote or cleared:
+ * - `rm -rf dist` / `.astro` (or `rimraf`): that one directory is removed;
+ * - `astro sync`: run when a later step can read its types, otherwise left
+ *   to `astro build`, which syncs first itself;
+ * - `astro check`, `tsc --noEmit`: the site's own publish gate. A build runs
+ *   them and stops on their errors; a preview does not (`astro dev` runs no
+ *   `prebuild` at all).
  *
  * `scripts.predev` is reported strictly as diagnostic metadata — Morph does
  * NOT auto-run full asset generation scripts inside Live Preview on every
@@ -27,30 +34,89 @@ export const ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH =
 
 const MAX_PREBUILD_STEPS = 8;
 const SAFE_NODE_SCRIPT_STEP_RE = /^node (scripts\/[\w.-]+\.(?:mjs|cjs|js))$/;
+/** Whole-step matches only, so a step that does anything more never fits. */
+const CLEAN_STEP_RE = /^(?:rm -rf|rimraf) (?:\.\/)?(dist|\.astro)\/?$/;
+const CHECK_COMMAND_RE = /(?:^|&&)\s*(?:astro check|tsc(?: --noEmit)?)\s*(?=&&)/;
+
+export type AstroPrebuildStep = NativePrebuildStep;
+
+/** The step in the author's words, for logs and messages. */
+export function astroPrebuildStepLabel(step: AstroPrebuildStep): string {
+  switch (step.kind) {
+    case "script":
+      return `node ${step.path}`;
+    case "clean":
+      return `rm -rf ${step.path}`;
+    case "sync":
+      return "astro sync";
+    case "check":
+      return step.tool === "astro" ? "astro check" : "tsc --noEmit";
+  }
+}
+
+function fixedStep(step: string): AstroPrebuildStep | null {
+  const clean = CLEAN_STEP_RE.exec(step);
+  if (clean) return { kind: "clean", path: clean[1] as "dist" | ".astro" };
+  if (step === "astro sync") return { kind: "sync" };
+  if (step === "astro check") return { kind: "check", tool: "astro" };
+  if (step === "tsc --noEmit") return { kind: "check", tool: "tsc" };
+  return null;
+}
+
+/** Drops each `astro sync` that no later step can read the result of. */
+function withoutTrailingSync(
+  steps: readonly AstroPrebuildStep[],
+): AstroPrebuildStep[] {
+  return steps.filter(
+    (step, index) =>
+      step.kind !== "sync" ||
+      steps
+        .slice(index + 1)
+        .some((later) => later.kind === "script" || later.kind === "check"),
+  );
+}
+
 /**
- * Whole-step matches only, so a step that also writes something never fits.
- * The workspace is fresh, so there is no old output to clear, and `astro
- * build` syncs its own types.
+ * What a preview runs of a plan: enough to generate the files the scripts
+ * write, without the checks that only decide whether a site is published.
  */
-const SKIPPABLE_STEP_RES: readonly RegExp[] = [
-  /^astro (?:check|sync)$/,
-  /^tsc --noEmit$/,
-  /^(?:rm -rf|rimraf) (?:\.\/)?(?:dist|\.astro)\/?$/,
-];
+export function previewPrebuildSteps(
+  steps: readonly AstroPrebuildStep[],
+): AstroPrebuildStep[] {
+  const kept = withoutTrailingSync(
+    steps.filter((step) => step.kind !== "check"),
+  );
+  return kept.some((step) => step.kind === "script") ? kept : [];
+}
+
+/**
+ * Whether `scripts.build` itself checks types before `astro build`. Morph
+ * runs `astro build` directly, so the author is told that check is not run.
+ */
+export function buildScriptHasUnrunCheck(
+  files: readonly Readonly<{ path: string; content: string }>[],
+): boolean {
+  try {
+    const manifest = JSON.parse(
+      files.find((file) => file.path === "package.json")?.content ?? "{}",
+    ) as { scripts?: { build?: unknown } } | null;
+    const build = manifest?.scripts?.build;
+    return typeof build === "string" && CHECK_COMMAND_RE.test(build);
+  } catch {
+    return false;
+  }
+}
 const FORBIDDEN_SHELL_META_RE = /[|;`"'\n\r<>\\$()]|(?<!&)&(?!&)/;
 
 export type AstroPrebuildPlan =
   | Readonly<{
       kind: "none";
-      /** Steps left out because a build does not need them. */
-      skippedSteps?: readonly string[];
       hasPredev: boolean;
       predevScript?: string;
     }>
   | Readonly<{
-      kind: "scripts";
-      scripts: readonly string[];
-      skippedSteps?: readonly string[];
+      kind: "steps";
+      steps: readonly AstroPrebuildStep[];
       hasPredev: boolean;
       predevScript?: string;
     }>
@@ -162,19 +228,18 @@ export function planAstroPrebuildScripts(
   }
 
   const filePaths = new Set(files.map((file) => file.path));
-  const validated: string[] = [];
-  const skipped: string[] = [];
+  const validated: AstroPrebuildStep[] = [];
   const unsupported: string[] = [];
 
   for (const part of parts) {
-    const step = part.trim();
-    if (SKIPPABLE_STEP_RES.some((pattern) => pattern.test(step))) {
-      skipped.push(step);
+    const fixed = fixedStep(part.trim());
+    if (fixed) {
+      validated.push(fixed);
       continue;
     }
     const check = validateSingleStep(part, filePaths);
     if (check.ok) {
-      validated.push(check.scriptPath);
+      validated.push({ kind: "script", path: check.scriptPath });
     } else {
       unsupported.push(`"${part.trim() || "(empty)"}" (${check.reason})`);
     }
@@ -190,16 +255,10 @@ export function planAstroPrebuildScripts(
     };
   }
 
-  const skippedMeta = skipped.length > 0 ? { skippedSteps: skipped } : {};
-  if (validated.length === 0) {
-    return { kind: "none", ...skippedMeta, ...predevMeta };
-  }
-  return {
-    kind: "scripts",
-    scripts: validated,
-    ...skippedMeta,
-    ...predevMeta,
-  };
+  const steps = withoutTrailingSync(validated);
+  return steps.length === 0
+    ? { kind: "none", ...predevMeta }
+    : { kind: "steps", steps, ...predevMeta };
 }
 
 /**

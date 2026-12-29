@@ -1,3 +1,4 @@
+import { runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   listStaticFiles,
@@ -7,6 +8,7 @@ import {
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import {
   ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  astroPrebuildStepLabel,
   prebuildOfflinePreloadSource,
 } from "../theme-framework/astro-prebuild-scripts";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
@@ -1497,14 +1499,42 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     );
     let buildFailure: { stage: string; message: string } | undefined;
     try {
-      if (plan.prebuildScripts && plan.prebuildScripts.length > 0) {
+      if (plan.prebuildSteps && plan.prebuildSteps.length > 0) {
         const preloadPath = path.join(
           tempDir,
           ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
         );
         await fs.mkdir(path.dirname(preloadPath), { recursive: true });
         await fs.writeFile(preloadPath, prebuildOfflinePreloadSource(), "utf8");
-        for (const scriptPath of plan.prebuildScripts) {
+        for (const step of plan.prebuildSteps) {
+          if (step.kind !== "script") {
+            addLog("info", `Executing prebuild step: ${astroPrebuildStepLabel(step)}`);
+            await runLocalAstroPrebuildStep(
+              step,
+              tempDir,
+              {
+                modules: toolchainModules,
+                configPath: args[args.indexOf("--config") + 1]!,
+                env: {
+                  NODE_ENV: "production",
+                  ...plan.env,
+                  ...(externalAssets.length > 0
+                    ? {
+                        NODE_OPTIONS: [
+                          plan.env.NODE_OPTIONS,
+                          `--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" "),
+                      }
+                    : {}),
+                },
+              },
+              this.maxDurationMs - (Date.now() - startTime),
+            );
+            continue;
+          }
+          const scriptPath = step.path;
           const resolvedScript = path.resolve(tempDir, scriptPath);
           const relScript = path.relative(tempDir, resolvedScript);
           if (relScript.startsWith("..") || path.isAbsolute(relScript)) {

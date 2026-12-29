@@ -1641,7 +1641,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const scripts = await runThemeRootInstallScripts(
         sandbox,
         context.dependencyInstall,
-        { assetPhase: plan.prebuildScripts?.length ? undefined : "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
+        { assetPhase: plan.prebuildSteps?.length ? undefined : "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
       );
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }
@@ -1688,11 +1688,48 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const compileStart = Date.now();
-    // Run the checked script only inside the installed workspace, with
-    // the same deadline, credential-free environment and offline asset replay.
-    if (plan.prebuildScripts?.length && !(await runContainerAstroPrebuild(
-      sandbox, root, plan.prebuildScripts, () => this.deadlineOf(startTime).bound(this.maxDurationMs),
-    ))) return fail("native-prebuild", "NATIVE_PREBUILD_FAILED: offline asset generation failed.");
+    // Run the checked steps only inside the installed workspace, with the
+    // same deadline, credential-free environment and offline asset replay.
+    if (plan.prebuildSteps?.length) {
+      const configAt = args.indexOf("--config");
+      const prebuilt = await runContainerAstroPrebuild(
+        sandbox,
+        root,
+        plan.prebuildSteps,
+        {
+          binRoot,
+          configPath: args[configAt + 1]!,
+          env: {
+            NODE_ENV: "production",
+            ...plan.env,
+            NODE_OPTIONS: [
+              "--unhandled-rejections=strict",
+              plan.env.NODE_OPTIONS,
+              ...(externalAssets.length > 0
+                ? [`--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`]
+                : []),
+            ]
+              .filter(Boolean)
+              .join(" "),
+          },
+        },
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs),
+      );
+      if (!prebuilt.ok) {
+        return fail(
+          "native-prebuild",
+          `NATIVE_PREBUILD_FAILED: scripts.prebuild step ${prebuilt.reason}`,
+        );
+      }
+      // A sync resolves the routes too: only the build's own record counts.
+      if (captureRoutes === "astro" && plan.prebuildSteps.some((step) => step.kind === "sync" || step.kind === "check")) {
+        const cleared = await sandbox.exec(`rm -f ${routeRecord}`, {
+          timeout: 10_000,
+          timeoutMs: 10_000,
+        });
+        routeRecordCleared = cleared.success ?? cleared.exitCode === 0;
+      }
+    }
     let buildCommand = commandLine;
     if (plan.assetScript) {
       if (!context.dependencyInstall?.packageNames.includes("tsx") ||

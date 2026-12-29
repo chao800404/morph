@@ -5,8 +5,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { planNativeAstroBuild } from "./astro-native-build";
 import {
+  astroPrebuildStepLabel,
   planAstroPrebuildScripts,
   prebuildOfflinePreloadSource,
+  previewPrebuildSteps,
 } from "./astro-prebuild-scripts";
 
 function astroBaseFiles(scripts: Record<string, unknown>, extra: Array<{ path: string; content: string }> = []) {
@@ -53,8 +55,8 @@ describe("planAstroPrebuildScripts", () => {
       ),
     );
     expect(plan).toEqual({
-      kind: "scripts",
-      scripts: ["scripts/gen.mjs"],
+      kind: "steps",
+      steps: [{ kind: "script", path: "scripts/gen.mjs" }],
       hasPredev: false,
     });
   });
@@ -76,11 +78,11 @@ describe("planAstroPrebuildScripts", () => {
       ),
     );
     expect(plan).toEqual({
-      kind: "scripts",
-      scripts: [
-        "scripts/generate-responsive-images.mjs",
-        "scripts/generate-og-images.mjs",
-        "scripts/generate-agent-skills.mjs",
+      kind: "steps",
+      steps: [
+        { kind: "script", path: "scripts/generate-responsive-images.mjs" },
+        { kind: "script", path: "scripts/generate-og-images.mjs" },
+        { kind: "script", path: "scripts/generate-agent-skills.mjs" },
       ],
       hasPredev: true,
       predevScript: "node scripts/generate-responsive-images.mjs",
@@ -113,20 +115,61 @@ describe("planAstroPrebuildScripts", () => {
     }
   });
 
+  const labels = (prebuild: string) => {
+    const plan = planAstroPrebuildScripts(
+      astroBaseFiles({ prebuild }, [
+        { path: "scripts/a.mjs", content: "" },
+        { path: "scripts/b.mjs", content: "" },
+      ]),
+    );
+    return plan.kind === "steps"
+      ? {
+          build: plan.steps.map(astroPrebuildStepLabel),
+          preview: previewPrebuildSteps(plan.steps).map(astroPrebuildStepLabel),
+        }
+      : plan.kind;
+  };
+
   it.each([
-    "astro check",
-    "astro sync",
-    "tsc --noEmit",
-    "rm -rf dist",
-    "rimraf ./dist",
-    "astro check && tsc --noEmit",
-  ])("skips a step a build does not need: %s", (prebuild) => {
-    const files = astroBaseFiles({ prebuild, build: "astro build" });
-    expect(planAstroPrebuildScripts(files)).toEqual({
-      kind: "none",
-      skippedSteps: prebuild.split(" && "),
-      hasPredev: false,
-    });
+    // The site's own gate: a build runs it, a preview does not.
+    ["astro check && tsc --noEmit", ["astro check", "tsc --noEmit"], []],
+    [
+      "astro check && node scripts/a.mjs",
+      ["astro check", "node scripts/a.mjs"],
+      ["node scripts/a.mjs"],
+    ],
+    // `astro build` syncs first itself; a script has no one else to do it.
+    [
+      "astro sync && node scripts/a.mjs && astro sync",
+      ["astro sync", "node scripts/a.mjs"],
+      ["astro sync", "node scripts/a.mjs"],
+    ],
+    [
+      "node scripts/a.mjs && rimraf ./dist && node scripts/b.mjs",
+      ["node scripts/a.mjs", "rm -rf dist", "node scripts/b.mjs"],
+      ["node scripts/a.mjs", "rm -rf dist", "node scripts/b.mjs"],
+    ],
+    ["rm -rf .astro/", ["rm -rf .astro"], []],
+    ["astro sync && tsc --noEmit", ["astro sync", "tsc --noEmit"], []],
+  ])("keeps each step in the author's order: %s", (prebuild, build, preview) => {
+    expect(labels(prebuild)).toEqual({ build, preview });
+  });
+
+  it("leaves a lone sync to astro build", () => {
+    expect(labels("astro sync")).toBe("none");
+  });
+
+  it.each([
+    ["astro check && astro build", true],
+    ["tsc && astro build", true],
+    ["astro build", false],
+    ["astro build && astro check", false],
+  ])("tells the author of a check in scripts.build: %s", (build, told) => {
+    const plan = planNativeAstroBuild(astroBaseFiles({ build }));
+    expect(
+      plan.ok &&
+        (plan.warnings ?? []).some((w) => w.code === "NATIVE_BUILD_CHECK_NOT_RUN"),
+    ).toBe(told);
   });
 
   it("refuses a step that goes through a package runner", () => {
@@ -137,28 +180,13 @@ describe("planAstroPrebuildScripts", () => {
     });
   });
 
-  it("still runs the scripts beside a skipped step", () => {
-    expect(
-      planAstroPrebuildScripts(
-        astroBaseFiles({ prebuild: "astro check && node scripts/a.mjs" }, [
-          { path: "scripts/a.mjs", content: "" },
-        ]),
-      ),
-    ).toEqual({
-      kind: "scripts",
-      scripts: ["scripts/a.mjs"],
-      skippedSteps: ["astro check"],
-      hasPredev: false,
-    });
-  });
-
   it.each([
     "tsc",
     "astro build",
     "rm -rf dist src",
     "rm -rf dist/../src",
     "astro check && curl https://example.com",
-  ])("does not skip a step that does more: %s", (prebuild) => {
+  ])("refuses a step that does more: %s", (prebuild) => {
     expect(planAstroPrebuildScripts(astroBaseFiles({ prebuild })).kind).toBe(
       "refused",
     );
@@ -178,7 +206,7 @@ describe("planAstroPrebuildScripts", () => {
     }
   });
 
-  it("wires prebuildScripts into planNativeAstroBuild and refuses unsupported prebuild", () => {
+  it("wires prebuildSteps into planNativeAstroBuild and refuses unsupported prebuild", () => {
     const ok = planNativeAstroBuild(
       astroBaseFiles(
         {
@@ -191,7 +219,7 @@ describe("planAstroPrebuildScripts", () => {
     );
     expect(ok.ok).toBe(true);
     if (ok.ok) {
-      expect(ok.prebuildScripts).toEqual(["scripts/gen.mjs"]);
+      expect(ok.prebuildSteps).toEqual([{ kind: "script", path: "scripts/gen.mjs" }]);
       expect(ok.warnings?.some((w) => w.code === "NATIVE_PREDEV_NOT_AUTO_RUN")).toBe(true);
     }
 

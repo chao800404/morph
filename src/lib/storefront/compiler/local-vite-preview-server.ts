@@ -1515,6 +1515,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             cacheStore:
               this.prebuildAssetCacheStore ?? fallbackStores!.cacheStore,
             blobStore: this.prebuildBlobStore ?? fallbackStores!.blobStore,
+            tools: {
+              modules: localThemeToolchainModules("astro", this.toolchainRoot),
+              configPath: devServer.configPath,
+              env: { NODE_ENV: "development", ...devServer.env },
+            },
             onProgress: (event) => {
               addLog(event.message);
               this.onPrebuildProgress?.(event);

@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -13,7 +15,12 @@ import {
   ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
   planAstroPrebuildScripts,
   prebuildOfflinePreloadSource,
+  previewPrebuildSteps,
 } from "../theme-framework/astro-prebuild-scripts";
+import {
+  runLocalAstroPrebuildStep,
+  type LocalPrebuildTools,
+} from "./local-astro-prebuild-step";
 
 /**
  * Controlled per-step prebuild generated-asset caching and restoration for
@@ -49,8 +56,9 @@ export const PREBUILD_GENERATED_MANIFEST_PATH =
   ".morph/prebuild-generated-files.json";
 
 const PREBUILD_CACHE_PREFIX = "theme-prebuild-cache/v1";
-const PREBUILD_CACHE_FORMAT = 1;
-const PREBUILD_TRACE_FORMAT = 2;
+// 2: 1 could hold a step whose output under `dist/` it did not record.
+const PREBUILD_CACHE_FORMAT = 2;
+const PREBUILD_TRACE_FORMAT = 3;
 const PREBUILD_REVISION_FORMAT = 2;
 const SCOPE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -95,7 +103,7 @@ export type PrebuildTracedDir = Readonly<{
 }>;
 
 export type PrebuildStepTrace = Readonly<{
-  format: 2;
+  format: 3;
   stepBaseKey: string;
   tracedFiles: readonly string[];
   tracedDirs: readonly PrebuildTracedDir[];
@@ -111,7 +119,7 @@ export type PrebuildRevisionRecord = Readonly<{
 }>;
 
 export type PrebuildGeneratedAssetManifest = Readonly<{
-  format: 1;
+  format: 2;
   cacheKey: string;
   stepBaseKey?: string;
   script?: string;
@@ -1414,13 +1422,135 @@ async function storeChunkedPacks(args: {
   return refs;
 }
 
+/** Not part of a workspace a script may be judged by, or put back after. */
+const BASELINE_IGNORED = new Set(["node_modules", ".git", ".wrangler"]);
+
+async function copyWorkspace(from: string, to: string): Promise<void> {
+  for (const name of await fs.readdir(from)) {
+    if (BASELINE_IGNORED.has(name)) continue;
+    await fs.cp(path.join(from, name), path.join(to, name), {
+      recursive: true,
+      preserveTimestamps: true,
+      verbatimSymlinks: true,
+      mode: fsConstants.COPYFILE_FICLONE,
+    });
+  }
+}
+
+/** Size and time of each file below `dir`, and the target of each link. */
+async function fileSignatures(
+  root: string,
+  dir: string,
+  pick: (rel: string, link: boolean) => boolean,
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  const walk = async (current: string) => {
+    const entries = await fs
+      .readdir(current, { withFileTypes: true })
+      .catch(() => []);
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      const rel = path.relative(root, full).split(path.sep).join("/");
+      if (entry.isDirectory()) {
+        if (!BASELINE_IGNORED.has(entry.name)) await walk(full);
+      } else if (pick(rel, entry.isSymbolicLink())) {
+        const stat = await fs.lstat(full);
+        found.set(
+          rel,
+          entry.isSymbolicLink()
+            ? `link:${await fs.readlink(full)}`
+            : `${stat.size}:${stat.mtimeMs}`,
+        );
+      }
+    }
+  };
+  await walk(path.join(root, dir));
+  return found;
+}
+
+/** Morph's own files and every link: no step may add to or change these. */
+const guardedFiles = (root: string) =>
+  fileSignatures(
+    root,
+    ".",
+    (rel, link) =>
+      link || (rel.startsWith(".morph/") && !rel.startsWith(".morph/prebuild-")),
+  );
+
+/** What the asset cache does not record: the build's own output directories. */
+const buildOutput = async (root: string) =>
+  JSON.stringify(
+    await Promise.all(
+      ["dist", ".astro"].map(async (dir) => [
+        ...(await fileSignatures(root, dir, () => true)),
+      ]),
+    ),
+  );
+
+/**
+ * Prepares the files `scripts.prebuild` generates for a preview, and leaves a
+ * workspace with either all of them or none: a run that was refused, failed or
+ * no longer applies takes away what this and earlier runs generated, and puts
+ * back whatever its scripts changed.
+ */
+export async function ensurePrebuildGeneratedAssets(
+  args: GeneratePrebuildAssetsArgs,
+): Promise<EnsurePrebuildGeneratedAssetsResult> {
+  const root = await fs.realpath(args.workspaceRoot);
+  const authored = new Set(
+    [...args.files, ...(args.binaryFiles ?? [])].map((file) => file.path),
+  );
+  const managed = await readGeneratedPrebuildPaths(root);
+  let baseline: string | null = null;
+  const discard = async () => {
+    if (baseline) {
+      for (const name of await fs.readdir(root)) {
+        if (!BASELINE_IGNORED.has(name)) {
+          await fs.rm(path.join(root, name), { recursive: true, force: true });
+        }
+      }
+      await copyWorkspace(baseline, root);
+    }
+    for (const rel of managed) {
+      if (authored.has(rel) || !isSafeGeneratedRelativePath(rel)) continue;
+      const target = path.join(root, rel);
+      const parent = await fs.realpath(path.dirname(target)).catch(() => null);
+      if (parent && (parent === root || isStrictlyInside(root, parent))) {
+        await fs.rm(target, { force: true });
+      }
+    }
+    await fs.rm(path.join(root, PREBUILD_GENERATED_MANIFEST_PATH), {
+      force: true,
+    });
+  };
+  try {
+    const result = await generatePrebuildAssets(args, {
+      restored: (rel) => managed.add(rel),
+      beforeFirstRun: async () => {
+        if (baseline) return;
+        baseline = await fs.mkdtemp(path.join(os.tmpdir(), "morph-prebuild-base-"));
+        await copyWorkspace(root, baseline);
+      },
+    });
+    if (result.status !== "generated" && result.status !== "cache-hit") {
+      await discard();
+    }
+    return result;
+  } catch (error) {
+    await discard();
+    throw error;
+  } finally {
+    if (baseline) await fs.rm(baseline, { recursive: true, force: true });
+  }
+}
+
 /**
  * Ensures validated Astro `prebuild` generated assets are present inside
  * `workspaceRoot` using per-step recorded-dependency caching and chunked MSP1
  * packs. Preserves exact script execution order and fails closed without
  * polluting previous revisions on any failure or refusal.
  */
-export async function ensurePrebuildGeneratedAssets(args: Readonly<{
+type GeneratePrebuildAssetsArgs = Readonly<{
   workspaceRoot: string;
   files: readonly PrebuildSourceFile[];
   binaryFiles?: readonly PrebuildBinaryRef[];
@@ -1431,6 +1561,8 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
   knownDigests?: ReadonlySet<string>;
   disablePacks?: boolean;
   nodeExecutable?: string;
+  /** What `astro sync` between two scripts runs with. */
+  tools?: LocalPrebuildTools;
   timeoutMs?: number;
   onProgress?: (event: PrebuildProgressEvent) => void;
   limits?: Partial<{
@@ -1438,7 +1570,17 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
     maxFileBytes: number;
     maxTotalBytes: number;
   }>;
-}>): Promise<EnsurePrebuildGeneratedAssetsResult> {
+}>;
+
+async function generatePrebuildAssets(
+  args: GeneratePrebuildAssetsArgs,
+  workspace: Readonly<{
+    /** A cached file is about to be written to the workspace. */
+    restored(path: string): void;
+    /** A step is about to run in the workspace. */
+    beforeFirstRun(): Promise<void>;
+  }>,
+): Promise<EnsurePrebuildGeneratedAssetsResult> {
   const started = performance.now();
   const r2Ops: PrebuildR2Ops = {
     heads: 0,
@@ -1448,7 +1590,9 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
     putBytes: 0,
   };
   const prebuild = planAstroPrebuildScripts(args.files);
-  if (prebuild.kind === "none") {
+  const steps =
+    prebuild.kind === "steps" ? previewPrebuildSteps(prebuild.steps) : [];
+  if (prebuild.kind !== "refused" && steps.length === 0) {
     return {
       status: "none",
       generatedFiles: [],
@@ -1531,8 +1675,39 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
     }
   };
 
-  for (let i = 0; i < prebuild.scripts.length; i += 1) {
-    const script = prebuild.scripts[i]!;
+  const scriptTotal = steps.filter((step) => step.kind === "script").length;
+  // Once a step wrote where the cache does not look, no later step's result
+  // can be told from its recorded inputs: each runs again every time.
+  let uncached = false;
+  let i = -1;
+  for (const step of steps) {
+    if (step.kind !== "script") {
+      try {
+        await workspace.beforeFirstRun();
+        await runLocalAstroPrebuildStep(
+          step,
+          rootReal,
+          args.tools,
+          deadline - Date.now(),
+        );
+      } catch (error) {
+        const detail = error as { stderr?: string; message?: string };
+        return {
+          status: "failed",
+          code: "NATIVE_PREBUILD_FAILED",
+          message: [detail.stderr, detail.message]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 1200),
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      if (step.kind === "sync") uncached = true;
+      continue;
+    }
+    i += 1;
+    const script = step.path;
     const stepStarted = performance.now();
     const stepBaseKey = computeStepBaseKey({
       script,
@@ -1542,15 +1717,15 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
 
     args.onProgress?.({
       phase: "checking-cache",
-      message: `Checking cache (${i + 1}/${prebuild.scripts.length}): ${script}`,
+      message: `Checking cache (${i + 1}/${scriptTotal}): ${script}`,
       stepIndex: i + 1,
-      stepTotal: prebuild.scripts.length,
+      stepTotal: scriptTotal,
       script,
     });
 
     // 1) Try per-step recorded-dependency cache hit first.
     let trace: PrebuildStepTrace | null = null;
-    if (args.cacheStore.getStepTrace) {
+    if (!uncached && args.cacheStore.getStepTrace) {
       r2Ops.gets += 1;
       trace = await args.cacheStore.getStepTrace(args.scope, stepBaseKey);
     }
@@ -1574,6 +1749,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
         stepCacheKey,
       );
       if (manifest) {
+        for (const entry of manifest.files) workspace.restored(entry.path);
         const restored = await restoreFromManifest({
           workspaceRoot: rootReal,
           manifest,
@@ -1634,9 +1810,12 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       };
     }
 
+    await workspace.beforeFirstRun();
     // A script that skips outputs it finds would leave them out of the cache.
     await removeStaleOutputs();
     const before = await listWorkspaceFilesWithStats(rootReal);
+    const guardedBefore = await guardedFiles(rootReal);
+    const outputBefore = await buildOutput(rootReal);
     const traceFilePath = path.join(
       rootReal,
       `.morph/prebuild-trace-${i}.jsonl`,
@@ -1655,9 +1834,9 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
 
     args.onProgress?.({
       phase: "running-script",
-      message: `Generating preview assets (${i + 1}/${prebuild.scripts.length}): ${script}`,
+      message: `Generating preview assets (${i + 1}/${scriptTotal}): ${script}`,
       stepIndex: i + 1,
-      stepTotal: prebuild.scripts.length,
+      stepTotal: scriptTotal,
       script,
     });
 
@@ -1679,6 +1858,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
               : {}),
           },
           timeout: Math.max(1, remaining),
+          killSignal: "SIGKILL",
           maxBuffer: 16 * 1024 * 1024,
         },
       );
@@ -1719,6 +1899,36 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       })
       .map(([rel]) => rel)
       .sort();
+
+    if ((await buildOutput(rootReal)) !== outputBefore) uncached = true;
+    const guardedAfter = await guardedFiles(rootReal);
+    const touched = [
+      ...[...guardedAfter]
+        .filter(([rel, is]) => guardedBefore.get(rel) !== is)
+        .map(([rel]) => rel),
+      ...[...guardedBefore.keys()].filter((rel) => !guardedAfter.has(rel)),
+    ];
+    if (touched.length > 0) {
+      return {
+        status: "refused",
+        code: "PREBUILD_OUTPUT_PATH_REFUSED",
+        message: `Prebuild wrote disallowed path "${touched[0]}".`,
+        r2Ops,
+        elapsedMs: Math.round(performance.now() - started),
+      };
+    }
+    const removed = [...before.keys()].find(
+      (rel) => !after.has(rel) && authoredPaths.has(rel),
+    );
+    if (removed) {
+      return {
+        status: "refused",
+        code: "PREBUILD_AUTHORED_FILE_OVERWRITE",
+        message: `Prebuild removed authored source file "${removed}". Generated assets must stay separate from source files.`,
+        r2Ops,
+        elapsedMs: Math.round(performance.now() - started),
+      };
+    }
 
     const stepGeneratedEntries: PrebuildGeneratedFileEntry[] = [];
     const stepUniqueBlobs = new Map<string, Uint8Array>();
@@ -1819,12 +2029,14 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       phase: "storing",
       message: `Caching ${stepGeneratedEntries.length} generated preview assets for ${script}…`,
       stepIndex: i + 1,
-      stepTotal: prebuild.scripts.length,
+      stepTotal: scriptTotal,
       script,
     });
-    const toUpload = [...stepUniqueBlobs.entries()].filter(
-      ([digest]) => !knownDigests.has(digest),
-    );
+    const toUpload = uncached
+      ? []
+      : [...stepUniqueBlobs.entries()].filter(
+          ([digest]) => !knownDigests.has(digest),
+        );
     await runWithConcurrency(toUpload, BLOB_PUT_CONCURRENCY, async ([digest, bytes]) => {
       const inserted = await args.blobStore.putImmutable({
         digest,
@@ -1839,7 +2051,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
     });
 
     // Store chunked MSP1 packs (<= 8 MiB) when enabled and step has >= 12 small files.
-    const packs = args.disablePacks
+    const packs = args.disablePacks || uncached
       ? []
       : await storeChunkedPacks({
           scope: args.scope,
@@ -1861,9 +2073,11 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
       ...(packs.length > 0 ? { packs } : {}),
       dependsOnSrc: stepDependsOnSrc,
     };
-    r2Ops.puts += 1;
-    await args.cacheStore.putManifest(args.scope, stepCacheKey, manifest);
-    if (args.cacheStore.putStepTrace) {
+    if (!uncached) {
+      r2Ops.puts += 1;
+      await args.cacheStore.putManifest(args.scope, stepCacheKey, manifest);
+    }
+    if (!uncached && args.cacheStore.putStepTrace) {
       r2Ops.puts += 1;
       await args.cacheStore.putStepTrace(args.scope, stepBaseKey, newTrace);
     }
@@ -1900,7 +2114,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
   );
 
   // Publish composite revision record only after ALL steps succeed.
-  if (args.revisionId) {
+  if (args.revisionId && !uncached) {
     if (args.cacheStore.putRevisionRecord) {
       r2Ops.puts += 1;
       await args.cacheStore.putRevisionRecord(args.scope, args.revisionId, {

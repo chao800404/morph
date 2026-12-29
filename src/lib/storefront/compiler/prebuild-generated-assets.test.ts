@@ -507,4 +507,120 @@ if (!fs.existsSync("public/b/once.txt")) fs.writeFileSync("public/b/once.txt", "
     await run(fresh, edited);
     expect(await fs.readFile(path.join(fresh, "public/b/once.txt"), "utf8")).toBe("once");
   }, 60_000);
+
+  describe("a workspace used again after the scripts changed", () => {
+    const manifest = (prebuild?: string) => ({
+      path: "package.json",
+      content: JSON.stringify({ type: "module", scripts: prebuild ? { prebuild } : {} }),
+    });
+    const out = (name: string, content = name) =>
+      `import fs from "node:fs"; import path from "node:path";
+const to = "${name}"; fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, "${content}");`;
+    const scripts = [
+      { path: "scripts/a.mjs", content: out("public/gen/a.txt") },
+      { path: "scripts/b.mjs", content: out("public/gen/b.txt") },
+      { path: "scripts/renamed.mjs", content: out("public/gen/renamed.txt") },
+      { path: "scripts/half.mjs", content: `${out("public/gen/half.txt")} throw new Error("half");` },
+      { path: "scripts/source.mjs", content: out("src/page.astro", "changed") },
+      { path: "scripts/remove.mjs", content: 'import fs from "node:fs"; fs.rmSync("src/page.astro");' },
+      { path: "scripts/public.mjs", content: out("public/logo.txt", "changed") },
+      { path: "scripts/morph.mjs", content: out(".morph/config.mjs", "changed") },
+      { path: "scripts/link.mjs", content: 'import fs from "node:fs"; fs.symlinkSync("/etc", "public/link");' },
+      { path: "scripts/hang.mjs", content: `${out("public/gen/hang.txt")} setInterval(() => {}, 1000);` },
+      { path: "src/page.astro", content: "<h1>Hello</h1>" },
+      { path: "public/logo.txt", content: "logo" },
+    ];
+    const setup = async () => {
+      const root = await makeTmp("morph-prebuild-reuse-");
+      const stores = createDiskPrebuildStores(await makeTmp("morph-prebuild-reuse-store-"));
+      await writeFiles(root, [...scripts, { path: ".morph/config.mjs", content: "own" }]);
+      const run = async (
+        prebuild?: string,
+        extra: { path: string; content: string }[] = [],
+        timeoutMs?: number,
+      ) => {
+        const files = [manifest(prebuild), ...scripts, ...extra];
+        await writeFiles(root, [manifest(prebuild), ...extra]);
+        return ensurePrebuildGeneratedAssets({
+          workspaceRoot: root,
+          files,
+          scope: "reuse",
+          ...stores,
+          ...(timeoutMs ? { timeoutMs } : {}),
+        });
+      };
+      const generated = async () =>
+        (await fs.readdir(path.join(root, "public/gen")).catch(() => [])).sort();
+      return { root, run, generated };
+    };
+    const both = "node scripts/a.mjs && node scripts/b.mjs";
+
+    it.each([
+      ["the prebuild is removed", undefined, []],
+      ["it becomes a form Morph does not run", "npm run generate", []],
+      ["one script is taken out", "node scripts/a.mjs", ["a.txt"]],
+      ["an output is renamed", "node scripts/renamed.mjs", ["renamed.txt"]],
+    ])("keeps no earlier output when %s", async (_case, prebuild, left) => {
+      const { root, run, generated } = await setup();
+      expect((await run(both)).status).toBe("generated");
+      expect(await generated()).toEqual(["a.txt", "b.txt"]);
+      // The author's own file beside them is never Morph's to remove.
+      await fs.writeFile(path.join(root, "public/gen/mine.txt"), "mine");
+      await run(prebuild);
+      expect(await generated()).toEqual([...left, "mine.txt"].sort());
+      expect((await run(both)).status).toBe("cache-hit");
+      expect(await generated()).toEqual(["a.txt", "b.txt", "mine.txt"]);
+    });
+
+    it("keeps a generated file the author has since made their own", async () => {
+      const { root, run } = await setup();
+      await run("node scripts/a.mjs");
+      await run(undefined, [{ path: "public/gen/a.txt", content: "authored" }]);
+      expect(await fs.readFile(path.join(root, "public/gen/a.txt"), "utf8")).toBe("authored");
+    });
+
+    it.each([
+      ["writes half and throws", "node scripts/a.mjs && node scripts/half.mjs", "failed"],
+      ["overwrites a source file", "node scripts/a.mjs && node scripts/source.mjs", "refused"],
+      ["removes a source file", "node scripts/remove.mjs", "refused"],
+      ["overwrites a public file", "node scripts/public.mjs", "refused"],
+      ["writes beside Morph's own files", "node scripts/morph.mjs", "refused"],
+      ["adds a link", "node scripts/link.mjs", "refused"],
+      ["never ends", "node scripts/a.mjs && node scripts/hang.mjs", "failed"],
+    ])("puts the workspace back when a script %s, and works afterwards", async (_case, prebuild, status) => {
+      const { root, run, generated } = await setup();
+      const result = await run(prebuild, [], prebuild.includes("hang") ? 2_500 : undefined);
+      expect(result.status).toBe(status);
+      expect(await generated()).toEqual([]);
+      expect(await fs.readFile(path.join(root, "src/page.astro"), "utf8")).toBe("<h1>Hello</h1>");
+      expect(await fs.readFile(path.join(root, "public/logo.txt"), "utf8")).toBe("logo");
+      expect(await fs.readFile(path.join(root, ".morph/config.mjs"), "utf8")).toBe("own");
+      await expect(fs.lstat(path.join(root, "public/link"))).rejects.toThrow();
+      expect(["generated", "cache-hit"]).toContain((await run(both)).status);
+      expect(await generated()).toEqual(["a.txt", "b.txt"]);
+    });
+
+    it("runs a clean between two scripts, and never caches what passed through dist/", async () => {
+      const { root, run } = await setup();
+      const reads = {
+        path: "scripts/reads.mjs",
+        content: `import fs from "node:fs";
+fs.mkdirSync("public/gen", { recursive: true });
+fs.writeFileSync("public/gen/seen.txt", String(fs.existsSync("dist/x.txt")));`,
+      };
+      const writes = { path: "scripts/writes.mjs", content: out("dist/x.txt") };
+      const seen = () => fs.readFile(path.join(root, "public/gen/seen.txt"), "utf8");
+      const cleaned = "node scripts/writes.mjs && rm -rf dist && node scripts/reads.mjs";
+      const kept = "node scripts/writes.mjs && node scripts/reads.mjs";
+      for (const [prebuild, expected] of [
+        [cleaned, "false"],
+        [kept, "true"],
+        [cleaned, "false"],
+        [kept, "true"],
+      ] as const) {
+        expect((await run(prebuild, [reads, writes])).status).toBe("generated");
+        expect(await seen()).toBe(expected);
+      }
+    });
+  });
 });

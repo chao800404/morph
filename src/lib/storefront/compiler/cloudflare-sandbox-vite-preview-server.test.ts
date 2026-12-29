@@ -752,6 +752,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     const ownExec = session.exec;
     const attempted: string[] = [];
     session.exec = async (command, ...rest) => {
+      if (command.includes("morph-prebuild-baseline.tar")) {
+        return { success: true, exitCode: 0, stdout: "", stderr: "" };
+      }
       if (!command.includes("scripts/gen.mjs")) return ownExec(command, ...rest);
       attempted.push(command);
       return { success: false, exitCode: 1, stdout: "", stderr: "no network" };

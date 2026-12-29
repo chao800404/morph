@@ -1,5 +1,5 @@
-import { runContainerAstroPrebuild } from "./container-astro-prebuild";
-import { planAstroPrebuildScripts } from "../theme-framework/astro-prebuild-scripts";
+import { runPreviewContainerAstroPrebuild } from "./container-astro-prebuild";
+import { planAstroPrebuildScripts, previewPrebuildSteps } from "../theme-framework/astro-prebuild-scripts";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import type { ThemeExternalAssetManifestEntry } from "../external-assets/external-asset-types";
 import {
@@ -4360,16 +4360,34 @@ export class CloudflareSandboxVitePreviewServer {
         if (prebuild.kind === "refused") {
           addLog(`PREVIEW_PREBUILD_SKIPPED: ${prebuild.refusal.message}`);
         }
-        if (prebuild.kind === "scripts") {
+        const prebuildSteps =
+          prebuild.kind === "steps" ? previewPrebuildSteps(prebuild.steps) : [];
+        if (prebuildSteps.length > 0) {
           await beforeContainerStep();
           const end = Date.now() + 120_000;
-          const ok = await runContainerAstroPrebuild(
-            session as unknown as SandboxDependencySession, prepared.workspaceRoot,
-            prebuild.scripts, () => end - Date.now(),
+          const prebuilt = await runPreviewContainerAstroPrebuild(
+            session as unknown as SandboxDependencySession,
+            prepared.workspaceRoot,
+            prebuildSteps,
+            {
+              binRoot: packagesRoot,
+              configPath: launchedDevServer.configPath,
+              env: { NODE_ENV: "development", ...launchedDevServer.env },
+            },
+            () => end - Date.now(),
           );
-          if (!ok) {
+          if (!prebuilt.ok) {
+            const reason = `PREVIEW_PREBUILD_SKIPPED: ${prebuilt.reason}`;
+            if ("unusable" in prebuilt) {
+              return {
+                ok: false,
+                stage: "preview-prebuild",
+                errorMessage: `${reason}. The workspace could not be put back; open the preview again.`,
+                logs,
+              };
+            }
             addLog(
-              "PREVIEW_PREBUILD_SKIPPED: scripts.prebuild failed; files it generates may be missing from the preview.",
+              `${reason}. Files scripts.prebuild generates are missing from the preview.`,
             );
           }
           await beforeContainerStep();
