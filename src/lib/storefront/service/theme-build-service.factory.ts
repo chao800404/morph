@@ -22,8 +22,10 @@ import { isProductionEnvironment } from "./storefront-domain-provider";
 /**
  * Whether Themes carrying their own build configuration are built with it
  * (docs/start-native-import-plan.md, step 1b-2). Off unless the server sets
- * `MORPH_NATIVE_START_BUILD=1`, and never in production until the publish
- * acceptance has passed; while off, such a Theme is refused exactly as
+ * `MORPH_NATIVE_START_BUILD=1`, and then on outside production and on a
+ * deployment whose `MORPH_DEPLOY_STAGE` is exactly `"staging"`, under the same
+ * rule as Astro Themes (astro-themes-enabled.ts). Never in production until
+ * the publish acceptance has passed; while off, such a Theme is refused exactly as
  * before (`NATIVE_START_BUILD_UNAVAILABLE`).
  */
 export function nativeStartBuildEnabled(
@@ -31,7 +33,8 @@ export function nativeStartBuildEnabled(
 ): boolean {
   return (
     bindings.MORPH_NATIVE_START_BUILD === "1" &&
-    !isProductionEnvironment(bindings)
+    (bindings.MORPH_DEPLOY_STAGE === "staging" ||
+      !isProductionEnvironment(bindings))
   );
 }
 

@@ -33,7 +33,8 @@ import {
  * checks both and the redirect between them.
  *
  * The staging-only vars are the third lock on the Astro gate
- * (`astroThemesEnabled`): `MORPH_DEPLOY_STAGE` and `MORPH_ASTRO_THEMES` are
+ * (`astroThemesEnabled`) and the native Start one (`nativeStartBuildEnabled`):
+ * `MORPH_DEPLOY_STAGE`, `MORPH_ASTRO_THEMES` and `MORPH_NATIVE_START_BUILD` are
  * refused in `vars` unless the target itself says `"stage": "staging"`, and
  * `MORPH_DEPLOY_STAGE` is refused with any value but `"staging"`. A
  * production target has no `stage`, so a config that would open the gate is
@@ -131,7 +132,11 @@ function checkBindingPolicy(config: Config, label: string): string[] {
 }
 
 /** Vars only a deployment that says it is staging may hold. */
-export const STAGING_ONLY_VARS = ["MORPH_DEPLOY_STAGE", "MORPH_ASTRO_THEMES"] as const;
+export const STAGING_ONLY_VARS = [
+  "MORPH_DEPLOY_STAGE",
+  "MORPH_ASTRO_THEMES",
+  "MORPH_NATIVE_START_BUILD",
+] as const;
 
 /**
  * One `vars` object. `in`, not an own-key check, for the reason the route

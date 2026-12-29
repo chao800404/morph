@@ -319,12 +319,13 @@ describe("the staging-only vars (Astro staging gate)", () => {
   const withVars = (vars: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     config({ vars: { ...(config().vars as object), ...vars }, services: PARSERS, ...extra });
   const stageProblems = (problems: string[]) =>
-    problems.filter((p) => /MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES/.test(p));
+    problems.filter((p) => /MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES|MORPH_NATIVE_START_BUILD/.test(p));
 
   it.each([
     ["MORPH_DEPLOY_STAGE", { MORPH_DEPLOY_STAGE: "staging" }],
     ["MORPH_ASTRO_THEMES", { MORPH_ASTRO_THEMES: "1" }],
     ["MORPH_ASTRO_THEMES switched off", { MORPH_ASTRO_THEMES: "0" }],
+    ["MORPH_NATIVE_START_BUILD", { MORPH_NATIVE_START_BUILD: "1" }],
     ["an empty MORPH_DEPLOY_STAGE", { MORPH_DEPLOY_STAGE: "" }],
     ["both", { MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" }],
   ])("refuses %s in vars for a target that is not staging", (_label, vars) => {
