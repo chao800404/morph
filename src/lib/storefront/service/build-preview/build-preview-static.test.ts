@@ -125,4 +125,27 @@ describe("a file the Worker answers for first", () => {
     expect(await ask("/content/a.json")).toBeNull();
     expect((await ask("/icon.png"))?.status).toBe(200);
   });
+
+  it("is not taken for missing by the site's 404 page or its redirects", async () => {
+    const planned = (await planBuildPreview({} as never)) as never as {
+      plan: Record<string, unknown>;
+    };
+    Object.assign(planned.plan, {
+      runWorkerFirst: ["/*", "!/icon.png"],
+      notFoundHandling: "404-page",
+      staticRedirects: "/old /new 301\n",
+    });
+    const ask = (path: string) => {
+      const url = new URL(path, "https://bp-1.example.com");
+      return answerBuildPreviewStatic({
+        ...args,
+        // Kept per storage: another one, so this plan is the one read.
+        r2Bucket: { ...(args.r2Bucket as object) } as never,
+        request: new Request(url),
+        url,
+      });
+    };
+    for (const path of ["/", "/old", "/api/s"]) expect(await ask(path), path).toBeNull();
+    expect((await ask("/icon.png"))?.status).toBe(200);
+  });
 });

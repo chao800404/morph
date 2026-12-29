@@ -88,6 +88,7 @@ type CachedStaticBuild = Readonly<{
   headerRules: readonly StaticHeaderRule[];
   redirectRules: readonly StaticRedirectRule[];
   notFoundHandling?: "404-page";
+  runWorkerFirst?: readonly string[];
 }>;
 const kept = new WeakMap<R2BucketLike, Map<string, CachedStaticBuild>>();
 
@@ -140,6 +141,7 @@ async function staticFiles(args: {
     headerRules: parsedHeaders?.ok ? parsedHeaders.value : [],
     redirectRules: parsedRedirects?.ok ? parsedRedirects.value : [],
     ...(planned.plan.notFoundHandling ? { notFoundHandling: planned.plan.notFoundHandling } : {}),
+    ...(planned.plan.runWorkerFirst ? { runWorkerFirst: planned.plan.runWorkerFirst } : {}),
   };
   if (builds.size >= KEPT_BUILDS) {
     builds.delete(builds.keys().next().value!);
@@ -194,6 +196,8 @@ export async function answerBuildPreviewStatic(args: {
   }
   const cached = await staticFiles({ ...args, r2Bucket });
   if (!cached) return null;
+  // The Worker's own path: neither a redirect nor the 404 page comes before it.
+  if (workerFirst(cached.runWorkerFirst, url.pathname)) return null;
   const { files, headerRules, redirectRules, notFoundHandling } = cached;
   const applyHeaders = (res: Response, pathname: string) =>
     headerRules.length > 0
