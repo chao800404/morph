@@ -1745,9 +1745,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
       buildCommand = `${binRoot}/node_modules/.bin/tsx '${plan.assetScript}' && ${commandLine}`;
     }
+    const ranAuthorStep = (step: string, durationMs: number) => {
+      addLog("info", `Ran "${step}" from the build script in ${durationMs} ms.`);
+      console.info("[build-author-step]", JSON.stringify({ step, durationMs }));
+    };
     if (plan.authorSteps) {
       const before = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.before, binRoot,
-        () => this.deadlineOf(startTime).bound(this.maxDurationMs));
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep);
       if (!before.ok) return fail("native-prebuild", "NATIVE_COMMAND: " + before.reason);
     }
     let built = await sandbox.exec(buildCommand, {
@@ -1774,7 +1778,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     });
     if ((built.success ?? built.exitCode === 0) && plan.authorSteps) {
       const after = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.after, binRoot,
-        () => this.deadlineOf(startTime).bound(this.maxDurationMs));
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep);
       if (!after.ok) return fail("native-postbuild", "NATIVE_COMMAND: " + after.reason);
     }
     if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {

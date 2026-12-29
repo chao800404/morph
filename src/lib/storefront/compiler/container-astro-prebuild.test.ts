@@ -248,3 +248,18 @@ it("stops author steps on a failed offline command and includes the step", async
   expect(commands[0]).toContain("author-offline.mjs");
   expect(result).toMatchObject({ok:false,reason:expect.stringContaining("node tasks/check.mjs")});
 });
+
+it("tells of each author step that ran, in order", async () => {
+  const { runContainerAuthorSteps } = await import("./container-astro-prebuild");
+  const ran: string[] = [];
+  const result = await runContainerAuthorSteps(
+    { exec: async () => ({ success: true, exitCode: 0, stdout: "", stderr: "" }) },
+    "/workspace",
+    [["astro", "check"], ["rm", "-rf", "dist"]],
+    "/opt/deps",
+    () => 5000,
+    (step) => ran.push(step),
+  );
+  expect(result).toEqual({ ok: true });
+  expect(ran).toEqual(["astro check", "rm -rf dist"]);
+});

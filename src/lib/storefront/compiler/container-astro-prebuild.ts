@@ -196,9 +196,12 @@ export async function runContainerAuthorSteps(
   steps: readonly AuthorStep[],
   binRoot: string,
   remaining: () => number,
+  /** Told each step that finished, so the build's log shows it was run. */
+  onRan?: (step: string, durationMs: number) => void,
 ): Promise<ContainerPrebuildResult> {
   for (const step of steps) {
     const ms = remaining();
+    const startedAt = Date.now();
     const label = step.join(" ");
     if (ms <= 0) return { ok: false, reason: label + ": deadline exceeded" };
     const bun = "/opt/morph-platform/node_modules/@oven/bun-linux-x64/bin/bun";
@@ -216,6 +219,7 @@ export async function runContainerAuthorSteps(
       );
       if (!succeeded(result)) return { ok:false, reason: label + ": " +
         (result.stderr || result.stdout || "exit " + result.exitCode).slice(-1200) };
+      onRan?.(label, Date.now() - startedAt);
     } catch (e) {
       return {ok:false,reason:label + ": " + String(e).slice(-1200)};
     }
