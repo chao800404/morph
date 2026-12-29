@@ -74,6 +74,7 @@ import type {
   ThemeRuntimeNotConfigured,
 } from "./theme-runtime.types";
 import { isolateSvgResponse, isSvgContentType } from "../theme-svg-isolation";
+import { mediaRange } from "./media-range";
 import { withoutClearSiteData, withoutPlatformCookies } from "./preview-proxy-credentials";
 import { THEME_BUILD_MISMATCH_RETRY_AFTER_SECONDS } from "./theme-worker-build-match";
 import { carriesPlatformCredentialCookie } from "@/lib/auth/platform-cookies";
@@ -926,9 +927,49 @@ export class StorefrontProductionService {
     // Whatever the Theme said about caching, nothing may store it past Core.
     return withThemeResponseCachePolicy(
       withoutClearSiteData(
-        withoutPlatformCookies(isolateSvgResponse(runtimeResult.response)),
+        withoutPlatformCookies(
+          isolateSvgResponse(
+            this.withMediaRange(request, url, resolved, runtimeResult.response),
+          ),
+        ),
       ),
     );
+  }
+
+  /**
+   * A part of one of the release's own audio or video files, when the browser
+   * asks for a part and the site's Worker answered with the whole file.
+   *
+   * A Pages site's middleware runs before its assets, so its files come from
+   * the Worker's `ASSETS`, which ignores `Range`; Cloudflare Pages does not,
+   * and Safari plays no video without it. A file Core serves itself is
+   * already answered in parts. Any other answer is the site's, as written.
+   */
+  private withMediaRange(
+    request: Request,
+    url: URL,
+    resolved: ResolvedStorefrontHost,
+    response: Response,
+  ): Response {
+    const size = response.headers.get("content-length");
+    if (
+      response.status !== 200 ||
+      !size ||
+      !/^(audio|video)\//i.test(response.headers.get("content-type") ?? "")
+    )
+      return response;
+    const assetsDirectory = readClientAssetsDirectory(resolved);
+    const files = resolved.manifest?.files;
+    if (!assetsDirectory || !Array.isArray(files)) return response;
+    let path: string;
+    try {
+      path = `${assetsDirectory}/${sanitizeArtifactPath(url.pathname)}`;
+    } catch {
+      return response;
+    }
+    if (!files.some((file) => file.path === path)) return response;
+    // A service binding's answer has headers that cannot be changed.
+    return mediaRange(request, new Response(response.body, response), Number(size));
   }
 
   /**
