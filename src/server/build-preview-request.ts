@@ -5,17 +5,19 @@ import { buildPreviewCollectionPorts } from "./build-preview-collections";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { handleBuildPreviewRequest } from "@/lib/storefront/service/build-preview/build-preview-request";
 import { openBuildPreviewStaticFile } from "@/lib/storefront/service/build-preview/build-preview-static";
+import { morphFrameSources } from "@/lib/storefront/service/preview-access/preview-access-app-origin";
+import { framableByMorph } from "@/lib/storefront/service/preview-framing";
 import { createBuildPreviewServer } from "@/lib/storefront/service/build-preview/build-preview-server.factory";
 
 /**
  * The Build Preview host's composition root: the handler with this Worker's
  * bindings and data access. Null when the request is not for one.
  */
-export function serveBuildPreviewRequest(
+export async function serveBuildPreviewRequest(
   request: Request,
 ): Promise<Response | null> {
   const bindings = env as unknown as Record<string, unknown>;
-  return handleBuildPreviewRequest(request, {
+  const response = await handleBuildPreviewRequest(request, {
     env: bindings,
     capabilityDal: storefrontBuildPreviewCapabilityDal,
     readBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
@@ -35,6 +37,11 @@ export function serveBuildPreviewRequest(
     collectionPorts: buildPreviewCollectionPorts,
     server: () => createBuildPreviewServer(bindings),
   });
+  // The editor shows this host in a frame, whatever the site says of others.
+  return (
+    response &&
+    framableByMorph(response, morphFrameSources(bindings, import.meta.env.DEV))
+  );
 }
 
 /** One static file of a build, for that build's own container to serve. */

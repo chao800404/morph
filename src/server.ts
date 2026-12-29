@@ -347,6 +347,12 @@ const loadPreviewObservation = keepImport(
 const loadPreviewResponse = keepImport(
   () => import("@/lib/storefront/service/preview-proxy-response"),
 );
+const loadPreviewFraming = keepImport(async () => ({
+  ...(await import("@/lib/storefront/service/preview-framing")),
+  ...(await import(
+    "@/lib/storefront/service/preview-access/preview-access-app-origin"
+  )),
+}));
 const loadDevPreviewPassthrough = keepImport(
   () => import("@/server/dev-preview-passthrough"),
 );
@@ -410,6 +416,7 @@ async function forwardToPreviewSandbox(
     // nothing past this point, Theme code included, can receive them.
     const { proxyPreviewModuleRequest, finishPreviewResponse } =
       await loadPreviewResponse();
+    const { framableByMorph, morphFrameSources } = await loadPreviewFraming();
     const retries: PreviewModuleRetry[] = [];
     const response = await proxyPreviewModuleRequest(
       request,
@@ -462,7 +469,10 @@ async function forwardToPreviewSandbox(
           }).catch(() => {}),
         );
       }
-      return finishPreviewResponse(response);
+      return framableByMorph(
+        finishPreviewResponse(response),
+        morphFrameSources(bindings, import.meta.env.DEV),
+      );
     }
     return response;
   } catch {
