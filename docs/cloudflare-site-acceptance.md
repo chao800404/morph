@@ -70,6 +70,25 @@ and the build carries `NATIVE_BUILD_STEPS_NOT_RUN` listing every step that was
 not run. The editor shows it after each such build, and publishing one asks the
 author first: a step left out may be the site's own check.
 
+## Preview cold start
+
+Package and site snapshots belong to one sandbox image, so a new image makes
+the next start of every site install or unpack its packages again. The image
+used to copy all of `src`, and any source change therefore replaced it.
+`Dockerfile.sandbox` now mounts only the files its downloader reads, and
+`sandbox-image-inputs.test.ts` keeps that list equal to what the downloader
+imports.
+
+Measured on staging with one Astro site, from navigation to the preview's ready
+message: 37.5 s for the first start on a new image, then 16.1 s and 16.8 s for
+two starts after the container had stopped, from the site snapshot.
+
+## Toolchain versions
+
+A site's lockfile must resolve to a Vite and Astro version the image carries;
+any other is refused with `UNSUPPORTED_THEME_TOOLCHAIN` and its source is left
+as it is. A site created today can resolve to a newer Vite than that.
+
 ## Release exercise
 
 Web-Osu-Mania declares a single offline document. Its Vite configuration and
