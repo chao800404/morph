@@ -4,9 +4,8 @@ import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import type { R2BucketLike } from "@/lib/storefront/compiler/cloudflare-r2-theme-build-artifact-store";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
 import {
-  createWorkerExternalAssetTransport,
+  EXTERNAL_ASSET_WORKERD_UNVERIFIED_CODE,
   isCloudflareWorkersRuntime,
-  workersNoopPublicDnsResolver,
 } from "@/lib/storefront/external-assets/external-asset-worker-transport";
 import { CloudflareR2ThemeSourceBlobStore } from "@/lib/storefront/storage/cloudflare-r2-theme-source-blob-store";
 import {
@@ -54,10 +53,16 @@ function runtimeDeps(): ThemeExternalAssetsServiceDeps {
     createRevision: (storefrontId, themeId, options) =>
       themeRevisionStore.createRevision(storefrontId, themeId, options),
     blobStore,
+    // Fail closed on Cloudflare Workers until equivalent socket-level IP
+    // pinning / DNS-rebinding proof is available; Node runners keep full
+    // socket-pinned acquisition by leaving `transport` and `resolver` unset.
     ...(onWorkers
       ? {
-          resolver: workersNoopPublicDnsResolver,
-          transport: createWorkerExternalAssetTransport(),
+          egressRefusal: {
+            code: EXTERNAL_ASSET_WORKERD_UNVERIFIED_CODE,
+            message:
+              "External asset download is unavailable in this runtime because equivalent DNS-rebinding protection is not yet verified. Run controlled acquisition on the Node runner.",
+          },
         }
       : {}),
   };

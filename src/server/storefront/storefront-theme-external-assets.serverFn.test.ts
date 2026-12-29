@@ -291,4 +291,32 @@ describe("theme-external-assets.service", () => {
     expect(res.pendingOrigins).toEqual(["https://cdn-fonts.other.example"]);
     expect(h.revisions).toHaveLength(0);
   });
+
+  it("fails closed with EXTERNAL_ASSET_WORKERD_UNVERIFIED when egressRefusal is set", async () => {
+    const h = makeHarness(astroFiles, {
+      bytesByUrl: { [imgUrl]: { bytes: PNG_1X1, contentType: "image/png" } },
+    });
+    await expect(
+      acquireThemeExternalAssetsCore(
+        {
+          ...h.deps,
+          egressRefusal: {
+            code: "EXTERNAL_ASSET_WORKERD_UNVERIFIED",
+            message: "DNS-rebinding protection not verified on workerd.",
+          },
+        },
+        {
+          storefrontId: "sf-1",
+          themeId: "th-1",
+          expectedSourceGeneration: 3,
+          approvedOrigins: ["https://images.unsplash.com"],
+          mode: "confirm_missing",
+          actorUserId: "u-1",
+        },
+      ),
+    ).rejects.toMatchObject({ code: "EXTERNAL_ASSET_WORKERD_UNVERIFIED" });
+    expect(h.transport).not.toHaveBeenCalled();
+    expect(h.getPutCalls()).toBe(0);
+    expect(h.revisions).toHaveLength(0);
+  });
 });

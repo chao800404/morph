@@ -99,6 +99,8 @@ export type ThemeExternalAssetsServiceDeps = Readonly<{
   blobStore?: ThemeSourceBlobStore;
   resolver?: (hostname: string) => Promise<readonly DnsRecord[]>;
   transport?: ExternalAssetTransport;
+  /** Fail-closed guard when the current runtime lacks socket-level IP pinning (e.g. `workerd`). */
+  egressRefusal?: Readonly<{ code: string; message: string }>;
   nowIso?: string;
 }>;
 
@@ -233,6 +235,13 @@ export async function acquireThemeExternalAssetsCore(
       skippedDedup: 0,
       acquireMs: 0,
     };
+  }
+
+  if (deps.egressRefusal) {
+    throw new ThemeExternalAssetsError(
+      deps.egressRefusal.code,
+      deps.egressRefusal.message,
+    );
   }
 
   const requests: AcquireExternalAssetRequest[] = targets.map((t) => ({

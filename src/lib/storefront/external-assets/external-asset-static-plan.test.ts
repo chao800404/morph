@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { analyzeStaticBuildTimeExternalAssets } from "./external-asset-static-plan";
+import {
+  analyzeStaticBuildTimeExternalAssets,
+  hasStaticBuildTimeExternalAssetDemand,
+} from "./external-asset-static-plan";
 import type { ThemeExternalAssetManifestEntry } from "./external-asset-types";
 
 describe("analyzeStaticBuildTimeExternalAssets", () => {
@@ -39,12 +42,24 @@ describe("analyzeStaticBuildTimeExternalAssets", () => {
         }),
       },
       {
+        path: "src/pages/index.astro",
+        content: `---\nimport HomeView from '../views/HomeView.astro';\nimport ProductsIndexView from '../views/ProductsIndexView.astro';\n---\n<HomeView /><ProductsIndexView />`,
+      },
+      {
         path: "src/components/ui/avatars/Avatar.astro",
         content: `---\nimport { Image } from 'astro:assets';\nconst { src } = Astro.props;\n---\n<Image src={src} width={32} height={32} alt="" />`,
       },
       {
         path: "src/components/sections/testimonials/TestimonialItem.astro",
         content: `---\nimport { Image } from 'astro:assets';\nconst { avatarSrc } = Astro.props;\n---\n<Image src={avatarSrc} inferSize alt="" />`,
+      },
+      {
+        path: "src/components/ui/cards/CardProduct.astro",
+        content: `---\nimport { Image } from 'astro:assets';\nimport type { CollectionEntry } from 'astro:content';\ninterface Props { product: CollectionEntry<'products'> }\nconst { product } = Astro.props;\n---\n<Image src={product.data.main.imgCard} alt="" />`,
+      },
+      {
+        path: "src/components/sections/features/FeaturesStatsAlt.astro",
+        content: `---\nimport { Image } from 'astro:assets';\nimport heroLocal from './features-image.avif';\n---\n<Image src={heroLocal} alt="" />`,
       },
       {
         path: "src/components/ui/avatars/AvatarTestimonialSection.astro",
@@ -60,7 +75,7 @@ describe("analyzeStaticBuildTimeExternalAssets", () => {
       },
       {
         path: "src/views/ProductsIndexView.astro",
-        content: `---\nimport TestimonialsSectionAlt from '../components/sections/testimonials/TestimonialsSectionAlt.astro';\nconst avatarSrcs = ['${plainOnlyUrl}'];\n---\n<TestimonialsSectionAlt t={{ avatarSrc: avatarSrcs[0] }} />`,
+        content: `---\nimport CardProduct from '../components/ui/cards/CardProduct.astro';\nimport FeaturesStatsAlt from '../components/sections/features/FeaturesStatsAlt.astro';\nimport TestimonialsSectionAlt from '../components/sections/testimonials/TestimonialsSectionAlt.astro';\nconst avatarSrcs = ['${plainOnlyUrl}'];\n---\n<CardProduct product={p} /><FeaturesStatsAlt /><TestimonialsSectionAlt t={{ avatarSrc: avatarSrcs[0] }} />`,
       },
       {
         path: "src/data_files/mega_link.ts",
@@ -75,7 +90,9 @@ describe("analyzeStaticBuildTimeExternalAssets", () => {
     const urls = plan.candidates.map((c) => c.url);
     expect(urls).toContain(imgUrl);
     expect(urls).toContain(inferUrl);
-    expect(urls).toContain(megaUrl);
+    // Unreachable from src/pages/**
+    expect(urls).not.toContain(megaUrl);
+    // ProductsIndexView only uses CardProduct (CollectionEntry) + plain <img>
     expect(urls).not.toContain(plainOnlyUrl);
     expect(plan.status).toBe("needs_confirmation");
     expect(plan.origins.map((o) => o.origin)).toEqual(["https://images.unsplash.com"]);
@@ -189,5 +206,112 @@ export default defineConfig({
     expect(plan.candidates.map((c) => c.url)).toContain(
       "https://cdn.pixabay.com/photo/2017/02/03/01/56/smartphone-2034330_1280.png",
     );
+  });
+
+  it("prunes unpic-delegated CDN URLs on page wrappers while retaining non-unpic hosts and getImage() post covers", () => {
+    const unsplashPage = "https://images.unsplash.com/photo-1521517407911-565264e7d82d?w=800";
+    const unsplashOg = "https://images.unsplash.com/photo-1519389950473-47ba0277781c?w=1200";
+    const pixabay = "https://cdn.pixabay.com/photo/2017/02/03/01/56/smartphone-2034330_1280.png";
+    const plan = analyzeStaticBuildTimeExternalAssets([
+      {
+        path: "astro.config.ts",
+        content: `export default { image: { domains: ['cdn.pixabay.com', 'images.unsplash.com'] } };`,
+      },
+      {
+        path: "src/components/common/Image.astro",
+        content: `---\nimport { Image as AstroImage } from 'astro:assets';\nimport { transformUrl, parseUrl } from 'unpic';\nimport { findImage } from '../utils/images';\nconst { src } = Astro.props;\nconst resolved = await findImage(src);\nconst isCdn = typeof resolved === 'string' && parseUrl(resolved);\n---\n{isCdn ? <img src={transformUrl({ url: resolved })} /> : <AstroImage src={resolved} alt="" />}`,
+      },
+      {
+        path: "src/utils/images.ts",
+        content: `import { getImage } from 'astro:assets';\nexport const findImage = async (u: string) => u;\nexport async function adapt(url: string) { return getImage({ src: url, width: 1200, height: 626 }); }`,
+      },
+      {
+        path: "src/components/common/Metadata.astro",
+        content: `---\nimport { adapt } from '../utils/images';\nconst og = await adapt('');\n---\n<meta property="og:image" content={String(og)} />`,
+      },
+      {
+        path: "src/pages/index.astro",
+        content: `---\nimport Image from '../components/common/Image.astro';\n---\n<Image src="${unsplashPage}" /><Image src="${pixabay}" />`,
+      },
+      {
+        path: "src/data/post/hello.md",
+        content: `---\ntitle: Hello\nimage: ${unsplashOg}\n---\nBody`,
+      },
+    ]);
+    const urls = plan.candidates.map((c) => c.url);
+    expect(urls).toContain(pixabay);
+    expect(urls).toContain(unsplashOg);
+    expect(urls).not.toContain(unsplashPage);
+  });
+
+  it("matches Codex Start font prebuild script convention (start-asset-script parity)", () => {
+    const cssUrl = "https://fonts.googleapis.com/css2?family=Newsreader:wght@400;600&display=swap";
+    const plan = analyzeStaticBuildTimeExternalAssets([
+      {
+        path: "package.json",
+        content: JSON.stringify({
+          dependencies: { "@tanstack/react-start": "1.160.0" },
+          scripts: {
+            "prebuild:fonts": "tsx scripts/fetch-fonts.ts",
+            build: "pnpm run prebuild:fonts && vite build",
+          },
+        }),
+      },
+      {
+        path: "scripts/fetch-fonts.ts",
+        content: `export async function run() { return fetch('${cssUrl}'); }`,
+      },
+    ]);
+    expect(plan.hasDemand).toBe(true);
+    expect(plan.candidates.map((c) => c.url)).toEqual([cssUrl]);
+    expect(plan.requiredOrigins).toEqual([
+      "https://fonts.googleapis.com",
+      "https://fonts.gstatic.com",
+    ]);
+  });
+
+  it("exposes fast-path hasStaticBuildTimeExternalAssetDemand matching full planner SSOT", () => {
+    // Plain <img> Astro site -> false
+    expect(
+      hasStaticBuildTimeExternalAssetDemand([
+        { path: "astro.config.mjs", content: "export default {};" },
+        { path: "src/pages/index.astro", content: `<img src="https://cdn.example.com/a.jpg" />` },
+      ]),
+    ).toBe(false);
+    // Non-Astro site containing `inferSize` text in app code -> false
+    expect(
+      hasStaticBuildTimeExternalAssetDemand([
+        { path: "package.json", content: JSON.stringify({ dependencies: { "@tanstack/react-start": "1.0.0" } }) },
+        { path: "src/routes/index.tsx", content: `export const inferSize = true;` },
+      ]),
+    ).toBe(false);
+    // Astro site with remote image domains -> true
+    expect(
+      hasStaticBuildTimeExternalAssetDemand([
+        { path: "astro.config.mjs", content: `export default { image: { domains: ['images.unsplash.com'] } };` },
+      ]),
+    ).toBe(true);
+    // Astro site with fontProviders -> true
+    expect(
+      hasStaticBuildTimeExternalAssetDemand([
+        { path: "astro.config.ts", content: `export default { fonts: [{ provider: fontProviders.google() }] };` },
+      ]),
+    ).toBe(true);
+    // Start font prebuild script -> true
+    expect(
+      hasStaticBuildTimeExternalAssetDemand([
+        {
+          path: "package.json",
+          content: JSON.stringify({
+            dependencies: { "@tanstack/react-start": "1.160.0" },
+            scripts: { fonts: "tsx scripts/fonts.ts", build: "pnpm run fonts && vite build" },
+          }),
+        },
+        {
+          path: "scripts/fonts.ts",
+          content: `fetch('https://fonts.googleapis.com/css2?family=Inter')`,
+        },
+      ]),
+    ).toBe(true);
   });
 });

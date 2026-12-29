@@ -5,6 +5,10 @@ import {
   staticScan,
 } from "./astro-static-scan";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
+import {
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  prebuildOfflinePreloadSource,
+} from "../theme-framework/astro-prebuild-scripts";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import {
   themeMorphSdkAliases,
@@ -1493,6 +1497,48 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     );
     let buildFailure: { stage: string; message: string } | undefined;
     try {
+      if (plan.prebuildScripts && plan.prebuildScripts.length > 0) {
+        const preloadPath = path.join(
+          tempDir,
+          ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+        );
+        await fs.mkdir(path.dirname(preloadPath), { recursive: true });
+        await fs.writeFile(preloadPath, prebuildOfflinePreloadSource(), "utf8");
+        for (const scriptPath of plan.prebuildScripts) {
+          const resolvedScript = path.resolve(tempDir, scriptPath);
+          const relScript = path.relative(tempDir, resolvedScript);
+          if (relScript.startsWith("..") || path.isAbsolute(relScript)) {
+            throw new Error(
+              `NATIVE_PREBUILD_UNSUPPORTED: Script path "${scriptPath}" escapes workspace root.`,
+            );
+          }
+          addLog("info", `Executing controlled offline prebuild: node ${scriptPath}`);
+          await promisify(execFile)(
+            process.execPath,
+            [
+              "--unhandled-rejections=strict",
+              "--import",
+              preloadPath,
+              scriptPath,
+            ],
+            {
+              cwd: tempDir,
+              env: {
+                PATH: process.env.PATH,
+                HOME: tempDir,
+                NODE_ENV: "production",
+                WRANGLER_SEND_METRICS: "false",
+                ASTRO_TELEMETRY_DISABLED: "1",
+                ...(process.platform === "win32"
+                  ? { SystemRoot: process.env.SystemRoot }
+                  : {}),
+              },
+              timeout: Math.max(1, this.maxDurationMs - (Date.now() - startTime)),
+              maxBuffer: 16 * 1024 * 1024,
+            },
+          );
+        }
+      }
       await promisify(execFile)(
         process.execPath,
         ["--unhandled-rejections=strict", ...cli],

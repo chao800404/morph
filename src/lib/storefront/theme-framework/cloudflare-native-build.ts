@@ -83,6 +83,8 @@ export type NativeThemeBuildPlan =
       /** Environment the build runs with. */
       env: Readonly<Record<string, string>>;
       command: readonly string[];
+      /** Optional validated literal Node prebuild scripts executed offline before `command`. */
+      prebuildScripts?: readonly string[];
       /** Optional post-build official Wrangler Pages Functions compile step. */
       pagesFunctionsCompile?: Readonly<{ args: readonly string[] }>;
       /** Non-blocking notices for the author, reported with the build. */

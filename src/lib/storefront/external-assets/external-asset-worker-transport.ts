@@ -5,6 +5,19 @@ import type {
   ResolvedPinnedUrl,
 } from "./external-asset-acquire";
 
+export const EXTERNAL_ASSET_WORKERD_UNVERIFIED_CODE =
+  "EXTERNAL_ASSET_WORKERD_UNVERIFIED";
+
+export class ExternalAssetWorkerdUnverifiedError extends Error {
+  readonly code = EXTERNAL_ASSET_WORKERD_UNVERIFIED_CODE;
+  constructor(
+    message = "Controlled external asset fetching requires socket-level IP pinning on the Node runner. Fetch is disabled in Cloudflare Workers until equivalent DNS-rebinding protection is verified.",
+  ) {
+    super(message);
+    this.name = "ExternalAssetWorkerdUnverifiedError";
+  }
+}
+
 /**
  * Runtime-safe controlled fetch transport for Cloudflare Workers (`workerd`).
  *
@@ -13,9 +26,10 @@ import type {
  *   `acquireSingleExternalAsset` uses socket-level IP pinning via
  *   `node:dns/promises` + `node:https` (full DNS rebinding protection).
  * - Inside Cloudflare Workers (`workerd`), raw socket IP pinning is not
- *   exposed; egress instead relies on Cloudflare Workers' built-in
- *   loopback/private/metadata network block plus `validateExternalAssetUrl`
- *   literal-IP/hostname checks on every hop.
+ *   exposed; therefore default runtime acquisition MUST fail closed with
+ *   `EXTERNAL_ASSET_WORKERD_UNVERIFIED`.
+ * - This transport helper remains exported strictly for isolated tests or a
+ *   future Cloudflare-verified egress path behind explicit opt-in.
  * - Redirects use `redirect: "manual"` so every 301/302/303/307/308 hop returns
  *   to `acquireSingleExternalAsset` for full URL + origin re-validation.
  * - Outbound headers are strictly filtered so cookies, Authorization,

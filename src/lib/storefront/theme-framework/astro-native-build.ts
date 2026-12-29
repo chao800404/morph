@@ -107,6 +107,10 @@ import {
   EXTERNAL_ASSET_PRELOAD_PATH,
 } from "../external-assets/external-asset-types";
 import {
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  planAstroPrebuildScripts,
+} from "./astro-prebuild-scripts";
+import {
   ASTRO_CLOUDFLARE_CONFIG_PATH,
 } from "./theme-toolchain-selection";
 
@@ -219,6 +223,7 @@ const MORPH_OWNED = new Set<string>([
   ASTRO_STATIC_WORKER_ROUTE_PATH,
   EXTERNAL_ASSET_MANIFEST_PATH,
   EXTERNAL_ASSET_PRELOAD_PATH,
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
 ]);
 
 export function planNativeAstroBuild(
@@ -347,6 +352,18 @@ export function planNativeAstroBuild(
   const reserved = refuseNativeReservedPaths(authoredFiles);
   if (reserved) return reserved;
 
+  const prebuild = planAstroPrebuildScripts(authoredFiles);
+  if (prebuild.kind === "refused") {
+    return prebuild.refusal;
+  }
+  if (prebuild.hasPredev) {
+    warnings.push({
+      code: "NATIVE_PREDEV_NOT_AUTO_RUN",
+      path: "package.json",
+      message: `package.json declares scripts.predev ("${prebuild.predevScript}"). Morph runs validated scripts.prebuild once during builds, and does not auto-run scripts.predev on every Live Preview save or restart.`,
+    });
+  }
+
   // The collections the content config loads with morphLoader, in the one
   // form Morph can prove (astro-collection-loaders.ts).
   const collectionLoaders = astroCollectionLoaders(authoredFiles);
@@ -445,6 +462,7 @@ export function planNativeAstroBuild(
       ASTRO_TELEMETRY_DISABLED: "1",
     },
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
+    ...(prebuild.kind === "scripts" ? { prebuildScripts: prebuild.scripts } : {}),
     ...(pagesFunctions
       ? { pagesFunctionsCompile: { args: pagesFunctions.compileArgs } }
       : {}),

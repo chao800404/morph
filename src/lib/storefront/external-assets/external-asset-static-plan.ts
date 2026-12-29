@@ -107,6 +107,28 @@ const ESTIMATED_IMAGE_BYTES = 120 * 1024;
 const ESTIMATED_FONT_BYTES = 80 * 1024;
 const ESTIMATED_FONT_CSS_BYTES = 8 * 1024;
 const ESTIMATED_FONT_CATALOG_BYTES = 2 * 1024 * 1024;
+const ENTRYPOINT_FILE_RE =
+  /(?:^|\/)src\/(?:pages\/|middleware\.[cm]?[jt]s$|actions\/)/;
+const UNPIC_IMPORT_RE =
+  /from\s+["'](?:@unpic\/core|unpic)["']|\bimport\s*\(\s*["'](?:@unpic\/core|unpic)["']\s*\)/;
+/**
+ * Standard CDN hosts rewritten at runtime into plain `<img>` URLs by `unpic`.
+ * Kept conservative (`cdn.pixabay.com` is intentionally excluded because `unpic`
+ * does not detect it and it falls through to Astro's build-time optimizer).
+ */
+const UNPIC_RUNTIME_CDN_HOSTS = new Set<string>([
+  "images.unsplash.com",
+  "res.cloudinary.com",
+  "images.pexels.com",
+  "images.ctfassets.net",
+  "cdn.sanity.io",
+  "ik.imagekit.io",
+  "media.graphassets.com",
+  "images.prismic.io",
+  "ucarecdn.com",
+  "cdn.shopify.com",
+  "imagedelivery.net",
+]);
 const MAX_GRAPH_PASSES = 6;
 const MAX_SCANNED_CANDIDATES = 200;
 
@@ -349,57 +371,146 @@ function resolveImportToFile(
 }
 
 function extractImports(source: string): string[] {
+  if (!source.includes("from") && !source.includes("import")) return [];
   const specs: string[] = [];
-  const re =
-    /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+  const fromRe = /\bfrom\s*["']([^"']+)["']/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(source)) !== null) {
-    const spec = m[1] ?? m[2];
-    if (spec) specs.push(spec);
+  while ((m = fromRe.exec(source)) !== null) {
+    specs.push(m[1]!);
+  }
+  if (source.includes("import")) {
+    const dynRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+    while ((m = dynRe.exec(source)) !== null) {
+      specs.push(m[1]!);
+    }
+    const sideEffectRe = /^\s*import\s+["']([^"']+)["']/gm;
+    while ((m = sideEffectRe.exec(source)) !== null) {
+      specs.push(m[1]!);
+    }
   }
   return specs;
 }
 
 /**
+ * Returns true when an Astro file's `<Image>` / `<Picture>` tags exclusively
+ * bind `src={...}` to:
+ * - a static local image ESM import (`import hero from './hero.avif'`), or
+ * - a typed `CollectionEntry<...>` / `ImageMetadata` prop (e.g.
+ *   `product: CollectionEntry<'products'>` -> `src={product.data.main.imgCard}`),
+ * with no `inferSize`, `getImage()`, or literal remote URL. Such components
+ * render local assets and must NOT pull unrelated remote URL arrays from their
+ * parent views.
+ */
+function isLocalOnlyAstroImageComponent(source: string): boolean {
+  if (
+    INFER_REMOTE_IMAGE_RE.test(source) ||
+    /\bgetImage\s*\(/.test(source) ||
+    /https:\/\//.test(source)
+  ) {
+    return false;
+  }
+  const localImports = new Set<string>();
+  const imgImportRe =
+    /\bimport\s+([A-Za-z_$][\w$]*)\s+from\s+["'][^"']+\.(?:avif|webp|png|jpe?g|gif|svg|bmp|tiff?)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = imgImportRe.exec(source)) !== null) {
+    localImports.add(m[1]!);
+  }
+  const typedLocalProps = new Set<string>();
+  const propRe =
+    /\b([A-Za-z_$][\w$]*)\s*\??:\s*(?:CollectionEntry\s*<|ImageMetadata\b)/g;
+  while ((m = propRe.exec(source)) !== null) {
+    typedLocalProps.add(m[1]!);
+  }
+  if (localImports.size === 0 && typedLocalProps.size === 0) return false;
+  const tagSrcRe = /<(?:Image|Picture|AstroImage)\b[^>]*?\bsrc\s*=\s*\{([^}]+)\}/g;
+  let seen = 0;
+  while ((m = tagSrcRe.exec(source)) !== null) {
+    seen += 1;
+    const expr = m[1]!.trim();
+    if (localImports.has(expr)) continue;
+    const root = /^([A-Za-z_$][\w$]*)(?:\.|$)/.exec(expr)?.[1];
+    if (!root || (!localImports.has(root) && !typedLocalProps.has(root))) {
+      return false;
+    }
+  }
+  return seen > 0;
+}
+
+/**
  * Finds local props passed into components that directly render `astro:assets`
  * `<Image>`/`<Picture>`/`getImage()`/`inferSize`, so URL arrays defined in
- * parent views/data modules are included ONLY when they actually feed a
- * build-time image component (and plain `<img>` sibling branches are excluded).
+ * parent views/data modules are included ONLY when they are:
+ * - reachable from project entrypoints (`src/pages/**`, `src/middleware.*`,
+ *   `src/actions/**`) when entrypoints are present, and
+ * - actually feeding a build-time image component (excluding plain `<img>`
+ *   sibling branches and `CollectionEntry`-only local card components).
+ *
+ * Also tracks `unpic`-delegated image wrappers so CDN URLs rewritten to plain
+ * runtime `<img>` tags are skipped on code files that only reach `astro:assets`
+ * through that wrapper (while preserving `getImage()` / content OG covers).
  */
 function findAstroImageRelevantFiles(
   files: readonly StaticExternalAssetSourceFile[],
 ): {
   directImageFiles: Set<string>;
   relevantFiles: Set<string>;
+  unpicOnlyFiles: Set<string>;
   hasInferSize: boolean;
+  hasGetImage: boolean;
+  hasUnpicWrapper: boolean;
 } {
-  const filePaths = new Set(files.map((f) => f.path));
+  const fileByPath = new Map(files.map((f) => [f.path, f]));
+  const filePaths = new Set(fileByPath.keys());
   const aliases = parseTsconfigAliases(files);
 
   const directImageFiles = new Set<string>();
+  const directNonUnpicImageFiles = new Set<string>();
+  const inferSizeFiles = new Set<string>();
+  const unpicWrapperFiles = new Set<string>();
   const callersByTarget = new Map<string, Set<string>>();
   const importsByFile = new Map<string, string[]>();
+  const entrypoints: string[] = [];
   let hasInferSize = false;
+  let hasGetImage = false;
 
   for (const file of files) {
     if (!CODE_FILE_RE.test(file.path)) continue;
-    if (INFER_REMOTE_IMAGE_RE.test(file.content)) {
+    if (ENTRYPOINT_FILE_RE.test(file.path)) {
+      entrypoints.push(file.path);
+    }
+    const usesUnpic =
+      UNPIC_IMPORT_RE.test(file.content) &&
+      /<img\b/i.test(file.content) &&
+      ASTRO_ASSETS_IMPORT_RE.test(file.content);
+    if (usesUnpic) {
+      unpicWrapperFiles.add(file.path);
+    }
+    const fileHasInfer = INFER_REMOTE_IMAGE_RE.test(file.content);
+    const fileHasGetImage = /\bgetImage\s*\(/.test(file.content);
+    if (fileHasInfer) {
       hasInferSize = true;
       directImageFiles.add(file.path);
+      inferSizeFiles.add(file.path);
     }
     if (
       ASTRO_ASSETS_IMPORT_RE.test(file.content) &&
-      (/\b(?:Image|Picture|getImage)\b/.test(file.content) ||
-        INFER_REMOTE_IMAGE_RE.test(file.content))
+      (/\b(?:Image|Picture|getImage)\b/.test(file.content) || fileHasInfer)
     ) {
+      if (fileHasGetImage) hasGetImage = true;
       // Only treat as remote-image consumer when the file references a prop,
-      // string URL, inferSize, or dynamic src (not purely static local imports).
+      // string URL, inferSize, or dynamic src (not purely static local imports
+      // or CollectionEntry/ImageMetadata-only local image cards).
       if (
-        /src\s*=\s*\{/.test(file.content) ||
-        /getImage\s*\(/.test(file.content) ||
-        INFER_REMOTE_IMAGE_RE.test(file.content)
+        (fileHasGetImage ||
+          fileHasInfer ||
+          /src\s*=\s*\{/.test(file.content)) &&
+        !isLocalOnlyAstroImageComponent(file.content)
       ) {
         directImageFiles.add(file.path);
+        if (!usesUnpic) {
+          directNonUnpicImageFiles.add(file.path);
+        }
       }
     }
     const resolved: string[] = [];
@@ -417,6 +528,52 @@ function findAstroImageRelevantFiles(
     importsByFile.set(file.path, resolved);
   }
 
+  // An `inferSize` caller that only imports an `unpic` wrapper (and not
+  // `astro:assets` directly) still rewrites `unpic`-handled CDN hosts to plain
+  // runtime <img> URLs — only mark it non-`unpic` if it directly uses
+  // `astro:assets` or does not route through an `unpic` wrapper.
+  for (const inferFile of inferSizeFiles) {
+    const content = fileByPath.get(inferFile)?.content ?? "";
+    const imported = importsByFile.get(inferFile) ?? [];
+    const routesThroughUnpicWrapper =
+      !ASTRO_ASSETS_IMPORT_RE.test(content) &&
+      imported.some((dep) => unpicWrapperFiles.has(dep));
+    if (!routesThroughUnpicWrapper && !unpicWrapperFiles.has(inferFile)) {
+      directNonUnpicImageFiles.add(inferFile);
+    }
+  }
+
+  // Forward reachability from entrypoints so unused optional components
+  // (e.g. unmounted alternative navbars and their data modules) are pruned.
+  // Synthetic unit tests with zero `src/pages/**` entrypoints keep all files.
+  const reachableFiles = new Set<string>();
+  const useReachability = entrypoints.length > 0;
+  if (useReachability) {
+    const queue = [...entrypoints];
+    for (const ep of queue) reachableFiles.add(ep);
+    for (const file of files) {
+      if (
+        ASTRO_CONFIG_RE.test(file.path) ||
+        /^src\/content(?:\.config|\/config)\.[cm]?[jt]s$/.test(file.path)
+      ) {
+        if (!reachableFiles.has(file.path)) {
+          reachableFiles.add(file.path);
+          queue.push(file.path);
+        }
+      }
+    }
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const dep of importsByFile.get(cur) ?? []) {
+        if (!reachableFiles.has(dep)) {
+          reachableFiles.add(dep);
+          queue.push(dep);
+        }
+      }
+    }
+  }
+  const isReachable = (p: string) => !useReachability || reachableFiles.has(p);
+
   // Track files that only serve plain <img> (never importing astro:assets).
   const plainImgOnlyFiles = new Set<string>();
   for (const file of files) {
@@ -430,45 +587,86 @@ function findAstroImageRelevantFiles(
     }
   }
 
+  const walkCallers = (
+    seeds: ReadonlySet<string>,
+    blocked?: ReadonlySet<string>,
+  ): Set<string> => {
+    const visited = new Set<string>();
+    let frontier = new Set<string>();
+    for (const seed of seeds) {
+      if (!isReachable(seed)) continue;
+      visited.add(seed);
+      frontier.add(seed);
+    }
+    for (let pass = 0; pass < MAX_GRAPH_PASSES && frontier.size > 0; pass += 1) {
+      const next = new Set<string>();
+      for (const node of frontier) {
+        const callers = callersByTarget.get(node);
+        if (!callers) continue;
+        for (const caller of callers) {
+          if (!isReachable(caller)) continue;
+          if (blocked?.has(caller)) continue;
+          if (visited.has(caller) || plainImgOnlyFiles.has(caller)) {
+            continue;
+          }
+          // Stop climbing at layout shells (they wrap page slots and never pass
+          // page-level image arrays down into leaf <Image> components).
+          if (/(?:^|\/)layouts\//.test(caller)) {
+            continue;
+          }
+          if (CODE_FILE_RE.test(caller)) {
+            visited.add(caller);
+            next.add(caller);
+          }
+        }
+      }
+      frontier = next;
+    }
+    return visited;
+  };
+
   // Bounded reverse reachability from Astro image components (e.g. Avatar.astro
   // <- HeroSection.astro <- HomeView.astro), plus data-module imports pulled
-  // into those components (e.g. MegaMenuLink.astro -> src/data_files/mega_link.ts).
-  const relevantFiles = new Set<string>(directImageFiles);
-  let frontier = new Set<string>(directImageFiles);
-  for (let pass = 0; pass < MAX_GRAPH_PASSES && frontier.size > 0; pass += 1) {
-    const next = new Set<string>();
-    for (const node of frontier) {
-      const callers = callersByTarget.get(node);
-      if (!callers) continue;
-      for (const caller of callers) {
-        if (relevantFiles.has(caller) || plainImgOnlyFiles.has(caller)) {
-          continue;
-        }
-        // Stop climbing at layout shells (they wrap page slots and never pass
-        // page-level image arrays down into leaf <Image> components).
-        if (/(?:^|\/)layouts\//.test(caller)) {
-          continue;
-        }
-        if (CODE_FILE_RE.test(caller)) {
-          relevantFiles.add(caller);
-          next.add(caller);
-        }
-      }
-    }
-    frontier = next;
-  }
+  // into reachable components that directly import `astro:assets`.
+  const relevantFiles = walkCallers(directImageFiles);
+  // Prevent climbing from shared helpers (e.g. `src/utils/images.ts` exporting
+  // both `findImage` and `getImage`-based OG helpers) back through an `unpic`
+  // wrapper into every landing page.
+  const nonUnpicRelevant = walkCallers(
+    directNonUnpicImageFiles,
+    unpicWrapperFiles,
+  );
 
-  // Also include directly imported TS/JS/MJS data modules for any relevant component
-  // that explicitly imports `astro:assets` (e.g., MegaMenuLink -> mega_link.ts).
   for (const node of directImageFiles) {
+    if (!isReachable(node)) continue;
     for (const dep of importsByFile.get(node) ?? []) {
+      if (!isReachable(dep)) continue;
       if (/\.(?:ts|js|mjs|mts|json)$/i.test(dep)) {
         relevantFiles.add(dep);
+        if (directNonUnpicImageFiles.has(node)) {
+          nonUnpicRelevant.add(dep);
+        }
       }
     }
   }
 
-  return { directImageFiles, relevantFiles, hasInferSize };
+  const unpicOnlyFiles = new Set<string>();
+  if (unpicWrapperFiles.size > 0) {
+    for (const file of relevantFiles) {
+      if (!nonUnpicRelevant.has(file)) {
+        unpicOnlyFiles.add(file);
+      }
+    }
+  }
+
+  return {
+    directImageFiles,
+    relevantFiles,
+    unpicOnlyFiles,
+    hasInferSize,
+    hasGetImage,
+    hasUnpicWrapper: unpicWrapperFiles.size > 0,
+  };
 }
 
 function isLikelyImageUrl(url: URL): boolean {
@@ -486,20 +684,19 @@ function isLikelyImageUrl(url: URL): boolean {
   return false;
 }
 
-/**
- * Pure static build-time external asset planner. Safe in browser, Worker, and Node.
- */
-export function analyzeStaticBuildTimeExternalAssets(
+function collectExternalAssetDemandReasons(
   files: readonly StaticExternalAssetSourceFile[],
-  options?: Readonly<{
-    cachedEntries?: readonly ThemeExternalAssetManifestEntry[] | null;
-  }>,
-): StaticExternalAssetPlan {
-  const started = nowMs();
-  const cachedEntries = options?.cachedEntries ?? [];
+): {
+  reasons: string[];
+  astroConfig: StaticExternalAssetSourceFile | undefined;
+  startScript: string | null;
+  hasRemoteImageConfig: boolean;
+  hasRemoteFontConfig: boolean;
+  hasInferSizeInCode: boolean;
+} {
   const reasons: string[] = [];
   const astroConfig = files.find((f) => ASTRO_CONFIG_RE.test(f.path));
-  const startScript = detectStartBuildFontScript(files);
+  const startScript = astroConfig ? null : detectStartBuildFontScript(files);
 
   const hasRemoteImageConfig = Boolean(
     astroConfig && REMOTE_IMAGE_CONFIG_RE.test(astroConfig.content),
@@ -507,11 +704,17 @@ export function analyzeStaticBuildTimeExternalAssets(
   const hasRemoteFontConfig = Boolean(
     astroConfig && REMOTE_FONT_CONFIG_RE.test(astroConfig.content),
   );
-  const hasInferSizeInCode = files.some(
-    (f) =>
-      /\.(?:astro|tsx|ts|jsx|js|mjs|mdx|md)$/i.test(f.path) &&
-      INFER_REMOTE_IMAGE_RE.test(f.content),
-  );
+  // Only scan files for Astro's `inferSize`/`inferRemoteSize` when an Astro
+  // config is present so non-Astro projects (e.g. TanStack Start) skip the
+  // full-project scan completely.
+  const hasInferSizeInCode =
+    Boolean(astroConfig) &&
+    files.some(
+      (f) =>
+        f.content.includes("infer") &&
+        /\.(?:astro|tsx|ts|jsx|js|mjs|mdx|md)$/i.test(f.path) &&
+        INFER_REMOTE_IMAGE_RE.test(f.content),
+    );
 
   if (astroConfig && hasRemoteImageConfig) {
     reasons.push(`${astroConfig.path}: image domains/remotePatterns`);
@@ -525,6 +728,47 @@ export function analyzeStaticBuildTimeExternalAssets(
   if (startScript) {
     reasons.push(`${startScript}: build-time font request`);
   }
+  return {
+    reasons,
+    astroConfig,
+    startScript,
+    hasRemoteImageConfig,
+    hasRemoteFontConfig,
+    hasInferSizeInCode,
+  };
+}
+
+/**
+ * Fast-path client-and-server precheck (`<0.3 ms` typical) sharing the exact
+ * same demand indicators as `analyzeStaticBuildTimeExternalAssets`. Used right
+ * after import to decide whether to open the External build assets dialog
+ * without paying full URL/graph analysis cost on the client.
+ */
+export function hasStaticBuildTimeExternalAssetDemand(
+  files: readonly StaticExternalAssetSourceFile[],
+): boolean {
+  return collectExternalAssetDemandReasons(files).reasons.length > 0;
+}
+
+/**
+ * Pure static build-time external asset planner. Safe in browser, Worker, and Node.
+ */
+export function analyzeStaticBuildTimeExternalAssets(
+  files: readonly StaticExternalAssetSourceFile[],
+  options?: Readonly<{
+    cachedEntries?: readonly ThemeExternalAssetManifestEntry[] | null;
+  }>,
+): StaticExternalAssetPlan {
+  const started = nowMs();
+  const cachedEntries = options?.cachedEntries ?? [];
+  const {
+    reasons,
+    astroConfig,
+    startScript,
+    hasRemoteImageConfig,
+    hasRemoteFontConfig,
+    hasInferSizeInCode,
+  } = collectExternalAssetDemandReasons(files);
 
   // Zero-cost bailout for ordinary sites (including plain <img src="https://...">).
   if (reasons.length === 0) {
@@ -649,7 +893,13 @@ export function analyzeStaticBuildTimeExternalAssets(
     const { hostnames, hasRemotePatterns } = astroConfig
       ? parseConfiguredImageHosts(astroConfig.content)
       : { hostnames: new Set<string>(), hasRemotePatterns: false };
-    const { relevantFiles, hasInferSize } = findAstroImageRelevantFiles(files);
+    const {
+      relevantFiles,
+      unpicOnlyFiles,
+      hasInferSize,
+      hasGetImage,
+      hasUnpicWrapper,
+    } = findAstroImageRelevantFiles(files);
     const defaultPurpose: ExternalAssetPurpose = hasInferSize
       ? "image-dimensions"
       : "image-optimization";
@@ -657,6 +907,7 @@ export function analyzeStaticBuildTimeExternalAssets(
     for (const file of files) {
       if (!relevantFiles.has(file.path)) continue;
       if (ASTRO_CONFIG_RE.test(file.path)) continue;
+      const delegatedToUnpic = unpicOnlyFiles.has(file.path);
       let m: RegExpExecArray | null;
       HTTPS_URL_RE.lastIndex = 0;
       while ((m = HTTPS_URL_RE.exec(file.content)) !== null) {
@@ -667,6 +918,14 @@ export function analyzeStaticBuildTimeExternalAssets(
           continue;
         }
         if (!isLikelyImageUrl(parsed)) continue;
+        // Skip CDN hosts rewritten at runtime by `unpic` to plain <img> tags
+        // when this file only reaches `astro:assets` via the `unpic` wrapper.
+        if (
+          delegatedToUnpic &&
+          UNPIC_RUNTIME_CDN_HOSTS.has(parsed.hostname.toLowerCase())
+        ) {
+          continue;
+        }
         if (
           hasRemoteImageConfig &&
           !hasInferSize &&
@@ -679,46 +938,49 @@ export function analyzeStaticBuildTimeExternalAssets(
     }
 
     // Content markdown/frontmatter images only when the site actually uses
-    // inferSize/remotePatterns/domains for build-time image processing.
-    if (hasInferSize || hasRemotePatterns || hostnames.size > 0) {
-      for (const file of files) {
-        if (!CONTENT_FILE_RE.test(file.path)) continue;
-        let m: RegExpExecArray | null;
-        FRONTMATTER_IMAGE_RE.lastIndex = 0;
-        while ((m = FRONTMATTER_IMAGE_RE.exec(file.content)) !== null) {
-          const raw = cleanExtractedUrl(m[1]!);
-          let parsed: URL;
-          try {
-            parsed = new URL(raw);
-          } catch {
-            continue;
+    // inferSize/remotePatterns/domains for build-time image processing
+    // (including `getImage()` OG-card generation even when page images use `unpic`).
+    if (hasInferSize || hasGetImage || !hasUnpicWrapper) {
+      if (hasInferSize || hasRemotePatterns || hostnames.size > 0) {
+        for (const file of files) {
+          if (!CONTENT_FILE_RE.test(file.path)) continue;
+          let m: RegExpExecArray | null;
+          FRONTMATTER_IMAGE_RE.lastIndex = 0;
+          while ((m = FRONTMATTER_IMAGE_RE.exec(file.content)) !== null) {
+            const raw = cleanExtractedUrl(m[1]!);
+            let parsed: URL;
+            try {
+              parsed = new URL(raw);
+            } catch {
+              continue;
+            }
+            if (
+              hostnames.size === 0 ||
+              hasRemotePatterns ||
+              hostnames.has(parsed.hostname.toLowerCase())
+            ) {
+              addCandidate(raw, "image", defaultPurpose, file.path);
+            }
           }
-          if (
-            hostnames.size === 0 ||
-            hasRemotePatterns ||
-            hostnames.has(parsed.hostname.toLowerCase())
-          ) {
-            addCandidate(raw, "image", defaultPurpose, file.path);
-          }
-        }
-        MARKDOWN_IMG_URL_RE.lastIndex = 0;
-        while ((m = MARKDOWN_IMG_URL_RE.exec(file.content)) !== null) {
-          const raw = cleanExtractedUrl(m[1]!);
-          let parsed: URL;
-          try {
-            parsed = new URL(raw);
-          } catch {
-            continue;
-          }
-          if (
-            hostnames.size > 0 &&
-            !hostnames.has(parsed.hostname.toLowerCase()) &&
-            !hasRemotePatterns
-          ) {
-            continue;
-          }
-          if (hasInferSize) {
-            addCandidate(raw, "image", defaultPurpose, file.path);
+          MARKDOWN_IMG_URL_RE.lastIndex = 0;
+          while ((m = MARKDOWN_IMG_URL_RE.exec(file.content)) !== null) {
+            const raw = cleanExtractedUrl(m[1]!);
+            let parsed: URL;
+            try {
+              parsed = new URL(raw);
+            } catch {
+              continue;
+            }
+            if (
+              hostnames.size > 0 &&
+              !hostnames.has(parsed.hostname.toLowerCase()) &&
+              !hasRemotePatterns
+            ) {
+              continue;
+            }
+            if (hasInferSize) {
+              addCandidate(raw, "image", defaultPurpose, file.path);
+            }
           }
         }
       }

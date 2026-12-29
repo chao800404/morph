@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  EXTERNAL_ASSET_WORKERD_UNVERIFIED_CODE,
+  ExternalAssetWorkerdUnverifiedError,
   createWorkerExternalAssetTransport,
   filterSafeExternalAssetHeaders,
 } from "./external-asset-worker-transport";
@@ -107,5 +109,11 @@ describe("external-asset-worker-transport", () => {
         1000,
       ),
     ).rejects.toThrow(/EXTERNAL_ASSET_SIZE_EXCEEDED/);
+  });
+
+  it("exposes explicit fail-closed error code for unverified workerd runtime", () => {
+    const err = new ExternalAssetWorkerdUnverifiedError();
+    expect(err.code).toBe(EXTERNAL_ASSET_WORKERD_UNVERIFIED_CODE);
+    expect(err.message).toMatch(/DNS-rebinding/);
   });
 });

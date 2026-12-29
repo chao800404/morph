@@ -47,7 +47,7 @@ import {
   importThemeSource,
 } from "@/server/storefront/source-import.serverFn";
 import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
-import { analyzeStaticBuildTimeExternalAssets } from "@/lib/storefront/external-assets/external-asset-static-plan";
+import { hasStaticBuildTimeExternalAssetDemand } from "@/lib/storefront/external-assets/external-asset-static-plan";
 import { EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX } from "./editor-external-assets-dialog";
 import { THEME_BINARY_FILE_ENDPOINT } from "../-queries/theme-binary-files";
 
@@ -430,16 +430,69 @@ export function EditorSourceImport({
     return statusRes.data.status;
   }
 
-  function markExternalAssetsPromptIfNeeded(activePlan: Plan) {
+  async function markExternalAssetsPromptIfNeeded(activePlan: Plan) {
     try {
-      const textFiles = activePlan.files.flatMap((file) =>
-        "content" in file && typeof file.content === "string"
-          ? [{ path: file.path, content: file.content }]
-          : [],
+      const decoder = new TextDecoder();
+      const readText = async (
+        file: Plan["files"][number],
+      ): Promise<string> =>
+        "content" in file
+          ? file.content
+          : decoder.decode(await file.read());
+
+      const astroConfigFile = activePlan.files.find((f) =>
+        /^astro\.config\.(?:mjs|js|ts|mts)$/.test(f.path),
       );
-      if (textFiles.length === 0) return;
-      const check = analyzeStaticBuildTimeExternalAssets(textFiles);
-      if (check.hasDemand) {
+      if (astroConfigFile) {
+        const configContent = await readText(astroConfigFile);
+        if (
+          hasStaticBuildTimeExternalAssetDemand([
+            { path: astroConfigFile.path, content: configContent },
+          ])
+        ) {
+          window.sessionStorage.setItem(
+            `${EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX}${themeId}`,
+            "1",
+          );
+          return;
+        }
+        // Check Astro source files for `inferSize` / `inferRemoteSize`.
+        for (const file of activePlan.files) {
+          if (file.path === astroConfigFile.path) continue;
+          if (!/\.(?:astro|tsx|ts|jsx|js|mjs|mdx|md)$/i.test(file.path)) {
+            continue;
+          }
+          const content = await readText(file);
+          if (
+            content.includes("infer") &&
+            hasStaticBuildTimeExternalAssetDemand([
+              { path: astroConfigFile.path, content: configContent },
+              { path: file.path, content },
+            ])
+          ) {
+            window.sessionStorage.setItem(
+              `${EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX}${themeId}`,
+              "1",
+            );
+            return;
+          }
+        }
+        return;
+      }
+
+      const pkgFile = activePlan.files.find((f) => f.path === "package.json");
+      if (!pkgFile) return;
+      const pkgContent = await readText(pkgFile);
+      if (!pkgContent.includes("@tanstack/react-start")) return;
+      const scriptCandidates = activePlan.files.filter((f) =>
+        /^scripts\/[\w-]+\.[cm]?[jt]sx?$/.test(f.path),
+      );
+      if (scriptCandidates.length === 0) return;
+      const textFiles = [{ path: pkgFile.path, content: pkgContent }];
+      for (const sc of scriptCandidates) {
+        textFiles.push({ path: sc.path, content: await readText(sc) });
+      }
+      if (hasStaticBuildTimeExternalAssetDemand(textFiles)) {
         window.sessionStorage.setItem(
           `${EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX}${themeId}`,
           "1",
@@ -551,7 +604,7 @@ export function EditorSourceImport({
       if (isAuthOrPauseError(err)) throw err;
       const status = await verifyLostCommitOutcome(activePlan, sessionId);
       if (status === "committed") {
-        markExternalAssetsPromptIfNeeded(activePlan);
+        await markExternalAssetsPromptIfNeeded(activePlan);
         window.location.reload();
         return;
       }
@@ -572,7 +625,7 @@ export function EditorSourceImport({
       setSmallSessionId(undefined);
       throw Error(result.message);
     }
-    markExternalAssetsPromptIfNeeded(activePlan);
+    await markExternalAssetsPromptIfNeeded(activePlan);
     window.location.reload();
   }
 
@@ -829,7 +882,7 @@ export function EditorSourceImport({
         session.sessionId,
       );
       if (status === "committed") {
-        markExternalAssetsPromptIfNeeded(activePlan);
+        await markExternalAssetsPromptIfNeeded(activePlan);
         window.location.reload();
         return;
       }
@@ -850,7 +903,7 @@ export function EditorSourceImport({
       setStagedSession(undefined);
       throw Error(result.message);
     }
-    markExternalAssetsPromptIfNeeded(activePlan);
+    await markExternalAssetsPromptIfNeeded(activePlan);
     window.location.reload();
   }
 
