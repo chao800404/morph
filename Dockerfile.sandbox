@@ -72,6 +72,17 @@ RUN cd /opt/morph-platform \
   && node /opt/morph-sandbox/toolchain-smoke.mjs . \
   && node /opt/morph-sandbox/toolchain-manifest.mjs platform .
 
+# Build only the platform-owned downloader. Source and build tools are
+# ephemeral mounts and never copied to a customer workspace.
+RUN --mount=type=bind,source=src,target=/tmp/asset-build/src \
+    --mount=type=bind,source=tsconfig.json,target=/tmp/asset-build/tsconfig.json \
+    --mount=type=bind,source=sandbox/acquire,target=/tmp/asset-input \
+    cd /tmp/asset-build && mkdir -p sandbox/acquire && cp /tmp/asset-input/run.mjs sandbox/acquire/ \
+    && cp /tmp/asset-input/package*.json . \
+    && npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/asset-npm \
+    && node_modules/.bin/esbuild sandbox/acquire/run.mjs --bundle --platform=node --format=cjs --outfile=/opt/morph-platform/acquire-external-assets.cjs \
+    && rm -rf node_modules sandbox package.json package-lock.json /tmp/asset-npm
+
 # Each build or preview links /workspace/node_modules to its own toolchain when
 # it lays out the workspace; the image holds no shared link.
 RUN mkdir -p /workspace

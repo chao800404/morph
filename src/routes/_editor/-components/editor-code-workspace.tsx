@@ -140,6 +140,7 @@ import {
   Search as SearchIcon,
   SaveAll,
   Trash2,
+  DownloadCloud,
   FileCode2,
   FileJson,
   FileText,
@@ -239,6 +240,10 @@ import {
   type EditorCodeDiagnostic,
 } from "./editor-code-status-panel";
 import { EditorThemeDependenciesDialog } from "./editor-theme-dependencies";
+import {
+  EditorExternalAssetsDialog,
+  EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX,
+} from "./editor-external-assets-dialog";
 import { usePanelResize } from "./use-panel-resize";
 
 const DEFAULT_CODE_SIDEBAR_WIDTH = 280;
@@ -1288,6 +1293,20 @@ const EditorCodeWorkspaceContent = forwardRef<
     "closed" | "files" | "commands"
   >("closed");
   const [dependenciesDialogOpen, setDependenciesDialogOpen] = useState(false);
+  const [externalAssetsDialogOpen, setExternalAssetsDialogOpen] = useState(false);
+  const [externalAssetsPrompted, setExternalAssetsPrompted] = useState(false);
+  useEffect(() => {
+    try {
+      const key = `${EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX}${themeId}`;
+      if (window.sessionStorage.getItem(key) === "1") {
+        window.sessionStorage.removeItem(key);
+        setExternalAssetsPrompted(true);
+        setExternalAssetsDialogOpen(true);
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+  }, [themeId]);
   const [localSyncDialogOpen, setLocalSyncDialogOpen] = useState(false);
   const [bottomPanelOpen, setBottomPanelOpen] = useState(false);
   const [bottomPanelTab, setBottomPanelTab] = useState<"problems" | "output">(
@@ -2404,6 +2423,20 @@ const EditorCodeWorkspaceContent = forwardRef<
         (file) => file.path.replace(/\\/g, "/") === "morph.theme.json",
       ) ?? null,
     [files],
+  );
+  // Zero-request fast check: only surface the button for sites that could have
+  // build-time external images/fonts (or just prompted after import).
+  const showExternalAssetsButton = useMemo(
+    () =>
+      externalAssetsPrompted ||
+      files.some((file) => {
+        const p = file.path.replace(/\\/g, "/");
+        return (
+          /^astro\.config\.(?:mjs|js|ts|mts)$/.test(p) ||
+          (p.startsWith("scripts/") && /\.[cm]?[jt]sx?$/.test(p))
+        );
+      }),
+    [externalAssetsPrompted, files],
   );
   const [manifestMigrationDialogOpen, setManifestMigrationDialogOpen] =
     useState(false);
@@ -5480,6 +5513,17 @@ const EditorCodeWorkspaceContent = forwardRef<
                   </button>
                 </>
               ) : null}
+              {showExternalAssetsButton ? (
+                <button
+                  type="button"
+                  title="External build assets"
+                  aria-label="External build assets"
+                  onClick={() => setExternalAssetsDialogOpen(true)}
+                  className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <DownloadCloud className="size-3.5" />
+                </button>
+              ) : null}
               {legacyManifestFile ? (
                 <button
                   type="button"
@@ -6254,6 +6298,12 @@ const EditorCodeWorkspaceContent = forwardRef<
         storefrontId={storefrontId}
         themeId={themeId}
         sourceRevisionId={dependencySourceRevisionId}
+      />
+      <EditorExternalAssetsDialog
+        open={externalAssetsDialogOpen}
+        onOpenChange={setExternalAssetsDialogOpen}
+        storefrontId={storefrontId}
+        themeId={themeId}
       />
       <input
         ref={uploadInputRef}

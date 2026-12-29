@@ -186,6 +186,12 @@ describe("checkThemePublicPath", () => {
   it("admits only bounded public discovery documents under .well-known", () => {
     for (const path of [
       "security.txt",
+      "gpc.json",
+      "assetlinks.json",
+      "ai-plugin.json",
+      "glama.json",
+      "mcp.json",
+      "mcp/server-card.json",
       "agent-skills/index.json",
       "agent-skills/sample-1/SKILL.md",
     ]) {
@@ -197,10 +203,14 @@ describe("checkThemePublicPath", () => {
       "agent-skills/app/SKILL.md/extra",
       "agent-skills/app/.env",
       "secrets.json",
+      "config.json",
+      "mcp/evil.js",
+      "private.key",
     ]) {
       expect(reason("public/.well-known/" + path)).toBe("hidden-file");
     }
     expect(reason("public/sub/.well-known/security.txt")).toBe("hidden-file");
+    expect(reason("public/sub/.well-known/glama.json")).toBe("hidden-file");
     expect(
       checkThemePublicPath("public/.well-known/security.txt", [
         "/.well-known/security.txt",

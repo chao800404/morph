@@ -1,3 +1,4 @@
+import { mayHaveExternalAssetDemandContract } from "./external-asset-demand-contract";
 import { startAssetScript } from "../theme-framework/start-asset-script";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -40,12 +41,6 @@ export type BinaryFileRef = Readonly<{
 
 export const NATIVE_PROBE_DEMANDS_PATH = ".morph/external-asset-demands.json";
 
-const ASTRO_CONFIG_RE = /^astro\.config\.(?:mjs|js|ts|mts)$/;
-const REMOTE_IMAGE_CONFIG_RE =
-  /\b(?:domains|remotePatterns)\s*:/;
-const REMOTE_FONT_CONFIG_RE = /\b(?:fontProviders|fonts)\s*[:.(]/;
-const INFER_REMOTE_IMAGE_RE = /\b(?:inferSize|inferRemoteSize)\b/;
-
 /**
  * Pure fast-path pre-check (`<2ms`) so sites without build-time remote image
  * or font indicators incur zero probe time, zero network calls, and zero R2 ops.
@@ -54,33 +49,8 @@ export function mayHaveBuildTimeExternalAssetDemand(
   files: readonly SourceFile[],
 ): Readonly<{ mayHaveDemand: boolean; reasons: string[]; precheckMs: number }> {
   const start = Date.now();
-  const reasons: string[] = [];
-  const script = startAssetScript(files);
-  if (script) reasons.push(script + ": build-time font request");
-
-  for (const file of files) {
-    if (ASTRO_CONFIG_RE.test(file.path)) {
-      if (REMOTE_IMAGE_CONFIG_RE.test(file.content)) {
-        reasons.push(`${file.path}: image domains/remotePatterns`);
-      }
-      if (REMOTE_FONT_CONFIG_RE.test(file.content)) {
-        reasons.push(`${file.path}: fonts/fontProviders`);
-      }
-    } else if (
-      /\.(?:astro|tsx|ts|jsx|js|mjs|mdx|md)$/i.test(file.path) &&
-      INFER_REMOTE_IMAGE_RE.test(file.content)
-    ) {
-      if (!reasons.includes("source: inferSize/inferRemoteSize")) {
-        reasons.push("source: inferSize/inferRemoteSize");
-      }
-    }
-  }
-
-  return {
-    mayHaveDemand: reasons.length > 0,
-    reasons,
-    precheckMs: Date.now() - start,
-  };
+  const demand = mayHaveExternalAssetDemandContract(files);
+  return { ...demand, precheckMs: Date.now() - start };
 }
 
 /**

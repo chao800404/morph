@@ -1,3 +1,4 @@
+import { runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
 import {
@@ -1640,7 +1641,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const scripts = await runThemeRootInstallScripts(
         sandbox,
         context.dependencyInstall,
-        { assetPhase: "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
+        { assetPhase: plan.prebuildScripts?.length ? undefined : "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
       );
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }
@@ -1689,6 +1690,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     const compileStart = Date.now();
     // Run the checked script only inside the installed workspace, with
     // the same deadline, credential-free environment and offline asset replay.
+    if (plan.prebuildScripts?.length && !(await runContainerAstroPrebuild(
+      sandbox, root, plan.prebuildScripts, () => this.deadlineOf(startTime).bound(this.maxDurationMs),
+    ))) return fail("native-prebuild", "NATIVE_PREBUILD_FAILED: offline asset generation failed.");
     let buildCommand = commandLine;
     if (plan.assetScript) {
       if (!context.dependencyInstall?.packageNames.includes("tsx") ||
@@ -2114,7 +2118,7 @@ function packedReadSession(
 }
 
 /** One file of the container, as its bytes exactly as they lie there. */
-async function readSandboxFile(
+export async function readSandboxFile(
   sandbox: CloudflareSandboxSession,
   fullPath: string,
 ): Promise<Uint8Array> {

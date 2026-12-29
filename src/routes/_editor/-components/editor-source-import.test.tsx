@@ -263,6 +263,9 @@ it("streams legal files > 2.8 MiB via stage-text with checked=1 and references d
   fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
     target: { files: [{ arrayBuffer: async () => bytes }] },
   });
+  // Since commit 496457e9, genuine sparse-NUL UTF-8 source files are preserved
+  // losslessly via R2 utf8-blob (no byte rewriting or "Fix all safe issues" prompt);
+  // small ones ride inline as bytesBase64 inside stage-batch without an extra upload.
   await screen.findByText(/Large-site storage:/i);
   expect(screen.queryByRole("button", { name: "Fix all safe issues" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Replace the workspace" }));
@@ -272,7 +275,11 @@ it("streams legal files > 2.8 MiB via stage-text with checked=1 and references d
   expect(batchBodies[0]!.items).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ kind: "utf8-blob", path: "src/data/big.json", digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
-      expect.objectContaining({ kind: "utf8-blob", path: "src/lib/keys.ts", bytesBase64: btoa('export const sep = "a\0b";\n') }),
+      expect.objectContaining({
+        kind: "utf8-blob",
+        path: "src/lib/keys.ts",
+        bytesBase64: Buffer.from('export const sep = "a\0b";\n', "utf8").toString("base64"),
+      }),
     ]),
   );
   expect(mocks.commitStaged).toHaveBeenCalledTimes(1);

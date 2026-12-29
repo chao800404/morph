@@ -1,3 +1,5 @@
+import { runContainerAstroPrebuild } from "./container-astro-prebuild";
+import { planAstroPrebuildScripts } from "../theme-framework/astro-prebuild-scripts";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import type { ThemeExternalAssetManifestEntry } from "../external-assets/external-asset-types";
 import {
@@ -63,6 +65,7 @@ import {
   materializeThemeSandboxWorkspace,
   unplannedWorkspaceFiles,
   type ThemeWorkspaceFile,
+  type ThemeWorkspaceTextFile,
   type ThemeWorkspaceWriter,
   isBinaryWorkspaceFile,
   type ThemeWorkspaceBinaryLoader,
@@ -4343,6 +4346,26 @@ export class CloudflareSandboxVitePreviewServer {
             errorMessage: scripted.message,
             logs,
           };
+        }
+      }
+      // An existing predev lifecycle owns generation when present. Run only
+      // on a fresh Astro launch, never on save, route delta or process reuse.
+      if (launchedDevServer?.kind === "astro-dev" && !dependencyInstall?.assetScripts?.includes("predev")) {
+        const prebuild = planAstroPrebuildScripts(input.files.filter(
+          (file): file is ThemeWorkspaceTextFile => !isBinaryWorkspaceFile(file),
+        ));
+        if (prebuild.kind === "refused") {
+          return { ok: false, stage: "preview-prebuild", errorMessage: prebuild.refusal.message, logs };
+        }
+        if (prebuild.kind === "scripts") {
+          await beforeContainerStep();
+          const end = Date.now() + 120_000;
+          const ok = await runContainerAstroPrebuild(
+            session as unknown as SandboxDependencySession, prepared.workspaceRoot,
+            prebuild.scripts, () => end - Date.now(),
+          );
+          if (!ok) return { ok: false, stage: "preview-prebuild", errorMessage: "NATIVE_PREBUILD_FAILED: preview asset generation failed.", logs };
+          await beforeContainerStep();
         }
       }
       // A strict port so the server cannot quietly land on another one and

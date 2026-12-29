@@ -686,6 +686,23 @@ export default defineConfig({
   const staticRecord = (nonce = NONCE) =>
     JSON.stringify({ nonce, adapterlessStatic: true, routeCount: 3 });
 
+  it("collects flat dist only for a verified locked static Node build", async () => {
+    const sources = starlightFiles([{
+      path: "package-lock.json",
+      content: JSON.stringify({ packages: { "node_modules/astro": { version: "7.3.1" } } }),
+    }]);
+    const out = new Map([
+      [".morph/static-adapterless.json", staticRecord()],
+      ["dist/index.html", "<h1>Home</h1>"],
+    ]);
+    const result = await collectNativeAstroArtifact(out, NONCE, sources);
+    expect(result.files.has("runtime/client/index.html")).toBe(true);
+    await expect(collectNativeAstroArtifact(out, NONCE, starlightFiles())).rejects.toThrow();
+    await expect(collectNativeAstroArtifact(out, "a".repeat(32), sources)).rejects.toThrow();
+    out.set("dist/_worker.js", "export default {}");
+    await expect(collectNativeAstroArtifact(out, NONCE, sources)).rejects.toThrow("ASTRO_STATIC_UNEXPECTED_OUTPUT");
+  });
+
   const build75 = (
     extra: Record<string, string> = {},
     workerOverrides: Record<string, unknown> = {},

@@ -1,3 +1,4 @@
+import { parseWranglerConfigFile } from "./wrangler-toml";
 import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import type { StorefrontCollectionsContent } from "../collections/collection-read";
@@ -106,6 +107,10 @@ import {
   EXTERNAL_ASSET_PRELOAD_MARKER,
   EXTERNAL_ASSET_PRELOAD_PATH,
 } from "../external-assets/external-asset-types";
+import {
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  planAstroPrebuildScripts,
+} from "./astro-prebuild-scripts";
 import {
   ASTRO_CLOUDFLARE_CONFIG_PATH,
 } from "./theme-toolchain-selection";
@@ -219,6 +224,7 @@ const MORPH_OWNED = new Set<string>([
   ASTRO_STATIC_WORKER_ROUTE_PATH,
   EXTERNAL_ASSET_MANIFEST_PATH,
   EXTERNAL_ASSET_PRELOAD_PATH,
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
 ]);
 
 export function planNativeAstroBuild(
@@ -347,6 +353,18 @@ export function planNativeAstroBuild(
   const reserved = refuseNativeReservedPaths(authoredFiles);
   if (reserved) return reserved;
 
+  const prebuild = planAstroPrebuildScripts(authoredFiles);
+  if (prebuild.kind === "refused") {
+    return prebuild.refusal;
+  }
+  if (prebuild.hasPredev) {
+    warnings.push({
+      code: "NATIVE_PREDEV_NOT_AUTO_RUN",
+      path: "package.json",
+      message: `package.json declares scripts.predev ("${prebuild.predevScript}"). Morph runs validated scripts.prebuild once during builds, and does not auto-run scripts.predev on every Live Preview save or restart.`,
+    });
+  }
+
   // The collections the content config loads with morphLoader, in the one
   // form Morph can prove (astro-collection-loaders.ts).
   const collectionLoaders = astroCollectionLoaders(authoredFiles);
@@ -445,6 +463,7 @@ export function planNativeAstroBuild(
       ASTRO_TELEMETRY_DISABLED: "1",
     },
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
+    ...(prebuild.kind === "scripts" ? { prebuildScripts: prebuild.scripts } : {}),
     ...(pagesFunctions
       ? { pagesFunctionsCompile: { args: pagesFunctions.compileArgs } }
       : {}),
@@ -589,6 +608,25 @@ export async function collectNativeAstroArtifact(
     );
   }
   if (!isStatic && (await isVerifiedAdapterlessStaticBuild(outputs, nonce, sources))) {
+    // The locked Node renderer emits a flat dist without a Wrangler record.
+    // A missing adapter build alone is never evidence of static output.
+    if (deploy === undefined && nonce && usesStaticNodeRenderer(sources)) {
+      const config = sources.find((file) => /^wrangler\.jsonc?$/.test(file.path));
+      const worker = config ? parseWranglerConfigFile(config.path, config.content) : {};
+      const date = worker.compatibility_date ?? "2025-09-02";
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        throw new Error("NATIVE_ARTIFACT_INCOMPLETE: invalid static compatibility date.");
+      }
+      return finalizeAdapterlessStaticArtifact({
+        outputs,
+        assetsPrefix: "dist/",
+        serverSourceDirectory: "dist/server",
+        unexpectedPrefixes: ["dist/server/", "dist/client/", "dist/_worker.js", "dist/.wrangler/"],
+        name: typeof worker.name === "string" ? worker.name : "theme",
+        compatibilityDate: date,
+        compatibilityFlags: [],
+      });
+    }
     return collectAdapterlessStaticArtifact74(outputs, deploy);
   }
   const authored = astroWranglerSiteBindings(sources);
