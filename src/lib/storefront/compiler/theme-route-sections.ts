@@ -788,13 +788,15 @@ export function deriveThemeRouteSections(
  * Whether nothing in the source can read Morph content: no file names the SDK
  * or the content endpoint, and there is no legacy page that is handed its
  * sections. Sections stored for such a Theme (the Starter's, kept when a
- * whole site is imported over it) are on none of its pages. Anything not yet
- * loaded or not text is no proof, so the answer is then false.
+ * whole site is imported over it) are on none of its pages. Files without the
+ * project's package.json are not the whole source, and one not yet loaded or
+ * not text is no proof either, so the answer is then false.
  */
 export function themeSourceCannotReadMorphContent(
   files: readonly ThemeSourceFile[],
 ): boolean {
   return (
+    files.some((file) => normalizePath(file.path) === "package.json") &&
     files.some((file) => /^(?:src|app)\/routes\//.test(normalizePath(file.path))) &&
     files.every(
       (file) =>

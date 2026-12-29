@@ -7,10 +7,13 @@ const route = {
 export const Route = createFileRoute("/")({ component: () => <main>Hi</main> });`,
 };
 
+const project = { path: "package.json", content: "{}" };
+
 describe("a Theme whose source cannot read Morph content", () => {
   it("is an imported site with its own routes and no Morph import", () => {
     expect(
       themeSourceCannotReadMorphContent([
+        project,
         route,
         { path: "src/content/post.mdx", content: "# Glassmorphism" },
       ]),
@@ -22,13 +25,15 @@ describe("a Theme whose source cannot read Morph content", () => {
     ["the content endpoint", "src/lib/read.ts", 'fetch("/_morph/content")'],
     ["a legacy page", "src/pages/index.tsx", "export default () => null"],
   ])("is never one with %s", (_, path, content) => {
-    expect(themeSourceCannotReadMorphContent([route, { path, content }])).toBe(false);
+    expect(themeSourceCannotReadMorphContent([project, route, { path, content }])).toBe(false);
   });
 
   it("is not claimed before the source is loaded", () => {
     expect(themeSourceCannotReadMorphContent([])).toBe(false);
+    expect(themeSourceCannotReadMorphContent([route])).toBe(false);
     expect(
       themeSourceCannotReadMorphContent([
+        project,
         route,
         { path: "src/a.ts", content: undefined as unknown as string },
       ]),
