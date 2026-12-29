@@ -14,6 +14,9 @@ import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-
  * Executing the validated list once before `astro build` guarantees zero
  * duplicate execution.
  *
+ * Steps that write nothing a build reads (type checks, clearing the build's
+ * own output) are skipped rather than refused, and reported to the author.
+ *
  * `scripts.predev` is reported strictly as diagnostic metadata — Morph does
  * NOT auto-run full asset generation scripts inside Live Preview on every
  * save or restart.
@@ -24,17 +27,30 @@ export const ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH =
 
 const MAX_PREBUILD_STEPS = 8;
 const SAFE_NODE_SCRIPT_STEP_RE = /^node (scripts\/[\w.-]+\.(?:mjs|cjs|js))$/;
+/**
+ * Whole-step matches only, so a step that also writes something never fits.
+ * The workspace is fresh, so there is no old output to clear, and `astro
+ * build` syncs its own types.
+ */
+const SKIPPABLE_STEP_RES: readonly RegExp[] = [
+  /^(?:npx |pnpm exec |yarn )?astro (?:check|sync)$/,
+  /^(?:npx |pnpm exec |yarn )?tsc --noEmit$/,
+  /^(?:rm -rf|(?:npx )?rimraf) (?:\.\/)?(?:dist|\.astro)\/?$/,
+];
 const FORBIDDEN_SHELL_META_RE = /[|;`"'\n\r<>\\$()]|(?<!&)&(?!&)/;
 
 export type AstroPrebuildPlan =
   | Readonly<{
       kind: "none";
+      /** Steps left out because a build does not need them. */
+      skippedSteps?: readonly string[];
       hasPredev: boolean;
       predevScript?: string;
     }>
   | Readonly<{
       kind: "scripts";
       scripts: readonly string[];
+      skippedSteps?: readonly string[];
       hasPredev: boolean;
       predevScript?: string;
     }>
@@ -147,9 +163,15 @@ export function planAstroPrebuildScripts(
 
   const filePaths = new Set(files.map((file) => file.path));
   const validated: string[] = [];
+  const skipped: string[] = [];
   const unsupported: string[] = [];
 
   for (const part of parts) {
+    const step = part.trim();
+    if (SKIPPABLE_STEP_RES.some((pattern) => pattern.test(step))) {
+      skipped.push(step);
+      continue;
+    }
     const check = validateSingleStep(part, filePaths);
     if (check.ok) {
       validated.push(check.scriptPath);
@@ -168,9 +190,14 @@ export function planAstroPrebuildScripts(
     };
   }
 
+  const skippedMeta = skipped.length > 0 ? { skippedSteps: skipped } : {};
+  if (validated.length === 0) {
+    return { kind: "none", ...skippedMeta, ...predevMeta };
+  }
   return {
     kind: "scripts",
     scripts: validated,
+    ...skippedMeta,
     ...predevMeta,
   };
 }

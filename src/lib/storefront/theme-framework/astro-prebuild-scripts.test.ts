@@ -113,6 +113,50 @@ describe("planAstroPrebuildScripts", () => {
     }
   });
 
+  it.each([
+    "astro check",
+    "npx astro check",
+    "astro sync",
+    "tsc --noEmit",
+    "rm -rf dist",
+    "rimraf ./dist",
+    "astro check && tsc --noEmit",
+  ])("skips a step a build does not need: %s", (prebuild) => {
+    const files = astroBaseFiles({ prebuild, build: "astro build" });
+    expect(planAstroPrebuildScripts(files)).toEqual({
+      kind: "none",
+      skippedSteps: prebuild.split(" && "),
+      hasPredev: false,
+    });
+  });
+
+  it("still runs the scripts beside a skipped step", () => {
+    expect(
+      planAstroPrebuildScripts(
+        astroBaseFiles({ prebuild: "astro check && node scripts/a.mjs" }, [
+          { path: "scripts/a.mjs", content: "" },
+        ]),
+      ),
+    ).toEqual({
+      kind: "scripts",
+      scripts: ["scripts/a.mjs"],
+      skippedSteps: ["astro check"],
+      hasPredev: false,
+    });
+  });
+
+  it.each([
+    "tsc",
+    "astro build",
+    "rm -rf dist src",
+    "rm -rf dist/../src",
+    "astro check && curl https://example.com",
+  ])("does not skip a step that does more: %s", (prebuild) => {
+    expect(planAstroPrebuildScripts(astroBaseFiles({ prebuild })).kind).toBe(
+      "refused",
+    );
+  });
+
   it("refuses exceeding step limit (9 steps)", () => {
     const names = Array.from({ length: 9 }, (_, i) => `scripts/s${i}.mjs`);
     const plan = planAstroPrebuildScripts(

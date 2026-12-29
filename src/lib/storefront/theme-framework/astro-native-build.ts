@@ -357,6 +357,13 @@ export function planNativeAstroBuild(
   if (prebuild.kind === "refused") {
     return prebuild.refusal;
   }
+  if (prebuild.skippedSteps) {
+    warnings.push({
+      code: "NATIVE_PREBUILD_STEP_SKIPPED",
+      path: "package.json",
+      message: `Morph does not run these scripts.prebuild steps, because the build does not need them: ${prebuild.skippedSteps.join(", ")}. A type error they would report does not stop this build.`,
+    });
+  }
   if (prebuild.hasPredev) {
     warnings.push({
       code: "NATIVE_PREDEV_NOT_AUTO_RUN",
