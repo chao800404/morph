@@ -126,6 +126,43 @@ describe("a file the Worker answers for first", () => {
     expect((await ask("/icon.png"))?.status).toBe(200);
   });
 
+  it("shows the site's 404 page to a visit only, never in place of a file or a route", async () => {
+    const planned = (await planBuildPreview({} as never)) as never as {
+      plan: Record<string, unknown>;
+      manifest: { files: object[] };
+    };
+    planned.manifest.files.push(
+      ...["404.html", "about/index.html"].map((path) => ({
+        path: `runtime/client/${path}`,
+        sizeBytes: 1,
+        sha256: "0".repeat(64),
+      })),
+    );
+    Object.assign(planned.plan, {
+      notFoundHandling: "404-page",
+      assets: [
+        ...(planned.plan.assets as object[]),
+        ...["404.html", "about/index.html"].map((path) => ({
+          servedPath: `/${path}`,
+          artifactPath: `runtime/client/${path}`,
+          contentType: "text/html",
+        })),
+      ],
+    });
+    const ask = (path: string, mode: string) => {
+      const url = new URL(path, "https://bp-1.example.com");
+      return answerBuildPreviewStatic({
+        ...args,
+        r2Bucket: { ...(args.r2Bucket as object) } as never,
+        request: { method: "GET", url: url.href, headers: new Headers({ "sec-fetch-mode": mode }) } as never,
+        url,
+      });
+    };
+    expect(await ask("/about/index.html", "navigate")).toBeNull();
+    expect(await ask("/api/items", "cors")).toBeNull();
+    expect((await ask("/nowhere", "navigate"))?.status).toBe(404);
+  });
+
   it("is not taken for missing by the site's 404 page or its redirects", async () => {
     const planned = (await planBuildPreview({} as never)) as never as {
       plan: Record<string, unknown>;

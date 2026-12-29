@@ -375,6 +375,46 @@ describe("StorefrontProductionService", () => {
     expect(bucket.get).not.toHaveBeenCalled();
   });
 
+  it("asks the Theme Worker for a page Core does not serve, before the site's 404 page", async () => {
+    const handled: string[] = [];
+    const runtime: ThemeRuntime = {
+      kind: "local-direct",
+      handle: async ({ request }) => {
+        handled.push(new URL(request.url).pathname);
+        return { success: true, response: new Response("from the Worker") };
+      },
+    };
+    const deps = resolverDeps();
+    const service = new StorefrontProductionService({
+      runtime,
+      resolverDeps: servingHostDeps({
+        ...deps,
+        buildDal: {
+          getBuildById: async (...args: []) => ({
+            ...(await deps.buildDal.getBuildById(...args)),
+            manifestJson: {
+              ...manifest,
+              files: ["index.html", "about/index.html", "404.html"].map((path) => ({
+                path: `runtime/client/${path}`,
+                sha256: "deadbeef",
+                contentType: "text/html",
+              })),
+              runtime: { ...manifest.runtime, notFoundHandling: "404-page" },
+            },
+          }),
+        },
+      }),
+      r2Bucket: r2("404"),
+    });
+    // What has no file is the Worker's too: its own assets hold the 404 page,
+    // and a route of its own may answer the path.
+    for (const path of ["/", "/about", "/about/", "/api/items"]) {
+      const response = await service.handleRequest(req(path));
+      expect([path, response.status]).toEqual([path, 200]);
+    }
+    expect(handled).toEqual(["/", "/about", "/about/", "/api/items"]);
+  });
+
   it("serves a declared client asset from the immutable artifact with public caching", async () => {
     const bucket = r2();
     const runtime = { kind: "local-direct" as const, handle: vi.fn() };

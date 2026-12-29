@@ -1420,13 +1420,11 @@ export class StorefrontProductionService {
         },
       });
     }
-    const notFoundTarget =
-      match?.status === 404
-        ? match.location
-        : resolved.manifest?.runtime?.notFoundHandling === "404-page"
-          ? "/404.html"
-          : null;
-    if (!notFoundTarget) return null;
+    // Only a rule of the site's own ends here. The site's general 404 page
+    // (`not_found_handling`) is the Worker's to show: Core does not know every
+    // page the Worker's assets hold, nor the routes its code answers.
+    if (match?.status !== 404) return null;
+    const notFoundTarget = match.location;
     const assetsDirectory = readClientAssetsDirectory(resolved);
     const targetPath = sanitizeArtifactPath(notFoundTarget);
     const candidate = `${assetsDirectory}/${targetPath}`;

@@ -213,10 +213,16 @@ export async function answerBuildPreviewStatic(args: {
         headers: { location: matchedRedirect.location },
       });
     }
+    // As Cloudflare: the general 404 page answers a visit; anything else, and
+    // a page asked for by its file's name, is the instance's to answer.
+    const page = url.pathname.replace(/(?:\/index)?(?:\.html)?\/?$/, "");
+    const isPage = [`${page}.html`, `${page}/index.html`].some((path) => files.has(path));
     const notFoundPath =
       matchedRedirect?.status === 404
         ? matchedRedirect.location
-        : notFoundHandling === "404-page"
+        : notFoundHandling === "404-page" &&
+            !isPage &&
+            request.headers.get("sec-fetch-mode") === "navigate"
           ? "/404.html"
           : null;
     if (notFoundPath) {
