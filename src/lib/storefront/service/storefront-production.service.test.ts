@@ -385,13 +385,14 @@ describe("StorefrontProductionService", () => {
       },
     };
     const deps = resolverDeps();
+    const build = await deps.buildDal!.getBuildById("bld_1");
     const service = new StorefrontProductionService({
       runtime,
       resolverDeps: servingHostDeps({
         ...deps,
         buildDal: {
-          getBuildById: async (...args: []) => ({
-            ...(await deps.buildDal.getBuildById(...args)),
+          getBuildById: async () => ({
+            ...build!,
             manifestJson: {
               ...manifest,
               files: ["index.html", "about/index.html", "404.html"].map((path) => ({
