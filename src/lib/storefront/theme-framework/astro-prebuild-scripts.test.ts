@@ -165,11 +165,14 @@ describe("planAstroPrebuildScripts", () => {
       fs.writeFileSync(
         script,
         `import http from "node:http";
+import childProcess from "node:child_process";
 let fetchErr = "";
 try { await fetch("https://example.com"); } catch (e) { fetchErr = String(e); }
 let httpErr = "";
 try { http.request("http://example.com"); } catch (e) { httpErr = String(e); }
-console.log(JSON.stringify({ fetchErr, httpErr }));
+let spawnErr = "";
+try { childProcess.spawn("sh", ["-c", "echo hi"]); } catch (e) { spawnErr = String(e); }
+console.log(JSON.stringify({ fetchErr, httpErr, spawnErr }));
 `,
         "utf8",
       );
@@ -178,9 +181,14 @@ console.log(JSON.stringify({ fetchErr, httpErr }));
         ["--unhandled-rejections=strict", "--import", preload, script],
         { encoding: "utf8" },
       );
-      const parsed = JSON.parse(out.trim()) as { fetchErr: string; httpErr: string };
+      const parsed = JSON.parse(out.trim()) as {
+        fetchErr: string;
+        httpErr: string;
+        spawnErr: string;
+      };
       expect(parsed.fetchErr).toMatch(/NATIVE_PREBUILD_NETWORK_BLOCKED/);
       expect(parsed.httpErr).toMatch(/NATIVE_PREBUILD_NETWORK_BLOCKED/);
+      expect(parsed.spawnErr).toMatch(/NATIVE_PREBUILD_SUBPROCESS_BLOCKED/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

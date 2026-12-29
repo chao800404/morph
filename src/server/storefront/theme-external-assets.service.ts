@@ -6,6 +6,14 @@ import {
   type DnsRecord,
   type ExternalAssetTransport,
 } from "@/lib/storefront/external-assets/external-asset-acquire";
+import type {
+  BuildContainerExternalAssetRequest,
+  BuildContainerExternalAssetResult,
+} from "@/lib/storefront/external-assets/external-asset-container-runner";
+import {
+  GOOGLE_FONTS_CSS_ORIGIN,
+  UNIFONT_GOOGLE_FONT_USER_AGENTS,
+} from "@/lib/storefront/external-assets/external-asset-demand-contract";
 import {
   analyzeStaticBuildTimeExternalAssets,
   type ExternalAssetOriginSummary,
@@ -99,6 +107,10 @@ export type ThemeExternalAssetsServiceDeps = Readonly<{
   blobStore?: ThemeSourceBlobStore;
   resolver?: (hostname: string) => Promise<readonly DnsRecord[]>;
   transport?: ExternalAssetTransport;
+  /** Optional ephemeral `BuildContainer` acquirer used on Cloudflare Workers. */
+  acquireViaBuildContainer?: (
+    req: BuildContainerExternalAssetRequest,
+  ) => Promise<BuildContainerExternalAssetResult>;
   /** Fail-closed guard when the current runtime lacks socket-level IP pinning (e.g. `workerd`). */
   egressRefusal?: Readonly<{ code: string; message: string }>;
   nowIso?: string;
@@ -237,31 +249,62 @@ export async function acquireThemeExternalAssetsCore(
     };
   }
 
-  if (deps.egressRefusal) {
+  if (deps.egressRefusal && !deps.acquireViaBuildContainer) {
     throw new ThemeExternalAssetsError(
       deps.egressRefusal.code,
       deps.egressRefusal.message,
     );
   }
 
-  const requests: AcquireExternalAssetRequest[] = targets.map((t) => ({
-    url: t.url,
-    expectedKind: t.kind,
-  }));
+  // Expand Google Fonts CSS2 requests across unifont's exact User-Agent
+  // variants (woff, ttf for Satori OG images, woff2) so offline builds never
+  // fall short with only a single default UA stylesheet.
+  const requests: AcquireExternalAssetRequest[] = [];
+  for (const t of targets) {
+    if (
+      t.kind === "font-stylesheet" &&
+      t.origin === GOOGLE_FONTS_CSS_ORIGIN
+    ) {
+      for (const ua of UNIFONT_GOOGLE_FONT_USER_AGENTS) {
+        requests.push({
+          url: t.url,
+          expectedKind: t.kind,
+          varyUserAgent: ua.userAgent,
+        });
+      }
+    } else {
+      requests.push({
+        url: t.url,
+        expectedKind: t.kind,
+      });
+    }
+  }
   const knownDigests = new Set<string>(latestMeta.digests ?? []);
   for (const prev of previousEntries) knownDigests.add(prev.digest);
 
-  const acquired: AcquireConfirmedExternalAssetsResult =
-    await acquireConfirmedExternalAssets(requests, {
-      approvedOrigins: approvedSet,
-      blobStore: deps.blobStore,
-      previousEntries,
-      knownDigests,
-      resolver: deps.resolver,
-      transport: deps.transport,
-      nowIso: deps.nowIso,
-      followCssFonts: true,
-    });
+  const acquired: Pick<
+    AcquireConfirmedExternalAssetsResult,
+    "entries" | "discoveredFontUrls" | "acquireMs"
+  > & Readonly<{ r2Ops: Readonly<{ puts: number; skippedDedup: number }> }> = deps.acquireViaBuildContainer
+    ? await deps.acquireViaBuildContainer({
+        storefrontId: args.storefrontId,
+        themeId: args.themeId,
+        expectedSourceGeneration: args.expectedSourceGeneration,
+        approvedOrigins: [...approvedSet].sort(),
+        requests,
+        previousEntries,
+        knownDigests: [...knownDigests],
+      })
+    : await acquireConfirmedExternalAssets(requests, {
+        approvedOrigins: approvedSet,
+        blobStore: deps.blobStore,
+        previousEntries,
+        knownDigests,
+        resolver: deps.resolver,
+        transport: deps.transport,
+        nowIso: deps.nowIso,
+        followCssFonts: true,
+      });
 
   // If stylesheets referenced additional font origins that the user hasn't
   // approved yet, stop before committing and ask the user explicitly.
@@ -276,14 +319,18 @@ export async function acquireThemeExternalAssetsCore(
       // Ignore non-HTTPS or unsafe discovered font URLs.
     }
   }
+  const containerDiff = diffExternalAssetManifests(
+    previousEntries,
+    acquired.entries,
+  );
   if (pendingOrigins.size > 0) {
     return {
       status: "needs_additional_origins",
       sourceGeneration: currentGeneration,
       pendingOrigins: [...pendingOrigins].sort(),
-      acquiredCount: acquired.diff.added.length,
-      updatedCount: acquired.diff.updated.length,
-      unchangedCount: acquired.diff.unchanged.length,
+      acquiredCount: containerDiff.added.length,
+      updatedCount: containerDiff.updated.length,
+      unchangedCount: containerDiff.unchanged.length,
       r2Puts: acquired.r2Ops.puts,
       skippedDedup: acquired.r2Ops.skippedDedup,
       acquireMs: acquired.acquireMs,

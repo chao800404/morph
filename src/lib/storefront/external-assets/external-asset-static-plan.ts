@@ -1,4 +1,17 @@
 import {
+  ASTRO_CONFIG_RE,
+  FONTSOURCE_CATALOG_URL,
+  FONTSOURCE_CDN_ORIGIN,
+  GOOGLE_FONTS_CATALOG_URL,
+  GOOGLE_FONTS_CSS_ORIGIN,
+  GOOGLE_FONTS_FILE_ORIGIN,
+  INFER_REMOTE_IMAGE_RE,
+  REMOTE_FONT_CONFIG_RE,
+  REMOTE_IMAGE_CONFIG_RE,
+  buildGoogleFontsCss2UrlsFromConfig,
+  recognizeStartFontAssetScript,
+} from "./external-asset-demand-contract";
+import {
   canonicalExternalAssetKey,
   redactExternalAssetUrlForLog,
   validateExternalAssetUrl,
@@ -85,10 +98,6 @@ export type StaticExternalAssetPlan = Readonly<{
   precheckMs: number;
 }>;
 
-const ASTRO_CONFIG_RE = /^astro\.config\.(?:mjs|js|ts|mts)$/;
-const REMOTE_IMAGE_CONFIG_RE = /\b(?:domains|remotePatterns)\s*:/;
-const REMOTE_FONT_CONFIG_RE = /\b(?:fontProviders|fonts)\s*[:.(]/;
-const INFER_REMOTE_IMAGE_RE = /\b(?:inferSize|inferRemoteSize)\b/;
 const ASTRO_ASSETS_IMPORT_RE =
   /from\s+["']astro:assets["']|\bimport\s*\(\s*["']astro:assets["']\s*\)/;
 const CODE_FILE_RE = /\.(?:astro|tsx|ts|jsx|js|mjs|mts)$/i;
@@ -97,11 +106,6 @@ const HTTPS_URL_RE = /https:\/\/[^\s"'`<>()[\]{},;]+/g;
 const MARKDOWN_IMG_URL_RE = /!\[[^\]]*]\(\s*(https:\/\/[^)\s]+)\s*\)/g;
 const FRONTMATTER_IMAGE_RE =
   /^\s*(?:image|heroImage|cover|coverImage|ogImage|thumbnail|banner)\s*:\s*['"]?(https:\/\/[^\s'"]+)['"]?/gm;
-const GOOGLE_FONTS_CATALOG_URL = "https://fonts.google.com/metadata/fonts";
-const GOOGLE_FONTS_CSS_ORIGIN = "https://fonts.googleapis.com";
-const GOOGLE_FONTS_FILE_ORIGIN = "https://fonts.gstatic.com";
-const FONTSOURCE_CATALOG_URL = "https://api.fontsource.org/v1/fonts";
-const FONTSOURCE_CDN_ORIGIN = "https://cdn.jsdelivr.net";
 
 const ESTIMATED_IMAGE_BYTES = 120 * 1024;
 const ESTIMATED_FONT_BYTES = 80 * 1024;
@@ -156,40 +160,7 @@ function cleanExtractedUrl(raw: string): string {
 function detectStartBuildFontScript(
   files: readonly StaticExternalAssetSourceFile[],
 ): string | null {
-  const pkg = files.find((f) => f.path === "package.json");
-  if (!pkg || files.some((f) => ASTRO_CONFIG_RE.test(f.path))) return null;
-  let parsed: {
-    dependencies?: Record<string, unknown>;
-    scripts?: Record<string, unknown>;
-  };
-  try {
-    parsed = JSON.parse(pkg.content) as typeof parsed;
-  } catch {
-    return null;
-  }
-  if (!parsed?.dependencies?.["@tanstack/react-start"]) return null;
-  const buildScript = parsed.scripts?.build;
-  if (typeof buildScript !== "string") return null;
-  const preName = /^(?:pnpm|npm|bun) run ([\w:-]+) && vite build$/.exec(
-    buildScript,
-  )?.[1];
-  if (!preName || !parsed.scripts || !Object.hasOwn(parsed.scripts, preName)) {
-    return null;
-  }
-  const preCmd = parsed.scripts[preName];
-  if (typeof preCmd !== "string") return null;
-  const scriptPath = /^tsx (scripts\/[\w-]+\.[cm]?[jt]sx?)$/.exec(preCmd)?.[1];
-  if (!scriptPath) return null;
-  const scriptFile = files.find((f) => f.path === scriptPath);
-  if (
-    scriptFile &&
-    /\bfetch\s*\(\s*['"]https:\/\/fonts\.googleapis\.com\/css2?\?/.test(
-      scriptFile.content,
-    )
-  ) {
-    return scriptPath;
-  }
-  return null;
+  return recognizeStartFontAssetScript(files) ?? null;
 }
 
 function parseConfiguredImageHosts(configSource: string): {
@@ -235,21 +206,7 @@ function matchesConfiguredImageHost(
 }
 
 function extractGoogleFontCssUrls(configSource: string): string[] {
-  if (!/\bfontProviders\s*\.\s*google\s*\(/.test(configSource)) return [];
-  const urls: string[] = [];
-  // Best-effort extraction of family names declared under `fonts: [...]`.
-  const nameRe = /\bname\s*:\s*["']([A-Za-z0-9 +_-]{1,64})["']/g;
-  const families = new Set<string>();
-  let m: RegExpExecArray | null;
-  while ((m = nameRe.exec(configSource)) !== null) {
-    const raw = m[1]!.trim();
-    if (raw) families.add(raw);
-  }
-  for (const family of families) {
-    const encoded = encodeURIComponent(family).replace(/%20/g, "+");
-    urls.push(`${GOOGLE_FONTS_CSS_ORIGIN}/css2?family=${encoded}&display=swap`);
-  }
-  return urls;
+  return buildGoogleFontsCss2UrlsFromConfig(configSource);
 }
 
 function parseTsconfigAliases(

@@ -251,7 +251,7 @@ describe("theme-external-assets.service", () => {
   });
 
   it("stops and returns needs_additional_origins when CSS references an unapproved font host", async () => {
-    const cssUrl = "https://fonts.googleapis.com/css2?family=Inter&display=swap";
+    const cssUrl = "https://fonts.googleapis.com/css2?family=Inter:wght@400";
     const cssBody = new TextEncoder().encode(
       `@font-face { font-family: 'Inter'; src: url(https://cdn-fonts.other.example/inter.woff2) format('woff2'); }`,
     );

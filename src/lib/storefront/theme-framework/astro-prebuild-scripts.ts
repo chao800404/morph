@@ -176,9 +176,14 @@ export function planAstroPrebuildScripts(
 }
 
 /**
- * Node `--import` preload source that blocks outbound network access during
- * controlled offline prebuild script execution (`fetch`, `http`, `https`,
- * `net.connect` / `tls.connect` / `dgram.createSocket`).
+ * Node `--import` preload source that blocks outbound network access (`fetch`,
+ * `http`, `https`, `net.connect`, `tls.connect`, `dgram.createSocket`) and
+ * child-process spawning (`child_process`: `exec`, `execSync`, `execFile`,
+ * `execFileSync`, `spawn`, `spawnSync`, `fork`) during controlled offline
+ * prebuild script execution.
+ *
+ * Defense-in-depth only — never rely on this preload alone without container
+ * or OS-level isolation.
  */
 export function prebuildOfflinePreloadSource(): string {
   return `import http from "node:http";
@@ -186,10 +191,15 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import dgram from "node:dgram";
+import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 
 function blockNetwork(api) {
   throw new Error(\`NATIVE_PREBUILD_NETWORK_BLOCKED: outbound network access (\${api}) is disabled during controlled prebuild execution.\`);
+}
+
+function blockChildProcess(api) {
+  throw new Error(\`NATIVE_PREBUILD_SUBPROCESS_BLOCKED: child process spawning (\${api}) is disabled during controlled prebuild execution.\`);
 }
 
 globalThis.fetch = async function blockedFetch() {
@@ -218,6 +228,27 @@ tls.connect = function blockedTlsConnect() {
 };
 dgram.createSocket = function blockedDgramCreateSocket() {
   blockNetwork("dgram.createSocket");
+};
+childProcess.exec = function blockedExec() {
+  blockChildProcess("exec");
+};
+childProcess.execSync = function blockedExecSync() {
+  blockChildProcess("execSync");
+};
+childProcess.execFile = function blockedExecFile() {
+  blockChildProcess("execFile");
+};
+childProcess.execFileSync = function blockedExecFileSync() {
+  blockChildProcess("execFileSync");
+};
+childProcess.spawn = function blockedSpawn() {
+  blockChildProcess("spawn");
+};
+childProcess.spawnSync = function blockedSpawnSync() {
+  blockChildProcess("spawnSync");
+};
+childProcess.fork = function blockedFork() {
+  blockChildProcess("fork");
 };
 syncBuiltinESMExports();
 `;

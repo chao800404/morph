@@ -314,4 +314,25 @@ export default defineConfig({
       ]),
     ).toBe(true);
   });
+
+  it("builds unifont-exact Google Fonts CSS2 URLs with weights and italic styles", () => {
+    const plan = analyzeStaticBuildTimeExternalAssets([
+      {
+        path: "astro.config.ts",
+        content: `import { defineConfig, fontProviders } from "astro/config";
+export default defineConfig({
+  fonts: [{
+    provider: fontProviders.google(),
+    name: "Google Sans Code",
+    weights: [300, 400, 500, 600, 700],
+    styles: ["normal", "italic"],
+    cssVariable: "--font-google-sans-code",
+  }],
+});`,
+      },
+    ]);
+    expect(plan.candidates.map((c) => c.url)).toContain(
+      "https://fonts.googleapis.com/css2?family=Google%20Sans%20Code:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700",
+    );
+  });
 });
