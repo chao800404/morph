@@ -200,7 +200,7 @@ const PREVIEW_VITE_BINS = registeredThemeToolchains().flatMap((toolchain) => [
 ]);
 /** The same server, started from a Theme's own installed packages. */
 const PREVIEW_DEPENDENCY_BIN = new RegExp(
-  `${THEME_DEPENDENCY_ROOT}/[0-9a-f]{64}/node_modules/\\.bin/astro dev`,
+  `${THEME_DEPENDENCY_ROOT}/[0-9a-f]{64}/node_modules/\\.bin/(?:vite|astro dev)(?![\\w-])`,
 );
 function isPreviewViteCommand(command: string | undefined): boolean {
   return Boolean(

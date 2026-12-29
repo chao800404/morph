@@ -1749,6 +1749,31 @@ describe("checking on a preview someone is watching", () => {
     ).resolves.toBe(true);
   });
 
+  it.each(["vite", "astro dev"])(
+    "knows the Theme's own %s as the server that is running",
+    async (bin) => {
+      const harness = createSession("silent");
+      (harness.session as { listProcesses?: unknown }).listProcesses =
+        async () => [
+          {
+            id: "own",
+            command: `/opt/morph-deps/${"a".repeat(64)}/node_modules/.bin/${bin} --config vite.preview.config.ts`,
+            status: "running",
+          },
+        ];
+      const server = new CloudflareSandboxVitePreviewServer({
+        sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
+      });
+
+      await expect(
+        server.isServing({
+          previewId: "preview-1",
+          previewHostname: "preview.example.com",
+        }),
+      ).resolves.toBe(true);
+    },
+  );
+
   it("does not call a preview gone just because no address is listed", async () => {
     // Measured against a local sandbox whose preview URL answered 200
     // throughout: the runtime lists no forwardable ports at all. Reading that
