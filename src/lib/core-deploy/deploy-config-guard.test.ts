@@ -9,6 +9,7 @@ import {
   checkSourceConfig,
 } from "./deploy-config-guard";
 import { parseDeployTarget, type DeployTarget } from "./deploy-target";
+import { THEME_WORKER_SERVICES_VAR, themeWorkerServiceVars } from "../storefront/service/theme-worker-services";
 import {
   deriveMorphSelfResources,
   MORPH_SELF_RESOURCES_VAR,
@@ -146,13 +147,14 @@ describe("the deploy redirect", () => {
   });
 });
 
-/** The source as the build emits it: vite.config.ts adds the self-resources var. */
+/** The source as the build emits it: vite.config.ts adds the derived vars. */
 function built(source: Record<string, unknown>): Record<string, unknown> {
   return {
     ...source,
     vars: {
       ...(source.vars as object),
       [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+      ...themeWorkerServiceVars(source),
     },
   };
 }
@@ -196,6 +198,18 @@ describe("the artifact guard", () => {
   it("refuses an artifact without the self-resources var the build adds", () => {
     const problems = checkArtifactConfig(artifact({ vars: source.vars }), source, TARGET, sourcePath);
     expect(problems).toEqual([expect.stringContaining("vars differ")]);
+  });
+
+  it("holds the artifact to the Theme Workers the source binds", () => {
+    const services = [{ binding: "THEME_WORKER", service: "morph-theme-sf-1" }];
+    const bound = { ...source, services: [...((source.services as unknown[]) ?? []), ...services] };
+    const good = { ...artifact(), ...built(bound) };
+    expect(checkArtifactConfig(good, bound, TARGET, sourcePath)).toEqual([]);
+    const { [THEME_WORKER_SERVICES_VAR]: _dropped, ...vars } = good.vars as Record<string, unknown>;
+    expect(_dropped).toBeTypeOf("string");
+    expect(checkArtifactConfig({ ...good, vars }, bound, TARGET, sourcePath)).toEqual([
+      expect.stringContaining("vars differ"),
+    ]);
   });
 
   it("refuses a self-resources var that is not what the source derives", () => {

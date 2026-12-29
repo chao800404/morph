@@ -7,6 +7,7 @@ import {
   MORPH_SELF_RESOURCES_VAR,
   serializeMorphSelfResources,
 } from "../storefront/site-bindings/morph-self-resources";
+import { themeWorkerServiceVars } from "../storefront/service/theme-worker-services";
 
 /**
  * The effective-config guard for a Core deploy (design 2, option B).
@@ -318,12 +319,13 @@ export function checkArtifactConfig(
   if (artifact.topLevelName !== undefined && artifact.topLevelName !== target.workerName) {
     problems.push(`${ARTIFACT_CONFIG_PATH}: topLevelName is ${JSON.stringify(artifact.topLevelName)}.`);
   }
-  // The build adds exactly one var: Morph's own resources, derived by
-  // vite.config.ts from this same config (site-bindings deny list). It is
-  // recomputed here from the source, so it must match byte for byte.
+  // The build adds only vars vite.config.ts derives from this same config:
+  // Morph's own resources (site-bindings deny list) and the storefront Workers
+  // it binds. They are recomputed here, so they must match byte for byte.
   const sourceVars = {
     ...(isObject(source) && isObject(source.vars) ? source.vars : {}),
     [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+    ...themeWorkerServiceVars(source),
   };
   const artifactVars = isObject(artifact.vars) ? artifact.vars : {};
   if (stableJson(sourceVars) !== stableJson(artifactVars)) {
