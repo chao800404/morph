@@ -153,4 +153,47 @@ describe("external-asset-container-runner", () => {
     ).rejects.toThrow(/EXTERNAL_ASSET_CONTAINER_FAILED/);
     expect(destroy).toHaveBeenCalledTimes(1);
   });
+
+  it("refuses empty/non-https origins and corrupt container result JSON while destroying session", async () => {
+    const openSession = vi.fn();
+    const acquireNoOrigin = createBuildContainerExternalAssetAcquirer({
+      openSession,
+      blobStore: makeBlobStore(),
+    });
+    await expect(
+      acquireNoOrigin({
+        storefrontId: "sf-1",
+        themeId: "th-1",
+        expectedSourceGeneration: 1,
+        approvedOrigins: [],
+        requests: [{ url: validEntry.requestUrl, expectedKind: "image" }],
+        previousEntries: [],
+        knownDigests: [],
+      }),
+    ).rejects.toThrow(/EXTERNAL_ASSET_ORIGIN_UNAUTHORIZED/);
+    expect(openSession).not.toHaveBeenCalled();
+
+    const destroy = vi.fn(async () => {});
+    const acquireCorrupt = createBuildContainerExternalAssetAcquirer({
+      openSession: async () => ({
+        writeFile: async () => {},
+        exec: async () => ({ success: true, exitCode: 0 }),
+        readFile: async () => ({ content: "{not-json" }),
+        destroy,
+      }),
+      blobStore: makeBlobStore(),
+    });
+    await expect(
+      acquireCorrupt({
+        storefrontId: "sf-1",
+        themeId: "th-1",
+        expectedSourceGeneration: 1,
+        approvedOrigins: ["https://images.unsplash.com"],
+        requests: [{ url: validEntry.requestUrl, expectedKind: "image" }],
+        previousEntries: [],
+        knownDigests: [],
+      }),
+    ).rejects.toThrow(/EXTERNAL_ASSET_CONTAINER_RESULT_INVALID|JSON|SyntaxError/i);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -3,6 +3,11 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  decodeSourcePack,
+  encodeSourcePack,
+  SOURCE_PACK_MIN_FILES,
+} from "@/lib/storefront/storage/theme-source-pack";
 import type { ThemeSourceBlobStore } from "@/lib/storefront/storage/theme-storage.types";
 import {
   ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
@@ -11,25 +16,32 @@ import {
 } from "./astro-prebuild-scripts";
 
 /**
- * Controlled prebuild generated-asset caching and restoration for Astro Live
- * Preview and Builds.
+ * Controlled per-step prebuild generated-asset caching and restoration for
+ * Astro Live Preview and Builds.
  *
  * Design principles:
  * - Reuses Morph's existing immutable `ThemeSourceBlobStore` (SHA-256 deduped,
- *   zero new R2 bucket) plus a lightweight manifest/pointer prefix
- *   (`theme-prebuild-cache/v1/<scope>/...`) following `r2-preview-vite-cache-store.ts`.
+ *   zero new R2 bucket) and existing `MSP1` pack encoder/decoder
+ *   (`theme-source-pack.ts`) under `theme-prebuild-cache/v1/<scope>/...`.
  * - Never executes unvalidated shell strings or skips invalid `prebuild`.
- * - Runs validated literal `node scripts/<name>.{mjs,cjs,js}` scripts with
- *   `.morph/prebuild-offline-preload.mjs` (blocking network + `child_process`
- *   as defense-in-depth alongside container isolation) and credential-free env.
- * - Conservative cache invalidation:
- *   - If script source text cannot be proven independent of `src/`, ALL text
- *     and binary inputs are included in `cacheKey`.
- *   - If scripts only reference paths outside `src/` (e.g. `public/`, root
- *     data files), ordinary edits inside `src/` keep `cacheKey` intact and
- *     avoid re-running expensive image/OG generators.
- * - Records generated paths in `.morph/prebuild-generated-files.json` so
- *   generated assets never contaminate authored customer source files.
+ * - Executes validated literal `node scripts/<name>.{mjs,cjs,js}` scripts
+ *   sequentially with `.morph/prebuild-offline-preload.mjs` (blocking network +
+ *   `child_process` as defense-in-depth, plus FS read/dir tracing).
+ * - Per-step recorded dependency caching:
+ *   - `stepBaseKey` hashes node major, lockfiles, `package.json`, script source,
+ *     and static relative imports.
+ *   - Recorded `tracedFiles` + `tracedDirs` (complete sorted listings + digests,
+ *     catching add/delete/rename/modify) + `priorOutputPaths` compute each step's
+ *     exact `stepCacheKey`. Unrelated `src/` or CSS edits stay cache hits.
+ *   - Falls back conservatively to hashing all workspace files when a script uses
+ *     `eval`, `new Function`, dynamic `import()`, or writes outputs with zero
+ *     observed FS reads.
+ * - Chunked MSP1 packs (`<= 8 MiB` per pack, single files `<= 2 MiB`):
+ *   - Restores sequentially one pack at a time (bounded memory), verifying
+ *     every file's SHA-256 and falling back per-file to immutable blobs if a
+ *     pack is missing or corrupt.
+ * - Atomic publication: step manifests/traces publish only after exit 0 and
+ *   validation; composite revision records publish only after ALL steps pass.
  * - Never enables automatic R2 deletion.
  */
 
@@ -38,9 +50,18 @@ export const PREBUILD_GENERATED_MANIFEST_PATH =
 
 const PREBUILD_CACHE_PREFIX = "theme-prebuild-cache/v1";
 const PREBUILD_CACHE_FORMAT = 1;
+const PREBUILD_TRACE_FORMAT = 2;
+const PREBUILD_REVISION_FORMAT = 2;
 const SCOPE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const REVISION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const BLOB_PUT_CONCURRENCY = 8;
+const BLOB_GET_CONCURRENCY = 8;
+
+/** Keep each MSP1 pack <= 8 MiB (half of `SOURCE_PACK_MAX_BYTES = 16 MiB`). */
+export const PREBUILD_PACK_MAX_BYTES = 8 * 1024 * 1024;
+/** Files larger than 2 MiB stay individual immutable blobs outside packs. */
+export const PREBUILD_PACK_MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024;
 
 export const DEFAULT_PREBUILD_GENERATED_LIMITS = Object.freeze({
   maxFiles: 3_000,
@@ -62,14 +83,44 @@ export type PrebuildGeneratedFileEntry = Readonly<{
   sizeBytes: number;
 }>;
 
+export type PrebuildPackRef = Readonly<{
+  digest: string;
+  sizeBytes: number;
+  fileCount: number;
+}>;
+
+export type PrebuildTracedDir = Readonly<{
+  path: string;
+  recursive: boolean;
+}>;
+
+export type PrebuildStepTrace = Readonly<{
+  format: 2;
+  stepBaseKey: string;
+  tracedFiles: readonly string[];
+  tracedDirs: readonly PrebuildTracedDir[];
+  conservativeAll: boolean;
+  updatedAt: string;
+}>;
+
+export type PrebuildRevisionRecord = Readonly<{
+  format: 2;
+  compositeCacheKey: string;
+  steps: readonly Readonly<{ script: string; cacheKey: string }>[];
+  updatedAt: string;
+}>;
+
 export type PrebuildGeneratedAssetManifest = Readonly<{
   format: 1;
   cacheKey: string;
+  stepBaseKey?: string;
+  script?: string;
   scripts: readonly string[];
   createdAt: string;
   totalBytes: number;
   files: readonly PrebuildGeneratedFileEntry[];
-  /** True when script analysis conservatively hashed `src/` too. */
+  packs?: readonly PrebuildPackRef[];
+  /** True when dependency analysis conservatively hashed `src/` too. */
   dependsOnSrc: boolean;
 }>;
 
@@ -89,6 +140,30 @@ export type PrebuildGeneratedAssetCacheStore = Readonly<{
     revisionId: string,
     cacheKey: string,
   ): Promise<void>;
+  getStepTrace?(
+    scope: string,
+    stepBaseKey: string,
+  ): Promise<PrebuildStepTrace | null>;
+  putStepTrace?(
+    scope: string,
+    stepBaseKey: string,
+    trace: PrebuildStepTrace,
+  ): Promise<void>;
+  getPack?(scope: string, packDigest: string): Promise<Uint8Array | null>;
+  putPack?(
+    scope: string,
+    packDigest: string,
+    bytes: Uint8Array,
+  ): Promise<void>;
+  getRevisionRecord?(
+    scope: string,
+    revisionId: string,
+  ): Promise<PrebuildRevisionRecord | null>;
+  putRevisionRecord?(
+    scope: string,
+    revisionId: string,
+    record: PrebuildRevisionRecord,
+  ): Promise<void>;
 }>;
 
 export type PrebuildR2Ops = {
@@ -104,6 +179,18 @@ export type PrebuildStepTiming = Readonly<{
   ms: number;
 }>;
 
+export type PrebuildStepResult = Readonly<{
+  script: string;
+  status: "cache-hit" | "generated";
+  cacheKey: string;
+  ms: number;
+  fileCount: number;
+  packCount: number;
+  tracedFileCount: number;
+  tracedDirCount: number;
+  conservativeAll: boolean;
+}>;
+
 export type PrebuildProgressEvent = Readonly<{
   phase: "checking-cache" | "restoring" | "running-script" | "storing" | "done";
   message: string;
@@ -116,6 +203,7 @@ export type EnsurePrebuildGeneratedAssetsResult =
   | Readonly<{
       status: "none";
       generatedFiles: readonly PrebuildGeneratedFileEntry[];
+      stepResults: readonly PrebuildStepResult[];
       r2Ops: PrebuildR2Ops;
       elapsedMs: number;
     }>
@@ -125,6 +213,7 @@ export type EnsurePrebuildGeneratedAssetsResult =
       dependsOnSrc: boolean;
       generatedFiles: readonly PrebuildGeneratedFileEntry[];
       restoredCount: number;
+      stepResults: readonly PrebuildStepResult[];
       r2Ops: PrebuildR2Ops;
       elapsedMs: number;
     }>
@@ -134,6 +223,7 @@ export type EnsurePrebuildGeneratedAssetsResult =
       dependsOnSrc: boolean;
       generatedFiles: readonly PrebuildGeneratedFileEntry[];
       stepTimings: readonly PrebuildStepTiming[];
+      stepResults: readonly PrebuildStepResult[];
       r2Ops: PrebuildR2Ops;
       elapsedMs: number;
     }>
@@ -147,9 +237,21 @@ export type EnsurePrebuildGeneratedAssetsResult =
     }>;
 
 type R2CacheBucketLike = {
-  get(key: string): Promise<{ text(): Promise<string> } | null>;
-  put(key: string, value: string): Promise<unknown>;
+  get(
+    key: string,
+  ): Promise<{ text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  put(key: string, value: string | Uint8Array): Promise<unknown>;
 };
+
+const LOCKFILE_RE = /^(?:package-lock\.json|pnpm-lock\.yaml|bun\.lockb?)$/;
+const IGNORED_TOP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".morph",
+  ".wrangler",
+  ".astro",
+  "dist",
+]);
 
 function assertScope(scope: string): string {
   if (!SCOPE_RE.test(scope)) {
@@ -172,6 +274,60 @@ function assertRevisionId(revisionId: string): string {
   return revisionId;
 }
 
+function sha256Hex(bytes: Uint8Array | string): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function isSafeGeneratedRelativePath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/");
+  if (
+    !normalized ||
+    normalized.startsWith("/") ||
+    normalized.includes("\0") ||
+    normalized.endsWith("/")
+  ) {
+    return false;
+  }
+  const segs = normalized.split("/");
+  if (
+    segs.some(
+      (seg) =>
+        seg === "" ||
+        seg === "." ||
+        seg === ".." ||
+        seg === "node_modules" ||
+        seg === ".git" ||
+        seg === ".morph" ||
+        seg === ".wrangler",
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isSafeTracedPath(relPath: string, allowRoot: boolean): boolean {
+  const normalized = relPath.replace(/\\/g, "/");
+  if (allowRoot && normalized === ".") return true;
+  return isSafeGeneratedRelativePath(normalized);
+}
+
+function isValidPackRef(p: unknown): p is PrebuildPackRef {
+  const r = p as Partial<PrebuildPackRef> | null;
+  return Boolean(
+    r &&
+      typeof r.digest === "string" &&
+      HEX64_RE.test(r.digest) &&
+      typeof r.sizeBytes === "number" &&
+      Number.isSafeInteger(r.sizeBytes) &&
+      r.sizeBytes >= 8 &&
+      r.sizeBytes <= PREBUILD_PACK_MAX_BYTES &&
+      typeof r.fileCount === "number" &&
+      Number.isSafeInteger(r.fileCount) &&
+      r.fileCount > 0,
+  );
+}
+
 function isValidManifest(
   value: unknown,
   expectedCacheKey?: string,
@@ -192,6 +348,9 @@ function isValidManifest(
   ) {
     return false;
   }
+  if (m.packs !== undefined && (!Array.isArray(m.packs) || !m.packs.every(isValidPackRef))) {
+    return false;
+  }
   return m.files.every(
     (f) =>
       f &&
@@ -205,11 +364,64 @@ function isValidManifest(
   );
 }
 
+function isValidStepTrace(
+  value: unknown,
+  expectedBaseKey?: string,
+): value is PrebuildStepTrace {
+  const t = value as Partial<PrebuildStepTrace> | null;
+  if (
+    !t ||
+    t.format !== PREBUILD_TRACE_FORMAT ||
+    typeof t.stepBaseKey !== "string" ||
+    !HEX64_RE.test(t.stepBaseKey) ||
+    (expectedBaseKey !== undefined && t.stepBaseKey !== expectedBaseKey) ||
+    !Array.isArray(t.tracedFiles) ||
+    !Array.isArray(t.tracedDirs) ||
+    typeof t.conservativeAll !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    !t.tracedFiles.every(
+      (p) => typeof p === "string" && isSafeTracedPath(p, false),
+    )
+  ) {
+    return false;
+  }
+  return t.tracedDirs.every(
+    (d) =>
+      d &&
+      typeof d.path === "string" &&
+      isSafeTracedPath(d.path, true) &&
+      typeof d.recursive === "boolean",
+  );
+}
+
+function isValidRevisionRecord(value: unknown): value is PrebuildRevisionRecord {
+  const r = value as Partial<PrebuildRevisionRecord> | null;
+  return Boolean(
+    r &&
+      r.format === PREBUILD_REVISION_FORMAT &&
+      typeof r.compositeCacheKey === "string" &&
+      HEX64_RE.test(r.compositeCacheKey) &&
+      Array.isArray(r.steps) &&
+      r.steps.length > 0 &&
+      r.steps.every(
+        (s) =>
+          s &&
+          typeof s.script === "string" &&
+          s.script.length > 0 &&
+          typeof s.cacheKey === "string" &&
+          HEX64_RE.test(s.cacheKey),
+      ),
+  );
+}
+
 /**
- * R2 adapter storing only small JSON manifests and revision pointers under
- * `theme-prebuild-cache/v1/<scope>/...`. File contents live inside the
- * existing immutable `ThemeSourceBlobStore` (zero duplicate storage, no
- * automatic deletion).
+ * R2 adapter storing small manifests, step dependency traces, revision records,
+ * and chunked MSP1 packs under `theme-prebuild-cache/v1/<scope>/...`. Single
+ * immutable blobs live inside the existing `ThemeSourceBlobStore` (zero new
+ * bucket, zero duplicate storage across revisions, no automatic deletion).
  */
 export function r2PrebuildGeneratedAssetCacheStore(
   bucket: unknown,
@@ -217,6 +429,10 @@ export function r2PrebuildGeneratedAssetCacheStore(
   const r2 = bucket as R2CacheBucketLike;
   const manifestKey = (scope: string, cacheKey: string) =>
     `${PREBUILD_CACHE_PREFIX}/${assertScope(scope)}/keys/${assertHex64(cacheKey)}/manifest.json`;
+  const traceKey = (scope: string, stepBaseKey: string) =>
+    `${PREBUILD_CACHE_PREFIX}/${assertScope(scope)}/steps/${assertHex64(stepBaseKey)}/trace.json`;
+  const packKey = (scope: string, packDigest: string) =>
+    `${PREBUILD_CACHE_PREFIX}/${assertScope(scope)}/packs/${assertHex64(packDigest)}.msp1`;
   const revKey = (scope: string, revisionId: string) =>
     `${PREBUILD_CACHE_PREFIX}/${assertScope(scope)}/revisions/${assertRevisionId(revisionId)}.json`;
 
@@ -241,10 +457,13 @@ export function r2PrebuildGeneratedAssetCacheStore(
       const obj = await r2.get(revKey(scope, revisionId));
       if (!obj) return null;
       try {
-        const parsed = JSON.parse(await obj.text()) as { cacheKey?: unknown };
-        return typeof parsed?.cacheKey === "string" &&
-          HEX64_RE.test(parsed.cacheKey)
-          ? parsed.cacheKey
+        const parsed = JSON.parse(await obj.text()) as {
+          cacheKey?: unknown;
+          compositeCacheKey?: unknown;
+        };
+        const candidate = parsed?.compositeCacheKey ?? parsed?.cacheKey;
+        return typeof candidate === "string" && HEX64_RE.test(candidate)
+          ? candidate
           : null;
       } catch {
         return null;
@@ -260,6 +479,57 @@ export function r2PrebuildGeneratedAssetCacheStore(
         }),
       );
     },
+    async getStepTrace(scope, stepBaseKey) {
+      const obj = await r2.get(traceKey(scope, stepBaseKey));
+      if (!obj) return null;
+      try {
+        const parsed: unknown = JSON.parse(await obj.text());
+        return isValidStepTrace(parsed, stepBaseKey) ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+    async putStepTrace(scope, stepBaseKey, trace) {
+      if (!isValidStepTrace(trace, stepBaseKey)) {
+        throw new Error("PREBUILD_STEP_TRACE_INVALID");
+      }
+      await r2.put(traceKey(scope, stepBaseKey), JSON.stringify(trace));
+    },
+    async getPack(scope, packDigest) {
+      const obj = await r2.get(packKey(scope, packDigest));
+      if (!obj) return null;
+      try {
+        return new Uint8Array(await obj.arrayBuffer());
+      } catch {
+        return null;
+      }
+    },
+    async putPack(scope, packDigest, bytes) {
+      assertHex64(packDigest);
+      if (bytes.byteLength > PREBUILD_PACK_MAX_BYTES) {
+        throw new Error("PREBUILD_PACK_SIZE_EXCEEDED");
+      }
+      if (sha256Hex(bytes) !== packDigest) {
+        throw new Error("PREBUILD_PACK_DIGEST_MISMATCH");
+      }
+      await r2.put(packKey(scope, packDigest), bytes);
+    },
+    async getRevisionRecord(scope, revisionId) {
+      const obj = await r2.get(revKey(scope, revisionId));
+      if (!obj) return null;
+      try {
+        const parsed: unknown = JSON.parse(await obj.text());
+        return isValidRevisionRecord(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+    async putRevisionRecord(scope, revisionId, record) {
+      if (!isValidRevisionRecord(record)) {
+        throw new Error("PREBUILD_REVISION_RECORD_INVALID");
+      }
+      await r2.put(revKey(scope, revisionId), JSON.stringify(record));
+    },
   };
 }
 
@@ -273,6 +543,14 @@ export function createDiskPrebuildStores(rootDir: string): {
 } {
   const blobsDir = path.join(rootDir, "blobs");
   const metaDir = path.join(rootDir, "meta");
+
+  const atomicWrite = async (target: string, data: string | Uint8Array) => {
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    if (typeof data === "string") await fs.writeFile(tmp, data, "utf8");
+    else await fs.writeFile(tmp, data);
+    await fs.rename(tmp, target);
+  };
 
   const blobStore: ThemeSourceBlobStore = {
     async putImmutable(blob) {
@@ -292,9 +570,7 @@ export function createDiskPrebuildStores(rootDir: string): {
       if (actual !== blob.digest) {
         throw new Error(`PREBUILD_BLOB_DIGEST_MISMATCH: ${blob.digest}`);
       }
-      const tmp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(tmp, bytes);
-      await fs.rename(tmp, target);
+      await atomicWrite(target, bytes);
       return true;
     },
     async getImmutable(digest) {
@@ -341,10 +617,7 @@ export function createDiskPrebuildStores(rootDir: string): {
         "keys",
         `${assertHex64(cacheKey)}.json`,
       );
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      const tmp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(tmp, JSON.stringify(manifest), "utf8");
-      await fs.rename(tmp, target);
+      await atomicWrite(target, JSON.stringify(manifest));
     },
     async getRevisionPointer(scope, revisionId) {
       const target = path.join(
@@ -356,10 +629,11 @@ export function createDiskPrebuildStores(rootDir: string): {
       try {
         const parsed = JSON.parse(await fs.readFile(target, "utf8")) as {
           cacheKey?: unknown;
+          compositeCacheKey?: unknown;
         };
-        return typeof parsed?.cacheKey === "string" &&
-          HEX64_RE.test(parsed.cacheKey)
-          ? parsed.cacheKey
+        const candidate = parsed?.compositeCacheKey ?? parsed?.cacheKey;
+        return typeof candidate === "string" && HEX64_RE.test(candidate)
+          ? candidate
           : null;
       } catch {
         return null;
@@ -372,62 +646,113 @@ export function createDiskPrebuildStores(rootDir: string): {
         "revisions",
         `${assertRevisionId(revisionId)}.json`,
       );
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      const tmp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(
-        tmp,
+      await atomicWrite(
+        target,
         JSON.stringify({
           format: PREBUILD_CACHE_FORMAT,
           cacheKey: assertHex64(cacheKey),
           updatedAt: new Date().toISOString(),
         }),
-        "utf8",
       );
-      await fs.rename(tmp, target);
+    },
+    async getStepTrace(scope, stepBaseKey) {
+      const target = path.join(
+        metaDir,
+        assertScope(scope),
+        "steps",
+        `${assertHex64(stepBaseKey)}.trace.json`,
+      );
+      try {
+        const parsed: unknown = JSON.parse(await fs.readFile(target, "utf8"));
+        return isValidStepTrace(parsed, stepBaseKey) ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+    async putStepTrace(scope, stepBaseKey, trace) {
+      if (!isValidStepTrace(trace, stepBaseKey)) {
+        throw new Error("PREBUILD_STEP_TRACE_INVALID");
+      }
+      const target = path.join(
+        metaDir,
+        assertScope(scope),
+        "steps",
+        `${assertHex64(stepBaseKey)}.trace.json`,
+      );
+      await atomicWrite(target, JSON.stringify(trace));
+    },
+    async getPack(scope, packDigest) {
+      const target = path.join(
+        metaDir,
+        assertScope(scope),
+        "packs",
+        `${assertHex64(packDigest)}.msp1`,
+      );
+      try {
+        return new Uint8Array(await fs.readFile(target));
+      } catch {
+        return null;
+      }
+    },
+    async putPack(scope, packDigest, bytes) {
+      assertHex64(packDigest);
+      if (bytes.byteLength > PREBUILD_PACK_MAX_BYTES) {
+        throw new Error("PREBUILD_PACK_SIZE_EXCEEDED");
+      }
+      if (sha256Hex(bytes) !== packDigest) {
+        throw new Error("PREBUILD_PACK_DIGEST_MISMATCH");
+      }
+      const target = path.join(
+        metaDir,
+        assertScope(scope),
+        "packs",
+        `${packDigest}.msp1`,
+      );
+      await atomicWrite(target, bytes);
+    },
+    async getRevisionRecord(scope, revisionId) {
+      const target = path.join(
+        metaDir,
+        assertScope(scope),
+        "revisions",
+        `${assertRevisionId(revisionId)}.json`,
+      );
+      try {
+        const parsed: unknown = JSON.parse(await fs.readFile(target, "utf8"));
+        return isValidRevisionRecord(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+    async putRevisionRecord(scope, revisionId, record) {
+      if (!isValidRevisionRecord(record)) {
+        throw new Error("PREBUILD_REVISION_RECORD_INVALID");
+      }
+      const target = path.join(
+        metaDir,
+        assertScope(scope),
+        "revisions",
+        `${assertRevisionId(revisionId)}.json`,
+      );
+      await atomicWrite(target, JSON.stringify(record));
     },
   };
 
   return { blobStore, cacheStore };
 }
 
-function sha256Hex(bytes: Uint8Array | string): string {
-  return crypto.createHash("sha256").update(bytes).digest("hex");
-}
-
-function isSafeGeneratedRelativePath(relPath: string): boolean {
-  const normalized = relPath.replace(/\\/g, "/");
-  if (
-    !normalized ||
-    normalized.startsWith("/") ||
-    normalized.includes("\0") ||
-    normalized.endsWith("/")
-  ) {
-    return false;
-  }
-  const segs = normalized.split("/");
-  if (
-    segs.some(
-      (seg) =>
-        seg === "" ||
-        seg === "." ||
-        seg === ".." ||
-        seg === "node_modules" ||
-        seg === ".git" ||
-        seg === ".morph" ||
-        seg === ".wrangler",
-    )
-  ) {
-    return false;
-  }
-  return true;
+function scriptUsesDynamicCode(scriptContent: string): boolean {
+  return (
+    /\beval\s*\(/.test(scriptContent) ||
+    /\bnew\s+Function\b/.test(scriptContent) ||
+    /\bimport\s*\(/.test(scriptContent)
+  );
 }
 
 /**
- * Returns true if any validated prebuild script references `src/` or uses
- * dynamic filesystem/import patterns that cannot be proven independent of
- * `src/` (e.g. `process.argv`, `eval`, `new Function`, dynamic `readdir(var)`).
- * Conservative by design: when in doubt, returns `true` so `src/` changes
- * invalidate the cache instead of risking stale assets.
+ * Legacy coarse-grained static dependency check (kept exported for existing
+ * callers and tests). Per-step runtime caching uses `stepBaseKey` + recorded
+ * FS traces (`PrebuildStepTrace`) for precision without sacrificing safety.
  */
 function scriptsDependOnSrc(
   scripts: readonly string[],
@@ -439,27 +764,67 @@ function scriptsDependOnSrc(
     if (
       /['"`]\.?\/?src(?:\/|['"`])/.test(content) ||
       /,\s*['"`]src['"`]/.test(content) ||
-      /\beval\s*\(|\bnew\s+Function\b/.test(content) ||
-      /\bprocess\.argv\b/.test(content) ||
-      /\bimport\s*\(/.test(content)
+      scriptUsesDynamicCode(content) ||
+      /\bprocess\.argv\b/.test(content)
     ) {
       return true;
     }
-    // Check direct local imports from `src/` or helper modules that cannot be verified.
     const relImportRe = /\bfrom\s*["']([^"']+)["']/g;
     let m: RegExpExecArray | null;
     while ((m = relImportRe.exec(content)) !== null) {
       const spec = m[1]!;
       if (spec.startsWith("node:") || !spec.startsWith(".")) continue;
       if (spec.includes("/src/") || spec.startsWith("../src")) return true;
-      // Local relative helper outside scripts/: conservatively depend on src/.
       return true;
     }
   }
   return false;
 }
 
-const LOCKFILE_RE = /^(?:package-lock\.json|pnpm-lock\.yaml|bun\.lockb?)$/;
+function collectStaticRelativeImports(
+  scriptPath: string,
+  filesByPath: ReadonlyMap<string, string>,
+): string[] {
+  const visited = new Set<string>();
+  const queue = [scriptPath];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const content = filesByPath.get(cur);
+    if (content === undefined) continue;
+    const relImportRe = /\bfrom\s*["']([^"']+)["']/g;
+    let m: RegExpExecArray | null;
+    while ((m = relImportRe.exec(content)) !== null) {
+      const spec = m[1]!;
+      if (spec.startsWith("node:") || !spec.startsWith(".")) continue;
+      const dir = path.posix.dirname(cur);
+      const base = path.posix.normalize(dir === "." ? spec : `${dir}/${spec}`);
+      for (const cand of [base, `${base}.mjs`, `${base}.js`, `${base}.cjs`]) {
+        if (filesByPath.has(cand) && !visited.has(cand)) {
+          queue.push(cand);
+          break;
+        }
+      }
+    }
+  }
+  return [...visited].sort();
+}
+
+function extractStaticLiteralWorkspacePaths(
+  scriptContent: string,
+  knownPaths: ReadonlySet<string>,
+): string[] {
+  const found = new Set<string>();
+  const litRe = /["'`]([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)["'`]/g;
+  let m: RegExpExecArray | null;
+  while ((m = litRe.exec(scriptContent)) !== null) {
+    const p = m[1]!.replace(/^\.\//, "");
+    if (knownPaths.has(p)) found.add(p);
+  }
+  return [...found].sort();
+}
+
 const CONFIG_FILE_RE =
   /^(?:package\.json|tsconfig\.json|astro\.config\.(?:mjs|js|ts|mts)|wrangler\.(?:jsonc|json|toml))$/;
 
@@ -508,11 +873,187 @@ export function computePrebuildGeneratedAssetsCacheKey(args: Readonly<{
   };
 }
 
+function computeStepBaseKey(args: {
+  script: string;
+  filesByPath: ReadonlyMap<string, string>;
+  binaryByPath: ReadonlyMap<string, PrebuildBinaryRef>;
+  nodeVersion?: string;
+}): string {
+  const importClosure = collectStaticRelativeImports(args.script, args.filesByPath);
+  const metaPaths = new Set<string>(importClosure);
+  for (const p of args.filesByPath.keys()) {
+    if (p === "package.json" || LOCKFILE_RE.test(p)) metaPaths.add(p);
+  }
+  const textMeta = [...metaPaths]
+    .sort()
+    .map((p) => [p, args.filesByPath.has(p) ? sha256Hex(args.filesByPath.get(p)!) : "missing"] as const);
+  const binLockMeta = [...args.binaryByPath.keys()]
+    .filter((p) => LOCKFILE_RE.test(p))
+    .sort()
+    .map((p) => {
+      const b = args.binaryByPath.get(p)!;
+      return [p, b.digest, b.sizeBytes] as const;
+    });
+  return sha256Hex(
+    JSON.stringify({
+      format: PREBUILD_TRACE_FORMAT,
+      nodeMajor: (args.nodeVersion ?? process.versions.node).split(".")[0],
+      script: args.script,
+      textMeta,
+      binLockMeta,
+    }),
+  );
+}
+
+async function listDirectSubdirsExcluding(
+  rootReal: string,
+  dirRel: string,
+  excludedDirs: ReadonlySet<string>,
+): Promise<string[]> {
+  const abs = dirRel === "." ? rootReal : path.join(rootReal, dirRel);
+  try {
+    const entries = await fs.readdir(abs, { withFileTypes: true });
+    const out: string[] = [];
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+      if (dirRel === "." && IGNORED_TOP_DIRS.has(ent.name)) continue;
+      if (ent.name === "node_modules" || ent.name === ".git") continue;
+      const childRel = dirRel === "." ? ent.name : `${dirRel}/${ent.name}`;
+      if (excludedDirs.has(childRel)) continue;
+      out.push(childRel);
+    }
+    return out.sort();
+  } catch {
+    return [];
+  }
+}
+
+async function computeStepCacheKeyFromTrace(args: {
+  rootReal: string;
+  stepBaseKey: string;
+  trace: PrebuildStepTrace;
+  textDigests: ReadonlyMap<string, string>;
+  binaryDigests: ReadonlyMap<string, string>;
+  priorOutputs: ReadonlyMap<string, string>;
+  excludedGeneratedPaths: ReadonlySet<string>;
+}): Promise<{ cacheKey: string; dependsOnSrc: boolean }> {
+  const lookupDigest = (p: string): string | null =>
+    args.textDigests.get(p) ??
+    args.binaryDigests.get(p) ??
+    args.priorOutputs.get(p) ??
+    null;
+
+  if (args.trace.conservativeAll) {
+    const allTexts = [...args.textDigests.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    const allBins = [...args.binaryDigests.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    const allPriors = [...args.priorOutputs.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    return {
+      cacheKey: sha256Hex(
+        JSON.stringify({
+          format: PREBUILD_TRACE_FORMAT,
+          stepBaseKey: args.stepBaseKey,
+          conservativeAll: true,
+          allTexts,
+          allBins,
+          allPriors,
+        }),
+      ),
+      dependsOnSrc: true,
+    };
+  }
+
+  let dependsOnSrc = false;
+  const fileEntries: Array<readonly [string, string]> = [];
+  for (const p of [...new Set(args.trace.tracedFiles)].sort()) {
+    if (args.excludedGeneratedPaths.has(p)) continue;
+    if (p.startsWith("src/")) dependsOnSrc = true;
+    fileEntries.push([p, lookupDigest(p) ?? "missing"]);
+  }
+
+  const allKnownInputPaths = new Map<string, string>();
+  for (const [p, d] of args.textDigests) allKnownInputPaths.set(p, d);
+  for (const [p, d] of args.binaryDigests) allKnownInputPaths.set(p, d);
+  for (const [p, d] of args.priorOutputs) allKnownInputPaths.set(p, d);
+
+  const dirEntries: Array<{
+    path: string;
+    recursive: boolean;
+    entries: Array<readonly [string, string]>;
+  }> = [];
+  const excludedGenDirs = new Set<string>();
+  for (const genPath of args.excludedGeneratedPaths) {
+    let cur = path.posix.dirname(genPath);
+    while (cur && cur !== ".") {
+      excludedGenDirs.add(cur);
+      cur = path.posix.dirname(cur);
+    }
+  }
+  // A dir is only excluded from empty-subdir fingerprinting if it holds NO authored/prior inputs.
+  for (const p of allKnownInputPaths.keys()) {
+    let cur = path.posix.dirname(p);
+    while (cur && cur !== ".") {
+      excludedGenDirs.delete(cur);
+      cur = path.posix.dirname(cur);
+    }
+  }
+
+  for (const dir of args.trace.tracedDirs) {
+    if (dir.path.startsWith("src/")) dependsOnSrc = true;
+    const prefix = dir.path === "." ? "" : `${dir.path}/`;
+    const items: Array<readonly [string, string]> = [];
+    for (const [p, d] of allKnownInputPaths) {
+      if (args.excludedGeneratedPaths.has(p)) continue;
+      if (prefix && !p.startsWith(prefix)) continue;
+      const rest = prefix ? p.slice(prefix.length) : p;
+      if (!dir.recursive && rest.includes("/")) continue;
+      items.push([p, d]);
+    }
+    // Also include direct subdirectory names (catches added/renamed/empty subdirs).
+    const subdirs = await listDirectSubdirsExcluding(
+      args.rootReal,
+      dir.path,
+      excludedGenDirs,
+    );
+    for (const sub of subdirs) {
+      items.push([sub, "dir"]);
+    }
+    items.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    dirEntries.push({
+      path: dir.path,
+      recursive: dir.recursive,
+      entries: items,
+    });
+  }
+  dirEntries.sort(
+    (a, b) =>
+      a.path.localeCompare(b.path) ||
+      Number(a.recursive) - Number(b.recursive),
+  );
+
+  return {
+    cacheKey: sha256Hex(
+      JSON.stringify({
+        format: PREBUILD_TRACE_FORMAT,
+        stepBaseKey: args.stepBaseKey,
+        conservativeAll: false,
+        fileEntries,
+        dirEntries,
+      }),
+    ),
+    dependsOnSrc,
+  };
+}
+
 async function listWorkspaceFilesWithStats(
   rootDir: string,
 ): Promise<Map<string, { size: number; mtimeMs: number }>> {
   const out = new Map<string, { size: number; mtimeMs: number }>();
-  const skipTop = new Set(["node_modules", ".git", ".morph", ".wrangler", ".astro", "dist"]);
   async function walk(dir: string, depth: number) {
     let entries;
     try {
@@ -521,7 +1062,7 @@ async function listWorkspaceFilesWithStats(
       return;
     }
     for (const entry of entries) {
-      if (depth === 0 && skipTop.has(entry.name)) continue;
+      if (depth === 0 && IGNORED_TOP_DIRS.has(entry.name)) continue;
       if (entry.name === "node_modules" || entry.name === ".git") continue;
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
@@ -587,63 +1128,297 @@ export async function readGeneratedPrebuildPaths(
   }
 }
 
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  let failed = false;
+  const run = async () => {
+    while (!failed && next < items.length) {
+      const idx = next;
+      next += 1;
+      try {
+        await worker(items[idx]!);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, limit), items.length) }, run),
+  );
+}
+
+async function writeVerifiedTarget(
+  rootReal: string,
+  entry: PrebuildGeneratedFileEntry,
+  bytes: Uint8Array,
+): Promise<boolean> {
+  if (bytes.byteLength !== entry.sizeBytes || sha256Hex(bytes) !== entry.digest) {
+    return false;
+  }
+  const target = path.resolve(rootReal, entry.path);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  const parentReal = await fs.realpath(path.dirname(target));
+  if (!isStrictlyInside(rootReal, parentReal) && parentReal !== rootReal) {
+    return false;
+  }
+  await fs.writeFile(target, bytes);
+  return true;
+}
+
 async function restoreFromManifest(args: {
   workspaceRoot: string;
   manifest: PrebuildGeneratedAssetManifest;
+  cacheStore: PrebuildGeneratedAssetCacheStore;
+  scope: string;
   blobStore: ThemeSourceBlobStore;
   authoredPaths: ReadonlySet<string>;
   r2Ops: PrebuildR2Ops;
+  disablePacks?: boolean;
   onProgress?: (event: PrebuildProgressEvent) => void;
-}): Promise<boolean> {
+  writeMarker?: boolean;
+}): Promise<{ ok: boolean; packsUsed: number; blobFallbacks: number }> {
   const rootReal = await fs.realpath(args.workspaceRoot);
-  let restored = 0;
   for (const entry of args.manifest.files) {
     if (
       !isSafeGeneratedRelativePath(entry.path) ||
       args.authoredPaths.has(entry.path)
     ) {
-      return false;
+      return { ok: false, packsUsed: 0, blobFallbacks: 0 };
     }
-    const target = path.resolve(rootReal, entry.path);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    const parentReal = await fs.realpath(path.dirname(target));
-    if (!isStrictlyInside(rootReal, parentReal) && parentReal !== rootReal) {
-      return false;
+  }
+
+  const entriesByDigest = new Map<string, PrebuildGeneratedFileEntry[]>();
+  for (const entry of args.manifest.files) {
+    let list = entriesByDigest.get(entry.digest);
+    if (!list) {
+      list = [];
+      entriesByDigest.set(entry.digest, list);
     }
-    args.r2Ops.gets += 1;
-    const bytes = await args.blobStore.getImmutable(entry.digest);
-    if (!bytes) return false;
-    args.r2Ops.getBytes += bytes.byteLength;
-    if (
-      bytes.byteLength !== entry.sizeBytes ||
-      sha256Hex(bytes) !== entry.digest
-    ) {
-      return false;
-    }
-    await fs.writeFile(target, bytes);
-    restored += 1;
-    if (restored % 200 === 0 || restored === args.manifest.files.length) {
+    list.push(entry);
+  }
+  const satisfiedPaths = new Set<string>();
+  let packsUsed = 0;
+
+  // 1) Restore sequentially one chunked MSP1 pack (<= 8 MiB) at a time.
+  if (
+    !args.disablePacks &&
+    args.manifest.packs &&
+    args.manifest.packs.length > 0 &&
+    args.cacheStore.getPack
+  ) {
+    for (const packRef of args.manifest.packs) {
+      args.r2Ops.gets += 1;
+      const packBytes = await args.cacheStore.getPack(args.scope, packRef.digest);
+      if (!packBytes) continue;
+      args.r2Ops.getBytes += packBytes.byteLength;
+      if (
+        packBytes.byteLength !== packRef.sizeBytes ||
+        sha256Hex(packBytes) !== packRef.digest
+      ) {
+        // Corrupt pack -> transparently fall back to single immutable blobs below.
+        continue;
+      }
+      const decoded = decodeSourcePack(packBytes);
+      if (decoded.size === 0) continue;
+      let packContributed = false;
+      for (const [digest, bytes] of decoded) {
+        const targets = entriesByDigest.get(digest);
+        if (!targets) continue;
+        for (const entry of targets) {
+          if (satisfiedPaths.has(entry.path)) continue;
+          if (await writeVerifiedTarget(rootReal, entry, bytes)) {
+            satisfiedPaths.add(entry.path);
+            packContributed = true;
+          }
+        }
+      }
+      if (packContributed) packsUsed += 1;
       args.onProgress?.({
         phase: "restoring",
-        message: `Restored ${restored} / ${args.manifest.files.length} generated preview assets from cache`,
-        stepIndex: restored,
+        message: `Restored ${satisfiedPaths.size} / ${args.manifest.files.length} generated preview assets from pack cache`,
+        stepIndex: satisfiedPaths.size,
         stepTotal: args.manifest.files.length,
       });
     }
   }
-  await writeGeneratedMarker(
-    args.workspaceRoot,
-    args.manifest.cacheKey,
-    args.manifest.files,
+
+  // 2) Fallback per-file for large files (> 2 MiB) or missing/corrupt packs.
+  const remaining = args.manifest.files.filter(
+    (entry) => !satisfiedPaths.has(entry.path),
   );
-  return true;
+  let blobFallbacks = 0;
+  if (remaining.length > 0) {
+    const remainingByDigest = new Map<string, PrebuildGeneratedFileEntry[]>();
+    for (const entry of remaining) {
+      let list = remainingByDigest.get(entry.digest);
+      if (!list) {
+        list = [];
+        remainingByDigest.set(entry.digest, list);
+      }
+      list.push(entry);
+    }
+    let failed = false;
+    await runWithConcurrency(
+      [...remainingByDigest.entries()],
+      BLOB_GET_CONCURRENCY,
+      async ([digest, targets]) => {
+        args.r2Ops.gets += 1;
+        const bytes = await args.blobStore.getImmutable(digest);
+        if (!bytes) {
+          failed = true;
+          return;
+        }
+        args.r2Ops.getBytes += bytes.byteLength;
+        for (const entry of targets) {
+          if (!(await writeVerifiedTarget(rootReal, entry, bytes))) {
+            failed = true;
+            return;
+          }
+          satisfiedPaths.add(entry.path);
+          blobFallbacks += 1;
+        }
+      },
+    );
+    if (failed || satisfiedPaths.size !== args.manifest.files.length) {
+      return { ok: false, packsUsed, blobFallbacks };
+    }
+  }
+
+  if (args.writeMarker !== false) {
+    await writeGeneratedMarker(
+      args.workspaceRoot,
+      args.manifest.cacheKey,
+      args.manifest.files,
+    );
+  }
+  return { ok: true, packsUsed, blobFallbacks };
+}
+
+function parseStepTraceJsonl(
+  raw: string,
+  selfOutputs: ReadonlySet<string>,
+  stepBaseKey: string,
+  scriptContent: string,
+  knownInputPaths: ReadonlySet<string>,
+): PrebuildStepTrace {
+  const tracedFiles = new Set<string>();
+  const tracedDirs = new Map<string, PrebuildTracedDir>();
+
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as {
+        kind?: unknown;
+        path?: unknown;
+        recursive?: unknown;
+      };
+      if (typeof parsed.path !== "string") continue;
+      if (parsed.kind === "file") {
+        if (!isSafeTracedPath(parsed.path, false)) continue;
+        if (selfOutputs.has(parsed.path)) continue;
+        tracedFiles.add(parsed.path);
+      } else if (parsed.kind === "dir") {
+        if (!isSafeTracedPath(parsed.path, true)) continue;
+        const recursive = parsed.recursive === true;
+        const existing = tracedDirs.get(parsed.path);
+        tracedDirs.set(parsed.path, {
+          path: parsed.path,
+          recursive: Boolean(existing?.recursive || recursive),
+        });
+      }
+    } catch {
+      // Ignore malformed trailing line.
+    }
+  }
+
+  // Merge literal workspace paths referenced in script (protects C++ native
+  // addons such as sharp/libvips that read files outside Node's fs module).
+  for (const lit of extractStaticLiteralWorkspacePaths(
+    scriptContent,
+    knownInputPaths,
+  )) {
+    if (!selfOutputs.has(lit)) tracedFiles.add(lit);
+  }
+
+  // Conservative fallback: dynamic eval/import OR outputs written with zero observed reads.
+  const hasObservedReads = tracedFiles.size > 0 || tracedDirs.size > 0;
+  const conservativeAll =
+    scriptUsesDynamicCode(scriptContent) || !hasObservedReads;
+
+  return {
+    format: PREBUILD_TRACE_FORMAT,
+    stepBaseKey,
+    tracedFiles: [...tracedFiles].sort(),
+    tracedDirs: [...tracedDirs.values()].sort(
+      (a, b) =>
+        a.path.localeCompare(b.path) ||
+        Number(a.recursive) - Number(b.recursive),
+    ),
+    conservativeAll,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Greedily packs distinct small generated blobs (`<= 2 MiB`) into chunked
+ * `MSP1` packs (`<= 8 MiB` each) using Morph's existing `encodeSourcePack`.
+ */
+async function storeChunkedPacks(args: {
+  scope: string;
+  cacheStore: PrebuildGeneratedAssetCacheStore;
+  uniqueBlobs: ReadonlyMap<string, Uint8Array>;
+  r2Ops: PrebuildR2Ops;
+}): Promise<PrebuildPackRef[]> {
+  if (!args.cacheStore.putPack) return [];
+  const smallEntries = [...args.uniqueBlobs.entries()]
+    .filter(([, bytes]) => bytes.byteLength <= PREBUILD_PACK_MAX_SINGLE_FILE_BYTES)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (smallEntries.length < SOURCE_PACK_MIN_FILES) return [];
+
+  const refs: PrebuildPackRef[] = [];
+  let bucket = new Map<string, Uint8Array>();
+  let bucketBytes = 0;
+
+  const flush = async () => {
+    if (bucket.size === 0) return;
+    const encoded = encodeSourcePack(bucket);
+    if (!encoded) {
+      bucket = new Map();
+      bucketBytes = 0;
+      return;
+    }
+    const digest = sha256Hex(encoded);
+    await args.cacheStore.putPack!(args.scope, digest, encoded);
+    args.r2Ops.puts += 1;
+    args.r2Ops.putBytes += encoded.byteLength;
+    refs.push({ digest, sizeBytes: encoded.byteLength, fileCount: bucket.size });
+    bucket = new Map();
+    bucketBytes = 0;
+  };
+
+  for (const [digest, bytes] of smallEntries) {
+    // Reserve generous room for MSP1 header + JSON index entry (~90 bytes/file).
+    const projected = bucketBytes + bytes.byteLength + 128;
+    if (bucket.size > 0 && projected > PREBUILD_PACK_MAX_BYTES) {
+      await flush();
+    }
+    bucket.set(digest, bytes);
+    bucketBytes += bytes.byteLength + 128;
+  }
+  await flush();
+  return refs;
 }
 
 /**
  * Ensures validated Astro `prebuild` generated assets are present inside
- * `workspaceRoot` — restoring from cache on hit (0 script runs, 0 PUTs) or
- * executing scripts once offline on miss and storing immutable deduplicated
- * blobs in `blobStore`.
+ * `workspaceRoot` using per-step recorded-dependency caching and chunked MSP1
+ * packs. Preserves exact script execution order and fails closed without
+ * polluting previous revisions on any failure or refusal.
  */
 export async function ensurePrebuildGeneratedAssets(args: Readonly<{
   workspaceRoot: string;
@@ -653,6 +1428,8 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
   revisionId?: string;
   cacheStore: PrebuildGeneratedAssetCacheStore;
   blobStore: ThemeSourceBlobStore;
+  knownDigests?: ReadonlySet<string>;
+  disablePacks?: boolean;
   nodeExecutable?: string;
   timeoutMs?: number;
   onProgress?: (event: PrebuildProgressEvent) => void;
@@ -675,6 +1452,7 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
     return {
       status: "none",
       generatedFiles: [],
+      stepResults: [],
       r2Ops,
       elapsedMs: Math.round(performance.now() - started),
     };
@@ -700,100 +1478,163 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
   const timeoutMs =
     args.timeoutMs ?? DEFAULT_PREBUILD_GENERATED_LIMITS.defaultTimeoutMs;
   const binaryFiles = args.binaryFiles ?? [];
-  const { cacheKey, dependsOnSrc } = computePrebuildGeneratedAssetsCacheKey({
-    scripts: prebuild.scripts,
-    files: args.files,
-    binaryFiles,
-  });
-  const authoredPaths = new Set<string>([
-    ...args.files.map((f) => f.path),
-    ...binaryFiles.map((b) => b.path),
-  ]);
+  const rootReal = await fs.realpath(args.workspaceRoot);
 
-  args.onProgress?.({
-    phase: "checking-cache",
-    message: "Checking cached generated assets…",
-  });
-  r2Ops.gets += 1;
-  const cachedManifest = await args.cacheStore.getManifest(args.scope, cacheKey);
-  if (cachedManifest) {
-    const restoredOk = await restoreFromManifest({
-      workspaceRoot: args.workspaceRoot,
-      manifest: cachedManifest,
-      blobStore: args.blobStore,
-      authoredPaths,
-      r2Ops,
-      onProgress: args.onProgress,
+  const filesByPath = new Map(args.files.map((f) => [f.path, f.content]));
+  const textDigests = new Map<string, string>();
+  for (const f of args.files) textDigests.set(f.path, sha256Hex(f.content));
+  const binaryByPath = new Map(binaryFiles.map((b) => [b.path, b]));
+  const binaryDigests = new Map(binaryFiles.map((b) => [b.path, b.digest]));
+  const authoredPaths = new Set<string>([
+    ...filesByPath.keys(),
+    ...binaryByPath.keys(),
+  ]);
+  const knownDigests = new Set<string>(args.knownDigests ?? []);
+
+  const priorOutputs = new Map<string, string>();
+  const allGeneratedByPath = new Map<string, PrebuildGeneratedFileEntry>();
+  const stepResults: PrebuildStepResult[] = [];
+  const stepTimings: PrebuildStepTiming[] = [];
+  const revisionSteps: Array<{ script: string; cacheKey: string }> = [];
+  let totalGeneratedBytes = 0;
+  let anyDependsOnSrc = false;
+  let anyGenerated = false;
+  let totalRestoredCount = 0;
+  const deadline = Date.now() + timeoutMs;
+  const nodeExe = args.nodeExecutable ?? process.execPath;
+
+  const prevMarkerPaths = await readGeneratedPrebuildPaths(rootReal);
+
+  for (let i = 0; i < prebuild.scripts.length; i += 1) {
+    const script = prebuild.scripts[i]!;
+    const stepStarted = performance.now();
+    const stepBaseKey = computeStepBaseKey({
+      script,
+      filesByPath,
+      binaryByPath,
     });
-    if (restoredOk) {
-      if (args.revisionId) {
-        r2Ops.puts += 1;
-        await args.cacheStore.putRevisionPointer(
-          args.scope,
-          args.revisionId,
-          cacheKey,
-        );
-      }
-      args.onProgress?.({
-        phase: "done",
-        message: `Loaded ${cachedManifest.files.length} cached generated assets`,
+
+    args.onProgress?.({
+      phase: "checking-cache",
+      message: `Checking cache (${i + 1}/${prebuild.scripts.length}): ${script}`,
+      stepIndex: i + 1,
+      stepTotal: prebuild.scripts.length,
+      script,
+    });
+
+    // 1) Try per-step recorded-dependency cache hit first.
+    let trace: PrebuildStepTrace | null = null;
+    if (args.cacheStore.getStepTrace) {
+      r2Ops.gets += 1;
+      trace = await args.cacheStore.getStepTrace(args.scope, stepBaseKey);
+    }
+    let stepCacheKey: string | null = null;
+    let stepDependsOnSrc = true;
+    if (trace) {
+      const computed = await computeStepCacheKeyFromTrace({
+        rootReal,
+        stepBaseKey,
+        trace,
+        textDigests,
+        binaryDigests,
+        priorOutputs,
+        excludedGeneratedPaths: prevMarkerPaths,
       });
+      stepCacheKey = computed.cacheKey;
+      stepDependsOnSrc = computed.dependsOnSrc;
+      r2Ops.gets += 1;
+      const manifest = await args.cacheStore.getManifest(
+        args.scope,
+        stepCacheKey,
+      );
+      if (manifest) {
+        const restored = await restoreFromManifest({
+          workspaceRoot: rootReal,
+          manifest,
+          cacheStore: args.cacheStore,
+          scope: args.scope,
+          blobStore: args.blobStore,
+          authoredPaths,
+          r2Ops,
+          disablePacks: args.disablePacks,
+          onProgress: args.onProgress,
+          writeMarker: false,
+        });
+        if (restored.ok) {
+          for (const entry of manifest.files) {
+            allGeneratedByPath.set(entry.path, entry);
+            priorOutputs.set(entry.path, entry.digest);
+            knownDigests.add(entry.digest);
+            totalGeneratedBytes += entry.sizeBytes;
+          }
+          totalRestoredCount += manifest.files.length;
+          anyDependsOnSrc = anyDependsOnSrc || manifest.dependsOnSrc;
+          revisionSteps.push({ script, cacheKey: stepCacheKey });
+          stepResults.push({
+            script,
+            status: "cache-hit",
+            cacheKey: stepCacheKey,
+            ms: Math.round(performance.now() - stepStarted),
+            fileCount: manifest.files.length,
+            packCount: restored.packsUsed,
+            tracedFileCount: trace.tracedFiles.length,
+            tracedDirCount: trace.tracedDirs.length,
+            conservativeAll: trace.conservativeAll,
+          });
+          continue;
+        }
+      }
+    }
+
+    // 2) Cache miss -> execute ONLY this step offline with FS read/dir tracing.
+    const resolvedScript = path.resolve(rootReal, script);
+    if (!isStrictlyInside(rootReal, resolvedScript)) {
       return {
-        status: "cache-hit",
-        cacheKey,
-        dependsOnSrc: cachedManifest.dependsOnSrc,
-        generatedFiles: cachedManifest.files,
-        restoredCount: cachedManifest.files.length,
+        status: "refused",
+        code: "NATIVE_PREBUILD_UNSUPPORTED",
+        message: `Prebuild script "${script}" escapes workspace root.`,
         r2Ops,
         elapsedMs: Math.round(performance.now() - started),
       };
     }
-  }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return {
+        status: "failed",
+        code: "NATIVE_PREBUILD_TIMEOUT",
+        message: `Prebuild exceeded ${timeoutMs} ms timeout before running ${script}.`,
+        r2Ops,
+        elapsedMs: Math.round(performance.now() - started),
+      };
+    }
 
-  // Cache miss (or incomplete cache) -> snapshot workspace, run validated scripts offline.
-  const rootReal = await fs.realpath(args.workspaceRoot);
-  const before = await listWorkspaceFilesWithStats(rootReal);
-  const preloadPath = path.join(rootReal, ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH);
-  await fs.mkdir(path.dirname(preloadPath), { recursive: true });
-  await fs.writeFile(preloadPath, prebuildOfflinePreloadSource(), "utf8");
+    const before = await listWorkspaceFilesWithStats(rootReal);
+    const traceFilePath = path.join(
+      rootReal,
+      `.morph/prebuild-trace-${i}.jsonl`,
+    );
+    const preloadPath = path.join(rootReal, ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH);
+    await fs.mkdir(path.dirname(preloadPath), { recursive: true });
+    await fs.rm(traceFilePath, { force: true });
+    await fs.writeFile(
+      preloadPath,
+      prebuildOfflinePreloadSource({
+        workspaceRoot: rootReal,
+        traceFile: traceFilePath,
+      }),
+      "utf8",
+    );
 
-  const nodeExe = args.nodeExecutable ?? process.execPath;
-  const stepTimings: PrebuildStepTiming[] = [];
-  const deadline = Date.now() + timeoutMs;
+    args.onProgress?.({
+      phase: "running-script",
+      message: `Generating preview assets (${i + 1}/${prebuild.scripts.length}): ${script}`,
+      stepIndex: i + 1,
+      stepTotal: prebuild.scripts.length,
+      script,
+    });
 
-  try {
-    for (let i = 0; i < prebuild.scripts.length; i += 1) {
-      const script = prebuild.scripts[i]!;
-      const resolvedScript = path.resolve(rootReal, script);
-      if (!isStrictlyInside(rootReal, resolvedScript)) {
-        return {
-          status: "refused",
-          code: "NATIVE_PREBUILD_UNSUPPORTED",
-          message: `Prebuild script "${script}" escapes workspace root.`,
-          cacheKey,
-          r2Ops,
-          elapsedMs: Math.round(performance.now() - started),
-        };
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        return {
-          status: "failed",
-          code: "NATIVE_PREBUILD_TIMEOUT",
-          message: `Prebuild exceeded ${timeoutMs} ms timeout before running ${script}.`,
-          cacheKey,
-          r2Ops,
-          elapsedMs: Math.round(performance.now() - started),
-        };
-      }
-      args.onProgress?.({
-        phase: "running-script",
-        message: `Generating preview assets (${i + 1}/${prebuild.scripts.length}): ${script}`,
-        stepIndex: i + 1,
-        stepTotal: prebuild.scripts.length,
-        script,
-      });
-      const tStep = performance.now();
+    const tExec = performance.now();
+    try {
       await promisify(execFile)(
         nodeExe,
         ["--unhandled-rejections=strict", "--import", preloadPath, script],
@@ -813,119 +1654,150 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
           maxBuffer: 16 * 1024 * 1024,
         },
       );
-      stepTimings.push({
-        script,
-        ms: Math.round(performance.now() - tStep),
-      });
+    } catch (err) {
+      await fs.rm(traceFilePath, { force: true }).catch(() => {});
+      const detail = err as {
+        stderr?: string;
+        stdout?: string;
+        message?: string;
+        killed?: boolean;
+      };
+      const msg = [detail.stderr, detail.stdout, detail.message]
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 1200);
+      return {
+        status: "failed",
+        code: detail.killed
+          ? "NATIVE_PREBUILD_TIMEOUT"
+          : "NATIVE_PREBUILD_FAILED",
+        message: msg || `Prebuild script "${script}" failed.`,
+        r2Ops,
+        elapsedMs: Math.round(performance.now() - started),
+      };
     }
-  } catch (err) {
-    const detail = err as {
-      stderr?: string;
-      stdout?: string;
-      message?: string;
-      killed?: boolean;
-    };
-    const msg = [detail.stderr, detail.stdout, detail.message]
-      .filter(Boolean)
-      .join("\n")
-      .slice(0, 1200);
-    return {
-      status: "failed",
-      code: detail.killed ? "NATIVE_PREBUILD_TIMEOUT" : "NATIVE_PREBUILD_FAILED",
-      message: msg || "Prebuild script failed.",
-      cacheKey,
-      r2Ops,
-      elapsedMs: Math.round(performance.now() - started),
-    };
-  }
+    const execMs = Math.round(performance.now() - tExec);
+    stepTimings.push({ script, ms: execMs });
 
-  // Diff workspace files to isolate generated outputs strictly.
-  const after = await listWorkspaceFilesWithStats(rootReal);
-  const generatedEntries: PrebuildGeneratedFileEntry[] = [];
-  let totalBytes = 0;
-  const changedPaths = [...after.entries()]
-    .filter(([rel, st]) => {
-      const prev = before.get(rel);
-      return !prev || prev.size !== st.size || prev.mtimeMs !== st.mtimeMs;
-    })
-    .map(([rel]) => rel)
-    .sort();
+    const rawTrace = await fs.readFile(traceFilePath, "utf8").catch(() => "");
+    await fs.rm(traceFilePath, { force: true }).catch(() => {});
 
-  for (const rel of changedPaths) {
-    if (!isSafeGeneratedRelativePath(rel)) {
-      return {
-        status: "refused",
-        code: "PREBUILD_OUTPUT_PATH_REFUSED",
-        message: `Prebuild wrote disallowed path "${rel}".`,
-        cacheKey,
-        r2Ops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
+    // Diff workspace strictly for files written by THIS step.
+    const after = await listWorkspaceFilesWithStats(rootReal);
+    const changedPaths = [...after.entries()]
+      .filter(([rel, st]) => {
+        const prev = before.get(rel);
+        return !prev || prev.size !== st.size || prev.mtimeMs !== st.mtimeMs;
+      })
+      .map(([rel]) => rel)
+      .sort();
+
+    const stepGeneratedEntries: PrebuildGeneratedFileEntry[] = [];
+    const stepUniqueBlobs = new Map<string, Uint8Array>();
+    let stepBytes = 0;
+
+    for (const rel of changedPaths) {
+      if (!isSafeGeneratedRelativePath(rel)) {
+        return {
+          status: "refused",
+          code: "PREBUILD_OUTPUT_PATH_REFUSED",
+          message: `Prebuild wrote disallowed path "${rel}".`,
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      if (authoredPaths.has(rel) || rel.startsWith("src/")) {
+        return {
+          status: "refused",
+          code: "PREBUILD_AUTHORED_FILE_OVERWRITE",
+          message: `Prebuild modified authored source file "${rel}". Generated assets must stay separate from source files.`,
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      if (allGeneratedByPath.size + stepGeneratedEntries.length >= limits.maxFiles) {
+        return {
+          status: "refused",
+          code: "PREBUILD_OUTPUT_LIMIT_EXCEEDED",
+          message: `Prebuild generated more than ${limits.maxFiles} files.`,
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      const fullReal = await fs.realpath(path.join(rootReal, rel));
+      if (!isStrictlyInside(rootReal, fullReal)) {
+        return {
+          status: "refused",
+          code: "PREBUILD_OUTPUT_PATH_REFUSED",
+          message: `Prebuild output "${rel}" escapes workspace root.`,
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      const bytes = new Uint8Array(await fs.readFile(fullReal));
+      if (bytes.byteLength > limits.maxFileBytes) {
+        return {
+          status: "refused",
+          code: "PREBUILD_OUTPUT_LIMIT_EXCEEDED",
+          message: `Prebuild output "${rel}" (${bytes.byteLength} bytes) exceeds per-file limit ${limits.maxFileBytes}.`,
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      stepBytes += bytes.byteLength;
+      if (totalGeneratedBytes + stepBytes > limits.maxTotalBytes) {
+        return {
+          status: "refused",
+          code: "PREBUILD_OUTPUT_LIMIT_EXCEEDED",
+          message: `Prebuild total generated size exceeds limit ${limits.maxTotalBytes}.`,
+          r2Ops,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+      }
+      const digest = sha256Hex(bytes);
+      stepGeneratedEntries.push({ path: rel, digest, sizeBytes: bytes.byteLength });
+      if (!stepUniqueBlobs.has(digest)) {
+        stepUniqueBlobs.set(digest, bytes);
+      }
     }
-    if (authoredPaths.has(rel) || rel.startsWith("src/")) {
-      return {
-        status: "refused",
-        code: "PREBUILD_AUTHORED_FILE_OVERWRITE",
-        message: `Prebuild modified authored source file "${rel}". Generated assets must stay separate from source files.`,
-        cacheKey,
-        r2Ops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    }
-    if (generatedEntries.length >= limits.maxFiles) {
-      return {
-        status: "refused",
-        code: "PREBUILD_OUTPUT_LIMIT_EXCEEDED",
-        message: `Prebuild generated more than ${limits.maxFiles} files.`,
-        cacheKey,
-        r2Ops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    }
-    const full = path.join(rootReal, rel);
-    const fullReal = await fs.realpath(full);
-    if (!isStrictlyInside(rootReal, fullReal)) {
-      return {
-        status: "refused",
-        code: "PREBUILD_OUTPUT_PATH_REFUSED",
-        message: `Prebuild output "${rel}" escapes workspace root.`,
-        cacheKey,
-        r2Ops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    }
-    const bytes = new Uint8Array(await fs.readFile(fullReal));
-    if (bytes.byteLength > limits.maxFileBytes) {
-      return {
-        status: "refused",
-        code: "PREBUILD_OUTPUT_LIMIT_EXCEEDED",
-        message: `Prebuild output "${rel}" (${bytes.byteLength} bytes) exceeds per-file limit ${limits.maxFileBytes}.`,
-        cacheKey,
-        r2Ops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    }
-    totalBytes += bytes.byteLength;
-    if (totalBytes > limits.maxTotalBytes) {
-      return {
-        status: "refused",
-        code: "PREBUILD_OUTPUT_LIMIT_EXCEEDED",
-        message: `Prebuild total generated size exceeds limit ${limits.maxTotalBytes}.`,
-        cacheKey,
-        r2Ops,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    }
-    const digest = sha256Hex(bytes);
-    let exists: boolean;
-    if (args.blobStore.hasImmutable) {
-      r2Ops.heads += 1;
-      exists = await args.blobStore.hasImmutable(digest);
-    } else {
-      r2Ops.gets += 1;
-      exists = (await args.blobStore.getImmutable(digest)) !== null;
-    }
-    if (!exists) {
+
+    const selfOutputSet = new Set(stepGeneratedEntries.map((e) => e.path));
+    const knownInputPaths = new Set<string>([
+      ...authoredPaths,
+      ...priorOutputs.keys(),
+    ]);
+    const newTrace = parseStepTraceJsonl(
+      rawTrace,
+      selfOutputSet,
+      stepBaseKey,
+      filesByPath.get(script) ?? "",
+      knownInputPaths,
+    );
+    const computedNew = await computeStepCacheKeyFromTrace({
+      rootReal,
+      stepBaseKey,
+      trace: newTrace,
+      textDigests,
+      binaryDigests,
+      priorOutputs,
+      excludedGeneratedPaths: new Set([...prevMarkerPaths, ...selfOutputSet]),
+    });
+    stepCacheKey = computedNew.cacheKey;
+    stepDependsOnSrc = computedNew.dependsOnSrc;
+
+    // Store single immutable blobs WITHOUT redundant HEADs (putImmutable uses
+    // conditional create `onlyIf: { etagDoesNotMatch: "*" }`).
+    args.onProgress?.({
+      phase: "storing",
+      message: `Caching ${stepGeneratedEntries.length} generated preview assets for ${script}…`,
+      stepIndex: i + 1,
+      stepTotal: prebuild.scripts.length,
+      script,
+    });
+    const toUpload = [...stepUniqueBlobs.entries()].filter(
+      ([digest]) => !knownDigests.has(digest),
+    );
+    await runWithConcurrency(toUpload, BLOB_PUT_CONCURRENCY, async ([digest, bytes]) => {
       const inserted = await args.blobStore.putImmutable({
         digest,
         content: bytes,
@@ -935,50 +1807,116 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
         r2Ops.puts += 1;
         r2Ops.putBytes += bytes.byteLength;
       }
+      knownDigests.add(digest);
+    });
+
+    // Store chunked MSP1 packs (<= 8 MiB) when enabled and step has >= 12 small files.
+    const packs = args.disablePacks
+      ? []
+      : await storeChunkedPacks({
+          scope: args.scope,
+          cacheStore: args.cacheStore,
+          uniqueBlobs: stepUniqueBlobs,
+          r2Ops,
+        });
+
+    // Publish step manifest and trace LAST (atomic: mid-step errors never pollute cache).
+    const manifest: PrebuildGeneratedAssetManifest = {
+      format: PREBUILD_CACHE_FORMAT,
+      cacheKey: stepCacheKey,
+      stepBaseKey,
+      script,
+      scripts: [script],
+      createdAt: new Date().toISOString(),
+      totalBytes: stepBytes,
+      files: stepGeneratedEntries,
+      ...(packs.length > 0 ? { packs } : {}),
+      dependsOnSrc: stepDependsOnSrc,
+    };
+    r2Ops.puts += 1;
+    await args.cacheStore.putManifest(args.scope, stepCacheKey, manifest);
+    if (args.cacheStore.putStepTrace) {
+      r2Ops.puts += 1;
+      await args.cacheStore.putStepTrace(args.scope, stepBaseKey, newTrace);
     }
-    generatedEntries.push({
-      path: rel,
-      digest,
-      sizeBytes: bytes.byteLength,
+
+    for (const entry of stepGeneratedEntries) {
+      allGeneratedByPath.set(entry.path, entry);
+      priorOutputs.set(entry.path, entry.digest);
+    }
+    totalGeneratedBytes += stepBytes;
+    anyDependsOnSrc = anyDependsOnSrc || stepDependsOnSrc;
+    anyGenerated = true;
+    revisionSteps.push({ script, cacheKey: stepCacheKey });
+    stepResults.push({
+      script,
+      status: "generated",
+      cacheKey: stepCacheKey,
+      ms: Math.round(performance.now() - stepStarted),
+      fileCount: stepGeneratedEntries.length,
+      packCount: packs.length,
+      tracedFileCount: newTrace.tracedFiles.length,
+      tracedDirCount: newTrace.tracedDirs.length,
+      conservativeAll: newTrace.conservativeAll,
     });
   }
 
-  // Publish manifest LAST so any mid-run failure leaves cache clean.
-  args.onProgress?.({
-    phase: "storing",
-    message: `Caching ${generatedEntries.length} generated preview assets…`,
-  });
-  const manifest: PrebuildGeneratedAssetManifest = {
-    format: PREBUILD_CACHE_FORMAT,
-    cacheKey,
-    scripts: [...prebuild.scripts],
-    createdAt: new Date().toISOString(),
-    totalBytes,
-    files: generatedEntries,
-    dependsOnSrc,
-  };
-  r2Ops.puts += 1;
-  await args.cacheStore.putManifest(args.scope, cacheKey, manifest);
+  const allGeneratedFiles = [...allGeneratedByPath.values()].sort((a, b) =>
+    a.path.localeCompare(b.path),
+  );
+  const compositeCacheKey = sha256Hex(
+    JSON.stringify({
+      format: PREBUILD_REVISION_FORMAT,
+      steps: revisionSteps,
+    }),
+  );
+
+  // Publish composite revision record only after ALL steps succeed.
   if (args.revisionId) {
-    r2Ops.puts += 1;
-    await args.cacheStore.putRevisionPointer(
-      args.scope,
-      args.revisionId,
-      cacheKey,
-    );
+    if (args.cacheStore.putRevisionRecord) {
+      r2Ops.puts += 1;
+      await args.cacheStore.putRevisionRecord(args.scope, args.revisionId, {
+        format: PREBUILD_REVISION_FORMAT,
+        compositeCacheKey,
+        steps: revisionSteps,
+        updatedAt: new Date().toISOString(),
+      });
+    } else {
+      r2Ops.puts += 1;
+      await args.cacheStore.putRevisionPointer(
+        args.scope,
+        args.revisionId,
+        compositeCacheKey,
+      );
+    }
   }
-  await writeGeneratedMarker(rootReal, cacheKey, generatedEntries);
+  await writeGeneratedMarker(rootReal, compositeCacheKey, allGeneratedFiles);
   args.onProgress?.({
     phase: "done",
-    message: `Generated and cached ${generatedEntries.length} assets`,
+    message: anyGenerated
+      ? `Prepared ${allGeneratedFiles.length} generated preview assets`
+      : `Loaded ${allGeneratedFiles.length} cached generated assets`,
   });
 
+  if (!anyGenerated) {
+    return {
+      status: "cache-hit",
+      cacheKey: compositeCacheKey,
+      dependsOnSrc: anyDependsOnSrc,
+      generatedFiles: allGeneratedFiles,
+      restoredCount: totalRestoredCount,
+      stepResults,
+      r2Ops,
+      elapsedMs: Math.round(performance.now() - started),
+    };
+  }
   return {
     status: "generated",
-    cacheKey,
-    dependsOnSrc,
-    generatedFiles: generatedEntries,
+    cacheKey: compositeCacheKey,
+    dependsOnSrc: anyDependsOnSrc,
+    generatedFiles: allGeneratedFiles,
     stepTimings,
+    stepResults,
     r2Ops,
     elapsedMs: Math.round(performance.now() - started),
   };
@@ -986,7 +1924,8 @@ export async function ensurePrebuildGeneratedAssets(args: Readonly<{
 
 /**
  * Restores the exact generated assets associated with an earlier revision
- * without re-running any prebuild scripts.
+ * (supporting both format 2 per-step composite records with MSP1 packs and
+ * legacy format 1 single-manifest pointers) without re-running scripts.
  */
 export async function restorePrebuildGeneratedAssetsForRevision(args: Readonly<{
   workspaceRoot: string;
@@ -995,11 +1934,14 @@ export async function restorePrebuildGeneratedAssetsForRevision(args: Readonly<{
   authoredPaths: ReadonlySet<string>;
   cacheStore: PrebuildGeneratedAssetCacheStore;
   blobStore: ThemeSourceBlobStore;
+  disablePacks?: boolean;
 }>): Promise<
   | Readonly<{
       status: "restored";
       cacheKey: string;
       restoredCount: number;
+      packsUsed: number;
+      blobFallbacks: number;
       r2Ops: PrebuildR2Ops;
     }>
   | Readonly<{ status: "missing"; r2Ops: PrebuildR2Ops }>
@@ -1011,6 +1953,56 @@ export async function restorePrebuildGeneratedAssetsForRevision(args: Readonly<{
     getBytes: 0,
     putBytes: 0,
   };
+
+  if (args.cacheStore.getRevisionRecord) {
+    const rec = await args.cacheStore.getRevisionRecord(
+      args.scope,
+      args.revisionId,
+    );
+    if (rec) {
+      const allFiles: PrebuildGeneratedFileEntry[] = [];
+      let totalPacks = 0;
+      let totalFallbacks = 0;
+      for (const step of rec.steps) {
+        r2Ops.gets += 1;
+        const manifest = await args.cacheStore.getManifest(
+          args.scope,
+          step.cacheKey,
+        );
+        if (!manifest) return { status: "missing", r2Ops };
+        const res = await restoreFromManifest({
+          workspaceRoot: args.workspaceRoot,
+          manifest,
+          cacheStore: args.cacheStore,
+          scope: args.scope,
+          blobStore: args.blobStore,
+          authoredPaths: args.authoredPaths,
+          r2Ops,
+          disablePacks: args.disablePacks,
+          writeMarker: false,
+        });
+        if (!res.ok) return { status: "missing", r2Ops };
+        totalPacks += res.packsUsed;
+        totalFallbacks += res.blobFallbacks;
+        allFiles.push(...manifest.files);
+      }
+      await writeGeneratedMarker(
+        args.workspaceRoot,
+        rec.compositeCacheKey,
+        allFiles,
+      );
+      return {
+        status: "restored",
+        cacheKey: rec.compositeCacheKey,
+        restoredCount: allFiles.length,
+        packsUsed: totalPacks,
+        blobFallbacks: totalFallbacks,
+        r2Ops,
+      };
+    }
+  }
+
+  // Legacy format 1 fallback.
   const cacheKey = await args.cacheStore.getRevisionPointer(
     args.scope,
     args.revisionId,
@@ -1019,18 +2011,23 @@ export async function restorePrebuildGeneratedAssetsForRevision(args: Readonly<{
   r2Ops.gets += 1;
   const manifest = await args.cacheStore.getManifest(args.scope, cacheKey);
   if (!manifest) return { status: "missing", r2Ops };
-  const ok = await restoreFromManifest({
+  const res = await restoreFromManifest({
     workspaceRoot: args.workspaceRoot,
     manifest,
+    cacheStore: args.cacheStore,
+    scope: args.scope,
     blobStore: args.blobStore,
     authoredPaths: args.authoredPaths,
     r2Ops,
+    disablePacks: args.disablePacks,
   });
-  return ok
+  return res.ok
     ? {
         status: "restored",
         cacheKey,
         restoredCount: manifest.files.length,
+        packsUsed: res.packsUsed,
+        blobFallbacks: res.blobFallbacks,
         r2Ops,
       }
     : { status: "missing", r2Ops };

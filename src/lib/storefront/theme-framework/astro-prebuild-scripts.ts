@@ -182,10 +182,152 @@ export function planAstroPrebuildScripts(
  * `execFileSync`, `spawn`, `spawnSync`, `fork`) during controlled offline
  * prebuild script execution.
  *
+ * When `workspaceRoot` and `traceFile` are supplied, also records read/inspect
+ * filesystem accesses (files and directories, including `recursive` flag) as
+ * workspace-relative JSONL so per-step caching can compute exact input keys
+ * without penalizing unrelated `src/` or CSS edits.
+ *
  * Defense-in-depth only — never rely on this preload alone without container
  * or OS-level isolation.
  */
-export function prebuildOfflinePreloadSource(): string {
+export function prebuildOfflinePreloadSource(
+  options?: Readonly<{
+    workspaceRoot?: string;
+    traceFile?: string;
+  }>,
+): string {
+  const traceBlock =
+    options?.workspaceRoot && options?.traceFile
+      ? `
+import fs from "node:fs";
+import fsPromises from "node:fs/promises";
+import nodePath from "node:path";
+import { fileURLToPath } from "node:url";
+
+const TRACE_ROOT = fs.realpathSync(${JSON.stringify(options.workspaceRoot)});
+const TRACE_FILE = ${JSON.stringify(options.traceFile)};
+const ORIG_APPEND = fs.appendFileSync.bind(fs);
+const ORIG_MKDIR = fs.mkdirSync.bind(fs);
+const TRACE_SEEN = new Set();
+const TRACE_IGNORED_TOP = new Set(["node_modules", ".git", ".morph", ".astro", "dist"]);
+let traceDirReady = false;
+
+function toWorkspaceRelative(rawPath) {
+  let str;
+  if (typeof rawPath === "string") str = rawPath;
+  else if (rawPath instanceof URL) {
+    try { str = fileURLToPath(rawPath); } catch { return null; }
+  } else if (Buffer.isBuffer(rawPath)) str = rawPath.toString("utf8");
+  else return null;
+  if (!str || str.includes("\\0")) return null;
+  const resolved = nodePath.resolve(process.cwd(), str);
+  let rel = nodePath.relative(TRACE_ROOT, resolved);
+  if (!rel || rel === "." || rel === "..") return rel === "." ? "." : null;
+  if (rel.startsWith(".." + nodePath.sep) || nodePath.isAbsolute(rel)) return null;
+  rel = rel.split(nodePath.sep).join("/");
+  const first = rel.split("/")[0];
+  if (TRACE_IGNORED_TOP.has(first)) return null;
+  return rel;
+}
+
+function recordTrace(kind, rawPath, recursive) {
+  try {
+    const rel = toWorkspaceRelative(rawPath);
+    if (rel === null) return;
+    if (rel === "." && kind !== "dir") return;
+    const rec = Boolean(recursive);
+    const key = kind + "\\0" + (rec ? "1" : "0") + "\\0" + rel;
+    if (TRACE_SEEN.has(key)) return;
+    TRACE_SEEN.add(key);
+    if (!traceDirReady) {
+      ORIG_MKDIR(nodePath.dirname(TRACE_FILE), { recursive: true });
+      traceDirReady = true;
+    }
+    const entry = rec ? { kind, path: rel, recursive: true } : { kind, path: rel };
+    ORIG_APPEND(TRACE_FILE, JSON.stringify(entry) + "\\n", "utf8");
+  } catch {
+    // Tracing must never break legitimate script execution.
+  }
+}
+
+function isReadOpenFlags(flags) {
+  if (flags === undefined || flags === null) return true;
+  if (typeof flags === "string") return flags.includes("r") || flags.includes("+");
+  if (typeof flags === "number") {
+    const O_WRONLY = fs.constants.O_WRONLY ?? 1;
+    const O_RDWR = fs.constants.O_RDWR ?? 2;
+    return (flags & O_RDWR) !== 0 || (flags & O_WRONLY) === 0;
+  }
+  return true;
+}
+
+for (const name of ["readFile", "readFileSync", "createReadStream"]) {
+  const orig = fs[name];
+  if (typeof orig === "function") {
+    fs[name] = function tracedFsFile(p, ...rest) {
+      recordTrace("file", p, false);
+      return orig.call(this, p, ...rest);
+    };
+  }
+}
+for (const name of ["readdir", "readdirSync", "opendir", "opendirSync"]) {
+  const orig = fs[name];
+  if (typeof orig === "function") {
+    fs[name] = function tracedFsDir(p, ...rest) {
+      const opts = rest[0];
+      const recursive = Boolean(opts && typeof opts === "object" && opts.recursive === true);
+      recordTrace("dir", p, recursive);
+      return orig.call(this, p, ...rest);
+    };
+  }
+}
+for (const name of ["stat", "statSync", "lstat", "lstatSync", "access", "accessSync", "existsSync"]) {
+  const orig = fs[name];
+  if (typeof orig === "function") {
+    fs[name] = function tracedFsStat(p, ...rest) {
+      recordTrace("file", p, false);
+      return orig.call(this, p, ...rest);
+    };
+  }
+}
+for (const name of ["open", "openSync"]) {
+  const orig = fs[name];
+  if (typeof orig === "function") {
+    fs[name] = function tracedFsOpen(p, flags, ...rest) {
+      if (isReadOpenFlags(flags)) recordTrace("file", p, false);
+      return orig.call(this, p, flags, ...rest);
+    };
+  }
+}
+for (const name of ["readFile", "stat", "lstat", "access"]) {
+  const orig = fsPromises[name];
+  if (typeof orig === "function") {
+    fsPromises[name] = function tracedFsPromisesFile(p, ...rest) {
+      recordTrace("file", p, false);
+      return orig.call(this, p, ...rest);
+    };
+  }
+}
+for (const name of ["readdir", "opendir"]) {
+  const orig = fsPromises[name];
+  if (typeof orig === "function") {
+    fsPromises[name] = function tracedFsPromisesDir(p, ...rest) {
+      const opts = rest[0];
+      const recursive = Boolean(opts && typeof opts === "object" && opts.recursive === true);
+      recordTrace("dir", p, recursive);
+      return orig.call(this, p, ...rest);
+    };
+  }
+}
+const origFpOpen = fsPromises.open;
+if (typeof origFpOpen === "function") {
+  fsPromises.open = function tracedFsPromisesOpen(p, flags, ...rest) {
+    if (isReadOpenFlags(flags)) recordTrace("file", p, false);
+    return origFpOpen.call(this, p, flags, ...rest);
+  };
+}
+`
+      : "";
   return `import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -249,7 +391,7 @@ childProcess.spawnSync = function blockedSpawnSync() {
 };
 childProcess.fork = function blockedFork() {
   blockChildProcess("fork");
-};
+};${traceBlock}
 syncBuiltinESMExports();
 `;
 }

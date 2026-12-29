@@ -316,7 +316,7 @@ if (!globalThis[INSTALLED]) {
 
 export function readOfflineAsset(input, expectedDigest) {
   const request = input instanceof Request ? input : new Request(input);
-  return tryReadCachedExternalAsset({
+  const res = tryReadCachedExternalAsset({
     request,
     expectedDigest,
     url: new URL(request.url),
@@ -328,6 +328,22 @@ export function readOfflineAsset(input, expectedDigest) {
     path: nodePath,
     crypto: nodeCrypto,
   });
+  const hitsFile = process.env.MORPH_EXTERNAL_ASSET_HITS_FILE;
+  if (hitsFile) {
+    try {
+      nodeFs.mkdirSync(nodePath.dirname(hitsFile), { recursive: true });
+      nodeFs.appendFileSync(
+        hitsFile,
+        JSON.stringify({
+          digest: res.headers.get("x-morph-external-asset-sha256"),
+          requestUrl: request.url,
+          varyUserAgent: (request.headers.get("user-agent") || "").trim() || undefined,
+        }) + "\\n",
+        "utf8",
+      );
+    } catch {}
+  }
+  return res;
 }
 `;
 }
@@ -400,6 +416,15 @@ function classifyKind(urlObj) {
   return "image";
 }
 
+function isOptionalEmbed(urlObj) {
+  const h = urlObj.hostname.toLowerCase();
+  const p = urlObj.pathname.toLowerCase();
+  return (
+    /(?:^|[/])oembed(?:[.]json)?[/]?$/.test(p) ||
+    (h === "vimeo.com" && /^[/]api[/]v2[/]video[/][0-9]+[.]json$/.test(p))
+  );
+}
+
 if (!globalThis[INSTALLED]) {
   const realFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async function morphExternalAssetProbeFetch(input, init) {
@@ -407,6 +432,17 @@ if (!globalThis[INSTALLED]) {
     const url = new URL(request.url);
     if (url.protocol === "data:" || url.protocol === "blob:") return realFetch(request);
     if (isLoopbackHost(url.hostname)) return realFetch(request);
+    if (isOptionalEmbed(url)) {
+      recordDemand({
+        method: request.method.toUpperCase(),
+        url: request.url,
+        redactedUrl: redactUrl(request.url),
+        origin: url.origin,
+        category: "optional-third-party-embed",
+        phase: "build-start",
+      });
+      throw new Error("MORPH_PROBE_OPTIONAL_EMBED_SKIPPED: " + redactUrl(request.url));
+    }
     const kind = classifyKind(url);
     const varyUserAgent = (request.headers.get("user-agent") || "").trim() || undefined;
     recordDemand({

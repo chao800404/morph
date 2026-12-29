@@ -8,7 +8,10 @@ import {
   INFER_REMOTE_IMAGE_RE,
   REMOTE_FONT_CONFIG_RE,
   REMOTE_IMAGE_CONFIG_RE,
+  buildFontsourceMetadataUrls,
   buildGoogleFontsCss2UrlsFromConfig,
+  classifyExternalUrlCategory,
+  parseFontsourceSpecsFromConfig,
   recognizeStartFontAssetScript,
 } from "./external-asset-demand-contract";
 import {
@@ -95,6 +98,11 @@ export type StaticExternalAssetPlan = Readonly<{
   totalCachedBytes: number;
   estimatedAddedBytes: number;
   warnings: ExternalAssetWarning[];
+  optionalEmbeds?: readonly Readonly<{
+    sourcePath: string;
+    redactedUrl: string;
+    reason: string;
+  }>[];
   precheckMs: number;
 }>;
 
@@ -349,6 +357,118 @@ function extractImports(source: string): string[] {
 }
 
 /**
+ * Extracts imported binding names per module specifier so reverse reachability
+ * from shared helper modules (e.g. `src/utils/images.ts` exporting both
+ * `findImage` and `getImage`-backed `adaptOpenGraphImages`) only climbs edges
+ * that actually import a `getImage()`-calling export.
+ */
+function extractImportedBindingsBySpecifier(
+  source: string,
+): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  const ensure = (spec: string) => {
+    let set = map.get(spec);
+    if (!set) {
+      set = new Set();
+      map.set(spec, set);
+    }
+    return set;
+  };
+  const clauseRe =
+    /\bimport\s+(?:type\s+)?([\s\S]*?)\s+from\s*["']([^"']+)["']/g;
+  let m: RegExpExecArray | null;
+  while ((m = clauseRe.exec(source)) !== null) {
+    const clause = m[1]!.trim();
+    const spec = m[2]!;
+    if (!clause || clause.includes("\n\n")) continue;
+    const set = ensure(spec);
+    if (/\*\s+as\s+/.test(clause)) {
+      set.add("*");
+      continue;
+    }
+    const namedMatch = /\{([\s\S]*?)\}/.exec(clause);
+    if (namedMatch?.[1]) {
+      for (const raw of namedMatch[1].split(",")) {
+        const cleaned = raw.replace(/\btype\s+/, "").trim();
+        if (!cleaned) continue;
+        const imported = cleaned.split(/\s+as\s+/)[0]!.trim();
+        if (imported) set.add(imported);
+      }
+      const beforeBrace = clause.slice(0, namedMatch.index).replace(/,\s*$/, "").trim();
+      if (beforeBrace) set.add("default");
+    } else {
+      set.add("default");
+    }
+  }
+  const dynRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+  while ((m = dynRe.exec(source)) !== null) {
+    ensure(m[1]!).add("*");
+  }
+  return map;
+}
+
+/**
+ * Finds exported symbols inside a helper module whose body invokes `getImage(`.
+ * Uses brace-depth scanning so sibling non-`getImage` exports (like `findImage`)
+ * do not falsely taint callers that only resolve URLs for `unpic`.
+ */
+function findExportsCallingGetImage(source: string): Set<string> | null {
+  if (!/\bgetImage\s*\(/.test(source)) return null;
+  const out = new Set<string>();
+  const declRe =
+    /\bexport\s+(?:async\s+)?(?:function|const|let|var)\s+([A-Za-z_$][\w$]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = declRe.exec(source)) !== null) {
+    const name = m[1]!;
+    const afterDecl = m.index + m[0].length;
+    // Find the start of the function/initializer body (either `=` or `(` then `{`).
+    let pos = afterDecl;
+    let parenDepth = 0;
+    let bodyStart = -1;
+    let bodyEnd = source.length;
+    while (pos < source.length) {
+      const ch = source[pos]!;
+      if (ch === "(") parenDepth += 1;
+      else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+      else if (ch === "{" && parenDepth === 0) {
+        bodyStart = pos;
+        break;
+      } else if (ch === ";" && parenDepth === 0) {
+        bodyEnd = pos;
+        break;
+      }
+      pos += 1;
+    }
+    if (bodyStart >= 0) {
+      let depth = 0;
+      for (let i = bodyStart; i < source.length; i += 1) {
+        const ch = source[i]!;
+        if (ch === "{") depth += 1;
+        else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            bodyEnd = i + 1;
+            break;
+          }
+        }
+      }
+      const body = source.slice(bodyStart, bodyEnd);
+      if (/\bgetImage\s*\(/.test(body)) out.add(name);
+    } else {
+      const stmt = source.slice(afterDecl, bodyEnd);
+      if (/\bgetImage\s*\(/.test(stmt)) out.add(name);
+    }
+  }
+  if (/\bexport\s+default\b/.test(source)) {
+    const defIdx = source.search(/\bexport\s+default\b/);
+    if (defIdx >= 0 && /\bgetImage\s*\(/.test(source.slice(defIdx))) {
+      out.add("default");
+    }
+  }
+  return out.size > 0 ? out : null;
+}
+
+/**
  * Returns true when an Astro file's `<Image>` / `<Picture>` tags exclusively
  * bind `src={...}` to:
  * - a static local image ESM import (`import hero from './hero.avif'`), or
@@ -427,6 +547,8 @@ function findAstroImageRelevantFiles(
   const unpicWrapperFiles = new Set<string>();
   const callersByTarget = new Map<string, Set<string>>();
   const importsByFile = new Map<string, string[]>();
+  const bindingsByFileTarget = new Map<string, Map<string, Set<string>>>();
+  const getImageExportsByFile = new Map<string, Set<string>>();
   const entrypoints: string[] = [];
   let hasInferSize = false;
   let hasGetImage = false;
@@ -454,7 +576,13 @@ function findAstroImageRelevantFiles(
       ASTRO_ASSETS_IMPORT_RE.test(file.content) &&
       (/\b(?:Image|Picture|getImage)\b/.test(file.content) || fileHasInfer)
     ) {
-      if (fileHasGetImage) hasGetImage = true;
+      if (fileHasGetImage) {
+        hasGetImage = true;
+        if (!file.path.endsWith(".astro")) {
+          const exported = findExportsCallingGetImage(file.content);
+          if (exported) getImageExportsByFile.set(file.path, exported);
+        }
+      }
       // Only treat as remote-image consumer when the file references a prop,
       // string URL, inferSize, or dynamic src (not purely static local imports
       // or CollectionEntry/ImageMetadata-only local image cards).
@@ -471,10 +599,21 @@ function findAstroImageRelevantFiles(
       }
     }
     const resolved: string[] = [];
+    const targetBindings = new Map<string, Set<string>>();
+    const bindingsBySpec = extractImportedBindingsBySpecifier(file.content);
     for (const spec of extractImports(file.content)) {
       const target = resolveImportToFile(spec, file.path, filePaths, aliases);
       if (!target) continue;
       resolved.push(target);
+      const specBindings = bindingsBySpec.get(spec);
+      if (specBindings) {
+        let existing = targetBindings.get(target);
+        if (!existing) {
+          existing = new Set();
+          targetBindings.set(target, existing);
+        }
+        for (const b of specBindings) existing.add(b);
+      }
       let callers = callersByTarget.get(target);
       if (!callers) {
         callers = new Set();
@@ -483,6 +622,9 @@ function findAstroImageRelevantFiles(
       callers.add(file.path);
     }
     importsByFile.set(file.path, resolved);
+    if (targetBindings.size > 0) {
+      bindingsByFileTarget.set(file.path, targetBindings);
+    }
   }
 
   // An `inferSize` caller that only imports an `unpic` wrapper (and not
@@ -547,6 +689,7 @@ function findAstroImageRelevantFiles(
   const walkCallers = (
     seeds: ReadonlySet<string>,
     blocked?: ReadonlySet<string>,
+    respectGetImageExports?: boolean,
   ): Set<string> => {
     const visited = new Set<string>();
     let frontier = new Set<string>();
@@ -560,11 +703,25 @@ function findAstroImageRelevantFiles(
       for (const node of frontier) {
         const callers = callersByTarget.get(node);
         if (!callers) continue;
+        const getImageExports = respectGetImageExports
+          ? getImageExportsByFile.get(node)
+          : undefined;
         for (const caller of callers) {
           if (!isReachable(caller)) continue;
           if (blocked?.has(caller)) continue;
           if (visited.has(caller) || plainImgOnlyFiles.has(caller)) {
             continue;
+          }
+          // Stop climbing helper modules across named imports that never call getImage().
+          if (getImageExports) {
+            const imported = bindingsByFileTarget.get(caller)?.get(node);
+            if (
+              imported &&
+              !imported.has("*") &&
+              ![...imported].some((b) => getImageExports.has(b))
+            ) {
+              continue;
+            }
           }
           // Stop climbing at layout shells (they wrap page slots and never pass
           // page-level image arrays down into leaf <Image> components).
@@ -588,10 +745,11 @@ function findAstroImageRelevantFiles(
   const relevantFiles = walkCallers(directImageFiles);
   // Prevent climbing from shared helpers (e.g. `src/utils/images.ts` exporting
   // both `findImage` and `getImage`-based OG helpers) back through an `unpic`
-  // wrapper into every landing page.
+  // wrapper or `findImage`-only callers into every landing page.
   const nonUnpicRelevant = walkCallers(
     directNonUnpicImageFiles,
     unpicWrapperFiles,
+    true,
   );
 
   for (const node of directImageFiles) {
@@ -764,6 +922,8 @@ export function analyzeStaticBuildTimeExternalAssets(
   const candidatesByUrl = new Map<string, StaticExternalAssetCandidate>();
   const warnings: ExternalAssetWarning[] = [];
   const seenWarnings = new Set<string>();
+  const optionalEmbeds: Array<{ sourcePath: string; redactedUrl: string; reason: string }> = [];
+  const seenOptionalEmbeds = new Set<string>();
   const companionOrigins = new Map<string, Set<ExternalAssetPurpose>>();
 
   const addCandidate = (
@@ -774,6 +934,15 @@ export function analyzeStaticBuildTimeExternalAssets(
   ) => {
     if (candidatesByUrl.size >= MAX_SCANNED_CANDIDATES) return;
     const cleaned = cleanExtractedUrl(rawUrl);
+    const taxonomy = classifyExternalUrlCategory(cleaned);
+    if (taxonomy.category === "optional-third-party-embed") {
+      const redacted = redactExternalAssetUrlForLog(cleaned);
+      if (!seenOptionalEmbeds.has(redacted)) {
+        seenOptionalEmbeds.add(redacted);
+        optionalEmbeds.push({ sourcePath, redactedUrl: redacted, reason: taxonomy.reason });
+      }
+      return;
+    }
     let parsed: URL;
     try {
       parsed = validateExternalAssetUrl(cleaned);
@@ -822,12 +991,26 @@ export function analyzeStaticBuildTimeExternalAssets(
       companionOrigins.set(GOOGLE_FONTS_CSS_ORIGIN, new Set(["web-font"]));
     }
     if (/\bfontProviders\s*\.\s*fontsource\s*\(/.test(astroConfig.content)) {
-      addCandidate(
-        FONTSOURCE_CATALOG_URL,
-        "font-metadata",
-        "font-catalog",
-        astroConfig.path,
-      );
+      const fsSpecs = parseFontsourceSpecsFromConfig(astroConfig.content);
+      if (fsSpecs.length > 0) {
+        for (const spec of fsSpecs) {
+          for (const metaUrl of buildFontsourceMetadataUrls(spec)) {
+            addCandidate(
+              metaUrl,
+              "font-metadata",
+              "font-catalog",
+              astroConfig.path,
+            );
+          }
+        }
+      } else {
+        addCandidate(
+          FONTSOURCE_CATALOG_URL,
+          "font-metadata",
+          "font-catalog",
+          astroConfig.path,
+        );
+      }
       companionOrigins.set(FONTSOURCE_CDN_ORIGIN, new Set(["web-font"]));
     }
   }
@@ -1059,6 +1242,7 @@ export function analyzeStaticBuildTimeExternalAssets(
     totalCachedBytes,
     estimatedAddedBytes,
     warnings,
+    ...(optionalEmbeds.length > 0 ? { optionalEmbeds } : {}),
     precheckMs: Math.round((nowMs() - started) * 100) / 100,
   };
 }

@@ -11,8 +11,13 @@ import type {
   BuildContainerExternalAssetResult,
 } from "@/lib/storefront/external-assets/external-asset-container-runner";
 import {
+  ASTRO_CONFIG_RE,
+  FONTSOURCE_CDN_ORIGIN,
   GOOGLE_FONTS_CSS_ORIGIN,
-  UNIFONT_GOOGLE_FONT_USER_AGENTS,
+  parseFontsourceSpecsFromConfig,
+  parseGoogleFontSpecsFromConfig,
+  resolveFontsourceWoff2UrlsFromMetadata,
+  userAgentsForGoogleFontFormats,
 } from "@/lib/storefront/external-assets/external-asset-demand-contract";
 import {
   analyzeStaticBuildTimeExternalAssets,
@@ -256,16 +261,29 @@ export async function acquireThemeExternalAssetsCore(
     );
   }
 
-  // Expand Google Fonts CSS2 requests across unifont's exact User-Agent
-  // variants (woff, ttf for Satori OG images, woff2) so offline builds never
-  // fall short with only a single default UA stylesheet.
+  // Expand Google Fonts CSS2 requests using ONLY the User-Agent variants
+  // needed for the formats requested in `astro.config.*` (Astro default: woff2).
+  const astroConfigFile = files.find((f) => ASTRO_CONFIG_RE.test(f.path));
+  const googleSpecs = astroConfigFile
+    ? parseGoogleFontSpecsFromConfig(astroConfigFile.content)
+    : [];
+  const requestedGoogleFormats = new Set(
+    googleSpecs.flatMap((s) => s.formats),
+  );
+  const googleUserAgents = userAgentsForGoogleFontFormats(
+    requestedGoogleFormats.size > 0 ? [...requestedGoogleFormats] : ["woff2"],
+  );
+  const fontsourceSpecs = astroConfigFile
+    ? parseFontsourceSpecsFromConfig(astroConfigFile.content)
+    : [];
+
   const requests: AcquireExternalAssetRequest[] = [];
   for (const t of targets) {
     if (
       t.kind === "font-stylesheet" &&
       t.origin === GOOGLE_FONTS_CSS_ORIGIN
     ) {
-      for (const ua of UNIFONT_GOOGLE_FONT_USER_AGENTS) {
+      for (const ua of googleUserAgents) {
         requests.push({
           url: t.url,
           expectedKind: t.kind,
@@ -308,8 +326,83 @@ export async function acquireThemeExternalAssetsCore(
 
   // If stylesheets referenced additional font origins that the user hasn't
   // approved yet, stop before committing and ask the user explicitly.
+  // Resolve Fontsource woff2 binaries directly from acquired metadata JSONs so
+  // offline builds have the complete font set in the same confirmation pass.
+  const extraFontsourceUrls = new Set<string>();
+  const allMetaEntries = [...previousEntries, ...acquired.entries];
+  if (fontsourceSpecs.length > 0) {
+    const readJson = async (url: string): Promise<unknown | null> => {
+      const entry = allMetaEntries.find((e) => e.requestUrl === url);
+      if (!entry) return null;
+      const bytes = await deps.blobStore!.getImmutable(entry.digest);
+      if (!bytes) return null;
+      try {
+        return JSON.parse(new TextDecoder("utf-8").decode(bytes));
+      } catch {
+        return null;
+      }
+    };
+    for (const spec of fontsourceSpecs) {
+      const detailJson = await readJson(
+        `https://api.fontsource.org/v1/fonts/${spec.slug}`,
+      );
+      if (!detailJson) continue;
+      const variableJson = spec.hasVariableWeight
+        ? await readJson(`https://api.fontsource.org/v1/variable/${spec.slug}`)
+        : null;
+      for (const woffUrl of resolveFontsourceWoff2UrlsFromMetadata({
+        spec,
+        fontDetailJson: detailJson,
+        variableAxesJson: variableJson,
+      })) {
+        if (!allMetaEntries.some((e) => e.requestUrl === woffUrl)) {
+          extraFontsourceUrls.add(woffUrl);
+        }
+      }
+    }
+  }
+
+  let extraEntries: ThemeExternalAssetManifestEntry[] = [];
+  let extraPuts = 0;
+  let extraSkipped = 0;
+  let extraAcquireMs = 0;
+  const discoveredFontUrls = [
+    ...acquired.discoveredFontUrls,
+    ...extraFontsourceUrls,
+  ];
+  if (extraFontsourceUrls.size > 0 && approvedSet.has(FONTSOURCE_CDN_ORIGIN)) {
+    const fsFontReqs: AcquireExternalAssetRequest[] = [...extraFontsourceUrls].map(
+      (url) => ({ url, expectedKind: "font" as const }),
+    );
+    const fsAcquired = deps.acquireViaBuildContainer
+      ? await deps.acquireViaBuildContainer({
+          storefrontId: args.storefrontId,
+          themeId: args.themeId,
+          expectedSourceGeneration: args.expectedSourceGeneration,
+          approvedOrigins: [...approvedSet].sort(),
+          requests: fsFontReqs,
+          previousEntries: allMetaEntries,
+          knownDigests: [...knownDigests],
+        })
+      : await acquireConfirmedExternalAssets(fsFontReqs, {
+          approvedOrigins: approvedSet,
+          blobStore: deps.blobStore,
+          previousEntries: allMetaEntries,
+          knownDigests,
+          resolver: deps.resolver,
+          transport: deps.transport,
+          nowIso: deps.nowIso,
+          followCssFonts: false,
+        });
+    extraEntries = fsAcquired.entries;
+    extraPuts = fsAcquired.r2Ops.puts;
+    extraSkipped = fsAcquired.r2Ops.skippedDedup;
+    extraAcquireMs = fsAcquired.acquireMs;
+  }
+
+  const combinedAcquired = [...acquired.entries, ...extraEntries];
   const pendingOrigins = new Set<string>();
-  for (const fontUrl of acquired.discoveredFontUrls) {
+  for (const fontUrl of discoveredFontUrls) {
     try {
       const parsed = validateExternalAssetUrl(fontUrl);
       if (!approvedSet.has(parsed.origin)) {
@@ -321,7 +414,7 @@ export async function acquireThemeExternalAssetsCore(
   }
   const containerDiff = diffExternalAssetManifests(
     previousEntries,
-    acquired.entries,
+    combinedAcquired,
   );
   if (pendingOrigins.size > 0) {
     return {
@@ -331,9 +424,9 @@ export async function acquireThemeExternalAssetsCore(
       acquiredCount: containerDiff.added.length,
       updatedCount: containerDiff.updated.length,
       unchangedCount: containerDiff.unchanged.length,
-      r2Puts: acquired.r2Ops.puts,
-      skippedDedup: acquired.r2Ops.skippedDedup,
-      acquireMs: acquired.acquireMs,
+      r2Puts: acquired.r2Ops.puts + extraPuts,
+      skippedDedup: acquired.r2Ops.skippedDedup + extraSkipped,
+      acquireMs: acquired.acquireMs + extraAcquireMs,
     };
   }
 
@@ -346,7 +439,7 @@ export async function acquireThemeExternalAssetsCore(
       );
     }
   }
-  for (const entry of acquired.entries) {
+  for (const entry of combinedAcquired) {
     mergedByKey.set(
       canonicalExternalAssetKey(entry.requestUrl, entry.varyUserAgent),
       entry,
@@ -378,9 +471,9 @@ export async function acquireThemeExternalAssetsCore(
       acquiredCount: 0,
       updatedCount: 0,
       unchangedCount: diff.unchanged.length,
-      r2Puts: acquired.r2Ops.puts,
-      skippedDedup: acquired.r2Ops.skippedDedup,
-      acquireMs: acquired.acquireMs,
+      r2Puts: acquired.r2Ops.puts + extraPuts,
+      skippedDedup: acquired.r2Ops.skippedDedup + extraSkipped,
+      acquireMs: acquired.acquireMs + extraAcquireMs,
     };
   }
 
@@ -407,8 +500,8 @@ export async function acquireThemeExternalAssetsCore(
     acquiredCount: diff.added.length,
     updatedCount: diff.updated.length,
     unchangedCount: diff.unchanged.length,
-    r2Puts: acquired.r2Ops.puts,
-    skippedDedup: acquired.r2Ops.skippedDedup,
-    acquireMs: acquired.acquireMs,
+    r2Puts: acquired.r2Ops.puts + extraPuts,
+    skippedDedup: acquired.r2Ops.skippedDedup + extraSkipped,
+    acquireMs: acquired.acquireMs + extraAcquireMs,
   };
 }

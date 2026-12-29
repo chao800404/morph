@@ -193,4 +193,52 @@ console.log(JSON.stringify({ fetchErr, httpErr, spawnErr }));
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("traces workspace file and directory reads while keeping network and child_process blocked", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "morph-prebuild-trace-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "data"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "data/items.json"), "[]", "utf8");
+      const preload = path.join(tmp, "preload.mjs");
+      const trace = path.join(tmp, ".morph/trace.jsonl");
+      const script = path.join(tmp, "gen.mjs");
+      fs.writeFileSync(
+        preload,
+        prebuildOfflinePreloadSource({ workspaceRoot: tmp, traceFile: trace }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        script,
+        `import { readFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import childProcess from "node:child_process";
+await readdir("data");
+readFileSync("data/items.json", "utf8");
+let netErr = "";
+try { await fetch("https://example.com"); } catch (e) { netErr = String(e); }
+let cpErr = "";
+try { childProcess.execSync("echo x"); } catch (e) { cpErr = String(e); }
+console.log(JSON.stringify({ netErr, cpErr }));
+`,
+        "utf8",
+      );
+      const out = execFileSync(
+        process.execPath,
+        ["--unhandled-rejections=strict", "--import", preload, script],
+        { cwd: tmp, encoding: "utf8" },
+      );
+      const parsed = JSON.parse(out.trim()) as { netErr: string; cpErr: string };
+      expect(parsed.netErr).toMatch(/NATIVE_PREBUILD_NETWORK_BLOCKED/);
+      expect(parsed.cpErr).toMatch(/NATIVE_PREBUILD_SUBPROCESS_BLOCKED/);
+      const lines = fs
+        .readFileSync(trace, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { kind: string; path: string; recursive?: boolean });
+      expect(lines).toContainEqual({ kind: "dir", path: "data" });
+      expect(lines).toContainEqual({ kind: "file", path: "data/items.json" });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

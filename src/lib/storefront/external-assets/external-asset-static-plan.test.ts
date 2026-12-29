@@ -335,4 +335,53 @@ export default defineConfig({
       "https://fonts.googleapis.com/css2?family=Google%20Sans%20Code:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700",
     );
   });
+
+  it("emits exact Fontsource metadata URLs, skips findImage-only unpic callers, and categorizes optional embeds", () => {
+    const unsplashHero = "https://images.unsplash.com/photo-1519389950473-47ba0277781c?w=1200";
+    const plan = analyzeStaticBuildTimeExternalAssets([
+      {
+        path: "astro.config.ts",
+        content: `import { defineConfig, fontProviders } from 'astro/config';
+export default defineConfig({
+  image: { domains: ['images.unsplash.com', 'cdn.pixabay.com'] },
+  fonts: [{
+    provider: fontProviders.fontsource(),
+    name: 'Inter',
+    weights: ['100 900'],
+    styles: ['normal'],
+    subsets: ['latin'],
+  }],
+});`,
+      },
+      {
+        path: "src/utils/images.ts",
+        content: `import { getImage } from 'astro:assets';
+export const findImage = async (p: string) => p;
+export const adaptOpenGraphImages = async (url: string) => {
+  return getImage({ src: url, width: 1200, height: 626 });
+};`,
+      },
+      {
+        path: "src/components/common/Image.astro",
+        content: `---\nimport { Image as AstroImage } from 'astro:assets';\nimport { parseUrl } from 'unpic';\nimport { findImage } from '../../utils/images';\nconst { src } = Astro.props;\nconst r = await findImage(src);\n---\n{parseUrl(r) ? <img src={r} /> : <AstroImage src={r} alt="" />}`,
+      },
+      {
+        path: "src/components/blog/GridItem.astro",
+        content: `---\nimport Image from '../common/Image.astro';\nimport { findImage } from '../../utils/images';\nconst { src } = Astro.props;\nconst r = await findImage(src);\n---\n<Image src={r} />`,
+      },
+      {
+        path: "src/pages/index.astro",
+        content: `---\nimport GridItem from '../components/blog/GridItem.astro';\n---\n<GridItem src="${unsplashHero}" />`,
+      },
+      {
+        path: "src/data/post/embed.mdx",
+        content: `---\ntitle: Demo\n---\nhttps://publish.twitter.com/oembed?url=https://twitter.com/a/status/1\nhttps://vimeo.com/api/v2/video/178430038.json\n`,
+      },
+    ]);
+    const urls = plan.candidates.map((c) => c.url);
+    expect(urls).toContain("https://api.fontsource.org/v1/fonts");
+    expect(urls).toContain("https://api.fontsource.org/v1/fonts/inter");
+    expect(urls).toContain("https://api.fontsource.org/v1/variable/inter");
+    expect(urls).not.toContain(unsplashHero);
+  });
 });
