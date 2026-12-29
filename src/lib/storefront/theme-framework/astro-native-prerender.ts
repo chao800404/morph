@@ -40,6 +40,7 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import { nativeImportGuardPluginSource } from "./tanstack-start-native-wrapper";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/author-site-output";
 import { themeWorkerBundleGuardPluginSource } from "../compiler/theme-worker-graph-guard";
 import {
   astroRouteManifestHookSource,
@@ -412,6 +413,7 @@ const STAMPS = ${JSON.stringify(NATIVE_PRERENDER_STAMPS_PATH)};
 const PAGES = ${JSON.stringify(NATIVE_PRERENDER_PAGES_PATH)};
 const FONTS_MANIFEST = ${JSON.stringify(NATIVE_PRERENDER_FONTS_PATH)};
 const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
+const AUTHOR_SITE_OUTPUT = ${JSON.stringify(AUTHOR_SITE_OUTPUT_PATH)};
 const EXTERNAL_ASSETS_CFG = ${JSON.stringify(options.externalAssets ?? null)};
 const PROBE_DEMANDS_FILE = ${JSON.stringify(options.probeDemandsFile ?? null)};
 const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
@@ -996,6 +998,14 @@ export function morphAstroBuild(options = {}) {
           }
         }
         record(PAGES, { done: true });
+        // The project names no adapter: its own steps look for these files in
+        // dist/ (author-site-output.ts).
+        if (prerenderEveryRoute && !options.nativeStatic) {
+          fs.writeFileSync(
+            path.join(root, AUTHOR_SITE_OUTPUT),
+            path.relative(root, fileURLToPath(dir)).split(path.sep).join("/"),
+          );
+        }
         if (adapterlessStatic && verifiedAllPrerendered) {
           const target = path.join(root, STATIC_ADAPTERLESS);
           fs.mkdirSync(path.dirname(target), { recursive: true });

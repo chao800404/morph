@@ -229,15 +229,24 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   ],
   [
     "limits",
-    { cpu_ms: 50 },
+    { cpu_ms: 50, subrequests: 100 },
+    "ok",
+    "ok",
+  ],
+  [
+    "limits",
+    { cpu_ms: 300_000 },
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
   ],
+  ["limits", { memory: 1 }, "NATIVE_WRANGLER_SETTING_UNKNOWN", "NATIVE_WRANGLER_SETTING_UNKNOWN"],
+  ["placement", { region: "aws:us-east-1" }, "ok", "ok"],
+  ["placement", { mode: "smart", host: "db:5432" }, "NATIVE_WRANGLER_CONFIG", "NATIVE_WRANGLER_CONFIG"],
   [
     "placement",
     { mode: "smart" },
-    "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
-    "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+    "ok",
+    "ok",
   ],
   ...[
     "build",
@@ -668,8 +677,8 @@ describe("the Wrangler key contract", () => {
     ).toBe(
       'NATIVE_WRANGLER_SETTING_UNSUPPORTED: wrangler.jsonc sets observability.head_sampling_rate. Morph controls log sampling and destinations for Theme Workers, whose logs can hold shopper data. Remove "observability.head_sampling_rate"; only observability.enabled is kept.',
     );
-    expect(emitted({ ...EMITTED_BASE, limits: { cpu_ms: 10 } })?.message).toBe(
-      `NATIVE_WRANGLER_SETTING_UNSUPPORTED: ${NATIVE_EMITTED_WORKER_CONFIG_LABEL} sets limits. Morph sets the Theme Worker's limits and placement itself. Remove "limits".`,
+    expect(emitted({ ...EMITTED_BASE, limits: { cpu_ms: 60_000 } })?.message).toBe(
+      `NATIVE_WRANGLER_SETTING_UNSUPPORTED: ${NATIVE_EMITTED_WORKER_CONFIG_LABEL} sets limits.cpu_ms to 60000. A Theme Worker's limit can be lowered, not raised above Cloudflare's default of 30000. Set "limits.cpu_ms" to 30000 or less, or remove it.`,
     );
     expect(
       author({

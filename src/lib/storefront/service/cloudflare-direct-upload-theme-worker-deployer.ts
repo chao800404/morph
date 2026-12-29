@@ -104,6 +104,8 @@ export type DirectUploadWorkerMetadata = Readonly<{
   keep_bindings: [];
   bindings: DirectUploadWorkerBinding[];
   observability?: { enabled: boolean };
+  limits?: Readonly<Record<string, unknown>>;
+  placement?: Readonly<Record<string, unknown>>;
   /** Wrangler's `cache`, by the name the upload API gives it. */
   cache_options?: { enabled: true };
   assets?: {
@@ -492,6 +494,16 @@ export function createStreamingBase64MultipartBody(
  * Builds Cloudflare Workers API upload metadata matching `wranglerDeployConfig`
  * and always sets `keep_bindings: []` so removed secrets/vars never persist.
  */
+/** A config's `placement` in the upload API's form, as Wrangler writes it. */
+function uploadPlacement(
+  placement: Readonly<Record<string, unknown>> | undefined,
+): Pick<DirectUploadWorkerMetadata, "placement"> {
+  if (!placement || (placement.mode === "off" && !placement.hint)) return {};
+  const { mode: _mode, ...place } = placement;
+  const targeted = ["region", "host", "hostname"].some((field) => field in place);
+  return { placement: { mode: targeted ? "targeted" : "smart", ...place } };
+}
+
 export function buildDirectUploadWorkerMetadata(
   plan: ThemeWorkerDeploymentPlan,
   options: {
@@ -601,7 +613,11 @@ export function buildDirectUploadWorkerMetadata(
     keep_bindings: [],
     bindings,
     ...(plan.native
-      ? { observability: { enabled: plan.native.observabilityEnabled } }
+      ? {
+          observability: { enabled: plan.native.observabilityEnabled },
+          ...(plan.native.limits ? { limits: plan.native.limits } : {}),
+          ...uploadPlacement(plan.native.placement),
+        }
       : {}),
     ...(plan.cachePages ? { cache_options: { enabled: true as const } } : {}),
     ...(includeAssets

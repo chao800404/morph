@@ -539,8 +539,11 @@ export default {
     // Store APIs are the exception they always were on a preview host:
     // Morph-owned public catalog reads that bypass the container. Which of
     // them reach the app is `resolveRequestPlane`'s decision below (reads on
-    // an exact `pv-` host); the rest of that prefix is a 404.
-    if (url.hostname.startsWith("pv-") && !url.pathname.startsWith("/api/store/")) {
+    // an exact `pv-` host); the rest of that prefix is the site's own.
+    if (
+      url.hostname.startsWith("pv-") &&
+      !(await loadStorefrontRouting()).isPreviewStoreRead(request.method, url.pathname)
+    ) {
       try {
         const { servePreviewAccessRequest } = await loadPreviewAccessRequest();
         const previewAccessResponse = await servePreviewAccessRequest(

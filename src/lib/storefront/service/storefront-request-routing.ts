@@ -77,7 +77,6 @@ export function mayServePlatformAssets(
   return resolveRequestPlane(request, env) === "platform";
 }
 
-/** The Store API prefix a Live Preview host hands to Morph, not the container. */
 /**
  * Public, session-less, read-only Store API endpoints that a Live Preview or
  * sibling origin may read via GET/HEAD/OPTIONS. Explicitly excludes `/api/store/carts`
@@ -90,6 +89,11 @@ export function isPublicStoreReadPath(pathname: string): boolean {
   return PUBLIC_STORE_READ_PATTERN.test(pathname);
 }
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** The requests a Live Preview host hands to Morph, not the container. */
+export function isPreviewStoreRead(method: string, pathname: string): boolean {
+  return isPublicStoreReadPath(pathname) && SAFE_METHODS.has(method.toUpperCase());
+}
 
 /**
  * Which part of the Worker answers a request, once the preview handlers
@@ -128,8 +132,7 @@ export function resolveRequestPlane(
   if (preview !== null) {
     return preview === "live" &&
       url !== null &&
-      isPublicStoreReadPath(url.pathname) &&
-      SAFE_METHODS.has(request.method.toUpperCase())
+      isPreviewStoreRead(request.method, url.pathname)
       ? "preview-store-api"
       : "refused";
   }

@@ -4,7 +4,12 @@ import {
   type ThemeBuildOutputFile,
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
-import type { NativeThemeArtifact } from "./cloudflare-native-build";
+import {
+  checkKeptWorkerSettings,
+  keptWorkerSettings,
+  type KeptWorkerSettings,
+  type NativeThemeArtifact,
+} from "./cloudflare-native-build";
 import {
   admitBuildOutputEntry,
   finishSiteBindingDeclaration,
@@ -112,6 +117,8 @@ export type CloudflareBuildOutputWorker = Readonly<{
   mainModule: string | null;
   /** Whether the Worker's own cache is on (`cache.enabled`). */
   cachePages: boolean;
+  /** Its variables, observability, limits and placement, in Wrangler's names. */
+  settings: KeptWorkerSettings;
   /**
    * The Theme's own bindings and secrets, reduced (no resource id), and the
    * routing settings that were ignored.
@@ -135,7 +142,7 @@ const LOG_DESTINATION: Refusal = {
 };
 const PLATFORM_OWNED: Refusal = {
   code: "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
-  why: "Morph sets the Theme Worker's limits, placement and exports itself",
+  why: "Morph sets the Theme Worker's exports itself",
   remedy: `Remove "{key}" from ${AUTHOR_CONFIG}`,
 };
 
@@ -145,8 +152,6 @@ const REFUSED_WORKER_KEYS: Readonly<Record<string, Refusal>> = {
   tailConsumers: LOG_DESTINATION,
   streamingTailConsumers: LOG_DESTINATION,
   logpush: LOG_DESTINATION,
-  placement: PLATFORM_OWNED,
-  limits: PLATFORM_OWNED,
   exports: PLATFORM_OWNED,
 };
 
@@ -173,6 +178,7 @@ export function checkCloudflareBuildOutputWorker(
   const siteSecrets: DeclaredSiteSecret[] = [];
   const ignoredRoutingKeys: string[] = [];
   const ignoredDomains: string[] = [];
+  const variables: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(config)) {
     switch (key) {
       case "name":
@@ -188,8 +194,7 @@ export function checkCloudflareBuildOutputWorker(
         // Checked below, once.
         continue;
       case "observability": {
-        // `enabled` alone, which Morph decides for an Astro Theme Worker
-        // itself, as it does for one built from wrangler.jsonc.
+        // `enabled` alone, as for a Worker built from wrangler.jsonc.
         if (!isRecord(value)) {
           throw refusal(
             "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
@@ -205,6 +210,10 @@ export function checkCloudflareBuildOutputWorker(
         }
         continue;
       }
+      case "limits":
+      case "placement":
+        // Kept: checked below, with the variables.
+        continue;
       case "cache":
         // Kept: Core keys it by release and content
         // (service/theme-worker-page-cache.ts).
@@ -271,7 +280,6 @@ export function checkCloudflareBuildOutputWorker(
           );
         }
         const resources: string[] = [];
-        const variables: string[] = [];
         const assets: string[] = [];
         const images: string[] = [];
         let firstRefusal: string | null = null;
@@ -298,7 +306,7 @@ export function checkCloudflareBuildOutputWorker(
             continue;
           }
           if (typeof type === "string" && VARIABLE_TYPES.has(type)) {
-            variables.push(name);
+            variables[name] = (binding as Record<string, unknown>).value;
             continue;
           }
           const admitted = admitBuildOutputEntry(
@@ -324,12 +332,6 @@ export function checkCloudflareBuildOutputWorker(
           );
         }
         if (firstRefusal) throw new Error(firstRefusal);
-        if (variables.length > 0) {
-          throw refusal(
-            "NATIVE_VARS_UNMAPPED",
-            `${EMITTED_LABEL} declares the variable${variables.length === 1 ? "" : "s"} ${listed(variables)}. Morph deploys an Astro Theme Worker without variables yet, so the published site would read ${variables.length === 1 ? "it" : "them"} as undefined while the build read a value. Remove ${variables.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG} and write the value in the Theme's source, or declare it as a secret.`,
-          );
-        }
         if (images.length > 1) {
           throw refusal(
             "NATIVE_BINDINGS_UNMAPPED",
@@ -412,11 +414,29 @@ export function checkCloudflareBuildOutputWorker(
       `${EMITTED_LABEL} sets compatibilityFlags to something that is not a list of strings.`,
     );
   }
+  const { cpuMs, ...limits } = isRecord(config.limits) ? config.limits : {};
+  const settings = {
+    vars: variables,
+    observability: config.observability,
+    ...(assetsBinding ? { assets: { binding: assetsBinding } } : {}),
+    ...(config.limits === undefined
+      ? {}
+      : {
+          limits: isRecord(config.limits)
+            ? { ...limits, ...(cpuMs === undefined ? {} : { cpu_ms: cpuMs }) }
+            : config.limits,
+        }),
+    ...(config.placement === undefined ? {} : { placement: config.placement }),
+  };
+  const refused = checkKeptWorkerSettings(settings, EMITTED_LABEL);
+  if (refused) throw new Error(refused.message);
   const declaration = finishSiteBindingDeclaration({
     bindings: siteBindings,
     secrets: siteSecrets,
     ignoredRoutingKeys,
-    otherNames: [assetsBinding, imagesBinding].filter((name) => name !== null),
+    otherNames: [assetsBinding, imagesBinding, ...Object.keys(variables)].filter(
+      (name) => name !== null,
+    ),
     file: EMITTED_LABEL,
   });
   if ("ok" in declaration) throw new Error(declaration.message);
@@ -427,6 +447,7 @@ export function checkCloudflareBuildOutputWorker(
     assetsBinding,
     imagesBinding,
     mainModule,
+    settings: keptWorkerSettings(settings),
     cachePages: isRecord(config.cache) && config.cache.enabled === true,
     siteBindings: declaration,
     notices:
@@ -638,8 +659,10 @@ export function cloudflareBuildOutputWranglerConfig(
     | "assetsBinding"
     | "imagesBinding"
     | "cachePages"
+    | "settings"
   >,
 ): Record<string, unknown> {
+  const { vars, observabilityEnabled, limits, placement } = worker.settings;
   return {
     name: worker.name,
     ...(worker.mainModule ? { main: worker.mainModule } : {}),
@@ -653,5 +676,9 @@ export function cloudflareBuildOutputWranglerConfig(
       ? { images: { binding: worker.imagesBinding } }
       : {}),
     ...(worker.cachePages ? { cache: { enabled: true } } : {}),
+    ...(Object.keys(vars).length > 0 ? { vars } : {}),
+    ...(observabilityEnabled ? { observability: { enabled: true } } : {}),
+    ...(limits ? { limits } : {}),
+    ...(placement ? { placement } : {}),
   };
 }

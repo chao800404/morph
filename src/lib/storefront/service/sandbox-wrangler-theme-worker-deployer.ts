@@ -361,6 +361,8 @@ export function wranglerDeployConfig(
           },
           keep_vars: false,
           observability: { enabled: plan.native.observabilityEnabled },
+          ...(plan.native.limits ? { limits: plan.native.limits } : {}),
+          ...(plan.native.placement ? { placement: plan.native.placement } : {}),
         }
       : buildMatch
         ? {

@@ -342,13 +342,22 @@ describe("the Worker entry's host routing", () => {
     expect(spies.platformAsset).not.toHaveBeenCalled();
   });
 
-  it("refuses a Store API write on a Live Preview host, and the carve-out on any other preview host", async () => {
+  it("leaves the rest of that prefix to the site's own server, behind the access check", async () => {
+    // Never Morph's own app: a site with a route of its own there answers it.
     const host = `pv-${PREVIEW_ID}.${PREVIEW_HOSTNAME}`;
-    for (const method of ["POST", "PATCH", "DELETE"]) {
-      const { status, answered } = await route(host, "/api/store/carts", { method });
-      expect(status, method).toBe(404);
-      expect(answered).toMatchObject({ storefront: 0, core: 0, sandbox: 0 });
+    for (const [path, method] of [
+      ["/api/store/carts", "POST"],
+      ["/api/store/products", "DELETE"],
+      ["/api/store/locations", "GET"],
+    ] as const) {
+      spies.previewAccess.mockClear();
+      const { previewAccess, answered } = await route(host, path, { method });
+      expect(previewAccess, `${method} ${path}`).toBe(1);
+      expect(answered).toMatchObject({ storefront: 0, core: 0 });
     }
+  });
+
+  it("refuses the carve-out on any other preview host", async () => {
     // The SDK's host is refused outright. A pv- label that names no preview
     // is not a preview host at all: it is left to the storefront plane,
     // which has no such domain (Settings refuses the label). Never the CMS.

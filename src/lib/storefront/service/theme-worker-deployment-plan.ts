@@ -2,7 +2,10 @@ import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifa
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
   NATIVE_EMITTED_WORKER_CONFIG_LABEL,
+  checkKeptWorkerSettings,
   checkNativeWranglerConfig,
+  keptWorkerSettings,
+  type KeptWorkerSettings,
 } from "../theme-framework/cloudflare-native-build";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
@@ -124,17 +127,14 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
   accessGatedByCore?: true;
   /**
    * What the Wrangler key contract keeps from a native Start build's Worker
-   * config (cloudflare-native-build.ts), present only for an artifact whose
-   * immutable `manifest.compilerId` is the native Start build's. Every other
+   * config (cloudflare-native-build.ts): its `vars` (non-secret), log
+   * switch, limits and placement. Present for an artifact whose immutable
+   * `manifest.compilerId` is the native Start build's, and for a native
+   * Astro build whose config sets one of them. Every other
    * artifact's plan has none, so its deploy config is the one it had before
    * the contract, byte for byte.
    */
-  native?: Readonly<{
-    /** The build's `vars`, validated by the contract; non-secret. */
-    vars: Readonly<Record<string, unknown>>;
-    /** `observability.enabled` as the build set it; `false` when unset. */
-    observabilityEnabled: boolean;
-  }>;
+  native?: KeptWorkerSettings;
   /**
    * The Theme's own resources and secrets (theme-owned-bindings plan §3),
    * production only, and only for a build whose manifest declares them
@@ -286,17 +286,20 @@ function fail(
   return { success: false, reason, message };
 }
 
-/** The settings the contract keeps, from a config it accepted. */
-function nativeSettings(
-  workerConfig: Record<string, unknown>,
-): NonNullable<ThemeWorkerDeploymentPlan["native"]> {
-  const vars = isRecord(workerConfig.vars) ? { ...workerConfig.vars } : {};
-  const observability = workerConfig.observability;
-  return {
-    vars,
-    observabilityEnabled:
-      isRecord(observability) && observability.enabled === true,
-  };
+/**
+ * Whether a native Astro build's config sets anything the project decides. A
+ * release sealed before its build checked them deploys as it did if they
+ * would be refused now: a rollback to it is never stopped by them.
+ */
+function setsKeptSettings(workerConfig: Record<string, unknown>): boolean {
+  const kept = keptWorkerSettings(workerConfig);
+  return (
+    (Object.keys(kept.vars).length > 0 ||
+      kept.observabilityEnabled ||
+      kept.limits !== undefined ||
+      kept.placement !== undefined) &&
+    checkKeptWorkerSettings(workerConfig, NATIVE_EMITTED_WORKER_CONFIG_LABEL) === null
+  );
 }
 
 function normalizeDirectory(value: string): string {
@@ -697,7 +700,9 @@ export function planThemeWorkerDeployment(args: {
         ? { accessGatedByCore: true as const }
         : {}),
       ...(assetsBinding ? { assetsBinding } : {}),
-      ...(contract ? { native: nativeSettings(args.workerConfig) } : {}),
+      ...(contract || (isAstroNative && setsKeptSettings(args.workerConfig))
+        ? { native: keptWorkerSettings(args.workerConfig) }
+        : {}),
       ...(site ? { site } : {}),
       ...(args.target === "production" &&
       workerConfigCachesPages(args.workerConfig)

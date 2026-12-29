@@ -597,11 +597,6 @@ const UNSUPPORTED_LOG_DESTINATION = refuse(
   "It would send the storefront's logs and traces to a destination Morph does not control",
   'Remove "{key}"; only observability.enabled is kept',
 );
-const UNSUPPORTED_PLATFORM_OWNED = refuse(
-  "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
-  "Morph sets the Theme Worker's limits and placement itself",
-  'Remove "{key}"',
-);
 const UNSUPPORTED_PREVIEWS = refuse(
   "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
   "Morph runs its own previews; a Theme cannot configure Cloudflare preview environments",
@@ -735,14 +730,8 @@ const WRANGLER_KEY_TABLE: Readonly<
     author: UNSUPPORTED_LOG_DESTINATION,
     emitted: UNSUPPORTED_LOG_DESTINATION,
   },
-  limits: {
-    author: UNSUPPORTED_PLATFORM_OWNED,
-    emitted: UNSUPPORTED_PLATFORM_OWNED,
-  },
-  placement: {
-    author: UNSUPPORTED_PLATFORM_OWNED,
-    emitted: UNSUPPORTED_PLATFORM_OWNED,
-  },
+  limits: { author: KEEP, emitted: KEEP },
+  placement: { author: KEEP, emitted: KEEP },
   ...Object.fromEntries(
     [
       "build",
@@ -1171,6 +1160,49 @@ function checkKey(
   }
 }
 
+/**
+ * What Cloudflare allows an invocation unless a Worker asks for more. A Theme
+ * may ask for less; more CPU is more cost, which is the store's to decide.
+ */
+const WORKER_LIMIT_DEFAULTS = { cpu_ms: 30_000, subrequests: 10_000 } as const;
+
+/** The settings of a Worker config that are deployed as the project wrote them. */
+export type KeptWorkerSettings = Readonly<{
+  vars: Readonly<Record<string, unknown>>;
+  /** `observability.enabled` as the build set it; `false` when unset. */
+  observabilityEnabled: boolean;
+  limits?: Readonly<Record<string, unknown>>;
+  placement?: Readonly<Record<string, unknown>>;
+}>;
+
+export function keptWorkerSettings(
+  config: Readonly<Record<string, unknown>>,
+): KeptWorkerSettings {
+  const { vars, observability, limits, placement } = config;
+  const some = (value: unknown): value is Record<string, unknown> =>
+    isPlainObject(value) && Object.keys(value).length > 0;
+  return {
+    vars: isPlainObject(vars) ? { ...vars } : {},
+    observabilityEnabled:
+      isPlainObject(observability) && observability.enabled === true,
+    ...(some(limits) ? { limits: { ...limits } } : {}),
+    ...(some(placement) ? { placement: { ...placement } } : {}),
+  };
+}
+
+/** The first refusal of those settings, for a config not held to the whole contract. */
+export function checkKeptWorkerSettings(
+  config: Readonly<Record<string, unknown>>,
+  file: string,
+): NativeBuildRefusal | null {
+  for (const key of ["vars", "limits", "placement"]) {
+    if (config[key] === undefined) continue;
+    const refused = checkKeptKey(key, config[key], file);
+    if (refused) return refused;
+  }
+  return checkNameRegistry(config as Record<string, unknown>, file);
+}
+
 function checkKeptKey(
   key: string,
   value: unknown,
@@ -1282,6 +1314,52 @@ function checkKeptKey(
         );
       }
       return null;
+    }
+    case "limits": {
+      if (!isPlainObject(value)) return invalidType(file, key, "an object");
+      for (const [field, inner] of Object.entries(value)) {
+        const most = Object.hasOwn(WORKER_LIMIT_DEFAULTS, field)
+          ? WORKER_LIMIT_DEFAULTS[field as keyof typeof WORKER_LIMIT_DEFAULTS]
+          : undefined;
+        if (most === undefined) {
+          return contractRefusal(
+            "NATIVE_WRANGLER_SETTING_UNKNOWN",
+            file,
+            `limits.${field}`,
+            "Morph deploys only the Wrangler settings it has checked, so a new or misspelled setting is refused rather than dropped",
+            `Remove "limits.${field}"`,
+          );
+        }
+        if (typeof inner !== "number" || !Number.isInteger(inner) || inner < 1) {
+          return invalidType(file, `limits.${field}`, "a whole number above zero");
+        }
+        if (inner > most) {
+          return contractRefusal(
+            "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+            file,
+            `limits.${field} to ${inner}`,
+            `A Theme Worker's limit can be lowered, not raised above Cloudflare's default of ${most}`,
+            `Set "limits.${field}" to ${most} or less, or remove it`,
+          );
+        }
+      }
+      return null;
+    }
+    case "placement": {
+      if (!isPlainObject(value)) return invalidType(file, key, "an object");
+      const fields = Object.keys(value);
+      const places = ["region", "host", "hostname"].filter((field) => fields.includes(field));
+      const valid =
+        Object.entries(value).every(([, inner]) => typeof inner === "string" && inner !== "") &&
+        (places.length === 1
+          ? fields.every((field) => field === "mode" || field === places[0]) &&
+            (value.mode === undefined || value.mode === "targeted")
+          : places.length === 0 &&
+            fields.every((field) => field === "mode" || field === "hint") &&
+            (value.mode === "smart" || value.mode === "off"));
+      return valid
+        ? null
+        : invalidType(file, key, 'one of Wrangler\'s forms: { "mode": "smart" }, { "mode": "off" }, or one "region", "host" or "hostname"');
     }
     case "vars": {
       if (!isPlainObject(value)) return invalidType(file, key, "an object");

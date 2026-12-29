@@ -400,10 +400,10 @@ Morph 的產物格式、Build Preview、發布與回滾不分工具鏈。
 | `THEME_BUILD_DEADLINE_EXCEEDED` | 整次建置超過 12 分鐘的總時限（低於 Queue consumer 的 15 分鐘）。重新建置；套件已封存時下一次會直接還原（2.2.3） |
 | `NATIVE_ROUTE_CLAIM` | `domains`、`routes` |
 | `NATIVE_BINDINGS_UNMAPPED` | `env` 宣告了資源綁定，或一個以上的 assets 綁定 |
-| `NATIVE_SECRET_UNMAPPED`／`NATIVE_VARS_UNMAPPED` | `env` 宣告了 secret／變數 |
-| `NATIVE_BINDING_NAME_CLASH` | assets 綁定的名稱以 `MORPH_` 開頭 |
+| `NATIVE_VARS_INVALID` | 變數的名稱、型別或大小不合 Cloudflare 的規則 |
+| `NATIVE_BINDING_NAME_CLASH` | 變數或 assets 綁定的名稱以 `MORPH_` 開頭，或名稱重複 |
 | `NATIVE_WRANGLER_ASSET_ROUTING` | `assets` 下的任何設定 |
-| `NATIVE_WRANGLER_SETTING_UNSUPPORTED` | 排程與佇列觸發、log 目的地（`observability` 只接受 `enabled`）、limits／placement／exports、`cache` 下 `enabled` 以外的欄位 |
+| `NATIVE_WRANGLER_SETTING_UNSUPPORTED` | 排程與佇列觸發、log 目的地（`observability` 只接受 `enabled`）、高於 Cloudflare 預設的 `limits`、`exports`、`cache` 下 `enabled` 以外的欄位 |
 | `NATIVE_WRANGLER_SETTING_UNKNOWN` | Morph 沒有檢查過的 Worker 設定或 `settings`（fail closed） |
 | `NATIVE_DEPLOY_TARGET` | `accountId` |
 | `NATIVE_BUILD_OUTPUT_UNSUPPORTED` | 輸出的形狀 Morph 沒有檢查過（`manifest`、其他 Worker、preview 建置、未知的頂層鍵） |

@@ -53,11 +53,41 @@ control, never staging evidence.
   `MORPH_RELEASE_WORKER_MATCH=1` would answer 503 instead of the wrong release;
   it is off, because a minute of errors is worse for a shopper.
 - A root-scope service worker (Web-Osu-Mania's `/sw.js`) is answered with one
-  that unregisters itself. It would otherwise stand between the browser and
-  Core's own `/__morph` routes on the same host, so offline play is not
-  supported yet. The build says so (`NATIVE_SERVICE_WORKER_NOT_RUN`). Running
-  one needs staff sign-in and storage moved off the site's host first.
+  that unregisters itself on the version these runs used. A published site now
+  runs its own; see "What a native site keeps".
 - The Atlas site needs its Git history to build and is not covered.
+
+## What a native site keeps
+
+A project that already deploys to Cloudflare is published with the same code
+and the same behaviour. What Morph needs on the site's host is kept apart on
+Morph's side:
+
+- **Routes.** A site's own route under a Store API prefix (`/api/auth`,
+  `/api/store/...`) is the site's. The build's manifest records it
+  (`runtime.siteRoutes`), so a rollback gives the address back to whoever had
+  it in that release. Only `/__morph` and `/_morph/content` are always
+  Morph's. In Live Preview the public catalog reads (`/api/store/products`,
+  `assets`, `collections`, `categories`, `regions`) still come from Morph; the
+  rest of `/api/store/` reaches the site.
+- **Cookies.** A site's own `better-auth.*` cookies are stored under another
+  name in the browser and given back to the site under their own. Morph's
+  shopper and staff cookies never reach the site's code.
+- **Caching.** The site's `Cache-Control` reaches the browser. The CDN is
+  always told not to store the response, and a response with no policy, behind
+  access control, or setting a cookie stays `private, no-store`.
+- **Service worker.** A published site's root service worker runs. Morph puts
+  a guard before it that sends `/__morph` requests to the network. The guard
+  prevents accidents; it is not a security boundary, which is the staff grant
+  those routes check. When a release has no such file, browsers that installed
+  one are given a script that removes it. Previews never run one.
+- **Worker settings.** Variables, `placement`, `observability.enabled`, and
+  `limits` up to Cloudflare's defaults (30,000 ms of CPU, 10,000 subrequests)
+  are deployed as written. Cron triggers, queue consumers, log destinations,
+  raised limits and `exports` are refused by name.
+- **Steps after the build.** A site that names no adapter finds its files in
+  `dist/`, as outside Morph, whichever directory the adapter Morph adds used
+  (`author-site-output.ts`). A search index written there is published.
 
 ## Build scripts
 

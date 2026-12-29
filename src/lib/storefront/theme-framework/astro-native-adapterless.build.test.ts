@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { collectNativeAstroArtifact } from "./astro-native-build";
+import { AUTHOR_SITE_OUTPUT_PATH } from "../compiler/author-site-output";
 import { heldThemeBuildOutputFiles } from "../compiler/theme-build-artifact-file.test-support";
 import {
   astroArtifactLeaks,
@@ -126,6 +127,8 @@ describe.skipIf(!astroToolchainInstalled)(
         const held = await heldThemeBuildOutputFiles(artifact.files);
         const page = (path: string) => text(held.get(`runtime/client/${path}`));
         expect(page("index.html")).toContain("ADAPTERLESS-HOME");
+        // Where the author's own steps after the build find these files.
+        expect(text(run.outputs.get(AUTHOR_SITE_OUTPUT_PATH))).toBe("dist/client");
         // The `?raw` import from public/ is in the page, as outside Morph.
         expect(page("index.html")).toContain("ADAPTERLESS-MARK");
         expect(page("works/case-01/index.html")).toContain("ADAPTERLESS-CASE-ONE");
@@ -200,6 +203,7 @@ export default defineConfig({
         );
         const run = await runAstroPrerenderBuild({ files: source, inspectorHook: true });
         expect(run.exitCode, run.output).toBe(0);
+        expect(run.outputs.has(AUTHOR_SITE_OUTPUT_PATH)).toBe(false);
         const artifact = (await collectNativeAstroArtifact(run.outputs, run.nonce, source));
         expect(artifact.files.has("runtime/client/works/case-01/index.html")).toBe(true);
         // index.astro has no prerender export: the Worker renders it.

@@ -240,7 +240,7 @@ describe("planNativeStartBuild", () => {
       {
         "wrangler.jsonc": WRANGLER.replace(
           '"name": "shop",',
-          '"name": "shop", "placement": { "mode": "smart" },',
+          '"name": "shop", "limits": { "cpu_ms": 60000 },',
         ),
       },
       "NATIVE_WRANGLER_SETTING_UNSUPPORTED",

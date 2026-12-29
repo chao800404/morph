@@ -13,6 +13,7 @@ import {
 } from "./cloudflare-build-output";
 import { themeToolchainsForFramework } from "./theme-toolchains";
 import { readThemeBuildOutputText } from "../compiler/theme-build-outputs";
+import { NATIVE_ASTRO_COMPILER_ID } from "@/lib/storefront/theme-framework/astro-native-build";
 import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 
 /**
@@ -102,7 +103,51 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
       compatibility_date: "2026-11-01",
       compatibility_flags: ["nodejs_compat"],
       assets: { directory: "../client", binding: "ASSETS" },
+      observability: { enabled: true },
     });
+  });
+
+  it("deploys the project's own variables, limits and placement as it wrote them", async () => {
+    const artifact = await collectNativeAstroArtifact(
+      built({
+        env: {
+          ASSETS: { type: "assets" },
+          GREETING: { type: "text", value: "hello" },
+          CONF: { type: "json", value: { a: 1 } },
+        },
+        limits: { cpuMs: 100, subrequests: 20 },
+        placement: { mode: "smart" },
+      }),
+    );
+    const workerConfig = JSON.parse(await text(artifact, "runtime/server/wrangler.json"));
+    const plan = (config: unknown) => {
+      const result = planThemeWorkerDeployment({
+        target: "production",
+        storefrontId: "store_1",
+        manifest: {
+          compilerId: NATIVE_ASTRO_COMPILER_ID,
+          runtime: {
+            workerEntry: "runtime/server/entry.mjs",
+            clientAssetsDirectory: "runtime/client",
+          },
+          files: [...artifact.files.keys()].map((path) => ({ path, size: 1, sha256: "0".repeat(64) })),
+        },
+        workerConfig: config,
+      } as unknown as Parameters<typeof planThemeWorkerDeployment>[0]);
+      if (!result.success) throw new Error(result.message);
+      return result.plan;
+    };
+    expect(plan(workerConfig).native).toEqual({
+      vars: { GREETING: "hello", CONF: { a: 1 } },
+      observabilityEnabled: false,
+      limits: { cpu_ms: 100, subrequests: 20 },
+      placement: { mode: "smart" },
+    });
+    // A site that sets none, and an older release holding what a build is
+    // refused for now, deploy as they did.
+    const { vars: _v, limits: _l, placement: _p, ...bare } = workerConfig;
+    expect(plan(bare).native).toBeUndefined();
+    expect(plan({ ...workerConfig, vars: { MORPH_X: "1" } }).native).toBeUndefined();
   });
 
   it("is deployed from the date and flags the build wrote, read as a Wrangler build's are", async () => {
@@ -192,7 +237,7 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
     );
   });
 
-  it("admits a secret by name, refuses a variable, and never names a variable's value", async () => {
+  it("admits a secret by name, and never names the value of a variable it refuses", async () => {
     const admitted = await collectNativeAstroArtifact(
       built({ env: { ASSETS: { type: "assets" }, TOKEN: { type: "secret" } } }),
     );
@@ -203,7 +248,7 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
       built({
         env: {
           ASSETS: { type: "assets" },
-          GREETING: { type: "text", value: "do-not-print-me" },
+          MORPH_GREETING: { type: "text", value: "do-not-print-me" },
           CONF: { type: "json", value: { a: "nor-me" } },
         },
       }),
@@ -211,7 +256,7 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
       () => null,
       (error: Error) => error.message,
     );
-    expect(refusal).toMatch(/^NATIVE_VARS_UNMAPPED: .*GREETING, CONF/);
+    expect(refusal).toMatch(/^NATIVE_BINDING_NAME_CLASH: .*MORPH_GREETING/);
     expect(refusal).not.toContain("do-not-print-me");
     expect(refusal).not.toContain("nor-me");
   });
@@ -223,8 +268,9 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
         "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
       ],
       [{ tailConsumers: [{ service: "logs" }] }, "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
-      [{ limits: { cpuMs: 100 } }, "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
-      [{ placement: { mode: "smart" } }, "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
+      [{ limits: { cpuMs: 300_000 } }, "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
+      [{ placement: { mode: "nearby" } }, "NATIVE_WRANGLER_CONFIG"],
+      [{ exports: { Thing: {} } }, "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
       [{ observability: { enabled: true, logs: { enabled: true } } }, "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
       [{ assets: { notFoundHandling: "404-page" } }, "NATIVE_WRANGLER_ASSET_ROUTING"],
       [{ someFutureSetting: true }, "NATIVE_WRANGLER_SETTING_UNKNOWN"],
