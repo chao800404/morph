@@ -1587,6 +1587,9 @@ function planManagedPackages(
       manifest: sha256(installManifest),
       lockfile: sha256(lockfile),
       manager,
+      ...(keepsPackageManager({ manager, rootScripts: scripts.rootScripts })
+        ? { keptManager: true }
+        : {}),
       ...(supplyFrom ? { supplied } : {}),
     }),
   );
@@ -1638,6 +1641,19 @@ function planManagedPackages(
   function secondCopy(name: string): string {
     return `${lock} installs more than one copy of ${name}, and a ${toolchain.framework} Theme runs on one. Make every package use the same version and the same peers of it, then write the lockfile again: ${relock}.`;
   }
+}
+
+/**
+ * Whether the installed set keeps the manager that installed it: a root
+ * script may call it by name (`"postinstall": "pnpm cf-typegen"`), as it can
+ * wherever the project is built. npm and Bun are in the image.
+ */
+export function keepsPackageManager(
+  set: Readonly<{ manager?: ThemePackageManager; rootScripts?: readonly string[] }>,
+): boolean {
+  return Boolean(
+    set.manager && set.manager.name !== "bun" && set.rootScripts?.length,
+  );
 }
 
 /** What of an install enters a build's input hash and a preview's workspace. */
