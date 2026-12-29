@@ -181,6 +181,34 @@ describe("external-asset-container-runner", () => {
     expect(destroy).toHaveBeenCalledTimes(1);
   });
 
+  it("answers without waiting for the teardown it hands to keepAlive", async () => {
+    const destroy = vi.fn(() => new Promise<void>(() => {}));
+    const keepAlive = vi.fn();
+    const acquire = createBuildContainerExternalAssetAcquirer({
+      openSession: async () => ({
+        writeFile: async () => {},
+        exec: async () => ({ success: false, exitCode: 1, stderr: "boom" }),
+        readFile: async () => ({ content: "" }),
+        destroy,
+      }),
+      blobStore: makeBlobStore(),
+      keepAlive,
+    });
+    await expect(
+      acquire({
+        storefrontId: "sf-1",
+        themeId: "th-1",
+        expectedSourceGeneration: 1,
+        approvedOrigins: ["https://images.unsplash.com"],
+        requests: [{ url: validEntry.requestUrl, expectedKind: "image" }],
+        previousEntries: [],
+        knownDigests: [],
+      }),
+    ).rejects.toThrow(/EXTERNAL_ASSET_CONTAINER_FAILED/);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(keepAlive).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses empty/non-https origins and corrupt container result JSON while destroying session", async () => {
     const openSession = vi.fn();
     const acquireNoOrigin = createBuildContainerExternalAssetAcquirer({

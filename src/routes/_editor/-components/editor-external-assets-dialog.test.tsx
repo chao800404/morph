@@ -92,6 +92,8 @@ describe("EditorExternalAssetsDialog", () => {
 
     const { onOpenChange, onUpdated } = renderDialog();
     await screen.findByText("images.unsplash.com");
+    // Saved is saved: a slow refresh behind the dialog does not hold it open.
+    mocks.inspect.mockReturnValue(new Promise(() => {}));
     expect(screen.getByText("Image dimensions")).toBeTruthy();
 
     // Plain user-friendly language: no Cloudflare, R2, SHA-256, or inputHash jargon.

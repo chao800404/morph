@@ -172,7 +172,7 @@ export function EditorExternalAssetsDialog({
         },
       });
     },
-    onSuccess: async (res, mode) => {
+    onSuccess: (res, mode) => {
       if (!res.success || !res.data) {
         setActionError(res.message || "Could not save external assets.");
         return;
@@ -189,13 +189,14 @@ export function EditorExternalAssetsDialog({
       }
       setActionError(null);
       setAdditionalOrigins([]);
-      await queryClient.invalidateQueries({
+      // The version is saved: the lists behind the dialog refresh on their own.
+      void queryClient.invalidateQueries({
         queryKey: externalAssetsQueryKey(storefrontId, themeId),
       });
-      await queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["storefront-theme-files", storefrontId, themeId],
       });
-      await queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["storefront-theme-revisions", storefrontId, themeId],
       });
       if (data.status === "updated") {
