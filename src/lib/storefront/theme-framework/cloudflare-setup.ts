@@ -1031,6 +1031,7 @@ export function planCloudflareSetup(
       })),
       removes: converted.removes,
       notices: [
+        "Live Preview runs the site's development server. Look at a Build Preview before the first publish: code written for a Node.js server can behave differently on Cloudflare.",
         ...(steps.ok && steps.warning ? [steps.warning.message] : []),
         ...(steps.ok ? [] : [steps.message]),
         ...hostSwitches(

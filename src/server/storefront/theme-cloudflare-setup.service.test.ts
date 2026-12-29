@@ -118,7 +118,7 @@ describe("setting a project up for Cloudflare", () => {
       "vite.config.ts",
       CONFIG.replace("plugins:", 'server: { proxy: { "/api": "https://api.example.com" } }, plugins:'),
     );
-    expect((await ready(deps)).notices).toEqual([expect.stringContaining("proxy")]);
+    expect((await ready(deps)).notices).toContainEqual(expect.stringContaining("proxy"));
   });
 
   it("writes what was confirmed as one version, against what it read", async () => {

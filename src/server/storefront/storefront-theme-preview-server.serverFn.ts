@@ -499,6 +499,13 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
             started.stage,
         });
       }
+      // An import across Start's client and server sides, by file and line:
+      // the author's own source as well.
+      if (started.stage === "import-protection") {
+        return fail(`${started.errorMessage} (reference ${traceId})`, {
+          error: started.stage,
+        });
+      }
       // A route file that cannot be read, most often saved half-written:
       // the author's own source too, and the editor starts the preview again
       // once a save lands.

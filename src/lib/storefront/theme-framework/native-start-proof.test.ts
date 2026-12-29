@@ -305,6 +305,7 @@ describe("a native Start build's SDK resolution proof", () => {
     expect((await verify(build()))).toEqual({
       vite: THEME_START_TOOLCHAIN.vite,
       publicDir: "public",
+      leftOut: [],
       environments: [
         { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },
         {
@@ -424,6 +425,40 @@ describe("a native Start build's SDK resolution proof", () => {
     ).toMatch(
       /runtime\/server\/index\.js imports runtime\/server\/assets\/missing\.js, which is not code the bundler emitted/,
     );
+  });
+
+  it("leaves out a project file a build step copied beside the Worker, unless something loads it", async () => {
+    const preload = 'import * as Sentry from "@sentry/node";Sentry.init();';
+    const extraOutputs = { "dist/server/instrument.server.mjs": preload };
+    const inputs = (outputs: Map<string, string>, text = preload) =>
+      new Map([...inputsOf(outputs), ["instrument.server.mjs", text]]);
+
+    const copied = build({ extraOutputs });
+    expect((await verify(copied, NONCE, inputs(copied))).leftOut).toEqual([
+      "dist/server/instrument.server.mjs",
+    ]);
+    // Not the project's file any more, or no file of the project's.
+    expect(await refusal(copied, inputs(copied, "changed"))).toMatch(/instrument\.server\.mjs is not code/);
+    expect(await refusal(copied)).toMatch(/instrument\.server\.mjs is not code/);
+    // The Worker loads it: it would run unchecked.
+    const loaded = build({
+      extraOutputs,
+      server: [
+        {
+          file: "index.js",
+          code: 'import "./assets/sdk.js";import "./instrument.server.mjs";export default {};',
+          modules: [CONTENT],
+          isEntry: true,
+        },
+        DEFAULT_SERVER[1]!,
+      ],
+    });
+    expect(await refusal(loaded, inputs(loaded))).toMatch(
+      /index\.js imports runtime\/server\/instrument\.server\.mjs, which is not code/,
+    );
+    // A browser can be sent any file it asks for.
+    const served = build({ extraOutputs: { "dist/client/instrument.server.mjs": preload } });
+    expect(await refusal(served, inputs(served))).toMatch(/instrument\.server\.mjs is not code/);
   });
 
   it("admits a Vite Web Worker bundle its own records cover, and proves its SDK edges", async () => {

@@ -1276,7 +1276,12 @@ export async function verifyNativeStartSdkProof(args: {
    */
   sources: ReadonlyMap<string, string>;
 }): Promise<
-  NativeBuildProof["sdk"] & { vite: string; publicDir: string | null }
+  NativeBuildProof["sdk"] & {
+    vite: string;
+    publicDir: string | null;
+    /** The project's own files beside the Worker that are not deployed. */
+    leftOut: readonly string[];
+  }
 > {
   const outputs = asThemeBuildOutputs(args.outputs);
   const config = args.configFile ?? "vite.config.ts";
@@ -1552,6 +1557,7 @@ export async function verifyNativeStartSdkProof(args: {
 
   const environments: NativeSdkProofEnvironment[] = [];
   const inlined = new Set<ProofBundle>();
+  const leftOut: string[] = [];
   for (const output of ["client", "server"] as const) {
     const part = parts.get(output)!;
     const proven = await proveBundle({
@@ -1568,6 +1574,7 @@ export async function verifyNativeStartSdkProof(args: {
         : { publicDir: part.publicDir }),
     });
     for (const bundle of proven.inlined) inlined.add(bundle);
+    leftOut.push(...proven.leftOut);
     environments.push({
       name: part.name,
       output,
@@ -1586,6 +1593,7 @@ export async function verifyNativeStartSdkProof(args: {
 
   return {
     environments,
+    leftOut: leftOut.sort(),
     vite: vite ?? THEME_START_TOOLCHAIN.vite,
     publicDir,
   };
@@ -1709,6 +1717,7 @@ async function proveBundle(args: {
   sentinelFiles: string[];
   edges: number;
   inlined: ProofBundle[];
+  leftOut: string[];
 }> {
   const shown = (file: string) =>
     file.startsWith(`${args.outDir}/`)
@@ -1767,6 +1776,16 @@ async function proveBundle(args: {
   // which is the author's own static file, not built code; it is still
   // scanned for SDK imports below.
   const publicCopies: string[] = [];
+  const leftOut: string[] = [];
+  let hashes: ReadonlySet<string> | undefined;
+  const copied = (hash: string) => {
+    hashes ??= new Set(
+      [...args.sources].flatMap(([path, text]) =>
+        isScript(path) ? [sha256(text)] : [],
+      ),
+    );
+    return hashes.has(hash);
+  };
   for (const listed of args.outputs.values()) {
     const path = listed.path;
     if (!path.startsWith(`${args.outDir}/`) || !isScript(path)) continue;
@@ -1778,6 +1797,18 @@ async function proveBundle(args: {
         : undefined;
     if (original !== undefined && sha256(original) === listed.sha256) {
       publicCopies.push(path);
+      continue;
+    }
+    // One of the project's own files, copied unchanged beside the Worker by
+    // a step of its build: a preload for a Node server, for instance. It is
+    // not deployed, so nothing can load it, and an emitted chunk that names
+    // it is refused below as naming code the bundler did not emit.
+    if (
+      args.entryFile !== undefined &&
+      path !== args.entryFile &&
+      copied(listed.sha256)
+    ) {
+      leftOut.push(path);
       continue;
     }
     return refuse(
@@ -1943,6 +1974,7 @@ async function proveBundle(args: {
     sentinelFiles: [...sentinelFiles].sort(),
     edges: counted,
     inlined,
+    leftOut,
   };
 }
 

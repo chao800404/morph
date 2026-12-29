@@ -144,7 +144,7 @@ describe("a TanStack Start project set up for another host", () => {
       '\t\tcloudflare({ viteEnvironment: { name: "ssr" } }),\n\t\ttanstackStart({',
     );
     expect(plan.removes).toEqual([]);
-    expect(plan.notices).toEqual([expect.stringContaining("vite.config.ts reads NETLIFY")]);
+    expect(plan.notices).toContainEqual(expect.stringContaining("vite.config.ts reads NETLIFY"));
   });
 
   it("goes before parentheses around Start, not into them", () => {
@@ -178,6 +178,7 @@ describe("a TanStack Start project set up for another host", () => {
       start(DASHBOARD, { "vercel.json": '{"framework":"tanstack-start"}' }),
     );
     expect(plan.notices).toEqual([
+      expect.stringContaining("Look at a Build Preview before the first publish"),
       "vercel.json stays in the project and is not read on Cloudflare.",
     ]);
   });
