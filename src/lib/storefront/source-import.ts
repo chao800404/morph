@@ -1059,7 +1059,7 @@ export async function reviewImport(
         // Preserve legitimate UTF-8 source files with sparse literal NUL bytes
         // verbatim in R2 (`encoding = "utf8-blob"`) so upstream SHA-256 checks
         // never break. Refuse binaries or control-byte-heavy payloads.
-        const losslessCheck = validateLosslessUtf8SourceBytes(bytes);
+        const losslessCheck = validateLosslessUtf8SourceBytes(bytes, path);
         if (losslessCheck.ok) {
           nulPreservedPaths.add(path);
           files[count - 1] = storedTextBlob(path, bytes, textBytes);

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import type { ViteDevServer } from "vite";
-import { THEME_SOURCE_ASSET_LIMITS } from "../theme-public-files";
+import { maxBinaryFileBytesForPath, THEME_SOURCE_ASSET_LIMITS } from "../theme-public-files";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   LocalThemeWorkspaceWriter,
@@ -1131,6 +1131,14 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const workspacePlanStartedAt = Date.now();
     let prepared: ReturnType<typeof framework.planWorkspace>;
     try {
+      // Uploads are addressed by digest. Apply the narrower public quota
+      // once the start request supplies the destination of each blob.
+      for (const file of input.files) {
+        if ("binary" in file && file.binary &&
+            file.binary.sizeBytes > maxBinaryFileBytesForPath(file.path)) {
+          throw new Error(`BINARY_TOO_LARGE: "${file.path}" exceeds its file size limit.`);
+        }
+      }
       prepared = framework.planWorkspace({
         files: input.files,
         entry: input.entry,

@@ -18,7 +18,7 @@ import {
   LOCAL_PREVIEW_SIDECAR_TOKEN_HEADER,
 } from "./local-preview-sidecar.protocol";
 import { THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH } from "../compiler/theme-workspace-path";
-import { THEME_PUBLIC_LIMITS } from "../theme-public-files";
+import { maxBinaryFileBytesForPath, THEME_PUBLIC_LIMITS, THEME_SOURCE_ASSET_LIMITS } from "../theme-public-files";
 
 /**
  * The Worker's client and the Node sidecar, against each other and a real Vite
@@ -345,7 +345,7 @@ describe("binary files over the local preview sidecar", () => {
   it("serves a staged image exactly as it was stored", async () => {
     // Near the per-file limit, so the transfer is exercised at the size it
     // is bounded to.
-    const bytes = png(LOCAL_PREVIEW_SIDECAR_MAX_BINARY_BYTES - 1024);
+    const bytes = png(THEME_PUBLIC_LIMITS.maxFileBytes - 1024);
     let reads = 0;
     const started = await client.start({
       ...startInput(),
@@ -479,10 +479,33 @@ describe("binary files over the local preview sidecar", () => {
     expect(await fs.readFile(fingerprintOf("preview-2"), "utf8")).toBe("dirty");
   });
 
-  it("bounds a staged file by the per-file quota of public/", () => {
-    expect(LOCAL_PREVIEW_SIDECAR_MAX_BINARY_BYTES).toBe(
-      THEME_PUBLIC_LIMITS.maxFileBytes,
-    );
+  it("refuses a source-sized blob mapped to public/ before reading it", async () => {
+    const response = await fetch(`${sidecar.origin}/start`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        [LOCAL_PREVIEW_SIDECAR_TOKEN_HEADER]: TOKEN,
+      },
+      body: JSON.stringify({
+        ...startInput(),
+        previewId: "preview-quota",
+        files: [...THEME, {
+          path: "public/photo.jpg",
+          binary: { digest: "a".repeat(64), sizeBytes: THEME_PUBLIC_LIMITS.maxFileBytes + 1 },
+        }],
+      }),
+    });
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      errorMessage: expect.stringContaining("BINARY_TOO_LARGE"),
+    });
+  });
+
+  it("accepts build inputs up to 64 MiB while public files stay limited to 25 MiB", () => {
+    expect(LOCAL_PREVIEW_SIDECAR_MAX_BINARY_BYTES).toBe(64 * 1024 * 1024);
+    expect(maxBinaryFileBytesForPath("src/assets/photo.jpg")).toBe(THEME_SOURCE_ASSET_LIMITS.maxFileBytes);
+    expect(THEME_PUBLIC_LIMITS.maxFileBytes).toBe(25 * 1024 * 1024);
+    expect(maxBinaryFileBytesForPath("public/photo.jpg")).toBe(THEME_PUBLIC_LIMITS.maxFileBytes);
   });
 });
 

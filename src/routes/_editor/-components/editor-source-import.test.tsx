@@ -263,10 +263,8 @@ it("streams legal files > 2.8 MiB via stage-text with checked=1 and references d
   fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
     target: { files: [{ arrayBuffer: async () => bytes }] },
   });
-  const fix = await screen.findByRole("button", { name: "Fix all safe issues" });
-  screen.getByText(/Replace 1 literal NUL byte in string literals/i);
-  fireEvent.click(fix);
   await screen.findByText(/Large-site storage:/i);
+  expect(screen.queryByRole("button", { name: "Fix all safe issues" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Replace the workspace" }));
   await screen.findByText("The workspace changed");
   expect(ops).toEqual(["missing", "stage-text", "stage-batch"]);
@@ -274,7 +272,7 @@ it("streams legal files > 2.8 MiB via stage-text with checked=1 and references d
   expect(batchBodies[0]!.items).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ kind: "utf8-blob", path: "src/data/big.json", digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
-      expect.objectContaining({ kind: "utf8", path: "src/lib/keys.ts", content: 'export const sep = "a\\u0000b";\n' }),
+      expect.objectContaining({ kind: "utf8-blob", path: "src/lib/keys.ts", bytesBase64: btoa('export const sep = "a\0b";\n') }),
     ]),
   );
   expect(mocks.commitStaged).toHaveBeenCalledTimes(1);

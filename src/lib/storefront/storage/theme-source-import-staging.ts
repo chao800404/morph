@@ -27,7 +27,7 @@ import {
   requiresPublicAssetUpload,
   THEME_PUBLIC_LIMITS,
 } from "@/lib/storefront/theme-public-files";
-import { validateLosslessUtf8SourceBytes } from "@/lib/storefront/utf8-source-validation";
+import { permitsSourceNul, validateLosslessUtf8SourceBytes } from "@/lib/storefront/utf8-source-validation";
 import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-store";
 import { detectTextBlobMimeType } from "./theme-text-blob-commit";
 import type { ThemeSourceBlobStore } from "./theme-storage.types";
@@ -250,6 +250,9 @@ export async function stageVerifiedImportBatch(
     args.storefrontId,
     args.themeId,
   );
+  // A script digest must not vouch for JSON or other NUL-free formats.
+  const textKey = (digest: string, path: string) =>
+    permitsSourceNul(path) ? "script:" + digest : digest;
   const knownTextDigests = new Map<string, number>();
   const knownBinaryByDigest = new Map<
     string,
@@ -265,7 +268,7 @@ export async function stageVerifiedImportBatch(
       if (list) list.push(meta);
       else knownBinaryByDigest.set(file.digest, [meta]);
     } else if (file.sizeBytes <= IMPORT_MAX_TEXT_BLOB_FILE_BYTES) {
-      knownTextDigests.set(file.digest, file.sizeBytes);
+      knownTextDigests.set(textKey(file.digest, file.path), file.sizeBytes);
     }
   }
 
@@ -375,7 +378,7 @@ export async function stageVerifiedImportBatch(
             `THEME_TEXT_BLOB_REFUSED: ${item.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
           );
         }
-        const validation = validateLosslessUtf8SourceBytes(item.bytes);
+        const validation = validateLosslessUtf8SourceBytes(item.bytes, item.path);
         if (!validation.ok) {
           throw new Error(
             `THEME_TEXT_BLOB_REFUSED: ${item.path}: ${validation.reason}`,
@@ -398,7 +401,7 @@ export async function stageVerifiedImportBatch(
         if (!SHA256_PATTERN.test(item.digest)) {
           throw new Error(`INVALID_INPUT: Invalid digest for "${item.path}".`);
         }
-        const knownSize = knownTextDigests.get(item.digest);
+        const knownSize = knownTextDigests.get(textKey(item.digest, item.path));
         if (knownSize !== undefined) {
           deduplicatedFiles += 1;
           entries[index] = {
@@ -583,7 +586,7 @@ export async function stageVerifiedImportBatch(
           `THEME_TEXT_BLOB_REFUSED: ${pending.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
         );
       }
-      const validation = validateLosslessUtf8SourceBytes(bytes);
+      const validation = validateLosslessUtf8SourceBytes(bytes, pending.path);
       if (!validation.ok) {
         throw new Error(
           `THEME_TEXT_BLOB_REFUSED: ${pending.path}: ${validation.reason}`,

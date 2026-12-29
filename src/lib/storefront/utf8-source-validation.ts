@@ -52,8 +52,13 @@ export type Utf8SourceValidationResult =
  * literal NUL (`0x00`) separators when no other unsafe C0 control bytes or
  * binary magic signatures are present.
  */
+export function permitsSourceNul(path: string): boolean {
+  return !path.startsWith("public/") && /\.[cm]?[jt]sx?$/i.test(path);
+}
+
 export function validateLosslessUtf8SourceBytes(
   bytes: Uint8Array,
+  path?: string,
 ): Utf8SourceValidationResult {
   if (bytes.byteLength > 0) {
     for (const sig of BINARY_MAGIC_SIGNATURES) {
@@ -124,5 +129,8 @@ export function validateLosslessUtf8SourceBytes(
     };
   }
 
+  if (path !== undefined && !permitsSourceNul(path)) {
+    return { ok: false, reason: "A UTF-8 text file without null bytes is required." };
+  }
   return { ok: true, containsNul: true, nulCount };
 }

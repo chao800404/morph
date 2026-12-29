@@ -442,7 +442,7 @@ export async function stageThemeTextBlobFile(
       `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
     );
   }
-  const validation = validateLosslessUtf8SourceBytes(file.bytes);
+  const validation = validateLosslessUtf8SourceBytes(file.bytes, file.path);
   if (!validation.ok) {
     throw new Error(
       `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: ${validation.reason}`,
@@ -510,7 +510,7 @@ async function resolveThemeTextBlobCommit(args: {
         refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`;
         break;
       }
-      const validation = validateLosslessUtf8SourceBytes(bytes);
+      const validation = validateLosslessUtf8SourceBytes(bytes, request.path);
       if (!validation.ok) {
         refusedAt = index;
         refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: ${validation.reason}`;
