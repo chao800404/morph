@@ -1,5 +1,5 @@
 import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-build";
-import type { NativePrebuildStep } from "./native-prebuild-step";
+import type { AuthorStep, AuthorSteps, NativePrebuildStep } from "./native-prebuild-step";
 
 /**
  * Controlled Astro `prebuild` script recognizer.
@@ -36,8 +36,6 @@ const MAX_PREBUILD_STEPS = 8;
 const SAFE_NODE_SCRIPT_STEP_RE = /^node (scripts\/[\w.-]+\.(?:mjs|cjs|js))$/;
 /** Whole-step matches only, so a step that does anything more never fits. */
 const CLEAN_STEP_RE = /^(?:rm -rf|rimraf) (?:\.\/)?(dist|\.astro)\/?$/;
-const CHECK_COMMAND_RE = /(?:^|&&)\s*(?:astro check|tsc(?: --noEmit)?)\s*(?=&&)/;
-
 export type AstroPrebuildStep = NativePrebuildStep;
 
 /** The step in the author's words, for logs and messages. */
@@ -89,23 +87,76 @@ export function previewPrebuildSteps(
   return kept.some((step) => step.kind === "script") ? kept : [];
 }
 
-/**
- * Whether `scripts.build` itself checks types before `astro build`. Morph
- * runs `astro build` directly, so the author is told that check is not run.
- */
-export function buildScriptHasUnrunCheck(
+/** Resolve package aliases to literal argv. Never run an author-supplied shell. */
+export function planAuthorSteps(
   files: readonly Readonly<{ path: string; content: string }>[],
-): boolean {
+  framework: "astro" | "vite",
+): NativeBuildRefusal | { ok: true; authorSteps?: AuthorSteps } {
+  const pkg = files.find(f => f.path === "package.json");
+  if (!pkg) return { ok: true };
+  const reject = (detail: string) => refuseNativeBuild("NATIVE_COMMAND", detail);
+  let scripts: Record<string, unknown>;
   try {
-    const manifest = JSON.parse(
-      files.find((file) => file.path === "package.json")?.content ?? "{}",
-    ) as { scripts?: { build?: unknown } } | null;
-    const build = manifest?.scripts?.build;
-    return typeof build === "string" && CHECK_COMMAND_RE.test(build);
+    scripts = JSON.parse(pkg.content)?.scripts ?? {};
   } catch {
-    return false;
+    return reject("Cannot read package.json scripts.");
+  }
+  const main = framework + " build";
+  const build = scripts.build === undefined ? main : scripts.build;
+  const pre = framework === "vite" ? scripts.prebuild : undefined;
+  if (build === main && pre === undefined && scripts.postbuild === undefined) return { ok: true };
+  const before: AuthorStep[] = [], after: AuthorStep[] = [];
+  let found = false, budget = 32;
+  const paths = new Set(files.map(f => f.path));
+  function visit(text: unknown, scope: string, extra: string[] = []): void {
+    if (typeof text !== "string" || text.length > 4096 || /[\n\r]/.test(text))
+      throw new Error("Invalid scripts." + scope);
+    const chain = text.split("&&");
+    if (extra.length && chain.length !== 1) throw new Error("Ambiguous alias arguments in " + scope);
+    for (const raw of chain) {
+      const label = raw.trim();
+      if (--budget < 0) throw new Error("Too many steps or recursive script: " + scope);
+      const [name, ...args] = label.split(/[ \t]+/);
+      args.push(...extra);
+      if (!name || !/^[\w][\w.-]*$/.test(name) || args.some(a =>
+        !/^[\w.-][\w./:-]*$/.test(a) || a.includes("..") || a.includes(":/") || a.includes("//")))
+        throw new Error("Unsupported syntax in scripts." + scope + ": " + label);
+      if (name === framework && args[0] === "build") {
+        if (found || args.length !== 1 || scope === "postbuild" || scope === "prebuild")
+          throw new Error("Expected one literal " + main);
+        found = true;
+        continue;
+      }
+      const alias = ["pnpm","npm","bun","yarn"].includes(name)
+        ? (args[0] === "run" ? args[1] : name !== "npm" ? args[0] : undefined)
+        : undefined;
+      if (alias && Object.hasOwn(scripts, alias)) {
+        visit(scripts[alias], alias, args.slice(args[0] === "run" ? 2 : 1));
+        continue;
+      }
+      if (name === "node" || name === "bun") {
+        const file = args[0]?.replace(/^\.\//, "");
+        if (!file || file.startsWith("-") || !/\.[cm]?[jt]s$/.test(file) || !paths.has(file))
+          throw new Error("Expected an existing project script: " + label);
+      } else if (/^(?:np|bun|pnpm|yarn)x$/.test(name) || ["npm","pnpm","yarn","sh","bash","curl","wget","wrangler","sudo","eval"].includes(name) ||
+        (name === "astro" && !["check","sync"].includes(args[0] ?? "")) || name === "vite") {
+        throw new Error("Unsupported build step: " + label);
+      }
+      (found ? after : before).push([name,...args]);
+    }
+  }
+  try {
+    if (pre !== undefined) visit(pre,"prebuild");
+    if (found) return reject("Framework command in prebuild");
+    visit(build,"build");
+    if (!found) return reject("Missing " + main + " in scripts.build");
+    if (scripts.postbuild !== undefined) visit(scripts.postbuild,"postbuild");
+    return { ok:true, authorSteps:{before,after} };
+  } catch (error) {
+    return reject(error instanceof Error ? error.message : "Unsupported build steps");
   }
 }
+
 const FORBIDDEN_SHELL_META_RE = /[|;`"'\n\r<>\\$()]|(?<!&)&(?!&)/;
 
 export type AstroPrebuildPlan =

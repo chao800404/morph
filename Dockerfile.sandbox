@@ -85,6 +85,9 @@ RUN --mount=type=bind,source=src,target=/tmp/asset-build/src \
 
 # Each build or preview links /workspace/node_modules to its own toolchain when
 # it lays out the workspace; the image holds no shared link.
+COPY sandbox/author-offline.mjs /opt/morph-platform/author-offline.mjs
+RUN cd /opt/morph-platform \
+  && node_modules/@oven/bun-linux-x64/bin/bun ./author-offline.mjs /tmp node -e 'const check = () => require("node:net").connect(33333, "127.0.0.1").on("error", e => { if (e.code !== "EPERM") throw e; }); require("node:child_process").execFileSync(process.execPath, ["-e", "(" + check + ")()"]); check();'
 RUN mkdir -p /workspace
 WORKDIR /workspace
 

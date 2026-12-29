@@ -160,16 +160,15 @@ describe("planAstroPrebuildScripts", () => {
   });
 
   it.each([
-    ["astro check && astro build", true],
-    ["tsc && astro build", true],
-    ["astro build", false],
-    ["astro build && astro check", false],
-  ])("tells the author of a check in scripts.build: %s", (build, told) => {
+    ["astro check && astro build", [["astro","check"]], []],
+    ["tsc && astro build", [["tsc"]], []],
+    ["astro build", [], []],
+    ["astro build && astro check", [], [["astro","check"]]],
+  ] as const)("plans the actual check instead of warning and skipping: %s", (build,before,after) => {
     const plan = planNativeAstroBuild(astroBaseFiles({ build }));
-    expect(
-      plan.ok &&
-        (plan.warnings ?? []).some((w) => w.code === "NATIVE_BUILD_CHECK_NOT_RUN"),
-    ).toBe(told);
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.authorSteps).toEqual(build === "astro build" ? undefined : {before,after});
+    expect(plan.warnings?.map(w=>w.code) ?? []).not.toContain("NATIVE_BUILD_CHECK_NOT_RUN");
   });
 
   it("refuses a step that goes through a package runner", () => {
@@ -319,5 +318,20 @@ console.log(JSON.stringify({ netErr, cpErr }));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("ordered author steps", () => {
+  it("keeps checks before and local commands after Astro, including postbuild", () => {
+    expect(planNativeAstroBuild(astroBaseFiles({
+      build: "astro check && astro build && indexer --site dist",
+      postbuild: "node copy.mjs",
+    }, [{ path: "copy.mjs", content: "export {}" }]))).toMatchObject({
+      ok: true,
+      authorSteps: { before: [["astro","check"]], after: [["indexer","--site","dist"],["node","copy.mjs"]] },
+    });
+  });
+  it.each(["astro build && node ../bad.js", "astro build | cat", "astro build && curl http://host", "astro build && astro build", "astro build && node $(echo)", "astro build &&"])("rejects %s", build => {
+    expect(planNativeAstroBuild(astroBaseFiles({ build }))).toMatchObject({ ok:false,code:"NATIVE_COMMAND" });
   });
 });

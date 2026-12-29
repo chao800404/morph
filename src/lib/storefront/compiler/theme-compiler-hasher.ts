@@ -106,6 +106,8 @@ export function serializeCompilerInput(
           },
         }
       : {}),
+    // Hash the manifest verbatim, including the ordered build chain and alias bodies.
+    // Do not normalize or sort commands: historical revisions must remain reproducible.
     files: sortedFiles.map((f) => ({
       path: f.path,
       content: f.content,

@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { authorExecutable, type AuthorStep } from "../theme-framework/native-prebuild-step";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -72,4 +73,50 @@ export async function runLocalAstroPrebuildStep(
     killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
   });
+}
+
+export async function runLocalAuthorSteps(
+  steps: readonly AuthorStep[], cwd: string, modules: string, remaining: () => number,
+): Promise<void> {
+  for (const step of steps) {
+    const label = step.join(" ");
+    const timeout = remaining();
+    if (timeout <= 0) throw new Error(label + ": deadline exceeded");
+    const argv = [authorExecutable(step, modules, process.execPath, "bun"), ...step.slice(1)];
+    const mac = process.platform === "darwin";
+    const program = mac ? "/usr/bin/sandbox-exec" : "unshare";
+    const args = mac
+      ? ["-p", "(version 1)(allow default)(deny network*)", ...argv]
+      : ["-Urn", "--", ...argv];
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(program, args, {
+        cwd, detached: true, stdio: ["ignore","pipe","pipe"],
+        env: { HOME: cwd, PATH: process.env.PATH, CI: "true", NODE_ENV: "production",
+          BUN_CONFIG_NO_INSTALL:"1", ASTRO_TELEMETRY_DISABLED:"1", WRANGLER_SEND_METRICS:"false" },
+      });
+      let tail = "";
+      const capture = (data:Buffer) => { tail = (tail + data.toString()).slice(-1200); };
+      child.stdout?.on("data", capture);
+      child.stderr?.on("data", capture);
+      const stop = () => {
+        if (child.pid) {
+          try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
+        }
+      };
+      const timer = setTimeout(() => {
+        stop();
+        reject(new Error(label + ": deadline exceeded"));
+      }, timeout);
+      child.once("error", error => {
+        clearTimeout(timer);
+        reject(new Error(label + ": " + error.message));
+      });
+      child.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        stop();
+        if (code === 0) resolve();
+        else reject(new Error(label + ": " + (signal ?? code) + " " + tail));
+      });
+    });
+  }
 }

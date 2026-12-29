@@ -1,4 +1,4 @@
-import { runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
+import { runLocalAuthorSteps, runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   listStaticFiles,
@@ -1571,6 +1571,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           );
         }
       }
+      if (plan.authorSteps) {
+        await runLocalAuthorSteps(plan.authorSteps.before, tempDir, toolchainModules, () =>
+          this.maxDurationMs - (Date.now() - startTime));
+      }
       await promisify(execFile)(
         process.execPath,
         ["--unhandled-rejections=strict", ...cli],
@@ -1600,6 +1604,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           maxBuffer: 16 * 1024 * 1024,
         },
       );
+      if (plan.authorSteps) {
+        await runLocalAuthorSteps(plan.authorSteps.after, tempDir, toolchainModules, () =>
+          this.maxDurationMs - (Date.now() - startTime));
+      }
       if (plan.pagesFunctionsCompile) {
         await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });
         const wranglerEntry = path.join(

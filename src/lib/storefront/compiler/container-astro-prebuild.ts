@@ -1,3 +1,4 @@
+import { authorExecutable, type AuthorStep } from "../theme-framework/native-prebuild-step";
 import {
   astroPrebuildStepLabel,
   prebuildOfflinePreloadSource,
@@ -185,4 +186,37 @@ export async function runPreviewContainerAstroPrebuild(
     )
     .then(succeeded, () => false);
   return restored ? result : { ...result, unusable: true };
+}
+
+/** Build containers need networking for installation. Never fall back to a
+ * connected process when the runtime cannot isolate an author's command. */
+export async function runContainerAuthorSteps(
+  session: Exec,
+  cwd: string,
+  steps: readonly AuthorStep[],
+  binRoot: string,
+  remaining: () => number,
+): Promise<ContainerPrebuildResult> {
+  for (const step of steps) {
+    const ms = remaining();
+    const label = step.join(" ");
+    if (ms <= 0) return { ok: false, reason: label + ": deadline exceeded" };
+    const bun = "/opt/morph-platform/node_modules/@oven/bun-linux-x64/bin/bun";
+    const executable = authorExecutable(step, binRoot + "/node_modules", "node", bun);
+    const argv = [executable, ...step.slice(1)].map(quote).join(" ");
+    try {
+      const result = await session.exec(
+        `timeout -k 1 ${ms / 1000} ${bun} ./author-offline.mjs ${quote(cwd)} ${argv}`,
+        { cwd: "/opt/morph-platform", timeout: ms, timeoutMs: ms, env: {
+          CI:"true", NODE_ENV:"production", NODE_OPTIONS:"", ASTRO_TELEMETRY_DISABLED:"1",
+          BUN_CONFIG_NO_INSTALL:"1", WRANGLER_SEND_METRICS:"false",
+        } },
+      );
+      if (!succeeded(result)) return { ok:false, reason: label + ": " +
+        (result.stderr || result.stdout || "exit " + result.exitCode).slice(-1200) };
+    } catch (e) {
+      return {ok:false,reason:label + ": " + String(e).slice(-1200)};
+    }
+  }
+  return { ok: true };
 }

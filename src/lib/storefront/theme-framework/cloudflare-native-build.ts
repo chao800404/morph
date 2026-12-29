@@ -1,4 +1,4 @@
-import type { NativePrebuildStep } from "./native-prebuild-step";
+import type { AuthorSteps, NativePrebuildStep } from "./native-prebuild-step";
 import { isWorkerFirstList } from "./worker-first";
 import { startWorkersPreset } from "./start-workers-preset";
 import { resolveThemeStartServerEntry } from "../compiler/theme-start-toolchain";
@@ -87,6 +87,7 @@ export type NativeThemeBuildPlan =
       /** A validated project-relative entry, never a shell command. */
       assetScript?: string;
       /** Optional validated literal Node prebuild scripts executed offline before `command`. */
+      authorSteps?: AuthorSteps;
       prebuildSteps?: readonly NativePrebuildStep[];
       /** Optional post-build official Wrangler Pages Functions compile step. */
       pagesFunctionsCompile?: Readonly<{ args: readonly string[] }>;

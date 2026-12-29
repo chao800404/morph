@@ -109,7 +109,7 @@ import {
 } from "../external-assets/external-asset-types";
 import {
   ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
-  buildScriptHasUnrunCheck,
+  planAuthorSteps,
   planAstroPrebuildScripts,
 } from "./astro-prebuild-scripts";
 import {
@@ -358,14 +358,8 @@ export function planNativeAstroBuild(
   if (prebuild.kind === "refused") {
     return prebuild.refusal;
   }
-  if (buildScriptHasUnrunCheck(authoredFiles)) {
-    warnings.push({
-      code: "NATIVE_BUILD_CHECK_NOT_RUN",
-      path: "package.json",
-      message:
-        "scripts.build checks types before `astro build`. Morph runs `astro build` itself, so a type error does not stop this build. Put the check in scripts.prebuild to have Morph run it.",
-    });
-  }
+  const author = planAuthorSteps(authoredFiles, "astro");
+  if (!author.ok) return author;
   if (prebuild.hasPredev) {
     warnings.push({
       code: "NATIVE_PREDEV_NOT_AUTO_RUN",
@@ -471,6 +465,7 @@ export function planNativeAstroBuild(
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
       ASTRO_TELEMETRY_DISABLED: "1",
     },
+    ...(author.authorSteps ? {authorSteps: author.authorSteps} : {}),
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
     ...(prebuild.kind === "steps" ? { prebuildSteps: prebuild.steps } : {}),
     ...(pagesFunctions
