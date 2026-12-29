@@ -1,3 +1,4 @@
+import { rasterOutputMime } from "./build-public-files";
 import { startBuildNeedsSeal } from "../theme-framework/native-start-ssg";
 import type { NativeBuildWarning } from "../theme-framework/cloudflare-native-build";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
@@ -293,10 +294,11 @@ export async function nativeBuildResult(options: {
   // sha256 taken where the build wrote it, and a read that fetches the bytes
   // when the store asks. Nothing is read here, so the limits are held from
   // the listing alone.
+  const outputMime = rasterOutputMime(input.binaryFiles, options.mimeType);
   const artifacts: ThemeBuildArtifactFile[] = [...collected.files].map(
     ([relPath, file]) => ({
       path: relPath,
-      mimeType: options.mimeType(relPath),
+      mimeType: outputMime(relPath, file.sha256),
       size: file.size,
       sha256: file.sha256,
       read: file.read,

@@ -180,13 +180,17 @@ describe("a src/ image's bytes", () => {
     });
   });
 
-  it("are refused when the dimensions cannot be read, or the format is not the name's", () => {
+  it("refuse unreadable dimensions and truncated mismatches but keep a complete PNG's real type", () => {
     const signatureOnly = bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
     expect(checkThemePublicBytes("src/a.png", signatureOnly)).toMatchObject({
       ok: false,
       message: expect.stringContaining("dimensions could not be read"),
     });
-    expect(checkThemePublicBytes("src/a.jpg", solidPng(4, 4))).toMatchObject({
+    expect(checkThemePublicBytes("src/a.jpg", solidPng(4, 4))).toEqual({
+      ok: true,
+      mimeType: "image/png",
+    });
+    expect(checkThemePublicBytes("src/a.jpg", solidPng(4, 4).slice(0, -1))).toMatchObject({
       ok: false,
       message: expect.stringContaining("not the format"),
     });

@@ -162,3 +162,22 @@ it("checks the WebM document type inside the EBML header", () => {
   expect(check([...header.slice(0, 4), 0x81, ...header.slice(5), ...segment])).toBe(false);
   expect(check([...header.slice(0, 8), ...text("html"), ...segment])).toBe(false);
 });
+
+describe("nonmatching raster extensions", () => {
+  it.each([
+    ["png", "jpeg", "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKWAaI//2Q=="],
+    ["jpg", "png", "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQImWNYtfvMqt1nGCAUADziCMUJIqEUAAAAAElFTkSuQmCC"],
+    ["jpg", "webp", "UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoCAAIAAUAmJYwCdAFAAAD+8sp8CStWbpYcm1zEAAA="],
+    ["png", "gif", "R0lGODlhAgACAIAAAExpcaq7zCH5BAUAAAAALAAAAAACAAIAAAICjFMAOw=="],
+  ])("validates the complete %s path as %s", (suffix, format, encoded) => {
+    const bytes = Uint8Array.from(Buffer.from(encoded, "base64"));
+    for (const prefix of ["src/assets", "public/images"]) {
+      const path = prefix + "/banner." + suffix;
+      expect(checkThemePublicBytes(path, bytes)).toEqual({ok:true,mimeType:"image/"+format});
+      expect(checkThemePublicBytes(path, bytes.slice(0,-1)).ok).toBe(false);
+      expect(checkThemePublicBytes(path, new Uint8Array([...bytes,0])).ok).toBe(false);
+    }
+    expect(checkThemePublicBytes("public/a.svg", bytes).ok).toBe(false);
+    expect(Buffer.from(bytes).toString("base64")).toBe(encoded);
+  });
+});

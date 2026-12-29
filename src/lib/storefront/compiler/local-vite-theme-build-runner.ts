@@ -1,3 +1,4 @@
+import { rasterOutputMime } from "./build-public-files";
 import { runLocalAuthorSteps, runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
@@ -1214,9 +1215,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
+      const outputMime = rasterOutputMime(input.binaryFiles, getMimeType);
       const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
         ...file,
-        mimeType: getMimeType(file.path),
+        mimeType: outputMime(file.path, file.sha256),
       }));
 
       // One rule with the sandbox runner. That runner checks prerendered pages
