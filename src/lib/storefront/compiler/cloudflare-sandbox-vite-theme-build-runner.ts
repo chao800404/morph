@@ -68,6 +68,7 @@ import {
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
   type SandboxViteThemeBuildRunnerOptions,
+  THEME_BUILD_MAX_INLINE_SOURCE_BYTES,
   THEME_BUILD_OUTPUT_LIMITS,
 } from "./sandbox-vite-theme-build-runner.types";
 import type {
@@ -432,7 +433,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     this.maxDurationMs = options.maxDurationMs ?? SANDBOX_BUILD_TIMEOUT_MS;
     this.deadlineMs = options.deadlineMs ?? THEME_BUILD_DEADLINE_MS;
     this.maxSourceFiles = options.maxSourceFiles ?? 5000;
-    this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
+    this.maxSourceSizeBytes =
+      options.maxSourceSizeBytes ?? THEME_BUILD_MAX_INLINE_SOURCE_BYTES;
     this.maxOutputFiles =
       options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;
     this.maxOutputSizeBytes =

@@ -31,6 +31,7 @@ import {
 } from "./local-theme-toolchain";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
+  THEME_BUILD_MAX_INLINE_SOURCE_BYTES,
   THEME_BUILD_OUTPUT_LIMITS,
   type SandboxViteThemeBuildRunnerOptions,
 } from "./sandbox-vite-theme-build-runner.types";
@@ -266,7 +267,8 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     // reader this is a deployment path too.
     this.maxDurationMs = options.maxDurationMs ?? 30_000;
     this.maxSourceFiles = options.maxSourceFiles ?? 5000;
-    this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
+    this.maxSourceSizeBytes =
+      options.maxSourceSizeBytes ?? THEME_BUILD_MAX_INLINE_SOURCE_BYTES;
     this.maxOutputFiles =
       options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;
     this.maxOutputSizeBytes =
