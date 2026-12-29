@@ -294,6 +294,55 @@ function compatibleStartVersion(
   return Number(locked.split(".")[1]) >= (START_OLDEST_MINOR[name] ?? 0);
 }
 
+/**
+ * The versions a project's lockfile installs, by the name each is installed
+ * under: npm's at the root, the other managers' anywhere. Empty where the
+ * lockfile cannot be read.
+ */
+export function lockedThemeVersions(
+  files: ReadonlyMap<string, string>,
+  manifest: Readonly<Record<string, unknown>>,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const versions = new Map<string, Set<string>>();
+  const add = (name: string, version: unknown) => {
+    if (typeof version !== "string") return;
+    versions.set(name, (versions.get(name) ?? new Set()).add(version));
+  };
+  const choice = chooseThemePackageManager(files, manifest);
+  if (choice.kind === "manager") {
+    for (const entry of choice.packages) add(entry.installedAs, entry.version);
+  } else if (choice.kind === "npm") {
+    try {
+      const lock = record(JSON.parse(files.get(THEME_PACKAGE_LOCK_PATH) ?? "null"));
+      for (const [path, entry] of Object.entries(record(lock?.packages) ?? {})) {
+        const name = /^node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1];
+        if (name) add(name, record(entry)?.version);
+      }
+    } catch {
+      return new Map();
+    }
+  }
+  return versions;
+}
+
+/** The one version of a package the project itself is given, or null. */
+export function lockedThemeVersion(
+  files: ReadonlyMap<string, string>,
+  manifest: Readonly<Record<string, unknown>>,
+  name: string,
+): string | null {
+  const versions = lockedThemeVersions(files, manifest).get(name);
+  if (!versions) return null;
+  if (versions.size === 1) return [...versions][0]!;
+  // Several copies: the one the project asks for by an exact version.
+  const asked = ["dependencies", "devDependencies"]
+    .map((group) => record(manifest[group])?.[name])
+    .find((spec) => typeof spec === "string");
+  return typeof asked === "string" && versions.has(asked) ? asked : null;
+}
+
+export { compatibleVersion as compatibleThemeVersion };
+
 function compatibleVersion(
   framework: ThemeToolchain["framework"],
   name: string,
