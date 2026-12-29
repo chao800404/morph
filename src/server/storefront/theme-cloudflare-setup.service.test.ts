@@ -112,6 +112,15 @@ describe("setting a project up for Cloudflare", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it("lists what the build would warn of", async () => {
+    const { deps, files } = harness();
+    files.set(
+      "vite.config.ts",
+      CONFIG.replace("plugins:", 'server: { proxy: { "/api": "https://api.example.com" } }, plugins:'),
+    );
+    expect((await ready(deps)).notices).toEqual([expect.stringContaining("proxy")]);
+  });
+
   it("writes what was confirmed as one version, against what it read", async () => {
     const { deps, save, commands, environments, written, destroy } = harness();
     const result = await applyThemeCloudflareSetupCore(deps, confirm(await ready(deps)));

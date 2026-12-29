@@ -8,7 +8,7 @@ import {
 } from "./theme-start-toolchain";
 import type { ThemeToolchain } from "../theme-framework/theme-toolchains";
 import { sha256 } from "./theme-compiler-hasher";
-import type { LockedThemePackage } from "./theme-lockfiles";
+import { readDirectVersions, type LockedThemePackage } from "./theme-lockfiles";
 import {
   PNPM_NPMRC_KEYS,
   chooseThemePackageManager,
@@ -323,6 +323,23 @@ export function lockedThemeVersions(
     }
   }
   return versions;
+}
+
+/** The version of each package the project itself declares and is given. */
+export function directThemeVersions(
+  files: ReadonlyMap<string, string>,
+  manifest: Readonly<Record<string, unknown>>,
+): ReadonlyMap<string, string> {
+  const choice = chooseThemePackageManager(files, manifest);
+  if (choice.kind === "manager") {
+    return readDirectVersions(choice.manager.name, choice.lockfile, manifest);
+  }
+  return new Map(
+    [...lockedThemeVersions(files, manifest)].map(([name, versions]) => [
+      name,
+      [...versions][0]!,
+    ]),
+  );
 }
 
 /** The one version of a package the project itself is given, or null. */
@@ -1153,7 +1170,8 @@ function planOwnPackages(
     const locked = typeof entry.version === "string" ? entry.version : "";
     if (
       key === `node_modules/@cloudflare/vite-plugin/node_modules/${name}` &&
-      isStartWrangler(toolchain.framework, name, certified, locked)
+      isStartWrangler(toolchain.framework, name, certified, locked) &&
+      entry.resolved === `${REGISTRY_ORIGIN}${name}/-/${name}-${locked}.tgz`
     )
       continue;
     // The copy the Theme builds on. An alias is never it, wherever it sits.

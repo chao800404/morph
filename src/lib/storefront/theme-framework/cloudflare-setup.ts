@@ -465,6 +465,18 @@ function refuseHostSettings(byPath: ReadonlyMap<string, string>) {
   if (functions) refuse(`${functions} runs only on Netlify.`);
 }
 
+/** What the config still turns on or off by a host that is not Cloudflare. */
+function hostSwitches(path: string, content: string): string[] {
+  const names = new Set(
+    content.match(/\b(?:NETLIFY|VERCEL|RENDER|RAILWAY)(?:_[A-Z_]+)?\b/g),
+  );
+  return names.size === 0
+    ? []
+    : [
+        `${path} reads ${[...names].join(", ")}, which Cloudflare does not set. What it turns on for that host, such as a plugin or prerendering, stays off.`,
+      ];
+}
+
 type Manifest = Record<string, unknown>;
 const dependencyGroups = ["dependencies", "devDependencies"] as const;
 const stringMap = (value: unknown): Record<string, unknown> =>
@@ -602,6 +614,53 @@ type Converted = Readonly<{
   removes: readonly string[];
 }>;
 
+/**
+ * The Worker's `main` is the project's server entry where Start looks for it.
+ * One the options put elsewhere would be left out without a word.
+ */
+function refuseOwnEntry(program: Program, start: string, call: Node) {
+  const given = callOf(call, start)!.arguments[0];
+  if (!given) return;
+  const value = runtimeValue(given);
+  const options =
+    value.type === "Identifier" ? topLevelConst(program, value.name) : value;
+  if (options?.type !== "ObjectExpression") {
+    refuseConfig(`passes ${start}() options Morph cannot read.`);
+    return;
+  }
+  for (const property of options.properties) {
+    const name = propertyName(property);
+    if (name === null) {
+      refuseConfig(`passes ${start}() options Morph cannot read.`);
+    }
+    if (property.type === "SpreadElement") continue;
+    const set =
+      property.type === "ObjectProperty" ? runtimeValue(property.value) : null;
+    if (
+      name === "srcDirectory" &&
+      !(set?.type === "StringLiteral" && /^(?:\.\/)?src\/?$/.test(set.value))
+    ) {
+      refuseConfig(
+        `sets srcDirectory on ${start}(). Set up Cloudflare yourself, with "main" in wrangler.jsonc naming the server entry.`,
+      );
+    }
+    if (
+      name === "server" &&
+      !(
+        set?.type === "ObjectExpression" &&
+        set.properties.every((inner) => {
+          const key = propertyName(inner);
+          return key !== null && key !== "entry";
+        })
+      )
+    ) {
+      refuseConfig(
+        `sets server.entry on ${start}(). Set up Cloudflare yourself, with "main" in wrangler.jsonc naming the server entry.`,
+      );
+    }
+  }
+}
+
 function convertStart(
   path: string,
   byPath: ReadonlyMap<string, string>,
@@ -644,6 +703,8 @@ function convertStart(
         `does not call ${start.local}() once, directly in its plugins list.`,
       );
     }
+
+    refuseOwnEntry(program, start.local, call);
 
     const splices: Splice[] = [];
     const removes: string[] = [];
@@ -699,6 +760,9 @@ function convertStart(
           );
         }
       }
+      if (direct.extra?.parenthesized) {
+        return refuseConfig(`puts ${imported.local}() in parentheses.`);
+      }
       splices.push(
         removal(source, direct),
         removal(source, imported.declaration),
@@ -717,12 +781,14 @@ function convertStart(
       }
     }
     refuseTakenName(path, program);
-    const indent = indentAt(source, call.start!);
-    const own = /(?:^|\n)[ \t]*$/.test(source.slice(0, call.start!));
+    // Before the call's own parentheses, never inside them.
+    const at = (call.extra?.parenStart as number | undefined) ?? call.start!;
+    const indent = indentAt(source, at);
+    const own = /(?:^|\n)[ \t]*$/.test(source.slice(0, at));
     splices.push(
       {
-        start: call.start!,
-        end: call.start!,
+        start: at,
+        end: at,
         text:
           'cloudflare({ viteEnvironment: { name: "ssr" } }),' +
           (own ? `${source.includes("\r\n") ? "\r\n" : "\n"}${indent}` : " "),
@@ -967,6 +1033,10 @@ export function planCloudflareSetup(
       notices: [
         ...(steps.ok && steps.warning ? [steps.warning.message] : []),
         ...(steps.ok ? [] : [steps.message]),
+        ...hostSwitches(
+          configs[0]!,
+          converted.edits.find((edit) => edit.path === configs[0])!.content,
+        ),
         ...["vercel.json", "netlify.toml"]
           .filter((path) => byPath.has(path))
           .map(

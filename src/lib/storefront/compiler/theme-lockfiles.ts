@@ -483,3 +483,53 @@ export function readThemeLockfile(
     };
   }
 }
+
+/**
+ * What the lockfile gives the project itself for each package it declares.
+ * A package whose entry cannot be told from another's is left out.
+ */
+export function readDirectVersions(
+  manager: ThemeLockfileManager,
+  content: string,
+  manifest: Readonly<Record<string, unknown>>,
+): ReadonlyMap<string, string> {
+  const groups = ["dependencies", "devDependencies", "optionalDependencies"];
+  const found = new Map<string, string>();
+  if (manager === "pnpm") {
+    const lock = map(loadAll(content, undefined, { schema: FAILSAFE_SCHEMA }).at(-1));
+    const root = map(map(lock.importers)["."] ?? lock);
+    for (const group of groups) {
+      for (const [name, value] of Object.entries(map(root[group]))) {
+        const version = text(map(value).version).split("(")[0]!;
+        if (version) found.set(name, version);
+      }
+    }
+    return found;
+  }
+  if (manager === "bun") {
+    const packages = map(map(parseJsonc(content)).packages);
+    for (const group of groups) {
+      for (const name of Object.keys(map(manifest[group]))) {
+        const entry = packages[name];
+        const id = Array.isArray(entry) ? text(entry[0]) : "";
+        if (id) found.set(name, splitAt(id)[1]);
+      }
+    }
+    return found;
+  }
+  if (/^# yarn lockfile v1\s*$/m.test(content)) return found;
+  const versions = new Map(
+    Object.entries(yaml(content)).flatMap(([key, value]) =>
+      key.split(/,\s*/).map((id) => [id, text(map(value).version)] as const),
+    ),
+  );
+  for (const group of groups) {
+    for (const [name, spec] of Object.entries(map(manifest[group]))) {
+      const version =
+        versions.get(`${name}@npm:${text(spec)}`) ??
+        versions.get(`${name}@${text(spec)}`);
+      if (version) found.set(name, version);
+    }
+  }
+  return found;
+}

@@ -83,6 +83,14 @@ type ReadyPlan = Extract<CloudflareSetupPlan, { kind: "ready" }>;
 const LOCKFILE =
   /^(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock)$/;
 
+const planNativeBuild = (
+  plan: ReadyPlan,
+  files: readonly Readonly<{ path: string; content: string }>[],
+) =>
+  plan.framework === "astro"
+    ? planNativeAstroBuild(files, { toolchain: plan.toolchain })
+    : planNativeStartBuild(files);
+
 async function readPlan(deps: ThemeCloudflareSetupDeps, target: Target) {
   const workspace = await deps.readWorkspace(
     target.storefrontId,
@@ -123,6 +131,22 @@ async function readPlan(deps: ThemeCloudflareSetupDeps, target: Target) {
         message: relock.message,
       };
     } else {
+      // What the build would say of the result is part of what is agreed to.
+      const built = planNativeBuild(
+        plan,
+        [...next].map(([path, content]) => ({ path, content })),
+      );
+      if (built.ok) {
+        plan = {
+          ...plan,
+          notices: [
+            ...new Set([
+              ...plan.notices,
+              ...(built.warnings ?? []).map((warning) => warning.message),
+            ]),
+          ],
+        };
+      }
       return { workspace, byPath, next, plan, relock };
     }
   }
@@ -248,10 +272,7 @@ export async function applyThemeCloudflareSetupCore(
       install.notUsed?.message ?? "Its packages would not be installed.",
     );
   }
-  const build =
-    plan.framework === "astro"
-      ? planNativeAstroBuild(files, { toolchain: plan.toolchain })
-      : planNativeStartBuild(files);
+  const build = planNativeBuild(plan, files);
   if (!build.ok) throw unusable(build.message);
 
   const entries = new Map(

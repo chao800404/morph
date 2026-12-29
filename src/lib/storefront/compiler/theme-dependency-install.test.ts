@@ -1391,6 +1391,19 @@ it("installs Start 1.169 with the Wrangler its Cloudflare plugin asks for", () =
   }
 });
 
+it("installs the plugin's own Wrangler from Wrangler's address only", () => {
+  const files = (address: string) =>
+    editedStartPackages(({ packages }) => {
+      packages["node_modules/@cloudflare/vite-plugin/node_modules/wrangler"] = {
+        version: "4.164.0",
+        integrity: "sha512-test",
+        resolved: `https://registry.npmjs.org/${address}-4.164.0.tgz`,
+      };
+    });
+  expect(plan(files("wrangler/-/wrangler"), START)).toMatchObject({ ok: true, install: { mode: "install" } });
+  expect(plan(files("other/-/other"), START)).not.toMatchObject({ install: { mode: "install" } });
+});
+
 describe("adapterless npm Astro 7.4 static toolchain", () => {
   function locked(vite = "8.3.8", compiler = "0.5.3", adapter = false) {
     const dependencies = {

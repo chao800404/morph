@@ -144,6 +144,12 @@ describe("a TanStack Start project set up for another host", () => {
       '\t\tcloudflare({ viteEnvironment: { name: "ssr" } }),\n\t\ttanstackStart({',
     );
     expect(plan.removes).toEqual([]);
+    expect(plan.notices).toEqual([expect.stringContaining("vite.config.ts reads NETLIFY")]);
+  });
+
+  it("goes before parentheses around Start, not into them", () => {
+    const plan = ready(start(DASHBOARD.replace("tanstackStart()", "(tanstackStart())")));
+    expect(plan.file("vite.config.ts")).toMatch(/cloudflare\(\{[^\n]*\}\),\s*\(tanstackStart\(\)\)/);
   });
 
   it("runs the project's own server entry", () => {
@@ -257,6 +263,24 @@ describe("a TanStack Start project set up for another host", () => {
       DASHBOARD.replace("    tanstackStart(),", "    ...[tanstackStart()],"),
       {},
       "tanstackStart() once",
+    ],
+    [
+      "a source folder of its own",
+      DASHBOARD.replace("tanstackStart()", 'tanstackStart({ srcDirectory: "app" })'),
+      {},
+      "sets srcDirectory",
+    ],
+    [
+      "a server entry of its own",
+      DASHBOARD.replace("tanstackStart()", 'tanstackStart({ server: { entry: "./worker.ts" } })'),
+      {},
+      "sets server.entry",
+    ],
+    [
+      "Start options it cannot read",
+      DASHBOARD.replace("tanstackStart()", "tanstackStart(options())"),
+      {},
+      "options Morph cannot read",
     ],
     [
       "the name taken",
