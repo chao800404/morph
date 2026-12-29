@@ -951,10 +951,10 @@ export class StorefrontProductionService {
     resolved: ResolvedStorefrontHost,
     response: Response,
   ): Response {
-    const size = response.headers.get("content-length");
+    // `ASSETS` gives every file an etag; an answer without one is the site's.
     if (
       response.status !== 200 ||
-      !size ||
+      !response.headers.has("etag") ||
       !/^(audio|video)\//i.test(response.headers.get("content-type") ?? "")
     )
       return response;
@@ -967,9 +967,11 @@ export class StorefrontProductionService {
     } catch {
       return response;
     }
-    if (!files.some((file) => file.path === path)) return response;
-    // A service binding's answer has headers that cannot be changed.
-    return mediaRange(request, new Response(response.body, response), Number(size));
+    // The build's own record of the size: a service binding's answer has no
+    // `content-length`, and headers that cannot be changed.
+    const size = files.find((file) => file.path === path)?.sizeBytes;
+    if (typeof size !== "number") return response;
+    return mediaRange(request, new Response(response.body, response), size);
   }
 
   /**

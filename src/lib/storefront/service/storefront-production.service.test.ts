@@ -417,7 +417,13 @@ describe("StorefrontProductionService", () => {
   });
 
   describe("a part of a video the site's Worker answers whole", () => {
-    async function ask(path: string, headers: Record<string, string>) {
+    // Over a service binding an answer has no `content-length` (measured in
+    // workerd and on staging); `answered` adds what one case needs.
+    async function ask(
+      path: string,
+      headers: Record<string, string>,
+      answered: Record<string, string> = { etag: '"worker"' },
+    ) {
       const deps = resolverDeps();
       const build = await deps.buildDal!.getBuildById("bld_1");
       const service = new StorefrontProductionService({
@@ -426,7 +432,7 @@ describe("StorefrontProductionService", () => {
           handle: async () => ({
             success: true,
             response: new Response("0123456789", {
-              headers: { "content-type": "video/mp4", "content-length": "10" },
+              headers: { "content-type": "video/mp4", ...answered },
             }),
           }),
         },
@@ -443,6 +449,7 @@ describe("StorefrontProductionService", () => {
                     path: "runtime/client/intro.mp4",
                     sha256: "deadbeef",
                     contentType: "video/mp4",
+                    sizeBytes: 10,
                   },
                 ],
                 runtime: { ...manifest.runtime, runWorkerFirst: ["/*"] },
@@ -464,6 +471,12 @@ describe("StorefrontProductionService", () => {
       expect(response.status).toBe(206);
       expect(response.headers.get("content-range")).toBe("bytes 2-4/10");
       expect(await response.text()).toBe("234");
+    });
+
+    it("leaves an answer the site made itself at a file's address", async () => {
+      const response = await ask("/intro.mp4", { range: "bytes=2-4" }, {});
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("0123456789");
     });
 
     it("answers the whole file when no part is asked for", async () => {
