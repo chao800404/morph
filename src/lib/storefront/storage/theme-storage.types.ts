@@ -163,6 +163,12 @@ export type CreateThemeRevisionOptions = {
   createdBy?: string;
   sourceManifest?: ThemeSourceRevisionManifest;
   sourceIndex?: ThemeSourceIndex;
+  /**
+   * Explicitly replaces the revision's confirmed build-time external assets
+   * lock (used by controlled acquisition / explicit asset refresh). Omit to
+   * preserve the latest revision's confirmed assets automatically.
+   */
+  externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
 };
 
 export type RollbackThemeRevisionOptions = {

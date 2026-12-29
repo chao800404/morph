@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import type { ViteDevServer } from "vite";
-import { THEME_PUBLIC_LIMITS } from "../theme-public-files";
+import { THEME_SOURCE_ASSET_LIMITS } from "../theme-public-files";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   LocalThemeWorkspaceWriter,
@@ -782,8 +782,8 @@ export function previewIdProblem(previewId: string): string | null {
   return null;
 }
 
-/** The largest staged file: the per-file quota of `public/`. */
-const LOCAL_PREVIEW_MAX_BINARY_BYTES = THEME_PUBLIC_LIMITS.maxFileBytes;
+/** The largest staged file: matches the per-file ceiling for `src/` build inputs. */
+const LOCAL_PREVIEW_MAX_BINARY_BYTES = THEME_SOURCE_ASSET_LIMITS.maxFileBytes;
 
 /** A refused stage: the request was wrong, not the sidecar. */
 export class LocalPreviewStagingError extends Error {

@@ -6,7 +6,6 @@ import {
   IMPORT_MAX_TEXT_BLOB_FILE_BYTES,
 } from "../source-import";
 import {
-  assertValidUtf8BytesNoNull,
   formatImportSessionRevisionMessage,
   readVerifiedImportSessionReceipts,
   stageVerifiedImportBatch,
@@ -69,6 +68,7 @@ import {
   type ThemeRevisionReason,
 } from "@/lib/storefront/editor/theme-revision-policy";
 import { persistThemeSourceRevisionBlobs } from "./theme-source-revision-manifest";
+import { validateLosslessUtf8SourceBytes } from "@/lib/storefront/utf8-source-validation";
 import {
   validateExternalAssetManifestEntries,
 } from "../external-assets/external-asset-types";
@@ -442,11 +442,10 @@ export async function stageThemeTextBlobFile(
       `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
     );
   }
-  try {
-    assertValidUtf8BytesNoNull(file.bytes);
-  } catch {
+  const validation = validateLosslessUtf8SourceBytes(file.bytes);
+  if (!validation.ok) {
     throw new Error(
-      `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: A UTF-8 text file without null bytes is required.`,
+      `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: ${validation.reason}`,
     );
   }
   const mimeType = detectTextBlobMimeType(file.path);
@@ -511,11 +510,10 @@ async function resolveThemeTextBlobCommit(args: {
         refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`;
         break;
       }
-      try {
-        assertValidUtf8BytesNoNull(bytes);
-      } catch {
+      const validation = validateLosslessUtf8SourceBytes(bytes);
+      if (!validation.ok) {
         refusedAt = index;
-        refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: A UTF-8 text file without null bytes is required.`;
+        refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: ${validation.reason}`;
         break;
       }
       verified.set(request.path, { sizeBytes: bytes.byteLength });
@@ -1652,17 +1650,10 @@ export async function materializeR2SourceRevision(
         blob.text = null;
       }
     } else if (as.keepUtf8BlobRef) {
-      // Validate strict UTF-8 & no null byte, then release the decoded string immediately.
-      try {
-        const decoded = new TextDecoder("utf-8", {
-          fatal: true,
-          ignoreBOM: true,
-        }).decode(bytes);
-        if (decoded.includes("\0")) blob.text = null;
-        else blob.text = "";
-      } catch {
-        blob.text = null;
-      }
+      // Validate strict UTF-8 (allowing sparse literal NUL separators without
+      // rewriting bytes), then release bytes immediately.
+      const validation = validateLosslessUtf8SourceBytes(bytes);
+      blob.text = validation.ok ? "" : null;
     }
     return blob;
   }
@@ -2034,10 +2025,19 @@ export function createD1ThemeRevisionStore(
           "EMPTY_THEME_WORKSPACE: Initialize starter theme files before creating a source revision.",
         );
       }
+      const latestMeta = await latestSourceMetadata(storefrontId, themeId);
       const sourceManifest = await persistThemeSourceRevisionBlobs(
         files,
         blobStore,
-        await latestSourceMetadata(storefrontId, themeId),
+        {
+          knownDigests: latestMeta.knownDigests,
+          externalAssets: Object.prototype.hasOwnProperty.call(
+            createOptions,
+            "externalAssets",
+          )
+            ? createOptions.externalAssets
+            : latestMeta.externalAssets,
+        },
       );
       const sourceIndex = deriveThemeSourceIndex({
         files: files.filter((file) => !isBlobBackedThemeFile(file)),

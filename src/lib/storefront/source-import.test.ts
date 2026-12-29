@@ -25,7 +25,10 @@ import {
   STAGED_IMPORT_SINGLE_FILE_THRESHOLD_BYTES,
 } from "./source-import-client-plan";
 import { commitImport } from "./service/source-import";
-import { THEME_PUBLIC_LIMITS } from "./theme-public-files";
+import {
+  THEME_PUBLIC_LIMITS,
+  THEME_SOURCE_ASSET_LIMITS,
+} from "./theme-public-files";
 import { THEME_SYNC_LIMITS } from "./local-dev/theme-sync/sync-protocol";
 import {
   collectSiteMigrationFiles,
@@ -350,12 +353,21 @@ it("rejects conflicting binary names and stops reading on import limits", async 
   ]);
   expect(conflict).toMatchObject({ issues: [{ path: "public/icon.svg" }] });
   const next = vi.fn(async () => new Uint8Array());
+  // Separated ceilings: src/ build inputs allow up to 64 MiB while public/
+  // stays bound to Cloudflare's 25 MiB per-asset output limit.
   await expect(
     reviewImport([
-      file("src/big.jpg", new Uint8Array(THEME_PUBLIC_LIMITS.maxFileBytes + 1)),
+      file("src/big.jpg", new Uint8Array(THEME_SOURCE_ASSET_LIMITS.maxFileBytes + 1)),
       { path: "src/later.ts", read: next },
     ]),
   ).rejects.toThrow("src/big.jpg");
+  expect(next).not.toHaveBeenCalled();
+  await expect(
+    reviewImport([
+      file("public/big.jpg", new Uint8Array(THEME_PUBLIC_LIMITS.maxFileBytes + 1)),
+      { path: "src/later.ts", read: next },
+    ]),
+  ).rejects.toThrow("public/big.jpg");
   expect(next).not.toHaveBeenCalled();
 });
 
@@ -864,12 +876,21 @@ it("offers opt-in NUL-to-\\u0000 repair only when every NUL byte lies inside JS/
     safeTextImportFix("src/lib/bad.ts", 'const x = "\\\0";'),
   ).toBeUndefined();
 
-  // reviewImport surfaces both NUL repair and excludable >25 MiB issue without silent exclusion.
+  // Separated ceilings & lossless NUL preservation:
+  // - src/ assets allow up to 64 MiB (exceeding 64 MiB reports "source import limit"),
+  // - public/ assets stay strictly at 25 MiB ("static asset limit"),
+  // - genuine sparse-NUL UTF-8 source files are admitted losslessly via
+  //   textStoragePlan.nulPreservedPaths / utf8-blob without altering bytes/SHA-256.
   const review = await reviewImport(
     [
       file("src/lib/keys.ts", new TextEncoder().encode(validSource)),
       {
         path: "src/assets/players/huge.jpg",
+        read: async () =>
+          ({ length: THEME_SOURCE_ASSET_LIMITS.maxFileBytes + 1024 }) as unknown as Uint8Array,
+      },
+      {
+        path: "public/images/huge.jpg",
         read: async () =>
           ({ length: THEME_PUBLIC_LIMITS.maxFileBytes + 1024 }) as unknown as Uint8Array,
       },
@@ -878,15 +899,20 @@ it("offers opt-in NUL-to-\\u0000 repair only when every NUL byte lies inside JS/
     { mode: "large-site" },
   );
   if (!("issues" in review)) throw Error("expected issues");
-  const hugeIssue = review.issues.find(
+  const hugeSrcIssue = review.issues.find(
     (i) => i.path === "src/assets/players/huge.jpg",
   );
-  expect(hugeIssue?.excludable).toBe(true);
-  expect(hugeIssue?.message).toContain("25.00 MiB");
-  expect(hugeIssue?.message).toContain("source import limit");
-  expect(hugeIssue?.message).not.toContain("static asset limit");
-  const nulIssue = review.issues.find((i) => i.path === "src/lib/keys.ts");
-  expect(nulIssue?.fix).toContain("Replace 4 literal NUL bytes");
+  expect(hugeSrcIssue?.excludable).toBe(true);
+  expect(hugeSrcIssue?.message).toContain("64.00 MiB");
+  expect(hugeSrcIssue?.message).toContain("source import limit");
+  expect(hugeSrcIssue?.message).not.toContain("static asset limit");
+  const hugePublicIssue = review.issues.find(
+    (i) => i.path === "public/images/huge.jpg",
+  );
+  expect(hugePublicIssue?.excludable).toBe(true);
+  expect(hugePublicIssue?.message).toContain("25.00 MiB");
+  expect(hugePublicIssue?.message).toContain("static asset limit");
+  expect(review.issues.find((i) => i.path === "src/lib/keys.ts")).toBeUndefined();
 
   const withExcluded = await reviewImport(
     [
@@ -904,13 +930,17 @@ it("offers opt-in NUL-to-\\u0000 repair only when every NUL byte lies inside JS/
       excludePaths: new Set(["src/assets/players/huge.jpg"]),
     },
   );
-  if (!("issues" in withExcluded)) throw Error("expected repairable issue");
+  if ("issues" in withExcluded) throw Error("expected lossless ready import");
   expect(withExcluded.excluded?.map((e) => e.path)).toEqual([
     "src/assets/players/huge.jpg",
   ]);
-  const repairedReady = await withExcluded.repair();
-  if ("issues" in repairedReady) throw Error("expected repaired import");
-  expect(repairedReady.files.map((f) => f.path)).toEqual(["src/lib/keys.ts"]);
+  expect(withExcluded.files.map((f) => f.path)).toEqual(["src/lib/keys.ts"]);
+  expect(withExcluded.textStoragePlan?.nulPreservedPaths?.has("src/lib/keys.ts")).toBe(true);
+  expect(withExcluded.textStoragePlan?.textBlobPaths.has("src/lib/keys.ts")).toBe(true);
+  const firstFile = withExcluded.files[0]!;
+  if (!("read" in firstFile)) throw Error("expected utf8-blob reader");
+  const preservedBytes = await firstFile.read();
+  expect(Buffer.from(preservedBytes)).toEqual(Buffer.from(validSource, "utf8"));
 });
 
 it("refuses NUL repair for tagged templates, ambiguous template prefixes, JSX/TSX files, and directive prologues", () => {

@@ -3,7 +3,7 @@ import {
   claimsAnotherWriter,
 } from "@/lib/auth/editor-writer";
 import { z } from "zod";
-import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
+import { maxBinaryFileBytesForPath } from "@/lib/storefront/theme-public-files";
 import {
   themeBinaryCommitRequestSchema,
   themeBinaryMissingRequestSchema,
@@ -149,15 +149,16 @@ async function stageRequest(
   if (!path || path.length > 512) {
     return refuse(400, "INVALID_INPUT", "Name the file's path.");
   }
+  const maxBytes = maxBinaryFileBytesForPath(path);
   let bytes: Uint8Array;
   try {
-    bytes = await readBoundedBody(request, THEME_PUBLIC_LIMITS.maxFileBytes);
+    bytes = await readBoundedBody(request, maxBytes);
   } catch (error) {
     if (error instanceof BodyTooLargeError) {
       return refuse(
         413,
         "FILE_TOO_LARGE",
-        `A file may be at most ${THEME_PUBLIC_LIMITS.maxFileBytes} bytes.`,
+        `A file may be at most ${maxBytes} bytes.`,
       );
     }
     throw error;
@@ -487,15 +488,16 @@ export async function handleThemeBinaryUpload(
     );
   }
 
+  const maxBytes = maxBinaryFileBytesForPath(query.data.path);
   let bytes: Uint8Array;
   try {
-    bytes = await readBoundedBody(request, THEME_PUBLIC_LIMITS.maxFileBytes);
+    bytes = await readBoundedBody(request, maxBytes);
   } catch (error) {
     if (error instanceof BodyTooLargeError) {
       return refuse(
         413,
         "FILE_TOO_LARGE",
-        `A file may be at most ${THEME_PUBLIC_LIMITS.maxFileBytes} bytes.`,
+        `A file may be at most ${maxBytes} bytes.`,
       );
     }
     throw error;

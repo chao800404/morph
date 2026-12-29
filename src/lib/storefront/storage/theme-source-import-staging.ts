@@ -22,9 +22,12 @@ import {
   checkThemeBinaryPath,
   describeThemePublicProblem,
   isThemePublicPath,
+  isThemeSourceAssetPath,
+  maxBinaryFileBytesForPath,
   requiresPublicAssetUpload,
   THEME_PUBLIC_LIMITS,
 } from "@/lib/storefront/theme-public-files";
+import { validateLosslessUtf8SourceBytes } from "@/lib/storefront/utf8-source-validation";
 import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-store";
 import { detectTextBlobMimeType } from "./theme-text-blob-commit";
 import type { ThemeSourceBlobStore } from "./theme-storage.types";
@@ -372,11 +375,10 @@ export async function stageVerifiedImportBatch(
             `THEME_TEXT_BLOB_REFUSED: ${item.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
           );
         }
-        try {
-          assertValidUtf8BytesNoNull(item.bytes);
-        } catch {
+        const validation = validateLosslessUtf8SourceBytes(item.bytes);
+        if (!validation.ok) {
           throw new Error(
-            `THEME_TEXT_BLOB_REFUSED: ${item.path}: A UTF-8 text file without null bytes is required.`,
+            `THEME_TEXT_BLOB_REFUSED: ${item.path}: ${validation.reason}`,
           );
         }
         const digest = calculateThemeSourceSha256(item.bytes);
@@ -435,9 +437,10 @@ export async function stageVerifiedImportBatch(
       );
     }
     if ("bytes" in item) {
-      if (item.bytes.byteLength > THEME_PUBLIC_LIMITS.maxFileBytes) {
+      const maxBytes = maxBinaryFileBytesForPath(item.path);
+      if (item.bytes.byteLength > maxBytes) {
         throw new Error(
-          `THEME_PUBLIC_FILE_REFUSED: ${item.path}: ${describeThemePublicProblem("file-too-large")}`,
+          `THEME_PUBLIC_FILE_REFUSED: ${item.path}: ${describeThemePublicProblem(isThemeSourceAssetPath(item.path) ? "source-file-too-large" : "file-too-large")}`,
         );
       }
       const bytesCheck = checkThemePublicBytes(item.path, item.bytes);
@@ -580,11 +583,10 @@ export async function stageVerifiedImportBatch(
           `THEME_TEXT_BLOB_REFUSED: ${pending.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
         );
       }
-      try {
-        assertValidUtf8BytesNoNull(bytes);
-      } catch {
+      const validation = validateLosslessUtf8SourceBytes(bytes);
+      if (!validation.ok) {
         throw new Error(
-          `THEME_TEXT_BLOB_REFUSED: ${pending.path}: A UTF-8 text file without null bytes is required.`,
+          `THEME_TEXT_BLOB_REFUSED: ${pending.path}: ${validation.reason}`,
         );
       }
       entries[pending.index] = {
@@ -595,9 +597,10 @@ export async function stageVerifiedImportBatch(
         mimeType: pending.mimeType,
       };
     } else {
-      if (bytes.byteLength > THEME_PUBLIC_LIMITS.maxFileBytes) {
+      const maxBytes = maxBinaryFileBytesForPath(pending.path);
+      if (bytes.byteLength > maxBytes) {
         throw new Error(
-          `THEME_PUBLIC_FILE_REFUSED: ${pending.path}: ${describeThemePublicProblem("file-too-large")}`,
+          `THEME_PUBLIC_FILE_REFUSED: ${pending.path}: ${describeThemePublicProblem(isThemeSourceAssetPath(pending.path) ? "source-file-too-large" : "file-too-large")}`,
         );
       }
       const bytesCheck = checkThemePublicBytes(pending.path, bytes);

@@ -1877,9 +1877,18 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }));
     }
     // No file the build left may be larger than one read is allowed to be:
-    // refused from the listing, before anything is read.
+    // refused from the listing, before anything is read. Exact admitted binary
+    // source inputs under `src/` (e.g., high-res images resized into smaller
+    // outputs) are not build outputs; every output stays strictly bounded.
+    const admittedSourceInputs = new Set(
+      binaryFiles
+        .filter((file) => file.path.startsWith("src/"))
+        .map((file) => `${file.path}\0${file.sizeBytes}\0${file.digest}`),
+    );
     const oversized = listed.find(
-      (file) => file.size > this.maxOutputFileBytes,
+      (file) =>
+        file.size > this.maxOutputFileBytes &&
+        !admittedSourceInputs.has(`${file.path}\0${file.size}\0${file.sha256}`),
     );
     if (oversized) {
       return fail(

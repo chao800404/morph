@@ -321,6 +321,18 @@ const PLATFORM_FILE_NAMES = new Set([
  */
 export const THEME_SOURCE_ASSET_DIRECTORY = "src/";
 
+/**
+ * Raw build-input ceiling for binary assets under `src/` (e.g., high-resolution
+ * JPEGs/PNGs that Astro/Vite transcode or resize into build outputs).
+ *
+ * Kept separate from `THEME_PUBLIC_LIMITS.maxFileBytes` (25 MiB): `public/`
+ * files and final deployed static outputs remain strictly bound to
+ * Cloudflare's 25 MiB per-asset limit.
+ */
+export const THEME_SOURCE_ASSET_LIMITS = {
+  maxFileBytes: 64 * 1024 * 1024,
+} as const;
+
 const SOURCE_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
   "png",
   "jpg",
@@ -363,6 +375,16 @@ export function isThemeBinaryPath(path: string): boolean {
 }
 
 /** Whether a binary file may be kept at this source path, and as which type. */
+export function maxBinaryFileBytesForPath(path: string): number {
+  const normalized =
+    path.includes("\\") || path.startsWith(".") || path.startsWith("/")
+      ? path.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "")
+      : path;
+  return isThemeSourceAssetPath(normalized)
+    ? THEME_SOURCE_ASSET_LIMITS.maxFileBytes
+    : THEME_PUBLIC_LIMITS.maxFileBytes;
+}
+
 export function checkThemeSourceAssetPath(
   path: string,
 ):
@@ -547,6 +569,7 @@ export type ThemePublicSetProblem = Readonly<{
   reason:
     | ThemePublicPathRefusal
     | "file-too-large"
+    | "source-file-too-large"
     | "svg-too-large"
     | "case-collision"
     | "too-many-files"
@@ -572,8 +595,14 @@ export function checkThemePublicFiles(
   for (const file of files) {
     const check = checkThemeBinaryPath(file.path, routePaths);
     if (!check.ok) problems.push({ path: file.path, reason: check.reason });
-    if (file.size > THEME_PUBLIC_LIMITS.maxFileBytes) {
-      problems.push({ path: file.path, reason: "file-too-large" });
+    const maxBytes = maxBinaryFileBytesForPath(file.path);
+    if (file.size > maxBytes) {
+      problems.push({
+        path: file.path,
+        reason: isThemeSourceAssetPath(file.path)
+          ? "source-file-too-large"
+          : "file-too-large",
+      });
     } else if (
       isThemePublicSvgPath(file.path) &&
       file.size > THEME_PUBLIC_LIMITS.maxSvgBytes
@@ -624,6 +653,8 @@ export function describeThemePublicProblem(
       return `Only images (PNG, JPEG, WebP, GIF, AVIF, ICO${themePublicSvgGate() === "open" ? ", SVG" : ""}), fonts (WOFF, WOFF2, TTF), documents (PDF, MD), data text (TXT, XML, JSON, WEBMANIFEST), media (MP3, WAV, OGG, M4A, AAC, WebM), 3D and WebAssembly assets (GLB, GLTF, BIN, KTX2, HDR, BASIS, WASM) and scripts in a folder (JS, MJS) are supported.`;
     case "file-too-large":
       return `Files are limited to ${THEME_PUBLIC_LIMITS.maxFileBytes / 1024 / 1024} MB.`;
+    case "source-file-too-large":
+      return `Source binary inputs under src/ are limited to ${THEME_SOURCE_ASSET_LIMITS.maxFileBytes / 1024 / 1024} MB.`;
     case "svg-too-large":
       return `SVG files are limited to ${THEME_PUBLIC_LIMITS.maxSvgBytes / 1024 / 1024} MB.`;
     case "case-collision":
