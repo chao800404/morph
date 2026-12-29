@@ -324,11 +324,18 @@ export function resolveAstroDesignSelection(
           candidate.identity.end === clicked.end,
       )
     : undefined;
-  // Of the page's own file: what it puts inside the component.
-  if (instance && request.sourceDigest === view.routeSourceDigest) {
+  // Of the page's own file, as Core read it: what it puts inside a component.
+  if (request.sourceDigest === view.routeSourceDigest) {
     return { status: "refused", hint: OUTSIDE_SECTION_HINT };
   }
   if (!instance || instance.componentDigest !== request.sourceDigest) {
+    // The location never confirms anything; it only words a refusal. Another
+    // file than the instance's component is a component inside it, which a
+    // reload cannot change.
+    const clickedFile = request.sourceLocation.replace(/:\d+:\d+$/, "");
+    if (instance && clickedFile && clickedFile !== instance.componentPath) {
+      return { status: "refused", hint: OUTSIDE_SECTION_HINT };
+    }
     return {
       status: "refused",
       hint: astroDesignHint(

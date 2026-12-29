@@ -260,6 +260,51 @@ describe("resolveAstroDesignSelection", () => {
     });
   });
 
+  // Astro-Paper, ScrewFast and AstroWind on staging: every click on a page of
+  // plain components told the author to reload a preview that was current.
+  it("an element of the current page file is in no section when its component is no instance", () => {
+    expect(
+      resolve({
+        view: view({ instances: [] }),
+        request: {
+          ...pending,
+          sourceLocation: "src/pages/index.astro:30:7",
+          sourceDigest: SRC,
+        },
+      }),
+    ).toMatchObject({ status: "refused", hint: { reason: "outside-section" } });
+  });
+
+  it("an element of a component inside the section's component is in no section", () => {
+    expect(
+      resolve({
+        request: {
+          ...pending,
+          sourceLocation: "src/components/ui/Card.astro:9:3",
+          sourceDigest: "d".repeat(64),
+        },
+      }),
+    ).toMatchObject({ status: "refused", hint: { reason: "outside-section" } });
+  });
+
+  it("still asks for a reload when the page's own file is from before an edit", () => {
+    const old = "e".repeat(64);
+    expect(
+      resolve({
+        view: view({ instances: [] }),
+        request: {
+          ...pending,
+          marker: `${NONCE}:2:${old}:120:158`,
+          sourceLocation: "src/pages/index.astro:30:7",
+          sourceDigest: old,
+        },
+      }),
+    ).toMatchObject({
+      status: "refused",
+      hint: { reason: "preview-identity-mismatch" },
+    });
+  });
+
   it("refuses an identity of another boundary rule or route source", () => {
     expect(
       resolve({
