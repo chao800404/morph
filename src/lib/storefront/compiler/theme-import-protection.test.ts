@@ -443,3 +443,25 @@ describe("theme import protection", () => {
     );
   });
 });
+
+describe("the files Start keeps to one side", () => {
+  const on = (path: string, target: "client" | "server") =>
+    collectThemeImportProtectionDiagnosticsForBuild([
+      {
+        path: "src/routes/index.tsx",
+        content: `import { x } from "../lib/${path.replace(/\.ts$/, "")}";\nexport const Route = x;\n`,
+      },
+      { path: `src/lib/${path}`, content: "export const x = 1;\n" },
+    ], { entry: "src/routes/index.tsx", hasStartRuntime: true, nativeStartCompilation: true })
+      .filter((found) => found.target === target).length > 0;
+
+  it("are those with .server. or .client. in their name, as in its own defaults", () => {
+    expect(on("db.server.ts", "client")).toBe(true);
+    expect(on("db.client.ts", "server")).toBe(true);
+  });
+
+  it("are not ones only called server or client", () => {
+    expect(on("server.ts", "client")).toBe(false);
+    expect(on("client.ts", "server")).toBe(false);
+  });
+});

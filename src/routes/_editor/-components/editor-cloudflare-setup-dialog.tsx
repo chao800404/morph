@@ -143,61 +143,65 @@ export function EditorCloudflareSetupDialog({
             this at any time.
           </DialogDescription>
         </DialogHeader>
-        {inspectQuery.isPending || inspectQuery.isFetching ? (
-          <div
-            role="status"
-            className="flex items-center gap-2 py-8 text-sm text-muted-foreground"
-          >
-            <LoaderCircle className="size-4 animate-spin" />
-            Checking the project…
-          </div>
-        ) : inspection?.kind === "ready" ? (
-          <ScrollArea viewportClassName="max-h-80">
-            <div className="space-y-3 pr-3">
-              <Listed title="Files added" items={inspection.added} />
-              <Listed title="Files changed" items={inspection.changed} />
-              <Listed
-                title="Packages"
-                items={inspection.packages.map(({ name, version, from }) =>
-                  from ? `${name} ${from} → ${version}` : `${name} ${version}`,
-                )}
-              />
-              <Listed title="No longer used" items={inspection.removes} />
-              <Listed title="Good to know" items={inspection.notices} />
+        <div className="space-y-3 py-3">
+          {inspectQuery.isPending || inspectQuery.isFetching ? (
+            <div
+              role="status"
+              className="flex items-center gap-2 py-8 text-sm text-muted-foreground"
+            >
+              <LoaderCircle className="size-4 animate-spin" />
+              Checking the project…
             </div>
-          </ScrollArea>
-        ) : inspection?.kind === "none" ? (
-          <p className="py-4 text-sm text-muted-foreground">
-            This project already has a Cloudflare setup, or needs none.
-          </p>
-        ) : (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
-          >
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
-            <div className="min-w-0 space-y-1">
-              <p className="font-medium text-foreground">
-                Morph cannot set this project up.
-              </p>
-              <p className="break-words text-muted-foreground">
-                {inspection?.kind === "refused"
-                  ? inspection.message
-                  : inspectQuery.data && !inspectQuery.data.success
-                    ? inspectQuery.data.message
-                    : "Could not check the project. Try again."}
-              </p>
+          ) : inspection?.kind === "ready" ? (
+            <ScrollArea viewportClassName="max-h-80">
+              <div className="space-y-3 pr-3">
+                <Listed title="Files added" items={inspection.added} />
+                <Listed title="Files changed" items={inspection.changed} />
+                <Listed
+                  title="Packages"
+                  items={inspection.packages.map(({ name, version, from }) =>
+                    from
+                      ? `${name} ${from} → ${version}`
+                      : `${name} ${version}`,
+                  )}
+                />
+                <Listed title="No longer used" items={inspection.removes} />
+                <Listed title="Good to know" items={inspection.notices} />
+              </div>
+            </ScrollArea>
+          ) : inspection?.kind === "none" ? (
+            <p className="py-4 text-sm text-muted-foreground">
+              This project already has a Cloudflare setup, or needs none.
+            </p>
+          ) : (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+              <div className="min-w-0 space-y-1">
+                <p className="font-medium text-foreground">
+                  Morph cannot set this project up.
+                </p>
+                <p className="break-words text-muted-foreground">
+                  {inspection?.kind === "refused"
+                    ? inspection.message
+                    : inspectQuery.data && !inspectQuery.data.success
+                      ? inspectQuery.data.message
+                      : "Could not check the project. Try again."}
+                </p>
+              </div>
             </div>
-          </div>
-        )}
-        {actionError ? (
-          <p
-            role="alert"
-            className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
-          >
-            {actionError}
-          </p>
-        ) : null}
+          )}
+          {actionError ? (
+            <p
+              role="alert"
+              className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+            >
+              {actionError}
+            </p>
+          ) : null}
+        </div>
         <DialogFooter>
           <Button
             type="button"
