@@ -991,6 +991,22 @@ describe("installing a Theme's packages in a build container", () => {
   describe("a build's own directory", () => {
     const inBuild = { ...INSTALL, root: THEME_BUILD_DEPENDENCY_ROOT };
 
+    it("copies only the build attachment and reuses the same archive for preview", async () => {
+      const store = storedArchive();
+      for (const install of [true, false]) {
+        const { session, calls } = standIn();
+        const result = await installThemeDependencies(session, install ? inBuild : INSTALL, {
+          install, store, physicalModules: true, addLog: logs().addLog,
+        });
+        expect(result).toEqual({ ok: true, source: "archive" });
+        expect(ran(calls, /npm ci/)).toHaveLength(0);
+        expect(calls.at(-1)!.command).toContain(
+          install ? `cp -a ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`
+            : `ln -s ${INSTALL.root}/node_modules /workspace/node_modules`,
+        );
+      }
+    });
+
     it("keeps isolated pnpm Astro component paths under the Vite root", async () => {
       const { session, calls } = standIn();
       const result = await installThemeDependencies(session, {
@@ -2215,6 +2231,31 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     );
     expect(warned).toHaveLength(1);
     expect(warned[0]!.message).toContain('"ms"');
+  });
+
+  it.each([
+    ["direct", true],
+    ["visitor", true],
+    ["unrelated", false],
+    ["comment", false],
+  ] as const)("chooses the build layout for a lifecycle symlink check (%s)", async (mode, reject) => {
+    const files = themeDependencyFixtureFiles();
+    const guard = 'if (lstatSync(path).isSymbolicLink()) throw new Error("linked")';
+    files.find((file) => file.path === "tools/postinstall.mjs")!.content = [
+      'import { lstatSync } from "node:fs";',
+      'const rootPath = "node_modules";',
+      mode === "visitor" ? `const walk = (path) => { ${guard} }; walk(join(root, "node_modules"));`
+        : mode === "comment" ? "// " + guard
+        : mode === "unrelated" ? guard.replace("(path)", '("other")') : guard.replace("(path)", "(rootPath)"),
+    ].join("\n");
+    const { calls } = await run({ files });
+    const commands = calls.map((call) => call.command);
+    const attach = commands.findIndex((cmd) =>
+      cmd.includes(`${reject ? "cp -a" : "ln -s"} ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`));
+    expect(attach).toBeGreaterThan(0);
+    expect(commands.findIndex((cmd) => cmd.startsWith("npm run postinstall"))).toBeGreaterThan(attach);
+    const bin = reject ? "/workspace" : THEME_BUILD_DEPENDENCY_ROOT;
+    expect(commands.some((cmd) => cmd.startsWith(`${bin}/node_modules/.bin/astro build `))).toBe(true);
   });
 
   it("installs in the build's own container, then runs the Theme's scripts and its own Astro", async () => {

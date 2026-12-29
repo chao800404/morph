@@ -429,6 +429,8 @@ export type ThemeDependencyInstallOptions = Readonly<{
   addLog: (level: "info" | "warn" | "error", message: string) => void;
   /** False when the caller links the workspace itself (a Live Preview). */
   link?: boolean;
+  /** Private copy for a build whose npm lifecycle rejects symlinks. */
+  physicalModules?: boolean;
   /**
    * Has the container read the archive itself and unpack it into `directory`,
    * every digest checked. False where it could not: the parts are written.
@@ -1544,8 +1546,11 @@ async function installWithinDeadline(
     // Astro resolves virtual component styles outside the Vite root as
     // project-relative URLs. Give isolated pnpm packages a physical path
     // under /workspace after sealing the archive. Never copy a live preview.
-    const localTree = buildRoot && set.supplyFrom && set.manager?.name === "pnpm" &&
-      !set.manager.settings.includes("node-linker=hoisted");
+    const localTree = buildRoot && (
+      (!set.manager && options.physicalModules) ||
+      (set.supplyFrom && set.manager?.name === "pnpm" &&
+        !set.manager.settings.includes("node-linker=hoisted"))
+    );
     const attach = localTree ? "cp -a" : "ln -s";
     const linked = await session.exec(
       `mkdir -p /workspace && rm -rf /workspace/node_modules && ${attach} ${root}/node_modules /workspace/node_modules`,

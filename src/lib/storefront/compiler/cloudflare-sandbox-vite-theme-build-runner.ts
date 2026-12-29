@@ -81,6 +81,7 @@ import type {
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
 import { refuseThemeWorkspacePath } from "./theme-workspace-path";
+import { needsPhysicalModules } from "./native-module-layout";
 import { themePackageRoot } from "./theme-dependency-policy";
 import {
   resolveThemeFramework,
@@ -788,7 +789,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     }
     const dependencyInstall =
       dependencyPlan?.ok && dependencyPlan.install
-        ? { ...dependencyPlan.install, root: THEME_BUILD_DEPENDENCY_ROOT }
+        ? {
+            ...dependencyPlan.install,
+            root: THEME_BUILD_DEPENDENCY_ROOT,
+            physicalModules: needsPhysicalModules(dependencyPlan.install, input.files),
+          }
         : null;
     // Built on the toolchain although it declares packages of its own: said
     // before the build, and again by a build that then fails.
@@ -907,6 +912,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           dependencyInstall,
           {
             install: true,
+            physicalModules: dependencyInstall.physicalModules,
             store: this.dependencyArchiveStore,
             addLog,
             deadline: this.deadlineOf(startTime),
@@ -1458,7 +1464,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     input: ThemeBuildRunnerInput,
     context: {
       toolchain: ThemeToolchain;
-      dependencyInstall: ThemeDependencyInstall | null;
+      dependencyInstall: (ThemeDependencyInstall & { physicalModules: boolean }) | null;
       sandbox: CloudflareSandboxSession;
       dependencyMs: number;
       binaries: SandboxBuildBinaries;
@@ -1509,7 +1515,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     input: ThemeBuildRunnerInput,
     context: {
       toolchain: ThemeToolchain;
-      dependencyInstall: ThemeDependencyInstall | null;
+      dependencyInstall: (ThemeDependencyInstall & { physicalModules: boolean }) | null;
       sandbox: CloudflareSandboxSession;
       dependencyMs: number;
       binaries: SandboxBuildBinaries;
@@ -1582,7 +1588,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // ...or, for a Theme that installs its own packages, of that installed
     // set, whose copy of the framework Core proved to be the toolchain's
     // version before the install (theme-dependency-install.ts).
-    const binRoot = context.dependencyInstall?.root ?? context.toolchain.root;
+    const binRoot = context.dependencyInstall?.physicalModules
+      ? root
+      : context.dependencyInstall?.root ?? context.toolchain.root;
     const commandLine =
       command === "vite"
         ? `${binRoot}/node_modules/.bin/vite ${args.join(" ")} --logLevel error`
