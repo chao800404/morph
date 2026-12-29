@@ -95,6 +95,7 @@ export type ThemeExternalAssetsServiceDeps = Readonly<{
     storefrontId: string,
     themeId: string,
   ): Promise<{
+    revisionId: string | null;
     digests: string[] | null;
     externalAssets: ThemeExternalAssetManifestEntry[] | undefined;
   }>;
@@ -107,6 +108,7 @@ export type ThemeExternalAssetsServiceDeps = Readonly<{
       source: "manual";
       createdBy?: string;
       externalAssets: ThemeExternalAssetManifestEntry[];
+      externalAssetsBaseRevisionId: string | null;
     },
   ): Promise<{ id: string; revisionNumber: number; sourceGeneration?: number | null }>;
   blobStore?: ThemeSourceBlobStore;
@@ -481,13 +483,50 @@ export async function acquireThemeExternalAssetsCore(
     args.mode === "refresh_all"
       ? `Refresh external build assets (${diff.added.length} added, ${diff.updated.length} updated)`
       : `Save external build assets (${diff.added.length} added, ${diff.updated.length} updated)`;
-  const revision = await deps.createRevision(args.storefrontId, args.themeId, {
-    expectedSourceGeneration: args.expectedSourceGeneration,
-    message,
-    source: "manual",
-    createdBy: args.actorUserId,
-    externalAssets: mergedEntries,
-  });
+  let revision: Awaited<ReturnType<typeof deps.createRevision>>;
+  try {
+    revision = await deps.createRevision(args.storefrontId, args.themeId, {
+      expectedSourceGeneration: args.expectedSourceGeneration,
+      message,
+      source: "manual",
+      createdBy: args.actorUserId,
+      externalAssets: mergedEntries,
+      externalAssetsBaseRevisionId: latestMeta.revisionId,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (reason.startsWith("CONFLICT_SOURCE_GENERATION_MISMATCH")) {
+      throw new ThemeExternalAssetsError(
+        "SOURCE_GENERATION_CONFLICT",
+        "This theme was updated elsewhere. Reload and try again.",
+      );
+    }
+    if (!reason.startsWith("CONFLICT_EXTERNAL_ASSETS_CHANGED")) throw error;
+    // The same confirmation sent twice: the other one stored these files.
+    const stored = diffExternalAssetManifests(
+      (await deps.getLatestRevisionManifestMeta(args.storefrontId, args.themeId))
+        .externalAssets ?? [],
+      mergedEntries,
+    );
+    if (
+      stored.added.length + stored.updated.length + stored.removed.length > 0
+    ) {
+      throw new ThemeExternalAssetsError(
+        "EXTERNAL_ASSETS_CHANGED",
+        "External files were saved from another window. Review them and save again.",
+      );
+    }
+    return {
+      status: "unchanged",
+      sourceGeneration: currentGeneration,
+      acquiredCount: 0,
+      updatedCount: 0,
+      unchangedCount: stored.unchanged.length,
+      r2Puts: acquired.r2Ops.puts + extraPuts,
+      skippedDedup: acquired.r2Ops.skippedDedup + extraSkipped,
+      acquireMs: acquired.acquireMs + extraAcquireMs,
+    };
+  }
 
   return {
     status: "updated",

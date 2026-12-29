@@ -169,6 +169,12 @@ export type CreateThemeRevisionOptions = {
    * preserve the latest revision's confirmed assets automatically.
    */
   externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
+  /**
+   * With `externalAssets`: the revision whose list they were merged into, or
+   * null when there was none. A list changed since refuses the write
+   * (`CONFLICT_EXTERNAL_ASSETS_CHANGED`) instead of dropping the other save.
+   */
+  externalAssetsBaseRevisionId?: string | null;
 };
 
 export type RollbackThemeRevisionOptions = {

@@ -2026,15 +2026,16 @@ export function createD1ThemeRevisionStore(
         );
       }
       const latestMeta = await latestSourceMetadata(storefrontId, themeId);
+      const setsExternalAssets = Object.prototype.hasOwnProperty.call(
+        createOptions,
+        "externalAssets",
+      );
       const sourceManifest = await persistThemeSourceRevisionBlobs(
         files,
         blobStore,
         {
           knownDigests: latestMeta.knownDigests,
-          externalAssets: Object.prototype.hasOwnProperty.call(
-            createOptions,
-            "externalAssets",
-          )
+          externalAssets: setsExternalAssets
             ? createOptions.externalAssets
             : latestMeta.externalAssets,
         },
@@ -2048,6 +2049,7 @@ export function createD1ThemeRevisionStore(
         ...createOptions,
         sourceManifest,
         sourceIndex,
+        inheritExternalAssets: !setsExternalAssets,
       });
     },
     getRevision: (...args) => storefrontThemeBuildDal.getRevision(...args),

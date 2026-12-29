@@ -2844,3 +2844,133 @@ describe("staging binary files by digest, then committing the set", () => {
     expect(r2.objects.size).toBe(0);
   });
 });
+
+describe("confirmed external assets and concurrent writes", () => {
+  const asset = (name: string, digest = "b") => ({
+    requestUrl: `https://images.example.org/${name}.jpg`,
+    finalUrl: `https://images.example.org/${name}.jpg`,
+    origin: "https://images.example.org",
+    kind: "image" as const,
+    digest: digest.repeat(64),
+    sizeBytes: 450,
+    mimeType: "image/jpeg",
+    acquiredAt: "2026-12-28T00:00:00.000Z",
+  });
+  const A = asset("a", "a");
+  const B = asset("b", "b");
+  const meta = () =>
+    storefrontThemeFileDal.getLatestRevisionManifestMeta(STORE, THEME);
+  const saveAssets = (
+    externalAssets: ReturnType<typeof asset>[],
+    externalAssetsBaseRevisionId: string | null,
+  ) =>
+    revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: generation(),
+      externalAssets,
+      externalAssetsBaseRevisionId,
+    });
+  const urls = () =>
+    (latestManifest()?.externalAssets ?? []).map((entry) => entry.requestUrl);
+  const save = (content: string, sourceImport = false) =>
+    d1ThemeSourceStore.saveFilesBatch(
+      STORE,
+      THEME,
+      [
+        {
+          path: "src/routes/index.tsx",
+          content,
+          expectedFileId: "file-route",
+          expectedVersion: 1,
+        },
+      ],
+      {
+        expectedSourceGeneration: generation(),
+        createRevision: true,
+        sourceImport,
+      },
+    );
+  /** Runs `other` once, between a write's reads and its batch. */
+  const beforeNextBatch = (other: () => Promise<unknown>) => {
+    const database = env.DATABASE as unknown as {
+      batch: (statements: unknown[]) => Promise<unknown>;
+    };
+    const real = database.batch;
+    database.batch = async (statements) => {
+      database.batch = real;
+      await other();
+      return real(statements);
+    };
+  };
+
+  beforeEach(seedSource);
+
+  it.each([
+    ["A then B", [A], [B]],
+    ["B then A", [B], [A]],
+  ])("refuses the second of two saves from the same list: %s", async (_name, first, second) => {
+    const base = (await meta()).revisionId;
+    expect(base).toBeNull();
+    await saveAssets(first, base);
+    const stored = latestRevisionNumber();
+
+    await expect(saveAssets(second, base)).rejects.toThrow(
+      "CONFLICT_EXTERNAL_ASSETS_CHANGED",
+    );
+    expect(latestRevisionNumber()).toBe(stored);
+    expect(urls()).toEqual(first.map((entry) => entry.requestUrl));
+
+    await saveAssets([...first, ...second], (await meta()).revisionId);
+    expect(urls()).toHaveLength(2);
+  });
+
+  it("accepts an asset save after a revision that left the list alone", async () => {
+    await saveAssets([A], null);
+    const base = (await meta()).revisionId;
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: generation(),
+      message: "checkpoint",
+    });
+    await saveAssets([A, B], base);
+    expect(urls()).toHaveLength(2);
+  });
+
+  it("names a source change as such, not as an asset change", async () => {
+    beforeNextBatch(() => save("export default 2;"));
+    await expect(saveAssets([A], null)).rejects.toThrow(
+      "CONFLICT_SOURCE_GENERATION_MISMATCH",
+    );
+  });
+
+  it("keeps assets confirmed while an ordinary save was being prepared", async () => {
+    await saveAssets([A], null);
+    const base = (await meta()).revisionId;
+    beforeNextBatch(() => saveAssets([A, B], base));
+    await save("export default 2;");
+    expect(urls()).toEqual([A.requestUrl, B.requestUrl]);
+    expect(latestManifest()?.externalAssets).toEqual([A, B]);
+    expect(latestManifest()?.files).toHaveLength(1);
+  });
+
+  it("does not bring back assets removed while an ordinary save was prepared", async () => {
+    await saveAssets([A], null);
+    const base = (await meta()).revisionId;
+    beforeNextBatch(() => saveAssets([], base));
+    await save("export default 2;");
+    expect(latestManifest()).not.toHaveProperty("externalAssets");
+  });
+
+  it("keeps assets confirmed while a checkpoint was being prepared", async () => {
+    beforeNextBatch(() => saveAssets([A], null));
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: generation(),
+      message: "checkpoint",
+    });
+    expect(urls()).toEqual([A.requestUrl]);
+  });
+
+  it("still clears the list on a whole-site import", async () => {
+    await saveAssets([A], null);
+    await save("export default 2;", true);
+    expect(urls()).toEqual([]);
+  });
+});
