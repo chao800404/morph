@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -166,6 +166,29 @@ describe("the deploy snapshot holds every path the built config references", () 
     expect(() => dockerfileSources(dockerfile)).toThrow(message);
   });
 
+  it.each([
+    ["a comment between continued lines", "RUN --mount=src=a,target=/a \\\n    # build inputs\n    --mount=src=b,target=/b cat\n", ["a", "b"]],
+    ["a blank line and spaces after the backslash", "RUN --mount=src=a,target=/a \\  \n\n    --mount=source=b,target=/b cat\n", ["a", "b"]],
+    ["a comment that ends in a backslash", "# note \\\nCOPY a b\n", ["a"]],
+    ["a comment inside a continued COPY", "COPY a \\\n  # and b\n  b /x/\n", ["a", "b"]],
+    ["a cache mount at a variable target", "RUN --mount=type=cache,target=${CACHE_DIR} cat\n", []],
+    ["a stage mount at a variable target", "RUN --mount=from=build,source=/o,target=$O cat\n", []],
+    ["a bind mount at a variable target", "RUN --mount=source=a,target=$OUT cat\n", ["a"]],
+    ["a directory whose name starts with two dots", "RUN --mount=source=..icons,target=/a cat\nCOPY ./..icons/x /y\n", ["..icons", "..icons/x"]],
+  ])("reads %s", (_, body, expected) => {
+    expect(dockerfileSources(`FROM x\n${body}`)).toEqual(expected);
+  });
+
+  it.each([
+    ["a mount type it cannot read", "RUN --mount=type=$T,source=a,target=/a cat\n", /cannot parse/],
+    ["a quoted type beside a plain one", 'RUN --mount=type=cache,"type=bind",source=a,target=/a cat\n', /cannot parse/],
+    ["an empty from", "RUN --mount=from=,source=../a,target=/a cat\n", /outside the build context/],
+    ["the parent itself", "RUN --mount=source=..,target=/a cat\n", /outside the build context/],
+    ["another escape character", "# escape=`\nFROM x\nCOPY a b\n", /escape/],
+  ])("refuses %s", (_, body, message) => {
+    expect(() => dockerfileSources(body)).toThrow(message);
+  });
+
   it("takes what RUN bind mounts read from the context", () => {
     expect(
       dockerfileSources(
@@ -177,6 +200,19 @@ describe("the deploy snapshot holds every path the built config references", () 
         "FROM a\nRUN --mount=type=cache,target=/c --mount=type=secret,id=x --mount=type=tmpfs,target=/t --mount=type=bind,from=build,source=/out,target=/o true\nRUN echo ok\n",
       ),
     ).toEqual([]);
+  });
+
+  it("refuses a linked file that leads out of the checkout, and follows one inside", () => {
+    const { root, artifactPath, artifactText } = realShapeCheckout();
+    const outside = path.join(tempDir("morph-snapshot-outside-"), "secret");
+    writeFileSync(outside, "not the checkout's");
+    const linked = dockerfileSources(readFileSync(path.join(root, "Dockerfile.sandbox"), "utf8")).find(
+      (source) => statSync(path.join(root, source)).isDirectory(),
+    )!;
+    symlinkSync(path.join(root, "README.md"), path.join(root, linked, "inside-link"));
+    expect(() => createSnapshot({ root, artifactPath, artifactText, parent: tempDir("morph-snapshot-parent-") })).not.toThrow();
+    symlinkSync(outside, path.join(root, linked, "outside-link"));
+    expect(() => createSnapshot({ root, artifactPath, artifactText, parent: tempDir("morph-snapshot-parent-") })).toThrow(SnapshotRefusal);
   });
 
   it("the real image's downloader sources reach the snapshot", () => {
