@@ -20,7 +20,7 @@ import {
  * minor, and the project says which it was written for, in this order:
  *
  * 1. its lockfile: the minor of the `astro` it installs. The
- *    install itself then holds that copy to the toolchain's exact version
+ *    install checks the locked graph against that toolchain's interfaces
  *    (theme-dependency-install.ts);
  * 2. its `package.json`: the minor its `astro` range starts at, then the
  *    major of its `@astrojs/cloudflare` range;
@@ -189,9 +189,8 @@ function selectAstroToolchain(
     const lockedMinor = minorOf(locked);
     const match = byMinor(lockedMinor);
     if (match) return match;
-    // No toolchain for that minor: the install refuses it, naming the
-    // nearest supported version (the newest for a later Astro, else the
-    // baseline).
+    // Select the nearest registered baseline. The install checks the actual
+    // compiler minor and adapter major before accepting a different minor.
     const newest = [...candidates].sort((a, b) =>
       compareMinor(
         minorOf(b.directDependencies.astro ?? "") ?? "0.0",

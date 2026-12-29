@@ -1380,14 +1380,14 @@ describe("adapterless npm Astro 7.4 static toolchain", () => {
       }),
     );
   }
-  it("admits the frozen npm graph with a supplied adapter only", () => {
+  it("checks the adapter major and compiler interface independently of Vite", () => {
     expect(locked()).toMatchObject({
       ok: true,
       install: { suppliedPackages: ["@astrojs/cloudflare"] },
     });
-    expect(locked("8.3.7").ok).toBe(false);
-    expect(locked("8.3.8", "0.5.2").ok).toBe(false);
-    expect(locked("8.3.8", "0.5.3", true).ok).toBe(false);
+    expect(locked("8.3.7").ok).toBe(true);
+    expect(locked("8.3.8", "0.6.0").ok).toBe(false);
+    expect(locked("8.4.6", "0.5.3", true)).toMatchObject({ ok: true, install: { supplyFrom: null } });
   });
 });
 
@@ -1466,5 +1466,62 @@ describe("Astro static npm compiler resolution", () => {
     expect(locked()).toMatchObject({ ok: true, install: { suppliedPackages: [] } });
     expect(locked("0.4.1").ok).toBe(false);
     expect(locked("0.4.0", true).ok).toBe(false);
+  });
+});
+
+describe("Astro's own stable tool versions", () => {
+  function filesWith(name: string, next: string) {
+    const from = ASTRO.directDependencies[name]!;
+    return themeDependencyFixtureFiles().map(file =>
+      /^package(-lock)?\.json$/.test(file.path)
+        ? { ...file, content: file.content.replaceAll(from, next) }
+        : file);
+  }
+
+  it.each([
+    ["astro", "7.4.13"], ["astro", "7.6.0"], ["vite", "8.4.6"],
+    ["@astrojs/cloudflare", "14.5.0"], ["@cloudflare/vite-plugin", "1.67.0"],
+    ["wrangler", "4.155.0"],
+  ])("uses the locked %s %s without reusing the baseline archive", (name, version) => {
+    const files = filesWith(name, version);
+    const saved = JSON.stringify(files);
+    const own = install(files);
+    expect(own.installKey).not.toBe(install().installKey);
+    expect(own.lockfile).toBe(files.find(file => file.path === "package-lock.json")!.content);
+    if (name === "vite") {
+      const next = materialize(files);
+      expect(next.inputHash).not.toBe(materialize(themeDependencyFixtureFiles()).inputHash);
+    }
+    expect(own.warnings.join(" ")).toContain(name + " " + version);
+    expect(JSON.stringify(files)).toBe(saved);
+  });
+
+  it.each(["8.4.6-beta.1", "8.4", "8.04.6", "9.0.0", "8.3.6"])("refuses Vite %s", v => {
+    expect(plan(filesWith("vite", v))).toMatchObject({ ok: false });
+  });
+
+  it("explains the Vite security floor and the compiler ABI boundary", () => {
+    expect(plan(filesWith("vite", "8.3.6"))).toMatchObject({
+      ok: false, message: expect.stringContaining("8.3.7"),
+    });
+    expect(plan(filesWith("@astrojs/compiler-rs", "0.6.1"))).toMatchObject({
+      ok: false, message: expect.stringContaining("0.5.x"),
+    });
+  });
+
+  it("still checks the requested tarball, integrity and nested framework resolution", () => {
+    for (const change of ["url", "integrity", "nested"]) {
+      const files = filesWith("vite", "8.4.6");
+      const file = files.find(f => f.path === "package-lock.json")!;
+      const { packages } = JSON.parse(file.content);
+      const entry = packages["node_modules/vite"];
+      if (change === "url") entry.resolved = entry.resolved.replace("vite-8.4.6", "vite-8.3.8");
+      if (change === "integrity") delete entry.integrity;
+      if (change === "nested") packages["node_modules/astro/node_modules/vite"] = {
+        ...entry, version: "8.3.8", resolved: entry.resolved.replace("vite-8.4.6", "vite-8.3.8"),
+      };
+      file.content = JSON.stringify({ ...JSON.parse(file.content), packages });
+      expect(plan(files), change).toMatchObject({ ok: false });
+    }
   });
 });
