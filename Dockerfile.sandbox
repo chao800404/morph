@@ -73,8 +73,22 @@ RUN cd /opt/morph-platform \
   && node /opt/morph-sandbox/toolchain-manifest.mjs platform .
 
 # Build only the platform-owned downloader. Source and build tools are
-# ephemeral mounts and never copied to a customer workspace.
-RUN --mount=type=bind,source=src,target=/tmp/asset-build/src \
+# ephemeral mounts and never copied to a customer workspace. Each source file is
+# named (sandbox-image-inputs.test.ts keeps the list exact): mounting all of
+# `src` made every deploy a new image, and a preview's snapshots only start on
+# the image they were taken on.
+RUN --mount=type=bind,source=src/lib/security/svg-validation.ts,target=/tmp/asset-build/src/lib/security/svg-validation.ts \
+    --mount=type=bind,source=src/lib/storefront/external-assets/external-asset-acquire.ts,target=/tmp/asset-build/src/lib/storefront/external-assets/external-asset-acquire.ts \
+    --mount=type=bind,source=src/lib/storefront/external-assets/external-asset-types.ts,target=/tmp/asset-build/src/lib/storefront/external-assets/external-asset-types.ts \
+    --mount=type=bind,source=src/lib/storefront/service/storefront-media-delivery.ts,target=/tmp/asset-build/src/lib/storefront/service/storefront-media-delivery.ts \
+    --mount=type=bind,source=src/lib/storefront/storage/cloudflare-r2-theme-source-blob-store.ts,target=/tmp/asset-build/src/lib/storefront/storage/cloudflare-r2-theme-source-blob-store.ts \
+    --mount=type=bind,source=src/lib/storefront/storage/theme-source-pack.ts,target=/tmp/asset-build/src/lib/storefront/storage/theme-source-pack.ts \
+    --mount=type=bind,source=src/lib/storefront/theme-image-dimensions.ts,target=/tmp/asset-build/src/lib/storefront/theme-image-dimensions.ts \
+    --mount=type=bind,source=src/lib/storefront/theme-media.ts,target=/tmp/asset-build/src/lib/storefront/theme-media.ts \
+    --mount=type=bind,source=src/lib/storefront/theme-public-bytes.ts,target=/tmp/asset-build/src/lib/storefront/theme-public-bytes.ts \
+    --mount=type=bind,source=src/lib/storefront/theme-public-files.ts,target=/tmp/asset-build/src/lib/storefront/theme-public-files.ts \
+    --mount=type=bind,source=src/lib/storefront/theme-public-svg-gate.ts,target=/tmp/asset-build/src/lib/storefront/theme-public-svg-gate.ts \
+    --mount=type=bind,source=src/lib/validations/storefront-theme-file.ts,target=/tmp/asset-build/src/lib/validations/storefront-theme-file.ts \
     --mount=type=bind,source=tsconfig.json,target=/tmp/asset-build/tsconfig.json \
     --mount=type=bind,source=sandbox/acquire,target=/tmp/asset-input \
     cd /tmp/asset-build && mkdir -p sandbox/acquire && cp /tmp/asset-input/run.mjs sandbox/acquire/ \
