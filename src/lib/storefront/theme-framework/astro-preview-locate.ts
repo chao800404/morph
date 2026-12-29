@@ -318,7 +318,19 @@ export function astroPreviewMarkerNonce(buildId: string): string {
  * unannotated: if it cannot be loaded the preview fails with
  * `ASTRO_PREVIEW_LOCATE_NO_SOURCE_MAP`, never runs without a map.
  */
-export function astroPreviewLocatePluginSource(nonce: string, staticToolchainRoot?: string): string {
+export function astroPreviewLocatePluginSource(
+  nonce: string,
+  options: Readonly<{
+    /** A site rendered without the Cloudflare adapter. */
+    staticSite?: boolean;
+    /**
+     * The registered toolchain whose parser Core reads this site with, for an
+     * Astro minor that has none of its own: positions must come from the same
+     * one. Only this annotation uses it, never the site's own compile.
+     */
+    parserRoot?: string;
+  }> = {},
+): string {
   if (!/^[0-9a-f]{16}$/.test(nonce)) throw new Error("Invalid marker nonce.");
   return `(() => {
   let MagicString = null;
@@ -596,7 +608,7 @@ export function astroPreviewLocatePluginSource(nonce: string, staticToolchainRoo
           ");",
       );
     }
-    ${staticToolchainRoot ? `// Astro 6 hoists late imports with incorrect offsets after some statements.
+    ${options.staticSite ? `// Astro 6 hoists late imports with incorrect offsets after some statements.
     // Insert only generated imports first. Keep executable Hide checks in order.
     if (lines.length && !(place || gatePlace).open) {
       const opening = /^(?:\\uFEFF)?---[ \\t]*\\r?\\n/.exec(source);
@@ -661,16 +673,13 @@ export function astroPreviewLocatePluginSource(nonce: string, staticToolchainRoo
           ? [...new Set(plan.pages.map((page) => page.routePath))].sort()
           : null;
       try {
-        compiler ??= ${staticToolchainRoot ? `(() => {
-          const fromWorkspace = createRequire(path.join(workspaceRoot, "package.json"));
-          const astroManifest = fromWorkspace.resolve("astro/package.json");
-          // Astro 5 ships the older compiler. Only the editor's source
-          // annotation uses Morph's parser, never the author's build.
-          const parserBase = fromWorkspace(astroManifest).version === "5.0.5"
-            ? ${JSON.stringify(staticToolchainRoot + "/package.json")}
-            : astroManifest;
-          return createRequire(parserBase)("@astrojs/compiler-rs");
-        })()` : 'await import("@astrojs/compiler-rs")'};
+        compiler ??= ${
+          options.parserRoot
+            ? `createRequire(${JSON.stringify(options.parserRoot + "/package.json")})("@astrojs/compiler-rs")`
+            : options.staticSite
+              ? `createRequire(createRequire(path.join(workspaceRoot, "package.json")).resolve("astro/package.json"))("@astrojs/compiler-rs")`
+              : 'await import("@astrojs/compiler-rs")'
+        };
         // { code, map }: Vite starts the module's map chain with this map,
         // so Astro's compile map composes onto the author's file.
         const annotated = annotate(compiler.parse, source, relativePath, id, hide, uncovered);

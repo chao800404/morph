@@ -153,6 +153,23 @@ export function sameAstroMinor(a: string, b: string): boolean {
   return minor !== null && minor === minorOf(b);
 }
 
+/**
+ * Whether these files install an Astro on another minor than `toolchain`'s:
+ * the selection then names the nearest toolchain. Such a site compiles with
+ * its own compiler, and Morph reads its `.astro` with `toolchain`'s in both
+ * places that compare positions, the Live Preview and Core.
+ */
+export function installsAnotherAstroMinor(
+  files: readonly SelectionFile[],
+  toolchain: ThemeToolchain,
+): boolean {
+  const locked = lockedAstroVersion(files);
+  return (
+    locked !== null &&
+    !sameAstroMinor(locked, toolchain.directDependencies.astro ?? "")
+  );
+}
+
 function selectAstroToolchain(
   files: readonly SelectionFile[],
   candidates: readonly ThemeToolchain[],

@@ -77,6 +77,7 @@ import {
 } from "./config-source";
 import { astroCloudflareSetup } from "./theme-toolchains";
 import {
+  installsAnotherAstroMinor,
   ASTRO_CLOUDFLARE_CONFIG_PATH,
   selectThemeToolchain,
 } from "./theme-toolchain-selection";
@@ -521,7 +522,8 @@ function previewWorkerEntryPluginSource(): string {
 }
 
 function integrationSource(options: {
-  registeredToolchainRoot: string;
+  /** `astroPreviewLocatePluginSource`'s parserRoot. */
+  parserRoot?: string;
   nativeStatic: boolean;
   images: { requestUrl: string; finalUrl: string; digest: string; mimeType: string }[];
   buildId: string;
@@ -1001,7 +1003,7 @@ const loadMagicString = () => {
   const loaded = fromAstro("magic-string");
   return loaded.default ?? loaded.MagicString ?? loaded;
 };
-const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, options.nativeStatic ? options.registeredToolchainRoot : undefined)};
+const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, { staticSite: options.nativeStatic, parserRoot: options.parserRoot })};
 `
     : ""
 }
@@ -1373,7 +1375,9 @@ export function planAstroPreviewWorkspace(
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
-        registeredToolchainRoot: toolchain.root,
+        ...(installsAnotherAstroMinor(previewSources, toolchain)
+          ? { parserRoot: toolchain.root }
+          : {}),
         nativeStatic,
         images: validatedExternalAssets
           .filter((asset) => asset.kind === "image" && !asset.varyUserAgent)
