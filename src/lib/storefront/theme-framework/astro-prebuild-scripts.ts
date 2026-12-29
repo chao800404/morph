@@ -158,8 +158,9 @@ export function planAuthorSteps(
       const words = label.split(/[ \t]+/);
       if (words[0] === "cross-env") words.shift();
       while (PLATFORM_ASSIGNMENT_RE.test(words[0] ?? "")) words.shift();
-      // A package runner naming an installed tool is that tool.
-      if (words[0] === "npx" || words[0] === "bunx") words.shift();
+      // A package runner naming an installed tool is that tool: the runner
+      // itself is never started, so nothing can be fetched through it.
+      if (/^(?:np|bun)x$/.test(words[0] ?? "")) words.shift();
       else if (/^(?:pnpm|yarn|npm)$/.test(words[0] ?? "") && words[1] === "exec")
         words.splice(0, words[2] === "--" ? 3 : 2);
       const [name, ...args] = words;
