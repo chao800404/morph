@@ -65,7 +65,11 @@ export const THEME_MORPH_SDK_ASTRO_MIDDLEWARE = ".morph/astro-middleware.ts";
 const ASTRO_MIDDLEWARE_SOURCE = `import { AsyncLocalStorage } from "node:async_hooks";
 import { useMorphRenders } from "./sdk/astro/index.ts";
 
-const renders = new AsyncLocalStorage<Request>();
+// One for the process, however often a dev server loads this file: a render
+// may run in the handler of one load and read through another's.
+const key = Symbol.for("morph.sdk.renders");
+const shared = globalThis as { [key]?: AsyncLocalStorage<Request> };
+const renders = (shared[key] ??= new AsyncLocalStorage<Request>());
 useMorphRenders(renders);
 
 export function onRequest(
