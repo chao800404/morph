@@ -4350,12 +4350,15 @@ export class CloudflareSandboxVitePreviewServer {
       }
       // An existing predev lifecycle owns generation when present. Run only
       // on a fresh Astro launch, never on save, route delta or process reuse.
+      // The author's own `astro dev` never runs `prebuild`, so a form Morph
+      // does not run, or a script that fails, is logged and the preview still
+      // opens. A build refuses both.
       if (launchedDevServer?.kind === "astro-dev" && !dependencyInstall?.assetScripts?.includes("predev")) {
         const prebuild = planAstroPrebuildScripts(input.files.filter(
           (file): file is ThemeWorkspaceTextFile => !isBinaryWorkspaceFile(file),
         ));
         if (prebuild.kind === "refused") {
-          return { ok: false, stage: "preview-prebuild", errorMessage: prebuild.refusal.message, logs };
+          addLog(`PREVIEW_PREBUILD_SKIPPED: ${prebuild.refusal.message}`);
         }
         if (prebuild.kind === "scripts") {
           await beforeContainerStep();
@@ -4364,7 +4367,11 @@ export class CloudflareSandboxVitePreviewServer {
             session as unknown as SandboxDependencySession, prepared.workspaceRoot,
             prebuild.scripts, () => end - Date.now(),
           );
-          if (!ok) return { ok: false, stage: "preview-prebuild", errorMessage: "NATIVE_PREBUILD_FAILED: preview asset generation failed.", logs };
+          if (!ok) {
+            addLog(
+              "PREVIEW_PREBUILD_SKIPPED: scripts.prebuild failed; files it generates may be missing from the preview.",
+            );
+          }
           await beforeContainerStep();
         }
       }

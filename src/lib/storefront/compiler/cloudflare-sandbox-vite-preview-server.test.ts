@@ -741,6 +741,40 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     ).toMatchObject({ contentTicket: 3, previewInstance: instance });
   });
 
+  // `astro dev` never runs an author's `prebuild`, so neither a form Morph does
+  // not run nor a failing script may keep a preview from opening.
+  it.each([
+    ["an unsupported prebuild", "astro check", false],
+    ["a prebuild script that fails", "node scripts/gen.mjs", true],
+  ])("opens an Astro preview despite %s, and says so", async (_case, prebuild, runs) => {
+    const harness = createSession("ready");
+    const session = harness.session as { exec: PreviewServerSession["exec"] };
+    const ownExec = session.exec;
+    const attempted: string[] = [];
+    session.exec = async (command, ...rest) => {
+      if (!command.includes("scripts/gen.mjs")) return ownExec(command, ...rest);
+      attempted.push(command);
+      return { success: false, exitCode: 1, stdout: "", stderr: "no network" };
+    };
+    const result = await startWith(harness, {
+      framework: "astro",
+      astroThemes: true,
+      files: [
+        ...astroThemeFiles().filter((file) => file.path !== "package.json"),
+        {
+          path: "package.json",
+          content: JSON.stringify({ name: "site", type: "module", scripts: { prebuild } }),
+        },
+        { path: "scripts/gen.mjs", content: "process.exit(1);\n" },
+      ],
+      entry: "",
+    });
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(attempted).toHaveLength(runs ? 1 : 0);
+    expect(harness.commands.some((command) => command.includes("astro dev"))).toBe(true);
+    expect(JSON.stringify(result.logs)).toContain("PREVIEW_PREBUILD_SKIPPED");
+  });
+
   describe("a TanStack Start Theme that brings its own packages (theme-dependency-install.ts)", () => {
     const start = themeToolchainForFramework("tanstack-start");
     const files = startDependencyFixtureFiles();

@@ -1524,12 +1524,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             prebuildOutcome.status === "refused" ||
             prebuildOutcome.status === "failed"
           ) {
-            return {
-              ok: false,
-              stage: "preview-prebuild",
-              errorMessage: `${prebuildOutcome.code}: ${prebuildOutcome.message}`,
-              logs,
-            };
+            // As on the cloud transport: `astro dev` never runs `prebuild`.
+            addLog(
+              `PREVIEW_PREBUILD_SKIPPED: ${prebuildOutcome.code}: ${prebuildOutcome.message}`,
+            );
           }
           if (prebuildOutcome.status === "cache-hit") {
             addLog(

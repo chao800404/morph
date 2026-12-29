@@ -80,7 +80,19 @@ const files = astroThemeFiles({
     { path: "src/pages/live.astro", content: PAGE("live-v1") },
     { path: "src/pages/sdk.astro", content: SDK_PAGE },
   ],
-});
+}).map((file) =>
+  // `astro dev` never runs `prebuild`: a form Morph does not run must not
+  // keep the preview from opening.
+  file.path === "package.json"
+    ? {
+        ...file,
+        content: JSON.stringify({
+          ...JSON.parse(file.content),
+          scripts: { prebuild: "astro check" },
+        }),
+      }
+    : file,
+);
 const previewContent = previewContentAsCoreWrites({
   templates: {
     index: { slots: { hero: { headline: DRAFT } }, hiddenSlots: [] },
