@@ -22,6 +22,7 @@ const TYPE_LABEL: Record<SiteBindingDTO["type"], string> = {
   d1: "D1 database",
   r2: "R2 bucket",
   kv: "KV namespace",
+  analytics_engine: "Analytics Engine",
   ratelimit: "Rate limit",
 };
 

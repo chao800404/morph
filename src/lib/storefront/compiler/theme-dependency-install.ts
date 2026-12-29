@@ -1,3 +1,12 @@
+import { startWorkersPreset } from "../theme-framework/start-workers-preset";
+import { staticAstro5Graph } from "./static-astro5-graph";
+import { isAdapterlessAllStaticAstroCandidate } from "../theme-framework/astro-static-output";
+import { parseWranglerConfigFile } from "../theme-framework/wrangler-toml";
+import { THEME_LOCKFILE_PATHS } from "../theme-framework/theme-package-files";
+import {
+  hasEarlierStarterPins,
+  validateThemeStartPackageContract,
+} from "./theme-start-toolchain";
 import type { ThemeToolchain } from "../theme-framework/theme-toolchains";
 import { sha256 } from "./theme-compiler-hasher";
 import type { LockedThemePackage } from "./theme-lockfiles";
@@ -200,6 +209,45 @@ const earlierSecurityPatchWarning = (
  */
 const NESTED_COPY_ALLOWED: ReadonlySet<string> = new Set(["vite"]);
 
+// This complete adapterless version set is shared by npm and pnpm.
+// Each lockfile reader still verifies package identity and resolution.
+const ASTRO_STATIC_74 = {
+  astro: "7.4.12",
+  vite: "8.3.8",
+  "@astrojs/compiler-rs": "0.5.3",
+} as const;
+
+// Pages Functions compile separately with Morph's own Wrangler. Do not
+// inject an Astro 7 Workers adapter into an Astro 6 static Pages install.
+const ASTRO_PAGES_61 = {
+  astro: "6.1.1",
+  vite: "7.3.1",
+  "@astrojs/compiler": "3.0.1",
+  wrangler: "4.77.0",
+} as const;
+
+// The lint parser and Astro intentionally resolve different compiler copies.
+const ASTRO_STATIC_73 = {
+  astro: "7.3.1",
+  vite: "8.2.0",
+  "astro-eslint-parser": "3.0.0",
+  "@astrojs/compiler-rs": "0.3.2",
+  "astro/node_modules/@astrojs/compiler-rs": "0.4.0",
+} as const;
+
+function declaresPagesOutput(files: readonly SourceFile[]) {
+  const configs = files.filter(({ path }) => /^wrangler[.](toml|jsonc?)$/.test(path));
+  if (configs.length !== 1 || !files.some(({ path }) => path.startsWith("functions/"))) return false;
+  const config = configs[0]!;
+  try {
+    const output = parseWranglerConfigFile(config.path, config.content).pages_build_output_dir;
+    return output === "dist" || output === "./dist";
+  } catch {
+    return false;
+  }
+}
+
+
 /**
  * Pinned packages certified by minor version, not exactly: Astro's compiler,
  * which `astro` itself asks for by range. Morph's own `.astro` parser stays
@@ -246,6 +294,8 @@ export type ThemeDependencyRefusalCode =
 
 export type ThemeDependencyInstall = Readonly<{
   mode: "install";
+  /** Vite bound to an alternate Start dependency graph, if selected. */
+  alternateStartVite?: string;
   policyVersion: number;
   /** Identity of the installed set: policy, lockfile, manifest, toolchain. */
   installKey: string;
@@ -269,6 +319,8 @@ export type ThemeDependencyInstall = Readonly<{
   suppliedPackages: readonly string[];
   /** Root lifecycle scripts the Theme declares, in npm's order. */
   rootScripts: readonly string[];
+  /** Explicit, phase-specific asset generators for a native npm project. */
+  assetScripts?: readonly ("predev" | "prebuild")[];
   /**
    * Flags for `npm ci`, from the install-behaviour keys of the Theme's root
    * `.npmrc` that Morph honours (`readThemeNpmrc`), sorted. Part of the key.
@@ -594,7 +646,21 @@ export function planThemeDependencyInstall(
   const declared = declaredPackages(
     files.find((file) => file.path === THEME_PACKAGE_MANIFEST_PATH)?.content,
   );
-  if (!declared || packagesOutside(declared, toolchain).length === 0) {
+  // A project may use only familiar names but declare ranges or its own
+  // React pair. Only choose an install when the linked contract would fail
+  // and the project's frozen lock passes all of the normal pin checks.
+  if (!declared) return { ok: true, install: null };
+  if (packagesOutside(declared, toolchain).length === 0) {
+    if (
+      files.some((file) =>
+        THEME_LOCKFILE_PATHS.some((path) => path === file.path),
+      ) &&
+      validateThemeStartPackageContract(files).length > 0 &&
+      !hasEarlierStarterPins(files)
+    ) {
+      const locked = planOwnPackages(files, toolchain);
+      if (locked.ok && locked.install) return locked;
+    }
     return { ok: true, install: null };
   }
   const plan = planOwnPackages(files, toolchain);
@@ -856,12 +922,79 @@ function planOwnPackages(
       `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of ${undeclared.map((name) => `"${name}"`).join(", ")}, so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
     );
   }
+  const alternate =
+    toolchain.framework === "tanstack-start" &&
+    toolchain.directDependencies["@tanstack/react-start"] === "1.170.0" &&
+    Object.entries(START_WORKERS_GRAPH).every(([name, version]) => {
+      const entry = record(packages["node_modules/" + name]);
+      const pkg = name.split("/node_modules/").at(-1)!;
+      return (
+        entry?.version === version &&
+        entry.resolved ===
+          REGISTRY_ORIGIN +
+            pkg +
+            "/-/" +
+            pkg.split("/").at(-1) +
+            "-" +
+            version +
+            ".tgz" &&
+        entry.name === undefined
+      );
+    });
   const pins = new Map(
     [...pinned.framework, ...pinned.tools].flatMap((name) => {
       const version = toolchain.directDependencies[name];
       return version ? [[name, version] as const] : [];
     }),
   );
+  const adapterlessNpm =
+    toolchain.framework === "astro" &&
+    pins.get("astro") === "7.4.4" &&
+    pins.get("vite") === "8.3.8" &&
+    !packages["node_modules/@astrojs/cloudflare"] &&
+    !packages["node_modules/@cloudflare/vite-plugin"];
+  const matchesGraph = (graph: Record<string, string>) =>
+    Object.entries(graph).every(([path, version]) => {
+      const entry = record(packages["node_modules/" + path]);
+      const name = path.split("/node_modules/").at(-1)!;
+      return entry?.version === version && entry.name === undefined &&
+        entry.resolved === REGISTRY_ORIGIN + name + "/-/" + name.split("/").at(-1) + "-" + version + ".tgz";
+    });
+  const pages61 = adapterlessNpm &&
+    !packages["node_modules/@astrojs/compiler-rs"] &&
+    matchesGraph(ASTRO_PAGES_61) && declaresPagesOutput(files);
+  const static73 = adapterlessNpm && matchesGraph(ASTRO_STATIC_73) &&
+    record(record(packages["node_modules/astro"])?.dependencies)?.["@astrojs/compiler-rs"] === "^0.4.0" &&
+    record(record(packages["node_modules/astro-eslint-parser"])?.dependencies)?.["@astrojs/compiler-rs"] === "^0.3.1" &&
+    isAdapterlessAllStaticAstroCandidate(files);
+  if (static73) {
+    pins.set("astro", ASTRO_STATIC_73.astro);
+    pins.set("vite", ASTRO_STATIC_73.vite);
+    pins.set("@astrojs/compiler-rs", ASTRO_STATIC_73["@astrojs/compiler-rs"]);
+  }
+  if (pages61) {
+    for (const [name, version] of Object.entries(ASTRO_PAGES_61)) pins.set(name, version);
+  }
+  // Adapterless static npm graph. Keep the normal registry, integrity,
+  // alias and duplicate checks below, changing only the expected Astro pin.
+  if (
+    toolchain.framework === "astro" &&
+    pins.get("astro") === "7.4.4" &&
+    pins.get("vite") === "8.3.8" &&
+    !packages["node_modules/@astrojs/cloudflare"] &&
+    !packages["node_modules/@cloudflare/vite-plugin"] &&
+    Object.entries(ASTRO_STATIC_74).every(
+      ([name, version]) =>
+        record(packages["node_modules/" + name])?.version === version,
+    )
+  ) {
+    pins.set("astro", ASTRO_STATIC_74.astro);
+  }
+  if (alternate)
+    pins.set(
+      "@tanstack/start-server-core",
+      START_WORKERS_GRAPH["@tanstack/start-server-core"]!,
+    );
   const warnings: string[] = [];
   const pinnedNames: ReadonlySet<string> = new Set([
     ...pinned.framework,
@@ -875,7 +1008,18 @@ function planOwnPackages(
     const name = lockedPackageIdentities(key, entry).find((identity) =>
       pins.has(identity),
     );
-    const certified = name ? pins.get(name) : undefined;
+    if (
+      alternate &&
+      key === "node_modules/@cloudflare/vite-plugin/node_modules/wrangler"
+    )
+      continue;
+    if (static73 && key === "node_modules/astro/node_modules/@astrojs/compiler-rs") {
+      // Exact nested URL, version and package identity verified by matchesGraph.
+      continue;
+    }
+    const certified = name
+      ? ((alternate ? START_WORKERS_GRAPH[name] : undefined) ?? pins.get(name))
+      : undefined;
     if (!name || certified === undefined) continue;
     const locked = typeof entry.version === "string" ? entry.version : "";
     // The copy the Theme builds on. An alias is never it, wherever it sits.
@@ -982,13 +1126,25 @@ function planOwnPackages(
 
   const scripts = rootInstallScripts(manifest);
   if (!scripts.ok) return scripts;
+  const projectScripts = stringMap(manifest.scripts);
+  const assetScripts = (["predev", "prebuild"] as const).filter((event) => {
+    if (!pages61 && !static73) return false;
+    if (projectScripts[event.slice(3)] !== (event === "predev" ? "astro dev" : "astro build")) return false;
+    // Only the author's explicit sequence of project-local Node generators.
+    // No shell expansion, arbitrary command, extra flags or lifecycle recursion.
+    return (projectScripts[event] ?? "").split("&&").every((command) => {
+      const match = /^node +(scripts[/][a-zA-Z0-9_-]+[.](?:mjs|cjs|js))$/.exec(command.trim());
+      return !!match && byPath.has(match[1]!);
+    });
+  });
   const { rootScripts } = scripts;
   // What the install itself reads: the Theme's manifest without its scripts,
   // so the installed set depends on the two dependency records alone and the
   // Theme's own scripts run later, in the workspace they were written for.
-  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
+  // Preview annotation uses the platform parser even for older static projects.
+  const supplied = pages61 ? "@astrojs/compiler-rs" : PLATFORM_SUPPLIED[toolchain.framework];
   const supplyFrom =
-    supplied && !record(packages[`node_modules/${supplied}`]) ? toolchain.root : null;
+    !static73 && supplied && !record(packages[`node_modules/${supplied}`]) ? toolchain.root : null;
   const { scripts: _scripts, ...withoutScripts } = manifest;
   const installManifest = `${JSON.stringify(withoutScripts, null, 2)}\n`;
   const installKey = sha256(
@@ -1014,6 +1170,7 @@ function planOwnPackages(
       packageNames: [...names].sort(),
       suppliedPackages: supplyFrom && supplied ? [supplied] : [],
       rootScripts,
+      ...(assetScripts.length ? { assetScripts } : {}),
       npmFlags: npmrc.flags,
       ignoredNpmrcKeys: npmrc.ignored,
       warnings,
@@ -1064,6 +1221,156 @@ const GITHUB_COMMIT = new RegExp(
   ].join("|"),
 );
 const PUBLIC_TARBALL = /^https:\/\/registry\.(?:npmjs\.org|yarnpkg\.com)\//;
+
+// An alternate is a complete frozen dependency set. Never mix individual
+// exceptions across sets, or change the package manager's resolution.
+function compatibleManagedGraph(
+  manager: string,
+  toolchain: PlanToolchain,
+  packages: readonly LockedThemePackage[],
+  files: ReadonlyMap<string, string>,
+): Readonly<Record<string, readonly string[]>> | undefined {
+  const pins = toolchain.directDependencies;
+  const named = (name: string) =>
+    packages.filter((p) => p.name === name || p.installedAs === name);
+  const matches = (graph: Readonly<Record<string, readonly string[]>>) =>
+    Object.entries(graph).every(([name, versions]) => {
+      const entries = named(name);
+      return (
+        entries.length === versions.length &&
+        versions.every((version) =>
+          entries.some(
+            (p) =>
+              p.name === name &&
+              p.installedAs === name &&
+              p.source === null &&
+              p.pinned &&
+              p.copies === 1 &&
+              p.version === version,
+          ),
+        )
+      );
+    });
+  if (
+    manager === "pnpm" &&
+    toolchain.framework === "tanstack-start" &&
+    pins["@tanstack/react-start"] === "1.170.0" &&
+    pins.vite === "8.3.8"
+  ) {
+    if (named("nitro").length && !named("@cloudflare/vite-plugin").length &&
+      startWorkersPreset(files)?.nativeNitro) {
+      const nitro = {
+        "@tanstack/react-start": ["1.167.13"],
+        "@tanstack/react-router": ["1.168.8"],
+        "@tanstack/router-core": ["1.168.7"],
+        "@tanstack/router-plugin": ["1.167.9"],
+        "@tanstack/start-server-core": ["1.167.7"],
+        "@tanstack/start-client-core": ["1.167.7"],
+        "@tanstack/react-start-client": ["1.166.23"],
+        "@tanstack/react-start-server": ["1.166.23"],
+        "@tanstack/start-plugin-core": ["1.167.14"],
+        "@vitejs/plugin-react": ["6.0.1"],
+        react: ["19.2.4"],
+        "react-dom": ["19.2.4"],
+        vite: ["8.0.3"],
+        nitro: ["3.0.260311-beta"],
+        rolldown: ["1.0.0-rc.12"],
+        rollup: ["4.59.0"],
+        wrangler: ["4.107.1"],
+      };
+      if (matches(nitro)) return nitro;
+    }
+    const graph = {
+      "@tanstack/react-start": ["1.159.5"],
+      "@tanstack/react-router": ["1.159.5"],
+      "@tanstack/router-core": ["1.159.4"],
+      "@tanstack/router-plugin": ["1.159.5"],
+      "@tanstack/start-server-core": ["1.159.4"],
+      "@tanstack/start-client-core": ["1.159.4"],
+      "@tanstack/react-start-client": ["1.159.5"],
+      "@tanstack/react-start-server": ["1.159.5"],
+      "@tanstack/start-plugin-core": ["1.159.5"],
+      rollup: ["4.57.1"],
+      "@cloudflare/vite-plugin": ["1.45.0"],
+      react: ["19.2.4"],
+      "react-dom": ["19.2.4"],
+      vite: ["7.3.1"],
+      wrangler: ["4.111.0"],
+    };
+    if (matches(graph)) return graph;
+  }
+  if (
+    manager === "bun" &&
+    toolchain.framework === "tanstack-start" &&
+    pins["@tanstack/react-start"] === "1.170.0" &&
+    pins.vite === "8.3.8"
+  ) {
+    const graph = {
+      "@tanstack/react-start": ["1.169.7"],
+      "@tanstack/react-router": ["1.170.46"],
+      "@tanstack/router-core": ["1.171.39"],
+      "@tanstack/router-plugin": ["1.169.0"],
+      "@tanstack/start-server-core": ["1.169.45"],
+      "@cloudflare/vite-plugin": ["1.70.2"],
+      vite: ["8.4.0"],
+      wrangler: ["4.169.0", "4.168.0"],
+    };
+    if (
+      matches(graph) &&
+      named("@cloudflare/vite-plugin")[0]?.bunRoot &&
+      named("@tanstack/react-start")[0]?.bunRoot &&
+      named("@cloudflare/vite-plugin")[0]?.dependency("wrangler").join() ===
+        "4.168.0" &&
+      named("wrangler").some((p) => p.bunRoot && p.version === "4.169.0")
+    )
+      return graph;
+  }
+  if (
+    manager !== "pnpm" ||
+    toolchain.framework !== "astro" ||
+    named("@astrojs/cloudflare").length ||
+    named("@cloudflare/vite-plugin").length
+  )
+    return;
+  const graph =
+    pins.astro === "7.4.4" && pins.vite === "8.3.8"
+      ? {
+          astro: [ASTRO_STATIC_74.astro],
+          ...(named("vite")[0]?.version === ASTRO_STATIC_74.vite
+            ? {
+                vite: [ASTRO_STATIC_74.vite],
+                "@astrojs/compiler-rs": [ASTRO_STATIC_74["@astrojs/compiler-rs"]],
+              }
+            : { vite: ["8.3.7"], "@astrojs/compiler-rs": ["0.5.2"] }),
+        }
+      : pins.astro === "7.5.2" && pins.vite === "8.4.4"
+        ? {
+            astro: ["7.5.2"],
+            vite: ["8.4.4"],
+            "@astrojs/compiler-rs": ["0.6.0", "0.5.2"],
+          }
+        : undefined;
+  if (!graph || !matches(graph)) return;
+  const astro = named("astro")[0]!;
+  if (
+    astro.dependency("vite").join() !== graph.vite[0] ||
+    astro.dependency("@astrojs/compiler-rs").join() !==
+      graph["@astrojs/compiler-rs"][0]
+  )
+    return;
+  // The older compiler is private to Prettier, never the runtime parser.
+  if (graph["@astrojs/compiler-rs"].length > 1) {
+    const consumers = packages.filter((p) =>
+      p.dependency("@astrojs/compiler-rs").includes("0.5.2"),
+    );
+    if (
+      consumers.length !== 1 ||
+      consumers[0]?.name !== "prettier-plugin-astro"
+    )
+      return;
+  }
+  return graph;
+}
 
 /**
  * The plan for a Theme installed by pnpm, Yarn or Bun: the same rules npm's
@@ -1152,20 +1459,16 @@ function planManagedPackages(
     ...Object.keys(stringMap(manifest.devDependencies)),
     ...Object.keys(stringMap(manifest.optionalDependencies)),
   ]);
-  // Declared, not only installed: pnpm lets a project import nothing else.
-  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
-  const required = [
-    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []),
-    ...(supplied ? [supplied] : []),
-  ].find((name) => !declared.has(name) || versionsOf(name).length === 0);
-  if (required) {
-    return refuse(
-      "UNSUPPORTED_THEME_TOOLCHAIN",
-      `package.json does not declare "${required}", which Morph builds this Theme with: run ${add(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
-    );
-  }
-
   const warnings: string[] = [];
+  const legacyStatic =
+    by === "pnpm" && toolchain.framework === "astro" &&
+    toolchain.directDependencies.astro === "7.4.4"
+      ? staticAstro5Graph(packages)
+      : undefined;
+  const alternate = compatibleManagedGraph(by, toolchain, packages, files) ??
+    (legacyStatic && isAdapterlessAllStaticAstroCandidate(
+      Array.from(files, ([path, content]) => ({ path, content })),
+    ) ? legacyStatic : undefined);
   const platform = [...pinned.framework, ...pinned.tools];
   for (const name of platform) {
     const certified = toolchain.directDependencies[name];
@@ -1176,6 +1479,7 @@ function planManagedPackages(
         `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of "${name}", so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
       );
     }
+    if (alternate?.[name]) continue;
     const minor = certified.split(".").slice(0, 2).join(".");
     const fits = ({ version, source }: LockedThemePackage) =>
       source === null &&
@@ -1228,6 +1532,35 @@ function planManagedPackages(
     }
   }
 
+  // Hoisted trees expose top-level imports. For isolated pnpm the installer
+  // links the one Vite resolved by Astro before supplying the adapter.
+  // Never shadow an existing adapter or change a project's linker.
+  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
+  const supplyFrom =
+    supplied &&
+    by === "pnpm" &&
+    (manager.settings.includes("node-linker=hoisted") ||
+      (alternate?.astro && !declared.has("@astrojs/compiler-rs") && !declared.has("vite"))) &&
+    !declared.has(supplied) &&
+    !packages.some(
+      (pkg) => pkg.name === supplied || pkg.installedAs === supplied,
+    ) &&
+    versionsOf("vite").length === 1
+      ? toolchain.root
+      : null;
+  const required = [
+    ...(PLATFORM_REQUIRED[toolchain.framework] ?? []).map((name) =>
+      alternate?.nitro && name === "@cloudflare/vite-plugin" ? "nitro" : name,
+    ),
+    ...(supplied && !supplyFrom ? [supplied] : []),
+  ].find((name) => !declared.has(name) || versionsOf(name).length === 0);
+  if (required) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `package.json does not declare "${required}", which Morph builds this Theme with: run ${add(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
+    );
+  }
+
   const single = SINGLE_COPY[toolchain.framework] ?? [];
   for (const name of single) {
     const versions = versionsOf(name);
@@ -1254,11 +1587,15 @@ function planManagedPackages(
       manifest: sha256(installManifest),
       lockfile: sha256(lockfile),
       manager,
+      ...(supplyFrom ? { supplied } : {}),
     }),
   );
   return {
     ok: true,
     install: {
+      ...(alternate && toolchain.framework === "tanstack-start"
+        ? { alternateStartVite: alternate.vite![0]! }
+        : {}),
       mode: "install",
       policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
       installKey,
@@ -1272,7 +1609,7 @@ function planManagedPackages(
           ...declared,
         ]),
       ].sort(),
-      suppliedPackages: [],
+      suppliedPackages: supplyFrom && supplied ? [supplied] : [],
       rootScripts: scripts.rootScripts,
       npmFlags: [],
       ignoredNpmrcKeys: [
@@ -1282,7 +1619,7 @@ function planManagedPackages(
         ...choice.ignored,
       ],
       warnings,
-      supplyFrom: null,
+      supplyFrom,
     },
   };
 
@@ -1311,5 +1648,17 @@ export function themeDependencyInstallIdentity(
     policyVersion: install.policyVersion,
     installKey: install.installKey,
     rootScripts: install.rootScripts,
+    ...(install.assetScripts?.length ? { assetScripts: install.assetScripts } : {}),
   };
 }
+
+// Keep this npm layout atomic. The plugin has a private Wrangler CLI, and
+// Start's server must be on the fixed release even for this older client.
+const START_WORKERS_GRAPH: Readonly<Record<string, string>> = {
+  "@cloudflare/vite-plugin": "1.70.1",
+  "@cloudflare/vite-plugin/node_modules/wrangler": "4.164.0",
+  "@tanstack/react-start": "1.169.7",
+  "@tanstack/router-plugin": "1.169.0",
+  "@tanstack/start-server-core": "1.169.45",
+  wrangler: "4.166.0",
+};

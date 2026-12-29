@@ -91,8 +91,11 @@ describe("the installs Morph pins run no package's install script", () => {
       .map((command) => command.trim());
     const installs = commands.filter((command) => INSTALL_COMMAND.test(command));
     // The platform toolchain, the Start toolchain and the two Astro
-    // toolchains (7.4 and 7.5).
-    expect(installs).toHaveLength(4);
+    // toolchains (7.4 and 7.5), plus the isolated asset acquisition tool.
+    expect(installs).toHaveLength(5);
+    expect(installs).toContain(
+      "npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/asset-npm",
+    );
     for (const install of installs) {
       expect(install, install).toMatch(/^npm ci --ignore-scripts /);
     }

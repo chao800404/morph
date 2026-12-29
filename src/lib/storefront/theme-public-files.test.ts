@@ -183,6 +183,41 @@ describe("checkThemePublicPath", () => {
     expect(reason("public/products/shirt.png")).toBeNull();
   });
 
+  it("admits only bounded public discovery documents under .well-known", () => {
+    for (const path of [
+      "security.txt",
+      "gpc.json",
+      "assetlinks.json",
+      "ai-plugin.json",
+      "glama.json",
+      "mcp.json",
+      "mcp/server-card.json",
+      "agent-skills/index.json",
+      "agent-skills/sample-1/SKILL.md",
+    ]) {
+      expect(checkThemePublicPath("public/.well-known/" + path).ok).toBe(true);
+    }
+    for (const path of [
+      "agent-skills/.hidden/SKILL.md",
+      "agent-skills/app/run.js",
+      "agent-skills/app/SKILL.md/extra",
+      "agent-skills/app/.env",
+      "secrets.json",
+      "config.json",
+      "mcp/evil.js",
+      "private.key",
+    ]) {
+      expect(reason("public/.well-known/" + path)).toBe("hidden-file");
+    }
+    expect(reason("public/sub/.well-known/security.txt")).toBe("hidden-file");
+    expect(reason("public/sub/.well-known/glama.json")).toBe("hidden-file");
+    expect(
+      checkThemePublicPath("public/.well-known/security.txt", [
+        "/.well-known/security.txt",
+      ]),
+    ).toEqual({ ok: false, reason: "route-collision" });
+  });
+
   it("refuses hidden files and unsafe paths", () => {
     expect(reason("public/.well-known/x.png")).toBe("hidden-file");
     expect(reason("public/images/.x.png")).toBe("hidden-file");
@@ -211,6 +246,12 @@ describe("themePublicBytesMatch", () => {
     expect(
       themePublicBytesMatch("public/a.avif", text("\0\0\0\x1cftypavif")),
     ).toBe(true);
+    expect(checkThemePublicPath("public/body.ttf")).toMatchObject({
+      mimeType: "font/ttf",
+    });
+    expect(themePublicBytesMatch("public/body.ttf", text("not a font"))).toBe(
+      false,
+    );
     expect(themePublicBytesMatch("public/a.woff2", text("wOF2...."))).toBe(
       true,
     );

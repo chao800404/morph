@@ -318,7 +318,7 @@ export function astroPreviewMarkerNonce(buildId: string): string {
  * unannotated: if it cannot be loaded the preview fails with
  * `ASTRO_PREVIEW_LOCATE_NO_SOURCE_MAP`, never runs without a map.
  */
-export function astroPreviewLocatePluginSource(nonce: string): string {
+export function astroPreviewLocatePluginSource(nonce: string, staticToolchainRoot?: string): string {
   if (!/^[0-9a-f]{16}$/.test(nonce)) throw new Error("Invalid marker nonce.");
   return `(() => {
   let MagicString = null;
@@ -596,6 +596,16 @@ export function astroPreviewLocatePluginSource(nonce: string): string {
           ");",
       );
     }
+    ${staticToolchainRoot ? `// Astro 6 hoists late imports with incorrect offsets after some statements.
+    // Insert only generated imports first. Keep executable Hide checks in order.
+    if (lines.length && !(place || gatePlace).open) {
+      const opening = /^(?:\\uFEFF)?---[ \\t]*\\r?\\n/.exec(source);
+      if (!opening) throw hideFailure(relativePath + " has no opening frontmatter fence");
+      const imports = [];
+      while (lines[0]?.startsWith("import ")) imports.push(lines.shift());
+      const at = opening[0].length;
+      if (imports.length) edits.push({ at, end: at, order: -2, text: imports.join("\\n") + "\\n" });
+    }` : ""}
     if (lines.length > 0) edits.push(frontmatterEdit(place || gatePlace, lines));
     // Every edit is on the unmodified source's offsets, applied through one
     // MagicString so its map follows each of them. Removals first; then, at
@@ -651,7 +661,16 @@ export function astroPreviewLocatePluginSource(nonce: string): string {
           ? [...new Set(plan.pages.map((page) => page.routePath))].sort()
           : null;
       try {
-        compiler ??= await import("@astrojs/compiler-rs");
+        compiler ??= ${staticToolchainRoot ? `(() => {
+          const fromWorkspace = createRequire(path.join(workspaceRoot, "package.json"));
+          const astroManifest = fromWorkspace.resolve("astro/package.json");
+          // Astro 5 ships the older compiler. Only the editor's source
+          // annotation uses Morph's parser, never the author's build.
+          const parserBase = fromWorkspace(astroManifest).version === "5.0.5"
+            ? ${JSON.stringify(staticToolchainRoot + "/package.json")}
+            : astroManifest;
+          return createRequire(parserBase)("@astrojs/compiler-rs");
+        })()` : 'await import("@astrojs/compiler-rs")'};
         // { code, map }: Vite starts the module's map chain with this map,
         // so Astro's compile map composes onto the author's file.
         const annotated = annotate(compiler.parse, source, relativePath, id, hide, uncovered);

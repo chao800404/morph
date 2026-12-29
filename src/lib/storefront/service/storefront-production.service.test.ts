@@ -345,6 +345,36 @@ describe("StorefrontProductionService", () => {
     expect(accountApiHandler).toHaveBeenCalledTimes(4);
   });
 
+  it("sends Worker-first assets to the runtime without bypassing path validation", async () => {
+    const bucket = r2();
+    const handle = vi.fn(async () => ({ success: true as const, response: new Response("worker") }));
+    const base = resolverDeps();
+    const build = await base.buildDal!.getBuildById("bld_1");
+    const service = new StorefrontProductionService({
+      runtime: { kind: "local-direct", handle },
+      r2Bucket: bucket,
+      resolverDeps: servingHostDeps({
+        ...base,
+        buildDal: {
+          getBuildById: async () => ({
+            ...build!,
+            manifestJson: {
+              ...manifest,
+              compilerId: "tanstack-start-native",
+              runtime: { ...manifest.runtime, runWorkerFirst: ["/assets/*"] },
+            },
+          }),
+        },
+      }),
+    });
+    expect((await service.handleRequest(req("/assets/a%2fb"))).status).toBe(400);
+    expect(handle).not.toHaveBeenCalled();
+    const res = await service.handleRequest(req("/assets/app-Bc12_3xY.js"));
+    expect(await res.text()).toBe("worker");
+    expect(handle).toHaveBeenCalledOnce();
+    expect(bucket.get).not.toHaveBeenCalled();
+  });
+
   it("serves a declared client asset from the immutable artifact with public caching", async () => {
     const bucket = r2();
     const runtime = { kind: "local-direct" as const, handle: vi.fn() };

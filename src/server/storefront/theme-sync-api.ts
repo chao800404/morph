@@ -1,4 +1,7 @@
-import { isBinaryThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import {
+  isBinaryThemeFile,
+  isBlobBackedThemeFile,
+} from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
 import {
   themeBinaryCommitRequestSchema,
@@ -203,7 +206,7 @@ async function read(
   const body: ThemeSyncReadResponse = { files: [], missing: [] };
   for (const entry of entries) {
     if (!wanted.has(entry.path)) continue;
-    if (isBinaryThemeFile(entry) || themeSyncPathExclusion(entry.path)) {
+    if (isBlobBackedThemeFile(entry) || themeSyncPathExclusion(entry.path)) {
       continue;
     }
     body.files.push({

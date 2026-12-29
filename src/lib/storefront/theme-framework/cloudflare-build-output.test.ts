@@ -664,3 +664,283 @@ describe("an Astro plan on the cloudflare.config.ts toolchain", () => {
     );
   });
 });
+
+describe("pure-static adapterless Astro builds with integrations (7.5 and 7.4)", () => {
+  const NONCE = "d".repeat(32);
+  const starlightFiles = (extra: readonly { path: string; content: string }[] = []) => [
+    { path: "package.json", content: JSON.stringify({ name: "docs-site", type: "module" }) },
+    {
+      path: "astro.config.mjs",
+      content: `import { defineConfig } from "astro/config";
+import starlight from "@astrojs/starlight";
+export default defineConfig({
+  site: "https://docs.example",
+  integrations: [starlight({ title: "Docs" })],
+});
+`,
+    },
+    { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+    { path: "src/pages/favicon.ico.ts", content: "export const GET = () => new Response();" },
+    ...extra,
+  ];
+  const staticRecord = (nonce = NONCE) =>
+    JSON.stringify({ nonce, adapterlessStatic: true, routeCount: 3 });
+
+  it("collects flat dist only for a verified locked static Node build", async () => {
+    const sources = starlightFiles([{
+      path: "package-lock.json",
+      content: JSON.stringify({ packages: { "node_modules/astro": { version: "7.3.1" } } }),
+    }]);
+    const out = new Map([
+      [".morph/static-adapterless.json", staticRecord()],
+      ["dist/index.html", "<h1>Home</h1>"],
+    ]);
+    const result = await collectNativeAstroArtifact(out, NONCE, sources);
+    expect(result.files.has("runtime/client/index.html")).toBe(true);
+    await expect(collectNativeAstroArtifact(out, NONCE, starlightFiles())).rejects.toThrow();
+    await expect(collectNativeAstroArtifact(out, "a".repeat(32), sources)).rejects.toThrow();
+    out.set("dist/_worker.js", "export default {}");
+    await expect(collectNativeAstroArtifact(out, NONCE, sources)).rejects.toThrow("ASTRO_STATIC_UNEXPECTED_OUTPUT");
+  });
+
+  const build75 = (
+    extra: Record<string, string> = {},
+    workerOverrides: Record<string, unknown> = {},
+  ) => {
+    const out = built(
+      { manifest: undefined, ...workerOverrides },
+      {
+        [`${OUT}/workers/default/assets/welcome-to-docs/index.html`]: "<h1>Docs</h1>",
+        [`${OUT}/workers/default/assets/404.html`]: "<h1>Not Found</h1>",
+        [`${OUT}/workers/default/assets/favicon.ico`]: "ICO",
+        [`${OUT}/workers/default/assets/_headers`]:
+          "/_astro/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+        [`${OUT}/workers/default/assets/_redirects`]:
+          "/old /new 301\n/* /404.html 404\n",
+        [`${OUT}/workers/default/assets/_routes.json`]: enc({
+          version: 1,
+          include: ["/*"],
+          exclude: ["/_astro/*"],
+        }),
+        ".morph/static-adapterless.json": staticRecord(),
+        ...extra,
+      },
+    );
+    out.delete(`${OUT}/workers/default/bundle/entry.mjs`);
+    out.delete(`${OUT}/workers/default/bundle/chunks/ssr_abc.mjs`);
+    for (const [key, value] of Object.entries(extra)) out.set(key, value);
+    return out;
+  };
+
+  const build74 = (
+    extra: Record<string, string> = {},
+    wranglerOverrides: Record<string, unknown> = {},
+  ) =>
+    new Map(
+      Object.entries({
+        ".wrangler/deploy/config.json": enc({ configPath: "../../dist/client/wrangler.json" }),
+        "dist/client/wrangler.json": enc({
+          name: "docs-site",
+          compatibility_date: "2026-12-08",
+          compatibility_flags: [],
+          assets: { directory: "." },
+          ...wranglerOverrides,
+        }),
+        "dist/client/.assetsignore": "wrangler.json\n.dev.vars\n",
+        "dist/client/_headers": "/_astro/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+        "dist/client/_redirects": "/old /new 301\n/* /404.html 404\n",
+        "dist/client/index.html": "<h1>Home</h1>",
+        "dist/client/welcome-to-docs/index.html": "<h1>Docs</h1>",
+        "dist/client/404.html": "<h1>Not Found</h1>",
+        "dist/client/favicon.ico": "ICO",
+        ".morph/static-adapterless.json": staticRecord(),
+        ...extra,
+      }),
+    );
+
+  it("collects valid pure-static adapterless Astro 7.5 output into a deployable static-assets Worker artifact", async () => {
+    const artifact = await collectNativeAstroArtifact(build75(), NONCE, starlightFiles());
+    expect("workerEntry" in artifact && artifact.workerEntry).toBe("runtime/server/entry.mjs");
+    expect(artifact.files.has("runtime/client/index.html")).toBe(true);
+    expect(artifact.files.has("runtime/client/welcome-to-docs/index.html")).toBe(true);
+    expect(artifact.files.has("runtime/client/favicon.ico")).toBe(true);
+    expect(artifact.files.has("runtime/client/404.html")).toBe(true);
+    expect(artifact.files.has("runtime/client/_headers")).toBe(false);
+    expect(artifact.files.has("runtime/client/_redirects")).toBe(false);
+    expect(artifact.files.has("runtime/client/_routes.json")).toBe(false);
+    expect("metadata" in artifact && artifact.metadata).toMatchObject({
+      staticHeaders: expect.stringContaining("/_astro/*"),
+      staticRedirects: "/old /new 301\n",
+      notFoundHandling: "404-page",
+    });
+    const workerConfig = JSON.parse(await text(artifact, "runtime/server/wrangler.json"));
+    expect(workerConfig.kv_namespaces).toBeUndefined();
+    expect(workerConfig.images).toBeUndefined();
+    expect(workerConfig.assets).toEqual({
+      directory: "../client",
+      binding: "ASSETS",
+      not_found_handling: "404-page",
+    });
+    const planned = planThemeWorkerDeployment({
+      target: "build-preview",
+      storefrontId: "sf-1",
+      manifest: {
+        schemaVersion: 1,
+        buildId: "b-1",
+        storefrontId: "sf-1",
+        themeId: "t-1",
+        sourceRevisionId: "r-1",
+        compilerId: "astro-native",
+        compilerVersion: "7.5.2",
+        artifactEntry: "runtime/server/entry.mjs",
+        runtime: {
+          kind: "cloudflare-worker",
+          workerEntry: "runtime/server/entry.mjs",
+          clientAssetsDirectory: "runtime/client",
+          ...("metadata" in artifact ? artifact.metadata : {}),
+        },
+        files: [...artifact.files.entries()].map(([p, f]) => ({
+          path: p,
+          sizeBytes: f.size,
+          sha256: f.sha256,
+          contentType: p.endsWith(".html") ? "text/html" : "application/octet-stream",
+        })),
+      } as never,
+      workerConfig,
+    });
+    expect(planned.success, planned.success ? "" : planned.message).toBe(true);
+  });
+
+  it("collects valid pure-static adapterless Astro 7.4 output (dist/client/wrangler.json)", async () => {
+    const artifact = await collectNativeAstroArtifact(build74(), NONCE, starlightFiles());
+    expect("workerEntry" in artifact && artifact.workerEntry).toBe("runtime/server/entry.mjs");
+    expect(artifact.files.has("runtime/client/welcome-to-docs/index.html")).toBe(true);
+    expect("metadata" in artifact && artifact.metadata).toMatchObject({
+      staticRedirects: "/old /new 301\n",
+      notFoundHandling: "404-page",
+    });
+  });
+
+  it("refuses missing Worker for dynamic, explicit-adapter, missing/wrong-nonce record, unexpected bundle, bindings, and bad routing files", async () => {
+    // Missing or wrong nonce record.
+    const noRecord = build75();
+    noRecord.delete(".morph/static-adapterless.json");
+    await expect(
+      collectNativeAstroArtifact(noRecord, NONCE, starlightFiles()),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+    await expect(
+      collectNativeAstroArtifact(
+        build75({ ".morph/static-adapterless.json": staticRecord("e".repeat(32)) }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+
+    // Explicit adapter, prerender = false, redirects, server:defer, actions must refuse missing Worker.
+    const nonStaticCases = [
+      starlightFiles().map((f) =>
+        f.path === "astro.config.mjs" ? { ...f, content: astroConfig() } : f,
+      ),
+      starlightFiles([{ path: "src/pages/live.astro", content: "---\nexport const prerender = false;\n---" }]),
+      starlightFiles([{ path: "src/pages/index.astro", content: "<Card server:defer />" }]),
+      starlightFiles([{ path: "src/actions/index.ts", content: "export const server = {};" }]),
+      starlightFiles().map((f) =>
+        f.path === "astro.config.mjs"
+          ? { ...f, content: 'export default { redirects: { "/a": "/b" } };' }
+          : f,
+      ),
+    ];
+    for (const sources of nonStaticCases) {
+      await expect(
+        collectNativeAstroArtifact(build75(), NONCE, sources),
+      ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+    }
+
+    // Unexpected Worker bundle file.
+    await expect(
+      collectNativeAstroArtifact(
+        build75({ [`${OUT}/workers/default/bundle/entry.mjs`]: "export default {}" }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/^ASTRO_STATIC_UNEXPECTED_OUTPUT: /);
+    await expect(
+      collectNativeAstroArtifact(
+        build74({ "dist/server/entry.mjs": "export default {}" }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/^ASTRO_STATIC_UNEXPECTED_OUTPUT: /);
+
+    // Bindings / images binding refused.
+    await expect(
+      collectNativeAstroArtifact(
+        build75({}, { env: { ASSETS: { type: "assets" }, DB: { type: "d1" } } }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/^SITE_BINDING_STATIC: /);
+    await expect(
+      collectNativeAstroArtifact(
+        build75({}, { env: { ASSETS: { type: "assets" }, IMAGES: { type: "images" } } }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/^SITE_BINDING_STATIC: /);
+    await expect(
+      collectNativeAstroArtifact(
+        build74({}, { kv_namespaces: [{ binding: "SESSION", id: "abc" }] }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/^SITE_BINDING_STATIC: /);
+
+    // Forbidden _headers, hijacked _redirects, malformed _routes.json.
+    await expect(
+      collectNativeAstroArtifact(
+        build75({ [`${OUT}/workers/default/assets/_headers`]: "/*\n  Set-Cookie: a=1\n" }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/STATIC_HEADERS_INVALID/);
+    await expect(
+      collectNativeAstroArtifact(
+        build75({ [`${OUT}/workers/default/assets/_redirects`]: "/_morph/x /evil 302\n" }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/STATIC_REDIRECTS_INVALID/);
+    await expect(
+      collectNativeAstroArtifact(
+        build75({ [`${OUT}/workers/default/assets/_routes.json`]: "{bad json" }),
+        NONCE,
+        starlightFiles(),
+      ),
+    ).rejects.toThrow(/PAGES_ROUTES_INVALID/);
+
+    // No HTML output refused.
+    const noHtml = build75();
+    for (const k of [...noHtml.keys()]) {
+      if (k.endsWith(".html")) noHtml.delete(k);
+    }
+    await expect(
+      collectNativeAstroArtifact(noHtml, NONCE, starlightFiles()),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+
+    // Explicit-adapter server build with missing Worker bundle is refused on both 7.5 and 7.4.
+    const serverSources = [
+      { path: "astro.config.mjs", content: astroConfig() },
+      { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+    ];
+    const missingWorker75 = built({ manifest: undefined });
+    missingWorker75.delete(`${OUT}/workers/default/bundle/entry.mjs`);
+    await expect(
+      collectNativeAstroArtifact(missingWorker75, NONCE, serverSources),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+    const missingWorker74 = build74();
+    missingWorker74.delete(".morph/static-adapterless.json");
+    await expect(
+      collectNativeAstroArtifact(missingWorker74, NONCE, serverSources),
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_INCOMPLETE: /);
+  });
+});

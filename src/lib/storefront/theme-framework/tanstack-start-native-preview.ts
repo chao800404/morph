@@ -1,3 +1,4 @@
+import { startWorkersPreset } from "./start-workers-preset";
 import { InvalidThemeRoutesError } from "../theme-route-refusal";
 import {
   isBinaryWorkspaceFile,
@@ -224,8 +225,7 @@ function serverEntryFromCopy(
 /**
  * The preview's Wrangler config: the build's checked copy, its name the
  * preview's, its `main` Morph's preview Worker. The dev server serves the
- * client itself; of `assets` only the binding a Worker reads them through
- * carries over.
+ * client itself. Keep the assets binding and checked Worker-first routes.
  */
 function previewWranglerSource(
   buildCopy: Readonly<Record<string, unknown>>,
@@ -257,7 +257,9 @@ function previewWranglerSource(
         .replace(/[^a-z0-9-]/g, "-")
         .slice(0, 63),
       main: `../${THEME_PREVIEW_START_WORKER_PATH}`,
-      ...(typeof binding === "string" ? { assets: { binding } } : {}),
+      ...(assets?.run_worker_first || typeof binding === "string"
+        ? { assets: { binding, run_worker_first: assets?.run_worker_first } }
+        : {}),
       ...local,
     },
     null,
@@ -379,6 +381,7 @@ function previewImportGuardSource(): string {
  * confirmations) must be treated as author-controlled by Core.
  */
 export function nativePreviewConfigSource(options: {
+  mdxReactProvider?: boolean;
   themeConfigPath: string;
   allowedPackages: readonly string[];
   fsAllow: readonly string[];
@@ -440,7 +443,24 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
     // the full Start Live Preview (theme-preview-start-runtime.ts).
     define: { __MORPH_START_LIVE_PREVIEW__: "true" },
   });
-  const ownServer = merged.server ?? {};
+${
+  options.mdxReactProvider && allowed.includes("@mdx-js/react")
+    ? `  // The MDX compiler introduces the provider after Vite scans imports.
+  // Late discovery can reload the Worker mid-render or split React at hydration.
+  const provider = { include: ["@mdx-js/react"] };
+  const enabled = (deps) => !deps?.noDiscovery && !deps?.disabled &&
+    !deps?.exclude?.includes("@mdx-js/react");
+  const needsProvider = (deps) => enabled(deps) && !deps?.include?.includes("@mdx-js/react");
+  const serverDeps = merged.environments?.ssr?.optimizeDeps;
+  if (enabled(merged.optimizeDeps) && enabled(merged.ssr?.optimizeDeps) && needsProvider(serverDeps)) {
+    merged.environments = mergeConfig(merged.environments ?? {}, { ssr: { optimizeDeps: provider } });
+  }
+  if (needsProvider(merged.optimizeDeps) && enabled(merged.environments?.client?.optimizeDeps)) {
+    merged.optimizeDeps = mergeConfig(merged.optimizeDeps ?? {}, provider);
+  }
+`
+    : ""
+}  const ownServer = merged.server ?? {};
   const { host: _host, port: _port, strictPort: _strictPort, fs: _fs, watch: _watch, hmr: _hmr, ...keptServer } = ownServer;
   const ownWorkerPlugins = own?.worker?.plugins;
   return {
@@ -567,9 +587,20 @@ export function planNativeStartPreviewWorkspace(
   const workspaceFiles: ThemeWorkspacePlanFile[] = [...base.workspaceFiles];
   const add = (relative: string, content: string) =>
     workspaceFiles.push({ path: at(relative), content });
-  // The project's own configuration, as written.
+  // Nitro calls Start directly in dev, bypassing the preview Worker's
+  // content and outbound guards. Only the disposable preview uses Morph's
+  // checked workerd host. The source revision and Nitro build stay intact.
+  const preset = startWorkersPreset(
+    new Map(textFiles.map(({ path, content }) => [path, content])),
+    "file://" + SANDBOX_TOOLCHAIN_ROOT + "/node_modules/@cloudflare/vite-plugin/dist/index.mjs",
+  );
   for (const path of configPaths) {
-    add(path, authoredByPath.get(path)!.content);
+    add(
+      path,
+      preset?.path === path
+        ? preset.content
+        : authoredByPath.get(path)!.content,
+    );
   }
   const hostWorkspaceRoot = input.hostWorkspaceRoot ?? WORKSPACE_ROOT;
   const toolchainRoot = input.toolchainRoot ?? SANDBOX_TOOLCHAIN_ROOT;
@@ -580,6 +611,9 @@ export function planNativeStartPreviewWorkspace(
     NATIVE_PREVIEW_CONFIG_PATH,
     nativePreviewConfigSource({
       themeConfigPath: viteConfigPath,
+      mdxReactProvider: /\bproviderImportSource\s*:\s*["']@mdx-js\/react["']/.test(
+        authoredByPath.get(viteConfigPath)!.content,
+      ),
       allowedPackages,
       fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
       toolchainRoot,

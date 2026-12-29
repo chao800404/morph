@@ -35,7 +35,7 @@ export const THEME_PUBLIC_LIMITS = {
    */
   maxSvgBytes: 2 * 1024 * 1024,
   /**
-   * All binary files of a Theme together, under public/ and src/. 1 GiB by
+   * All binary files of a Theme together, across public/ and source assets. 1 GiB by
    * the owner's decision of 2026-12-17 (it was 300 MiB, the build output's
    * total; a site of 3D models held 320 MB). A build's copy of these files
    * in its output is not counted against the output's own total
@@ -154,6 +154,7 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
     matches: (bytes) =>
       startsWith(bytes, [0x00, 0x00, 0x01, 0x00]) || PNG.matches(bytes),
   },
+  ttf: { mimeType: "font/ttf", matches: hasTrueTypeDirectory },
   woff: {
     mimeType: "font/woff",
     matches: (bytes) => startsWith(bytes, ascii("wOFF")),
@@ -214,6 +215,7 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
     matches: (bytes) =>
       startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WAVE"), 8),
   },
+  webm: { mimeType: "video/webm", matches: hasWebMHeader },
   ogg: {
     mimeType: "audio/ogg",
     matches: (bytes) => startsWith(bytes, ascii("OggS")),
@@ -269,6 +271,25 @@ export const THEME_PUBLIC_RESERVED_URL_PREFIXES: readonly string[] = [
 ];
 
 /**
+ * Cloudflare Pages routing/header/redirect text config files accepted under
+ * `public/` through the text-source pipeline (never binary upload).
+ */
+export const PAGES_PUBLIC_CONFIG_PATHS: ReadonlySet<string> = new Set([
+  "public/_headers",
+  "public/_redirects",
+  "public/_routes.json",
+]);
+
+/** Only exact Pages control filenames are inline text. Public assets still need byte validation. */
+export function requiresPublicAssetUpload(path: string): boolean {
+  return isThemePublicPath(path) && !isPagesPublicConfigPath(path);
+}
+
+export function isPagesPublicConfigPath(path: string): boolean {
+  return PAGES_PUBLIC_CONFIG_PATHS.has(path);
+}
+
+/**
  * Files that mean something to the static asset host or the browser rather
  * than being served as themselves.
  */
@@ -300,15 +321,29 @@ const PLATFORM_FILE_NAMES = new Set([
  */
 export const THEME_SOURCE_ASSET_DIRECTORY = "src/";
 
+/**
+ * Raw build-input ceiling for binary assets under `src/` (e.g., high-resolution
+ * JPEGs/PNGs that Astro/Vite transcode or resize into build outputs).
+ *
+ * Kept separate from `THEME_PUBLIC_LIMITS.maxFileBytes` (25 MiB): `public/`
+ * files and final deployed static outputs remain strictly bound to
+ * Cloudflare's 25 MiB per-asset limit.
+ */
+export const THEME_SOURCE_ASSET_LIMITS = {
+  maxFileBytes: 64 * 1024 * 1024,
+} as const;
+
 const SOURCE_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
   "png",
   "jpg",
   "jpeg",
   "webp",
   "gif",
+  "ico",
   "avif",
   "woff",
   "woff2",
+  "ttf",
 ]);
 
 /** The extensions `src/` accepts as binary files, as a picker's `accept` list. */
@@ -330,7 +365,8 @@ export const THEME_SOURCE_IMAGE_LIMITS = {
 
 /** Whether a binary file at this path is a source asset rather than a public one. */
 export function isThemeSourceAssetPath(path: string): boolean {
-  return path.startsWith(THEME_SOURCE_ASSET_DIRECTORY);
+  return path.startsWith(THEME_SOURCE_ASSET_DIRECTORY) ||
+    (path.startsWith("assets/audio/") && extensionOf(path) === "webm");
 }
 
 /** Whether a path is one a binary file may be stored at, by its directory. */
@@ -338,7 +374,17 @@ export function isThemeBinaryPath(path: string): boolean {
   return isThemePublicPath(path) || isThemeSourceAssetPath(path);
 }
 
-/** Whether a binary file may be kept at this `src/` path, and as which type. */
+/** Whether a binary file may be kept at this source path, and as which type. */
+export function maxBinaryFileBytesForPath(path: string): number {
+  const normalized =
+    path.includes("\\") || path.startsWith(".") || path.startsWith("/")
+      ? path.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "")
+      : path;
+  return isThemeSourceAssetPath(normalized)
+    ? THEME_SOURCE_ASSET_LIMITS.maxFileBytes
+    : THEME_PUBLIC_LIMITS.maxFileBytes;
+}
+
 export function checkThemeSourceAssetPath(
   path: string,
 ):
@@ -357,6 +403,8 @@ export function checkThemeSourceAssetPath(
   if (extension === "svg" || extension === "svgz") {
     return { ok: false, reason: "source-svg-not-allowed" };
   }
+  if (path.startsWith("assets/audio/") && extension === "webm")
+    return { ok: true, mimeType: FORMATS.webm!.mimeType };
   if (!SOURCE_ASSET_EXTENSIONS.has(extension)) {
     return { ok: false, reason: "unsupported-source-format" };
   }
@@ -416,6 +464,36 @@ function extensionOf(path: string): string {
 }
 
 /**
+ * Extensible allowlist of typed, non-executable public web and agent discovery
+ * documents permitted directly under `public/.well-known/`.
+ *
+ * All other hidden files and paths (e.g., `secrets.json`, `config.json`,
+ * images, scripts, or nested `.well-known/` folders) remain refused as
+ * `"hidden-file"`, and every admitted file still goes through MIME, JSON/UTF-8,
+ * size, and route-collision checks.
+ */
+const ALLOWED_WELL_KNOWN_EXACT_PATHS: ReadonlySet<string> = new Set([
+  "/.well-known/security.txt",
+  "/.well-known/gpc.json",
+  "/.well-known/assetlinks.json",
+  "/.well-known/ai-plugin.json",
+  "/.well-known/glama.json",
+  "/.well-known/mcp.json",
+  "/.well-known/mcp/server-card.json",
+  "/.well-known/agent-skills/index.json",
+]);
+
+const ALLOWED_WELL_KNOWN_SKILL_RE =
+  /^\/\.well-known\/agent-skills\/[a-z0-9][a-z0-9-]{0,63}\/SKILL\.md$/;
+
+export function isAllowedWellKnownPublicPath(urlPath: string): boolean {
+  return (
+    ALLOWED_WELL_KNOWN_EXACT_PATHS.has(urlPath) ||
+    ALLOWED_WELL_KNOWN_SKILL_RE.test(urlPath)
+  );
+}
+
+/**
  * Whether a file may be served from `public/`, and at which URL.
  *
  * `routePaths` are the Theme's routes as the registry names them. Only a
@@ -434,7 +512,11 @@ export function checkThemePublicPath(
     return { ok: false, reason: "unsafe-path" };
   }
   const segments = urlPath.slice(1).split("/");
-  if (segments.some((segment) => segment.startsWith("."))) {
+  // Discovery documents still go through normal MIME, byte and route checks.
+  if (
+    segments.some((segment) => segment.startsWith(".")) &&
+    !isAllowedWellKnownPublicPath(urlPath)
+  ) {
     return { ok: false, reason: "hidden-file" };
   }
   const lowered = urlPath.toLowerCase();
@@ -481,6 +563,24 @@ export function checkThemePublicPath(
   return { ok: true, urlPath, mimeType: format.mimeType };
 }
 
+// TrueType source assets need an sfnt directory with bounded table ranges.
+function hasTrueTypeDirectory(bytes: Uint8Array) {
+  if (bytes.length < 12) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0) !== 0x00010000) return false;
+  const count = view.getUint16(4);
+  const end = 12 + 16 * count;
+  if (end > bytes.length || count > 4095) return false;
+  const required = new Set(["cmap", "glyf", "head", "loca", "maxp"]);
+  for (let i = 12; i < end; i += 16) {
+    const offset = view.getUint32(i + 8),
+      size = view.getUint32(i + 12);
+    if (offset < end || offset + size > bytes.length) return false;
+    if (size) required.delete(String.fromCharCode(...bytes.subarray(i, i + 4)));
+  }
+  return !required.size;
+}
+
 /**
  * Whether the bytes are the raster or font format the path says, which is
  * what the served MIME type is then taken from — never from what a client
@@ -497,6 +597,7 @@ export type ThemePublicSetProblem = Readonly<{
   reason:
     | ThemePublicPathRefusal
     | "file-too-large"
+    | "source-file-too-large"
     | "svg-too-large"
     | "case-collision"
     | "too-many-files"
@@ -505,7 +606,7 @@ export type ThemePublicSetProblem = Readonly<{
 
 /**
  * Checks every binary file the Theme would hold after a change, as a whole —
- * `public/` and `src/` together, which share one quota: each path, each
+ * public and source assets together, which share one quota: each path, each
  * size, the count, the total, and paths that differ only in case. The limits
  * hold for the result, so the same answer applies to an upload, an import or
  * a publish.
@@ -522,8 +623,14 @@ export function checkThemePublicFiles(
   for (const file of files) {
     const check = checkThemeBinaryPath(file.path, routePaths);
     if (!check.ok) problems.push({ path: file.path, reason: check.reason });
-    if (file.size > THEME_PUBLIC_LIMITS.maxFileBytes) {
-      problems.push({ path: file.path, reason: "file-too-large" });
+    const maxBytes = maxBinaryFileBytesForPath(file.path);
+    if (file.size > maxBytes) {
+      problems.push({
+        path: file.path,
+        reason: isThemeSourceAssetPath(file.path)
+          ? "source-file-too-large"
+          : "file-too-large",
+      });
     } else if (
       isThemePublicSvgPath(file.path) &&
       file.size > THEME_PUBLIC_LIMITS.maxSvgBytes
@@ -571,22 +678,56 @@ export function describeThemePublicProblem(
     case "svg-not-allowed":
       return "SVG files are not supported yet; use PNG or WebP.";
     case "unsupported-format":
-      return `Only images (PNG, JPEG, WebP, GIF, AVIF, ICO${themePublicSvgGate() === "open" ? ", SVG" : ""}), fonts (WOFF, WOFF2), documents (PDF, MD), data text (TXT, XML, JSON, WEBMANIFEST), audio (MP3, WAV, OGG, M4A, AAC), 3D and WebAssembly assets (GLB, GLTF, BIN, KTX2, HDR, BASIS, WASM) and scripts in a folder (JS, MJS) are supported.`;
+      return `Only images (PNG, JPEG, WebP, GIF, AVIF, ICO${themePublicSvgGate() === "open" ? ", SVG" : ""}), fonts (WOFF, WOFF2, TTF), documents (PDF, MD), data text (TXT, XML, JSON, WEBMANIFEST), media (MP3, WAV, OGG, M4A, AAC, WebM), 3D and WebAssembly assets (GLB, GLTF, BIN, KTX2, HDR, BASIS, WASM) and scripts in a folder (JS, MJS) are supported.`;
     case "file-too-large":
       return `Files are limited to ${THEME_PUBLIC_LIMITS.maxFileBytes / 1024 / 1024} MB.`;
+    case "source-file-too-large":
+      return `Source binary inputs under src/ are limited to ${THEME_SOURCE_ASSET_LIMITS.maxFileBytes / 1024 / 1024} MB.`;
     case "svg-too-large":
       return `SVG files are limited to ${THEME_PUBLIC_LIMITS.maxSvgBytes / 1024 / 1024} MB.`;
     case "case-collision":
       return "Another file has the same path apart from letter case.";
     case "too-many-files":
-      return `public/ and src/ hold at most ${THEME_PUBLIC_LIMITS.maxFiles} binary files together.`;
+      return `public/ and src/ hold at most ${THEME_PUBLIC_LIMITS.maxFiles} binary files together. WebM files in assets/audio/ count toward this limit.`;
     case "total-too-large":
-      return `public/ and src/ hold at most ${THEME_PUBLIC_LIMITS.maxTotalBytes / 1024 / 1024} MB of binary files together.`;
+      return `public/ and src/ hold at most ${THEME_PUBLIC_LIMITS.maxTotalBytes / 1024 / 1024} MB of binary files together. WebM files in assets/audio/ count toward this limit.`;
     case "not-binary-location":
-      return "Binary files are kept under public/ or src/.";
+      return "Use public/ or src/ for binary files, or assets/audio/ for WebM.";
     case "source-svg-not-allowed":
       return "SVG files are not accepted under src/; keep them in public/.";
     case "unsupported-source-format":
-      return "Under src/, only PNG, JPEG, WebP, GIF, AVIF, WOFF and WOFF2 are supported.";
+      return "Under src/, only PNG, JPEG, WebP, GIF, AVIF, ICO, WOFF, WOFF2 and TTF are supported.";
   }
+}
+
+// Match the bounded EBML header, DocType and Segment of a WebM file.
+// A magic number alone also matches unrelated Matroska containers.
+function hasWebMHeader(bytes: Uint8Array) {
+  if (!startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return false;
+  let offset = 4;
+  function size() {
+    const first = bytes[offset++];
+    if (first === undefined || first < 0x40) return -1;
+    if (first >= 0x80) return first === 0xff ? -1 : first & 0x7f;
+    const second = bytes[offset++];
+    if (second === undefined) return -1;
+    const value = ((first & 0x3f) << 8) | second;
+    return value === 0x3fff ? -1 : value;
+  }
+  const length = size();
+  const end = offset + length;
+  if (length < 7 || end + 5 >= bytes.length) return false;
+  let webm = false;
+  while (offset < end) {
+    if (bytes[offset++] !== 0x42) return false;
+    const id = bytes[offset++];
+    const count = size();
+    if (count < 1 || offset + count > end) return false;
+    if (id === 0x82) {
+      if (webm || count !== 4 || !startsWith(bytes, ascii("webm"), offset)) return false;
+      webm = true;
+    }
+    offset += count;
+  }
+  return webm && startsWith(bytes, [0x18, 0x53, 0x80, 0x67], end);
 }

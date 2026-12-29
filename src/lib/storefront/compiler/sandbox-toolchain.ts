@@ -1530,8 +1530,14 @@ async function installWithinDeadline(
 
   if (options.link !== false) {
     const linkStartedAt = Date.now();
+    // Astro resolves virtual component styles outside the Vite root as
+    // project-relative URLs. Give isolated pnpm packages a physical path
+    // under /workspace after sealing the archive. Never copy a live preview.
+    const localTree = buildRoot && set.supplyFrom && set.manager?.name === "pnpm" &&
+      !set.manager.settings.includes("node-linker=hoisted");
+    const attach = localTree ? "cp -a" : "ln -s";
     const linked = await session.exec(
-      `mkdir -p /workspace && rm -rf /workspace/node_modules && ln -s ${root}/node_modules /workspace/node_modules`,
+      `mkdir -p /workspace && rm -rf /workspace/node_modules && ${attach} ${root}/node_modules /workspace/node_modules`,
       { cwd: "/", timeout: 30_000, timeoutMs: 30_000, env },
     );
     metrics.linkMs += Date.now() - linkStartedAt;
@@ -1557,6 +1563,15 @@ async function installWithinDeadline(
 function supplyToolchainPackagesCommand(toolchainRoot: string, root: string): string {
   return inOwnShell([
     "set -e",
+    `cd ${root}/node_modules`,
+    // Keep the adapter on Astro's own Vite in isolated pnpm trees. The
+    // relative link stays within node_modules when the archive moves.
+    'if [ -L astro ] && [ ! -e vite ]; then',
+    '  target=$(readlink -f astro/../vite)',
+    '  case "$target" in "$PWD"/.pnpm/*/node_modules/vite) ;; *) exit 1 ;; esac',
+    '  test -d "$target"',
+    '  ln -s "${target#"$PWD"/}" vite',
+    'fi',
     `cd ${toolchainRoot}/node_modules`,
     "count=0",
     "for p in * @*/*; do",
@@ -1740,10 +1755,11 @@ export function themeRootScriptCommands(
  */
 export async function runThemeRootInstallScripts(
   session: SandboxDependencySession,
-  set: Readonly<{ root: string; rootScripts: readonly string[] }>,
+  set: Readonly<{ root: string; rootScripts: readonly string[]; assetScripts?: readonly string[] }>,
   options: Readonly<{
     cwd: string;
     addLog: (level: "info" | "warn" | "error", message: string) => void;
+    assetPhase?: "predev" | "prebuild";
     /** The deadline of the build these scripts run in; none in a preview. */
     deadline?: ThemeBuildDeadline;
   }>,
@@ -1751,7 +1767,15 @@ export async function runThemeRootInstallScripts(
   | Readonly<{ ok: true }>
   | Readonly<{ ok: false; code: string; message: string }>
 > {
-  for (const { command, events } of themeRootScriptCommands(set.rootScripts)) {
+  const runs = [...themeRootScriptCommands(set.rootScripts)];
+  const phase = options.assetPhase;
+  if (phase && set.assetScripts?.includes(phase)) {
+    runs.push({
+      command: phase === "predev" ? "npm --ignore-scripts run predev 2>&1" : "npm --ignore-scripts run prebuild 2>&1",
+      events: [phase],
+    });
+  }
+  for (const { command, events } of runs) {
     // Throws when the build's time is spent; the build's runner reports it.
     const timeoutMs = options.deadline
       ? options.deadline.bound(ROOT_SCRIPT_TIMEOUT_MS)

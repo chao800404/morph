@@ -6,7 +6,10 @@ import {
   collectionThemeFiles,
   sealedSnapshot,
 } from "./astro-native-prerender.fixtures";
-import { staticAstroConfig } from "./astro-static-output";
+import {
+  isAdapterlessAllStaticAstroCandidate,
+  staticAstroConfig,
+} from "./astro-static-output";
 import { astroRouteRegistry } from "../compiler/astro-route-registry";
 import {
   astroStaticPagePaths,
@@ -86,6 +89,11 @@ describe("static page frontmatter", () => {
     "export {mode as prerender} from './other'",
   ])("refuses %s", (source) => {
     expect(staticFrontmatter(source)).toBe(false);
+  });
+  it("reads typed prerender values without trusting the type alone", () => {
+    expect(staticFrontmatter("export const prerender = true as const")).toBe(true);
+    expect(staticFrontmatter("export const prerender = false as true")).toBe(false);
+    expect(staticFrontmatter("export const prerender = flag as true")).toBe(false);
   });
   it("allows an explicit constant and ordinary local code", () => {
     expect(
@@ -675,5 +683,186 @@ describe("static Astro collection dynamic routes", () => {
       "NOT_SEALED",
     );
     expect("refused" in draftLayout).toBe(true);
+  });
+});
+
+it("recognizes typed static output without trusting computed output", () => {
+  const source = 'import type { AstroUserConfig } from "astro";\n' +
+    astroConfig().replace('"server"', '"static" as const').replace("});", "} satisfies AstroUserConfig);");
+  const check = (content: string) =>
+    staticAstroConfig([{ path: "astro.config.mts", content }]);
+  expect(check(source)).toBe(true);
+  expect(check(source.replace('"static" as const', 'mode as "static"'))).toBe(false);
+});
+
+describe("adapterless all-static Astro candidate detection", () => {
+  const staticFiles = (
+    config = `import { defineConfig } from "astro/config";
+import starlight from "@astrojs/starlight";
+import mdx from "@astrojs/mdx";
+import sitemap from "@astrojs/sitemap";
+import tailwindcss from "@tailwindcss/vite";
+export default defineConfig({
+  site: "https://example.com",
+  image: { domains: ["images.unsplash.com"] },
+  integrations: [starlight({ title: "Docs" }), mdx(), sitemap()],
+  vite: { plugins: [tailwindcss()] },
+  fonts: [{ name: "Mono", cssVariable: "--font-mono" }],
+});
+`,
+    extra: readonly { path: string; content: string }[] = [],
+  ) => [
+    { path: "package.json", content: JSON.stringify({ name: "site", type: "module" }) },
+    { path: "astro.config.mjs", content: config },
+    { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+    { path: "src/pages/favicon.ico.ts", content: "export const GET = () => new Response();" },
+    { path: "src/pages/docs/[...slug].astro", content: "<p>Doc</p>" },
+    ...extra,
+  ];
+
+  it("recognizes a dist-only Workers config without discarding server behavior", () => {
+    const eligible = (extra: Record<string, unknown>, directory = "./dist") =>
+      isAdapterlessAllStaticAstroCandidate(staticFiles(undefined, [
+        {
+          path: "package-lock.json",
+          content: JSON.stringify({ packages: { "node_modules/astro": { version: "7.3.1" } } }),
+        },
+        {
+          path: "wrangler.jsonc",
+          content: JSON.stringify({ assets: { directory, not_found_handling: "404-page" }, ...extra }),
+        },
+      ]));
+    expect(eligible({})).toBe(true);
+    expect(eligible({ main: "src/worker.ts" })).toBe(false);
+    expect(eligible({ vars: { A: "a" } })).toBe(false);
+    expect(eligible({ assets: { directory: "./dist", run_worker_first: true } })).toBe(false);
+    expect(eligible({}, "../other")).toBe(false);
+  });
+
+  it("accepts adapterless static sites with integrations, endpoints, fonts, and rest routes", () => {
+    expect(isAdapterlessAllStaticAstroCandidate(staticFiles())).toBe(true);
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(
+          `import { defineConfig } from "astro/config";
+export default defineConfig({ output: "static", redirects: {} });`,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(
+          `import { defineConfig } from "astro/config";
+export default defineConfig({ adapter: undefined, output: "static" as const });`,
+        ).map((file) =>
+          file.path === "astro.config.mjs"
+            ? { ...file, path: "astro.config.ts" }
+            : file,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses explicit adapters, server output, redirects, and unverifiable configs", () => {
+    for (const config of [
+      astroConfig().replace('"server"', '"static"'),
+      `import { defineConfig } from "astro/config";
+import node from "@astrojs/node";
+export default defineConfig({ adapter: node({ mode: "standalone" }) });`,
+      `import { defineConfig } from "astro/config";
+export default defineConfig({ output: "server" });`,
+      `import { defineConfig } from "astro/config";
+export default defineConfig({ redirects: { "/old": "/new" } });`,
+      `import { defineConfig } from "astro/config";
+const extra = {};
+export default defineConfig({ ...extra });`,
+      `import { defineConfig } from "astro/config";
+const key = "adapter";
+export default defineConfig({ [key]: null });`,
+      `import { defineConfig } from "astro/config";
+const cfg = { site: "https://example.com" };
+export default defineConfig(cfg);`,
+      `export default defineConfig({`,
+    ]) {
+      expect(isAdapterlessAllStaticAstroCandidate(staticFiles(config)), config).toBe(false);
+    }
+  });
+
+  it("refuses dynamic routes, Server Islands, Actions, session middleware, Worker configs, and Pages Functions", () => {
+    const cases: readonly [string, readonly { path: string; content: string }[]][] = [
+      ["prerender = false", [{ path: "src/pages/live.astro", content: "---\nexport const prerender = false;\n---\n<p>live</p>" }]],
+      ["src/actions/index.ts", [{ path: "src/actions/index.ts", content: "export const server = {};" }]],
+      ["src/actions.ts", [{ path: "src/actions.ts", content: "export const server = {};" }]],
+      ["server:defer in astro", [{ path: "src/pages/index.astro", content: "<Widget server:defer />" }]],
+      ["server:defer in mdx", [{ path: "src/content/docs/a.mdx", content: "<Widget server:defer />" }]],
+      ["session middleware", [{ path: "src/middleware.ts", content: "export const onRequest = (ctx, next) => { ctx.session?.get('a'); return next(); };" }]],
+      ["cloudflare.config.ts", [{ path: "cloudflare.config.ts", content: "export default {};" }]],
+      ["wrangler.jsonc", [{ path: "wrangler.jsonc", content: "{}" }]],
+      ["wrangler.json", [{ path: "wrangler.json", content: "{}" }]],
+      ["wrangler.toml", [{ path: "wrangler.toml", content: 'name = "x"' }]],
+      [
+        "pages functions",
+        [
+          { path: "wrangler.toml", content: 'name = "x"\ncompatibility_date = "2026-03-27"\npages_build_output_dir = "dist"\n' },
+          { path: "functions/api/hello.ts", content: "export const onRequest = () => new Response('hi');" },
+        ],
+      ],
+    ];
+    for (const [label, extra] of cases) {
+      expect(
+        isAdapterlessAllStaticAstroCandidate(
+          staticFiles(undefined, extra).filter(
+            (file, index, all) =>
+              all.map((other) => other.path).lastIndexOf(file.path) === index,
+          ),
+        ),
+        label,
+      ).toBe(false);
+    }
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles().filter((file) => file.path !== "astro.config.mjs"),
+      ),
+    ).toBe(false);
+    expect(
+      isAdapterlessAllStaticAstroCandidate([
+        ...staticFiles(),
+        { path: "astro.config.ts", content: "export default {};" },
+      ]),
+    ).toBe(false);
+    // Dynamic API endpoint with prerender = false must never downgrade to static.
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(undefined, [
+          {
+            path: "src/pages/api/submit.ts",
+            content: "export const prerender = false;\nexport const POST = () => new Response('ok');",
+          },
+        ]),
+      ),
+    ).toBe(false);
+    // Session config or Astro.session usage must never downgrade to static.
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(`import { defineConfig } from "astro/config";
+export default defineConfig({ session: { driver: "memory" } });`),
+      ),
+    ).toBe(false);
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(`import { defineConfig } from "astro/config";
+export default defineConfig({ session: false });`),
+      ),
+    ).toBe(true);
+    expect(
+      isAdapterlessAllStaticAstroCandidate(
+        staticFiles(undefined, [
+          {
+            path: "src/pages/profile.astro",
+            content: "---\nconst user = await Astro.session?.get('user');\n---\n<p>{user}</p>",
+          },
+        ]),
+      ),
+    ).toBe(false);
   });
 });

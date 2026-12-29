@@ -1,3 +1,4 @@
+import { mediaRange } from "./media-range";
 import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import {
   isSvgContentType,
@@ -42,6 +43,7 @@ const MIME_FALLBACKS: Record<string, string> = {
   ".gltf": "model/gltf+json",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
+  ".webm": "video/webm",
   ".ogg": "audio/ogg",
   ".m4a": "audio/mp4",
   ".aac": "audio/aac",
@@ -544,7 +546,11 @@ export async function serveThemeArtifact(
     await discardStoredArtifactBody(body);
     return {
       success: true,
-      response: new Response(null, { status: 200, headers }),
+      response: mediaRange(
+        request,
+        new Response(null, { status: 200, headers }),
+        manifestFile.sizeBytes,
+      ),
     };
   }
 
@@ -555,6 +561,10 @@ export async function serveThemeArtifact(
 
   return {
     success: true,
-    response: new Response(body as BodyInit | null, { status: 200, headers }),
+    response: mediaRange(
+      request,
+      new Response(body as BodyInit | null, { status: 200, headers }),
+      manifestFile.sizeBytes,
+    ),
   };
 }

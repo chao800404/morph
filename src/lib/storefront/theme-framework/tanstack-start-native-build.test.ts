@@ -550,6 +550,25 @@ describe("collectNativeStartArtifact: the proof", () => {
 });
 
 describe("collectNativeStartArtifact", () => {
+  it("discards the emitted upload flag along with server maps", async () => {
+    const artifact = await collect(
+      officialOutputs({
+        "dist/server/wrangler.json": JSON.stringify({
+          main: "index.js",
+          assets: { directory: "../client" },
+          compatibility_date: "2025-09-02",
+          upload_source_maps: true,
+        }),
+        "dist/server/index.js.map": "map",
+      }),
+    );
+    expect(artifact.files.has("runtime/server/index.js.map")).toBe(false);
+    expect(
+      new TextDecoder().decode(
+        await artifact.files.get("runtime/server/wrangler.json")!.read(),
+      ),
+    ).not.toContain("upload_source_maps");
+  });
   it("moves the Worker and its assets into Morph's artifact layout", async () => {
     const artifact = (await collect(officialOutputs()));
     expect([...artifact.files.keys()].sort()).toEqual([
@@ -653,4 +672,57 @@ describe("collectNativeStartArtifact", () => {
       expect(plan.workspaceFiles.some((f) => f.path === file.path)).toBe(true);
     }
   });
+});
+
+it("projects a literal Nitro Workers preset into the checked workspace only", () => {
+  const source =
+    'import {nitro as adapter} from "nitro/vite"; export default {plugins:[adapter({preset:"cloudflare-module",cloudflare:{wrangler:{name:"demo",compatibility_date:"2026-07-02"}}})]}';
+  const plan = (content: string) =>
+    planNativeStartBuild([
+      { path: "vite.config.ts", content },
+      {
+        path: "package.json",
+        content: JSON.stringify({
+          dependencies: { nitro: "3.0.0", "@cloudflare/vite-plugin": "1.62.4" },
+        }),
+      },
+    ]);
+  for (const bad of [
+    source + "adapter();",
+    source.replace("cloudflare-module", "node-server"),
+    source.replace('name:"demo"', 'name:"demo",services:[]'),
+    source.replace("preset:", "...opts,preset:"),
+  ]) {
+    expect(plan(bad).ok).toBe(false);
+  }
+  const result = plan(source);
+  if (!result.ok) throw Error(result.message);
+  expect(
+    result.workspaceFiles.find((f) => f.path === "vite.config.ts")?.content,
+  ).toContain("@cloudflare/vite-plugin");
+  expect(
+    JSON.parse(
+      result.workspaceFiles.find((f) => f.path === NATIVE_WRANGLER_CONFIG_PATH)!
+        .content,
+    ),
+  ).toMatchObject({
+    name: "demo",
+    compatibility_date: "2026-07-02",
+    compatibility_flags: ["nodejs_compat"],
+  });
+});
+
+it("seals only the source's Worker-first routes, never a build override", async () => {
+  const assets = { binding: "ASSETS", run_worker_first: ["/content/*"] };
+  const outputs = officialOutputs({
+    "dist/server/wrangler.json": JSON.stringify({
+      main: "index.js",
+      compatibility_date: "2025-09-02",
+      assets: { ...assets, directory: "../client" },
+    }),
+  });
+  const files = [{ path: "wrangler.jsonc", content: JSON.stringify({ assets }) }];
+  const accepted = await collectNativeStartArtifact(outputs, NONCE, files);
+  expect(accepted.metadata?.runWorkerFirst).toEqual(["/content/*"]);
+  await expect(collectNativeStartArtifact(outputs, NONCE, [])).rejects.toThrow("NATIVE_WRANGLER_ASSET_ROUTING");
 });

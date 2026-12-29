@@ -71,6 +71,7 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
     "ok",
   ],
   ["observability", { enabled: false }, "ok", "ok"],
+  ["observability", { logs: { enabled: true } }, "ok", "ok"],
   ["observability", {}, "ok", "ok"],
   ["cache", { enabled: true }, "ok", "ok"],
   ["cache", { enabled: false }, "ok", "ok"],
@@ -116,6 +117,12 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "rules",
     [{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }],
+    "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+    "ok",
+  ],
+  [
+    "rules",
+    [{ type: "ESModule", globs: ["**/*.mjs", "**/*.js"] }],
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
     "ok",
   ],
@@ -381,7 +388,7 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "analytics_engine_datasets",
     [{ binding: "AE" }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    "ok",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   [
@@ -941,4 +948,108 @@ describe("Astro's planner, which shares the Wrangler copy", () => {
     if (!planned.ok) throw new Error(planned.message);
     expect(planned.file.content).toBe(`${JSON.stringify(config, null, 2)}\n`);
   });
+});
+
+it("supplies a checked Start config for a project with the Vite adapter and no Wrangler file", async () => {
+  const { planNativeWranglerConfig } =
+    await import("./cloudflare-native-build");
+  const files = new Map([
+    [
+      "vite.config.ts",
+      'import {cloudflare as cf} from "@cloudflare/vite-plugin"; export default {plugins:[cf()]};',
+    ],
+    [
+      "package.json",
+      JSON.stringify({
+        devDependencies: { "@cloudflare/vite-plugin": "1.62.4" },
+      }),
+    ],
+    ["src/server.ts", "export default {}"],
+  ]);
+  const plan = () => planNativeWranglerConfig(files, { contract: "start-ssr" });
+  const result = plan();
+  if (!result.ok) throw new Error(result.message);
+  expect(JSON.parse(result.file.content)).toMatchObject({
+    main: "../src/server.ts",
+    compatibility_date: "2025-09-02",
+  });
+  expect(result.notices?.length).toBe(1);
+  expect(files.has("wrangler.jsonc")).toBe(false);
+  expect(planNativeWranglerConfig(files).ok).toBe(false);
+  files.set("wrangler.toml", "name='author'");
+  expect(plan().ok).toBe(false);
+  files.delete("wrangler.toml");
+  files.set("wrangler.jsonc", "{broken");
+  expect(plan().ok).toBe(false);
+  files.delete("wrangler.jsonc");
+  files.set("vite.config.ts", 'import * as cf from "@cloudflare/vite-plugin"; export default { plugins: [cf.cloudflare()] };');
+  expect(plan().ok).toBe(true);
+  files.set("vite.config.ts", 'import type * as cf from "@cloudflare/vite-plugin"; cf.cloudflare()');
+  expect(plan().ok).toBe(false);
+  files.set(
+    "vite.config.ts",
+    '// import {cloudflare} from "@cloudflare/vite-plugin"; cloudflare()',
+  );
+  expect(plan().ok).toBe(false);
+});
+
+it("distinguishes generated Nitro Workers config from a verified Cloudflare Vite build", async () => {
+  const { planNativeWranglerConfig } = await import("./cloudflare-native-build");
+  const files = new Map([
+    ["vite.config.ts", 'import {nitro} from "nitro/vite"; export default {plugins:[nitro({preset:"cloudflare-module"})]};'],
+    ["package.json", '{"devDependencies":{"nitro":"3.0.0"}}'],
+  ]);
+  expect(planNativeWranglerConfig(files, { contract: "start-ssr" })).toMatchObject({
+    ok: false,
+    code: "NATIVE_WRANGLER_CONFIG",
+    message: expect.stringMatching(/Nitro.*@cloudflare\/vite-plugin/),
+  });
+});
+
+it("retains author history and isolates retired SQLite classes from new Workers", () => {
+  const create = { tag: "v1", new_sqlite_classes: ["Quota"] };
+  const drop = { tag: "v2", deleted_classes: ["Quota"] };
+  const plan = (migrations: unknown[]) =>
+    planNativeWranglerConfig(
+      new Map([
+        [
+          "wrangler.jsonc",
+          JSON.stringify({ compatibility_date: "2025-09-02", migrations }),
+        ],
+      ]),
+      { contract: "start-ssr" },
+    );
+  for (const migrations of [
+    [create],
+    [drop, create],
+    [create, { ...drop, tag: "v1" }],
+    [create, { ...drop, transferred_classes: [] }],
+    [create, { ...drop, deleted_classes: ["Other"] }],
+  ]) {
+    expect(plan(migrations).ok).toBe(false);
+  }
+  const result = plan([create, drop]);
+  if (!result.ok) throw Error(result.message);
+  expect(JSON.parse(result.file.content)).not.toHaveProperty("migrations");
+  expect(result.notices?.[0]?.code).toBe("NATIVE_RETIRED_MIGRATIONS");
+});
+
+it("ignores deployment-only environments with a notice, never their resources", () => {
+  const production = { name: "my-worker", workers_dev: true,
+    routes: [{ pattern: "example.org/*", zone_name: "example.org" }] };
+  const withEnv = (extra: Record<string, unknown>) => ({
+    "wrangler.jsonc": JSON.stringify({ compatibility_date: "2026-05-25",
+      assets: {binding: "ASSETS", run_worker_first: ["/content/*"]},
+      env: {production: {...production,...extra}},
+    }),
+  });
+  expect(plan(withEnv({}))).toMatchObject({ok:true, notices:expect.arrayContaining([
+    expect.objectContaining({code:"NATIVE_IGNORED_DEPLOY_ENV"}),
+  ])});
+  const copy=copyOf(withEnv({}));
+  expect(copy).not.toHaveProperty("env");
+  expect(copy.assets).toEqual({binding:"ASSETS",run_worker_first:["/content/*"]});
+  for (const extra of [{vars:{A:"1"}},{kv_namespaces:[{binding:"A"}]},{main:"other.ts"},{account_id:"x"}]) {
+    expect(plan(withEnv(extra))).toMatchObject({ok:false,code:"NATIVE_WRANGLER_ENVIRONMENTS"});
+  }
 });

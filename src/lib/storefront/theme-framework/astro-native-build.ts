@@ -1,3 +1,4 @@
+import { parseWranglerConfigFile } from "./wrangler-toml";
 import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import type { StorefrontCollectionsContent } from "../collections/collection-read";
@@ -9,7 +10,11 @@ import {
   type ThemeBuildOutputFile,
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
-import { staticAstroConfig } from "./astro-static-output";
+import {
+  isAdapterlessAllStaticAstroCandidate,
+  staticAstroConfig,
+  usesStaticNodeRenderer,
+} from "./astro-static-output";
 import {
   ASTRO_STATIC_WORKER_ROUTE_PATH,
   planAstroStaticWorker,
@@ -33,6 +38,7 @@ import {
   NATIVE_WRANGLER_CONFIG_PATH,
   collectNativeCloudflareArtifact,
   declareNativeWranglerSiteBindings,
+  checkedWranglerResources,
   isIgnoredNativeProjectFile,
   nativeProjectFileWarnings,
   planNativeWranglerConfig,
@@ -52,8 +58,10 @@ import {
   ASTRO_BUILD_INTEGRATION_PATH,
   ASTRO_PRERENDER_SHIM_MARKER,
   ASTRO_WRAPPER_CONFIG_PATH,
+  NATIVE_PRERENDER_FONTS_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
   NATIVE_PRERENDER_STAMPS_PATH,
+  NATIVE_STATIC_ADAPTERLESS_PATH,
   astroPrerenderedPagePaths,
   astroPrerenderWorkspaceFiles,
 } from "./astro-native-prerender";
@@ -65,9 +73,21 @@ import {
   nativeBuildLoaderSource,
 } from "./tanstack-start-native-wrapper";
 import { coreServedRouteWarnings } from "./core-served-routes";
+import {
+  collectPagesFunctionsArtifact,
+  detectPagesFunctionsProject,
+  PAGES_META_PATH,
+  PAGES_WORKER_BUNDLE_PATH,
+  type PagesFunctionsMetadata,
+} from "./pages-functions";
+import {
+  parsePagesRoutesJson,
+  parseStaticHeadersFile,
+  splitWorkerStaticRedirects,
+} from "./pages-routing-config";
 import { parseJsonc } from "./jsonc";
 import { wranglerImagesBinding } from "./theme-images-binding";
-import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
+import { finishSiteBindingDeclaration, isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import {
   astroCloudflareSetup,
@@ -82,7 +102,18 @@ import {
   collectCloudflareBuildOutputArtifact,
   readCloudflareBuildOutputWorker,
 } from "./cloudflare-build-output";
-import { ASTRO_CLOUDFLARE_CONFIG_PATH } from "./theme-toolchain-selection";
+import {
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_MARKER,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+} from "../external-assets/external-asset-types";
+import {
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  planAstroPrebuildScripts,
+} from "./astro-prebuild-scripts";
+import {
+  ASTRO_CLOUDFLARE_CONFIG_PATH,
+} from "./theme-toolchain-selection";
 
 /**
  * Building an Astro project with its own configuration.
@@ -188,7 +219,12 @@ const MORPH_OWNED = new Set<string>([
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   NATIVE_PRERENDER_STAMPS_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
+  NATIVE_PRERENDER_FONTS_PATH,
+  NATIVE_STATIC_ADAPTERLESS_PATH,
   ASTRO_STATIC_WORKER_ROUTE_PATH,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
 ]);
 
 export function planNativeAstroBuild(
@@ -208,6 +244,15 @@ export function planNativeAstroBuild(
      * decides which Cloudflare config the adapter reads.
      */
     toolchain?: Pick<ThemeToolchain, "directDependencies">;
+    /** Cached build-time external assets materialized into the workspace. */
+    externalAssets?: Readonly<{
+      manifestFile: string;
+      blobsDir: string;
+    }>;
+    /** Probe-only noop image service; NEVER set for real builds. */
+    probeImageNoop?: boolean;
+    /** Probe-only demand log path; NEVER set for real builds. */
+    probeDemandsFile?: string;
   }> = {},
 ): NativeThemeBuildPlan {
   const toolchain = options.toolchain ?? themeToolchainForFramework("astro");
@@ -227,6 +272,19 @@ export function planNativeAstroBuild(
   const byPath = new Map(
     authoredFiles.map((file) => [file.path, file.content]),
   );
+
+  // Detect Cloudflare Pages Functions (`pages_build_output_dir` + `functions/`).
+  // Built through Astro + official `wrangler pages functions build` (never
+  // silently downgraded to static HTML).
+  const pagesDetection = detectPagesFunctionsProject(authoredFiles);
+  if (pagesDetection.kind === "refused") {
+    return pagesDetection.refusal;
+  }
+  const pagesFunctions =
+    pagesDetection.kind === "pages-functions" ? pagesDetection : null;
+  if (pagesFunctions) {
+    warnings.push(...pagesFunctions.warnings);
+  }
 
   const configs = ASTRO_CONFIG_FILES.filter((path) => byPath.has(path));
   if (configs.length !== 1) {
@@ -283,13 +341,36 @@ export function planNativeAstroBuild(
       `The project has ${rootWranglerFiles[0]} but no ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it is built with Astro ${astroVersion} and @astrojs/cloudflare ${adapterVersion}, which no longer reads Wrangler configuration files. Run \`cf migrate --bundler vite\` to write ${ASTRO_CLOUDFLARE_CONFIG_PATH}, then remove ${rootWranglerFiles[0]}; or remove ${rootWranglerFiles[0]} to use the adapter's defaults.`,
     );
   }
-  const projectFiles = refuseNativeProjectFiles(
-    authoredFiles.map((file) => file.path),
-  );
+  const projectFiles = pagesFunctions
+    ? refuseNativeProjectFiles(
+        authoredFiles
+          .map((file) => file.path)
+          .filter((path) => path !== "wrangler.toml"),
+      )
+    : refuseNativeProjectFiles(authoredFiles.map((file) => file.path));
   if (projectFiles) return projectFiles;
 
   const reserved = refuseNativeReservedPaths(authoredFiles);
   if (reserved) return reserved;
+
+  const prebuild = planAstroPrebuildScripts(authoredFiles);
+  if (prebuild.kind === "refused") {
+    return prebuild.refusal;
+  }
+  if (prebuild.skippedSteps) {
+    warnings.push({
+      code: "NATIVE_PREBUILD_STEP_SKIPPED",
+      path: "package.json",
+      message: `Morph does not run these scripts.prebuild steps, because the build does not need them: ${prebuild.skippedSteps.join(", ")}. A type error they would report does not stop this build.`,
+    });
+  }
+  if (prebuild.hasPredev) {
+    warnings.push({
+      code: "NATIVE_PREDEV_NOT_AUTO_RUN",
+      path: "package.json",
+      message: `package.json declares scripts.predev ("${prebuild.predevScript}"). Morph runs validated scripts.prebuild once during builds, and does not auto-run scripts.predev on every Live Preview save or restart.`,
+    });
+  }
 
   // The collections the content config loads with morphLoader, in the one
   // form Morph can prove (astro-collection-loaders.ts).
@@ -299,8 +380,9 @@ export function planNativeAstroBuild(
   }
 
   // The adapter reads a wrangler.toml as readily as a .jsonc, and Morph reads
-  // no TOML: its bindings would reach the build unchecked.
-  if (byPath.has("wrangler.toml")) {
+  // no TOML outside Pages Functions projects: its bindings would reach the
+  // build unchecked.
+  if (!pagesFunctions && byPath.has("wrangler.toml")) {
     return refuseNativeBuild(
       "NATIVE_WRANGLER_CONFIG",
       "The project has a wrangler.toml, which Morph cannot read; write it as wrangler.jsonc, or remove it to use the adapter's defaults.",
@@ -316,10 +398,11 @@ export function planNativeAstroBuild(
   const hasOwnWranglerConfig =
     byPath.has("wrangler.jsonc") || byPath.has("wrangler.json");
   const wrangler =
-    setup === "wrangler" && hasOwnWranglerConfig
+    !pagesFunctions && setup === "wrangler" && hasOwnWranglerConfig
       ? planNativeWranglerConfig(byPath)
       : null;
   if (wrangler && !wrangler.ok) return wrangler;
+  if (wrangler?.notices) warnings.push(...wrangler.notices);
   if (setup === "cloudflare-config" && hasOwnWranglerConfig) {
     const ignored = byPath.has("wrangler.jsonc") ? "wrangler.jsonc" : "wrangler.json";
     warnings.push({
@@ -330,13 +413,23 @@ export function planNativeAstroBuild(
   }
 
   const workspaceFiles: SourceFile[] = authoredFiles.filter(
-    (file) => !MORPH_OWNED.has(file.path),
+    (file) => !MORPH_OWNED.has(file.path) && file.path !== PAGES_META_PATH,
   );
   if (wrangler) workspaceFiles.push(wrangler.file);
+  if (pagesFunctions) {
+    workspaceFiles.push({
+      path: PAGES_META_PATH,
+      content: `${JSON.stringify(pagesFunctions.metadata, null, 2)}\n`,
+    });
+  }
   const staticWorker = planAstroStaticWorker(authoredFiles);
+  const allowStaticAdapterless =
+    !pagesFunctions && isAdapterlessAllStaticAstroCandidate(authoredFiles);
   workspaceFiles.push(
     ...astroPrerenderWorkspaceFiles({
       staticWorker,
+      allowStaticAdapterless,
+      nativeStatic: !!pagesFunctions || (allowStaticAdapterless && usesStaticNodeRenderer(authoredFiles)),
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),
@@ -347,6 +440,9 @@ export function planNativeAstroBuild(
         loaderCalls: collectionLoaders.loaderCalls,
         declarationSource: byPath.get(COLLECTIONS_DECLARATION_PATH) ?? null,
       },
+      externalAssets: options.externalAssets,
+      probeImageNoop: options.probeImageNoop,
+      probeDemandsFile: options.probeDemandsFile,
     }),
   );
   workspaceFiles.push({
@@ -374,6 +470,10 @@ export function planNativeAstroBuild(
       ASTRO_TELEMETRY_DISABLED: "1",
     },
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
+    ...(prebuild.kind === "scripts" ? { prebuildScripts: prebuild.scripts } : {}),
+    ...(pagesFunctions
+      ? { pagesFunctionsCompile: { args: pagesFunctions.compileArgs } }
+      : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -424,8 +524,8 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
  * the Worker config it writes for a site with pages rendered on demand, by
  * the name the project gave it (`sessionKVBindingName`). It is the site's own
  * store, made and kept by Morph like one the project declared itself, so it
- * moves from the config to the build's declaration. A KV the project writes in
- * its own Wrangler file was refused before the build.
+ * moves from the config to the build's declaration. The project's own resources
+ * are admitted separately from the original source at collection time.
  */
 function astroSessionStore(worker: WorkerConfig): {
   worker: WorkerConfig;
@@ -466,6 +566,30 @@ export async function collectNativeAstroArtifact(
   collections?: StorefrontCollectionsContent,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
   const outputs = asThemeBuildOutputs(input);
+  const pagesMetaRaw = await outputs.readText(PAGES_META_PATH);
+  if (
+    pagesMetaRaw !== undefined ||
+    outputs.has(PAGES_WORKER_BUNDLE_PATH)
+  ) {
+    const pagesMeta = pagesMetaRaw
+      ? (JSON.parse(pagesMetaRaw) as PagesFunctionsMetadata)
+      : (() => {
+          const detected = detectPagesFunctionsProject(sources);
+          if (detected.kind !== "pages-functions") {
+            throw new Error(
+              "NATIVE_ARTIFACT_INCOMPLETE: Pages Functions metadata is missing.",
+            );
+          }
+          return detected.metadata;
+        })();
+    const artifact = await collectPagesFunctionsArtifact(
+      outputs,
+      pagesMeta,
+      sources,
+    );
+    await refuseBuildMachineryInArtifact(artifact);
+    return artifact;
+  }
   const isStatic = staticAstroConfig(sources);
   const deploy = await outputs.readText(NATIVE_DEPLOY_CONFIG_PATH);
   // Which adapter built it is read from what it wrote: the Cloudflare Build
@@ -479,6 +603,9 @@ export async function collectNativeAstroArtifact(
         `NATIVE_ARTIFACT_AMBIGUOUS: the build wrote both ${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} and ${NATIVE_DEPLOY_CONFIG_PATH}; Morph cannot tell which Worker it is to deploy.`,
       );
     }
+    if (!isStatic && (await isVerifiedAdapterlessStaticBuild(outputs, nonce, sources))) {
+      return collectAdapterlessStaticArtifact75(outputs);
+    }
     return collectAstroBuildOutputArtifact(
       outputs,
       isStatic,
@@ -487,7 +614,33 @@ export async function collectNativeAstroArtifact(
       nonce,
     );
   }
-  let siteBindings: SiteBindingDeclaration | null = null;
+  if (!isStatic && (await isVerifiedAdapterlessStaticBuild(outputs, nonce, sources))) {
+    // The locked Node renderer emits a flat dist without a Wrangler record.
+    // A missing adapter build alone is never evidence of static output.
+    if (deploy === undefined && nonce && usesStaticNodeRenderer(sources)) {
+      const config = sources.find((file) => /^wrangler\.jsonc?$/.test(file.path));
+      const worker = config ? parseWranglerConfigFile(config.path, config.content) : {};
+      const date = worker.compatibility_date ?? "2025-09-02";
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        throw new Error("NATIVE_ARTIFACT_INCOMPLETE: invalid static compatibility date.");
+      }
+      return finalizeAdapterlessStaticArtifact({
+        outputs,
+        assetsPrefix: "dist/",
+        serverSourceDirectory: "dist/server",
+        unexpectedPrefixes: ["dist/server/", "dist/client/", "dist/_worker.js", "dist/.wrangler/"],
+        name: typeof worker.name === "string" ? worker.name : "theme",
+        compatibilityDate: date,
+        compatibilityFlags: [],
+      });
+    }
+    return collectAdapterlessStaticArtifact74(outputs, deploy);
+  }
+  const authored = astroWranglerSiteBindings(sources);
+  if (isStatic && authored && (authored.bindings.length || authored.secrets.length)) {
+    throw new Error("SITE_BINDING_STATIC: A fully static artifact cannot consume Worker bindings.");
+  }
+  let siteBindings: SiteBindingDeclaration | null = authored;
   if (deploy !== undefined) {
     const configPath = (JSON.parse(deploy) as { configPath?: unknown })
       .configPath;
@@ -515,7 +668,17 @@ export async function collectNativeAstroArtifact(
         const store = isStatic
           ? { worker: worker as WorkerConfig, siteBindings: null }
           : astroSessionStore(worker as WorkerConfig);
-        siteBindings = store.siteBindings;
+        if (authored) {
+          const combined = finishSiteBindingDeclaration({
+            ...authored,
+            bindings: [...authored.bindings, ...(store.siteBindings?.bindings ?? [])],
+            file: "The Astro Worker and its Wrangler config",
+          });
+          if ("ok" in combined) throw new Error(combined.message);
+          siteBindings = combined;
+        } else {
+          siteBindings = store.siteBindings;
+        }
         const { images: _images, ...others } = store.worker;
         const bindings = unmappedBindings(others);
         if (bindings.length > 0) {
@@ -720,6 +883,270 @@ async function collectAstroBuildOutputArtifact(
   };
 }
 
+const STATIC_ASSETS_WORKER_ENTRY = `export default {
+  fetch(request, env) {
+    if (env && env.ASSETS && typeof env.ASSETS.fetch === "function") {
+      return env.ASSETS.fetch(request);
+    }
+    return new Response("Not Found", { status: 404 });
+  },
+};
+`;
+
+const ADAPTERLESS_IGNORED_CLIENT_FILES = new Set([
+  "wrangler.json",
+  ".dev.vars",
+  ".assetsignore",
+  "_headers",
+  "_redirects",
+  "_routes.json",
+]);
+
+async function isVerifiedAdapterlessStaticBuild(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+  nonce: string | undefined,
+  sources: readonly SourceFile[],
+): Promise<boolean> {
+  if (!isAdapterlessAllStaticAstroCandidate(sources)) return false;
+  const raw = await outputs.readText(NATIVE_STATIC_ADAPTERLESS_PATH);
+  if (!raw) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return false;
+  }
+  const record = parsed as { adapterlessStatic?: unknown; nonce?: unknown };
+  if (record.adapterlessStatic !== true) return false;
+  if (typeof record.nonce !== "string" || record.nonce.length < 16) {
+    return false;
+  }
+  if (nonce !== undefined && record.nonce !== nonce) return false;
+  return true;
+}
+
+async function finalizeAdapterlessStaticArtifact(args: {
+  outputs: ReturnType<typeof asThemeBuildOutputs>;
+  assetsPrefix: string;
+  serverSourceDirectory: string;
+  unexpectedPrefixes: readonly string[];
+  name: string;
+  compatibilityDate: string;
+  compatibilityFlags: readonly string[];
+  notices?: readonly NonNullable<NativeThemeArtifact["warnings"]>[number][];
+}): Promise<NativeThemeArtifact> {
+  const { outputs, assetsPrefix, unexpectedPrefixes } = args;
+  let staticHeaders: string | undefined;
+  let staticRedirects: string | undefined;
+  let notFoundHandling: "404-page" | undefined;
+
+  const headersRaw = await outputs.readText(`${assetsPrefix}_headers`);
+  if (headersRaw !== undefined) {
+    const parsed = parseStaticHeadersFile(headersRaw);
+    if (!parsed.ok) throw new Error(parsed.message);
+    staticHeaders = headersRaw;
+  }
+  const redirectsRaw = await outputs.readText(`${assetsPrefix}_redirects`);
+  if (redirectsRaw !== undefined) {
+    const split = splitWorkerStaticRedirects(redirectsRaw);
+    if (!split.ok) throw new Error(split.message);
+    staticRedirects = split.value.workerRedirects;
+    notFoundHandling = split.value.notFoundHandling;
+  }
+  const routesRaw = await outputs.readText(`${assetsPrefix}_routes.json`);
+  if (routesRaw !== undefined) {
+    const parsed = parsePagesRoutesJson(routesRaw);
+    if (!parsed.ok) throw new Error(parsed.message);
+  }
+
+  const files = new Map<string, ThemeBuildOutputFile>();
+  let hasHtml = false;
+  for (const value of outputs.values()) {
+    const key = value.path;
+    if (unexpectedPrefixes.some((prefix) => key.startsWith(prefix))) {
+      throw new Error("ASTRO_STATIC_UNEXPECTED_OUTPUT: " + key);
+    }
+    if (!key.startsWith(assetsPrefix)) continue;
+    const name = key.slice(assetsPrefix.length);
+    if (ADAPTERLESS_IGNORED_CLIENT_FILES.has(name) || /\.map$/i.test(name)) {
+      continue;
+    }
+    const targetPath = `runtime/client/${name}`;
+    if (/\.html?$/i.test(name)) hasHtml = true;
+    files.set(targetPath, value);
+  }
+  if (files.size === 0 || !hasHtml) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: the static build produced no HTML assets.",
+    );
+  }
+  if (notFoundHandling === "404-page" && !files.has("runtime/client/404.html")) {
+    throw new Error(
+      "STATIC_REDIRECTS_INVALID: _redirects routes 404 to /404.html, but no 404.html was built.",
+    );
+  }
+  if (!notFoundHandling && files.has("runtime/client/404.html")) {
+    notFoundHandling = "404-page";
+  }
+
+  const workerEntry = "runtime/server/entry.mjs";
+  const wranglerPath = "runtime/server/wrangler.json";
+  files.set(
+    workerEntry,
+    heldThemeBuildOutputFile(workerEntry, STATIC_ASSETS_WORKER_ENTRY),
+  );
+  files.set(
+    wranglerPath,
+    heldThemeBuildOutputFile(
+      wranglerPath,
+      `${JSON.stringify(
+        {
+          name: args.name,
+          main: "entry.mjs",
+          compatibility_date: args.compatibilityDate,
+          compatibility_flags: [...args.compatibilityFlags],
+          assets: {
+            directory: "../client",
+            binding: "ASSETS",
+            ...(notFoundHandling ? { not_found_handling: notFoundHandling } : {}),
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    ),
+  );
+
+  const metadata: Record<string, unknown> = {
+    ...(staticHeaders !== undefined ? { staticHeaders } : {}),
+    ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+    ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
+  };
+  const artifact: NativeThemeArtifact = {
+    files,
+    workerEntry,
+    clientAssetsDirectory: "runtime/client",
+    sourceDirectories: {
+      server: args.serverSourceDirectory,
+      client: args.assetsPrefix.replace(/\/$/, ""),
+    },
+    ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    ...(args.notices && args.notices.length > 0 ? { warnings: args.notices } : {}),
+  };
+  await refuseBuildMachineryInArtifact(artifact);
+  return artifact;
+}
+
+async function collectAdapterlessStaticArtifact75(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+): Promise<NativeThemeArtifact> {
+  const worker = await readCloudflareBuildOutputWorker(outputs);
+  if (
+    worker.siteBindings.bindings.length > 0 ||
+    worker.siteBindings.secrets.length > 0 ||
+    worker.imagesBinding !== null
+  ) {
+    const names = [
+      ...worker.siteBindings.bindings.map((entry) => entry.name),
+      ...worker.siteBindings.secrets.map((entry) => entry.name),
+      ...(worker.imagesBinding ? [worker.imagesBinding] : []),
+    ];
+    throw new Error(
+      `SITE_BINDING_STATIC: A pure-static adapterless build cannot carry Worker bindings (${names.join(", ")}).`,
+    );
+  }
+  if (worker.mainModule !== null) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: expected a client-only static build with no Worker entry.",
+    );
+  }
+  return finalizeAdapterlessStaticArtifact({
+    outputs,
+    assetsPrefix: `${CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY}/`,
+    serverSourceDirectory: CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY,
+    unexpectedPrefixes: [`${CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY}/`, "dist/"],
+    name: worker.name,
+    compatibilityDate: worker.compatibilityDate,
+    compatibilityFlags: worker.compatibilityFlags,
+    notices: worker.notices,
+  });
+}
+
+async function collectAdapterlessStaticArtifact74(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+  deploy: string | undefined,
+): Promise<NativeThemeArtifact> {
+  const config = await outputs.readText("dist/client/wrangler.json");
+  const worker = config ? parseJsonc(config) : null;
+  let deployConfigPath: unknown;
+  try {
+    deployConfigPath = deploy ? (JSON.parse(deploy) as { configPath?: unknown }).configPath : undefined;
+  } catch {
+    deployConfigPath = undefined;
+  }
+  if (
+    !deploy ||
+    deployConfigPath !== "../../dist/client/wrangler.json" ||
+    !worker ||
+    typeof worker !== "object" ||
+    Array.isArray(worker) ||
+    "main" in worker ||
+    !("assets" in worker) ||
+    JSON.stringify((worker as { assets?: unknown }).assets) !== '{"directory":"."}'
+  ) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: expected a client-only dist/client/wrangler.json deployment.",
+    );
+  }
+  const record = worker as WorkerConfig & {
+    name?: unknown;
+    compatibility_date?: unknown;
+    compatibility_flags?: unknown;
+  };
+  const site = astroSessionStore(record);
+  const { images: _images, ...others } = site.worker;
+  const unmapped = unmappedBindings(others);
+  if (
+    (site.siteBindings &&
+      (site.siteBindings.bindings.length > 0 || site.siteBindings.secrets.length > 0)) ||
+    record.images !== undefined ||
+    unmapped.length > 0
+  ) {
+    throw new Error(
+      `SITE_BINDING_STATIC: A pure-static adapterless build cannot carry Worker bindings (${[
+        ...(site.siteBindings?.bindings.map((entry) => entry.name) ?? []),
+        ...(site.siteBindings?.secrets.map((entry) => entry.name) ?? []),
+        ...(record.images !== undefined ? ["images"] : []),
+        ...unmapped,
+      ].join(", ")}).`,
+    );
+  }
+  const compatibilityDate =
+    typeof record.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.compatibility_date)
+      ? record.compatibility_date
+      : null;
+  if (!compatibilityDate) {
+    throw new Error(
+      "NATIVE_ARTIFACT_INCOMPLETE: dist/client/wrangler.json sets no compatibility_date.",
+    );
+  }
+  const compatibilityFlags = Array.isArray(record.compatibility_flags)
+    ? record.compatibility_flags.filter((flag): flag is string => typeof flag === "string")
+    : [];
+  return finalizeAdapterlessStaticArtifact({
+    outputs,
+    assetsPrefix: "dist/client/",
+    serverSourceDirectory: "dist/server",
+    unexpectedPrefixes: ["dist/server/"],
+    name: typeof record.name === "string" ? record.name : "theme",
+    compatibilityDate,
+    compatibilityFlags,
+  });
+}
+
 /** Nothing of the prerender machinery or the build's tool state is deployed. */
 async function refuseBuildMachineryInArtifact(
   artifact: NativeThemeArtifact,
@@ -730,15 +1157,16 @@ async function refuseBuildMachineryInArtifact(
         `NATIVE_PRERENDER_SHIM_LEAKED: the prerender bundle is in the artifact (${path}).`,
       );
     }
-    if (
-      path.startsWith("runtime/server/") &&
-      (await readThemeBuildOutputText(file)).includes(
-        ASTRO_PRERENDER_SHIM_MARKER,
-      )
-    ) {
-      throw new Error(
-        `NATIVE_PRERENDER_SHIM_LEAKED: Morph's prerender wrapper is in the deployable Worker (${path}).`,
-      );
+    if (path.startsWith("runtime/server/")) {
+      const text = await readThemeBuildOutputText(file);
+      if (
+        text.includes(ASTRO_PRERENDER_SHIM_MARKER) ||
+        text.includes(EXTERNAL_ASSET_PRELOAD_MARKER)
+      ) {
+        throw new Error(
+          `NATIVE_PRERENDER_SHIM_LEAKED: Morph's prerender wrapper is in the deployable Worker (${path}).`,
+        );
+      }
     }
     if (path.includes(".wrangler/") || path.includes(".cloudflare/")) {
       throw new Error(
@@ -751,4 +1179,34 @@ async function refuseBuildMachineryInArtifact(
       );
     }
   }
+}
+
+export function astroWranglerSiteBindings(
+  files: readonly Readonly<{ path: string; content?: unknown }>[],
+) {
+  const stringFiles = files.filter(
+    (f): f is { path: string; content: string } => typeof f.content === "string",
+  );
+  const pages = detectPagesFunctionsProject(stringFiles);
+  if (pages.kind === "refused") {
+    throw new Error(pages.refusal.message);
+  }
+  if (pages.kind === "pages-functions") {
+    return pages.metadata.siteBindings;
+  }
+  const configs = files.filter(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
+  if (!configs.length) return null;
+  const file = configs[0]!;
+  if (configs.length !== 1 || typeof file.content !== "string")
+    throw new Error("NATIVE_WRANGLER_CONFIG: Provide one readable Wrangler configuration.");
+  let config: unknown;
+  try {
+    config = parseJsonc(file.content);
+  } catch {
+    throw new Error(`NATIVE_WRANGLER_CONFIG: Cannot read ${file.path}.`);
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`NATIVE_WRANGLER_CONFIG: Invalid ${file.path}.`);
+  const result = checkedWranglerResources(config as Record<string, unknown>, file.path);
+  if (result && !result.ok) throw new Error(result.message);
+  return result?.declaration ?? null;
 }

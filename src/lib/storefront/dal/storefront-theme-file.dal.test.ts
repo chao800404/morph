@@ -2359,6 +2359,34 @@ export const readPage = createServerFn({ method: "GET" }).handler(async () => nu
 });
 
 describe("getWorkspaceSnapshotWithGeneration", () => {
+  it("pairs the workspace with only its latest live revision's external assets", async () => {
+    const asset = {
+      requestUrl: "https://images.example.com/a.jpg",
+      finalUrl: "https://images.example.com/a.jpg",
+      origin: "https://images.example.com",
+      acquiredAt: "2026-12-28T00:00:00.000Z",
+      digest: "a".repeat(64), kind: "image", sizeBytes: 1234,
+      mimeType: "image/jpeg", width: 24, height: 24,
+    };
+    for (const revision of [1, 2, 3]) {
+      await env.DATABASE.prepare(
+        `INSERT INTO storefront_theme_revisions
+         (id, storefront_id, theme_id, revision_number, source_manifest, created_at, updated_at, deleted_at)
+         VALUES (?1,'storefront-a','theme-a',?2,?3,'now','now',?4)`,
+      ).bind("asset-" + revision, revision, JSON.stringify({
+        version: 1, algorithm: "sha256", files: [],
+        externalAssets: revision === 2 ? [asset] : [],
+      }), revision === 3 ? "deleted" : null).run();
+    }
+    const snapshot = await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+      "storefront-a", "theme-a",
+    );
+    expect(snapshot?.externalAssets).toEqual([asset]);
+    expect(await storefrontThemeFileDal.getLatestRevisionManifestMeta(
+      "storefront-a", "theme-a",
+    )).toEqual({ digests: [asset.digest], externalAssets: [asset] });
+  });
+
   it("returns paired sourceGeneration plus UTF-8 and binary entries in a single batch and rejects non-owned or soft-deleted themes", async () => {
     const saved = await storefrontThemeFileDal.saveFile(
       "storefront-a",

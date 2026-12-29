@@ -140,6 +140,8 @@ export async function runAstroPrerenderBuild(options: {
   env?: Readonly<Record<string, string>>;
   /** The toolchain's `node_modules`; absent, the Astro 7.4 toolchain's. */
   toolchainModules?: string;
+  /** Keep output: "static" for verified adapterless all-static candidates. */
+  allowStaticAdapterless?: boolean;
 }): Promise<AstroBuildRun> {
   const toolchainModules =
     options.toolchainModules ?? ASTRO_TOOLCHAIN_NODE_MODULES;
@@ -157,6 +159,7 @@ export async function runAstroPrerenderBuild(options: {
       ...(options.before ?? []),
       ...astroPrerenderWorkspaceFiles({
         staticWorker,
+        allowStaticAdapterless: options.allowStaticAdapterless,
         themeConfigPath: "astro.config.mjs",
         prerenderContent: options.prerenderContent,
         nonce,

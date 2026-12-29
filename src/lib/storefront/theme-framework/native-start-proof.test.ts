@@ -843,6 +843,24 @@ describe("a native Start build's SDK resolution proof", () => {
     );
   });
 
+  it("requires the matching pnpm graph before accepting Vite 7.3.1", async () => {
+    expect(
+      await refusal(
+        build({
+          clientRecord: { vite: "7.3.1" },
+          serverRecord: { vite: "7.3.1" },
+        }),
+      ),
+    ).toContain("pnpm-lock.yaml");
+  });
+
+  it("requires the admitted Bun graph for Vite 8.4 and one Vite across outputs", async () => {
+    expect(await refusal(build({ clientRecord: { vite: "8.4.0" }, serverRecord: { vite: "8.4.0" } })))
+      .toContain("bun.lock");
+    expect(await refusal(build({ serverRecord: { vite: "8.3.3" } })))
+      .toContain("different Vite versions");
+  });
+
   it("refuses code it cannot read, a computed SDK specifier, a name that is not an entry, and an uncertified Vite", async () => {
     expect((await refusal(build({ serverRecord: { unparsed: ["src/routes/x.tsx"] } })))).toMatch(
       /src\/routes\/x\.tsx names @morph\/sdk in code Morph cannot read/,
@@ -963,7 +981,7 @@ describe("the resolution record plugin's identity", () => {
     expect({
       version: NATIVE_PROOF_VERSION,
       sha256: hash(nativeResolutionPluginSource()),
-    }).toEqual({ version: "np-2", sha256: PLUGIN_SHA256 });
+    }).toEqual({ version: "np-4", sha256: PLUGIN_SHA256 });
   });
 });
 
@@ -1063,11 +1081,20 @@ describe("a proof sealed under an earlier toolchain", () => {
     expect(NATIVE_PROOF_VERSION).not.toBe("np-1");
     expect(THEME_START_TOOLCHAIN.vite).not.toBe("7.3.5");
     expect(SEALED_NATIVE_PROOF_TUPLES["np-1"]).toEqual(["7.3.5"]);
+    expect(SEALED_NATIVE_PROOF_TUPLES["np-2"]).toEqual(["8.3.3", "8.3.8"]);
+    expect(SEALED_NATIVE_PROOF_TUPLES["np-3"]).toEqual(["8.3.3", "8.3.8", "8.4.0", "7.3.1"]);
     // Today's tuple is a sealed one too: a release made now is rolled back
     // to later by the same list.
     expect(SEALED_NATIVE_PROOF_TUPLES[NATIVE_PROOF_VERSION]).toContain(
       THEME_START_TOOLCHAIN.vite,
     );
+  });
+
+  it("reads the alternate Bun proof only under the current schema", () => {
+    const proof = { ...PROOF, toolchain: { vite: "8.4.0" } };
+    expect(readNativeBuildProof(proof)).toEqual(proof);
+    expect(readNativeBuildProof(proof, "sealed")).toEqual(proof);
+    expect(readNativeBuildProof({ ...proof, version: "np-2" }, "sealed")).toBeNull();
   });
 
   it("the toolchain's Vite of a patch ago is still today's: a Theme's own packages may hold it", () => {
@@ -1299,4 +1326,34 @@ describe("the native production admission", () => {
 
 /** sha256 of `nativeResolutionPluginSource()`. */
 const PLUGIN_SHA256 =
-  "07212a1e55b7225a6b3f8d517bbbbeea8cbeb15e83a07e1a4cd7eed7764eab96";
+  "68593d9dfda0ebda40c74c0c702790b249ec0025524beee4a71ae64864d16fcf";
+
+it("rejects a Nitro Worker that consumed a different SSR service chunk", async () => {
+  const dir = "node_modules/.nitro/vite/services/ssr";
+  const entry = dir + "/index.js";
+  const outputs = build({
+    server: [{ file: "index.js", code: "export default {}", modules: [], isEntry: true }],
+    serverEdges: [],
+    serverRecord: { outDir: dir, vite: "8.0.3" },
+    serverBundle: { outDir: dir },
+    clientRecord: { outDir: ".output/public", vite: "8.0.3" },
+  });
+  const nitro = { environment: "nitro", nonce: NONCE, outDir: "dist" };
+  outputs.set(".morph/records/resolution.nitro.json", JSON.stringify({
+    ...nitro, consumer: "server", vite: "8.0.3", publicDir: "public",
+    modules: [entry], edges: [], unparsed: [], computed: [],
+    serviceHashes: { [entry]: hash("different code") },
+  }));
+  outputs.set(".morph/records/bundle.nitro.json", JSON.stringify({
+    ...nitro, chunks: [{
+      fileName: "index.mjs", isEntry: true, isDynamicEntry: false,
+      modules: [entry], sha256: hash("export default {}"),
+    }],
+  }));
+  await expect(verifyNativeStartSdkProof({
+    outputs, nonce: NONCE,
+    directories: { client: ".output/public", server: ".output/server" },
+    workerEntry: ".output/server/index.mjs",
+    sources: new Map(),
+  })).rejects.toThrow("Nitro consumed a changed or unverified SSR service chunk");
+});

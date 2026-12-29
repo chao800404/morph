@@ -727,7 +727,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
   describe("a native Start build's proof", () => {
     const NATIVE = "tanstack-start-native";
     const proof = {
-      version: "np-2",
+      version: "np-4",
       sdk: {
         environments: [
           { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },
@@ -1552,7 +1552,7 @@ export default defineConfig({
                 workerEntry: "runtime/server/index.js",
                 clientAssetsDirectory: "runtime/client",
                 nativeProof: {
-                  version: "np-2",
+                  version: "np-4",
                   toolchain: { vite: "8.3.3" },
                   sdk: {
                     environments: [

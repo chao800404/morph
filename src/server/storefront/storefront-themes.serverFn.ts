@@ -896,7 +896,10 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     )
                   ).snapshot.map((file) => ({
                     path: file.path,
-                    content: file.encoding === "binary" ? null : file.content,
+                    content:
+                  file.encoding === "binary" || file.encoding === "utf8-blob"
+                    ? null
+                    : file.content,
                   })),
                 createRunner: createSiteMigrationRunnerFactory(
                   cloudflareEnv as unknown as Record<string, unknown>,
@@ -954,6 +957,9 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                       revisionId,
                     ),
                   readBlob: (digest) => themeSourceStore.readBinaryFile(digest),
+                  hasBlob: async (digest) =>
+                    (await themeSourceStore.missingBinaryDigests([digest]))
+                      .length === 0,
                 },
                 sourceRevisionId,
               )),
@@ -1002,7 +1008,10 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 )
               ).snapshot.map((file) => ({
                 path: file.path,
-                content: file.encoding === "binary" ? null : file.content,
+                content:
+                  file.encoding === "binary" || file.encoding === "utf8-blob"
+                    ? null
+                    : file.content,
               })),
           }));
           timings.themeBuildId = result?.themeBuildId ?? null;

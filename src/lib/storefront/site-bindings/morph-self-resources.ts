@@ -26,6 +26,7 @@ export type MorphSelfResources = Readonly<{
   d1Names: readonly string[];
   kvIds: readonly string[];
   r2Names: readonly string[];
+  analyticsEngineDatasets?: readonly string[];
   queueNames: readonly string[];
   ratelimitNamespaceIds: readonly string[];
   workerNames: readonly string[];
@@ -37,6 +38,7 @@ export const STATIC_PRODUCTION_SELF_RESOURCES: MorphSelfResources = Object.freez
   d1Names: ["morph-d1-global", "cms", "cloudflare-cms-auth-db", "better-auth-cloudflare-d1"],
   kvIds: [],
   r2Names: ["morph-r2-global", "cloudflare-cms-auth-files", "cloudflare-cms-upload"],
+  analyticsEngineDatasets: [],
   queueNames: [],
   ratelimitNamespaceIds: [],
   workerNames: ["morph", "cloudflare-cms-auth", "morph-stg-m1"],
@@ -47,6 +49,7 @@ type ConfigSection = {
   d1_databases?: unknown;
   kv_namespaces?: unknown;
   r2_buckets?: unknown;
+  analytics_engine_datasets?: unknown;
   queues?: unknown;
   ratelimits?: unknown;
   unsafe?: unknown;
@@ -86,6 +89,10 @@ function collect(section: ConfigSection, into: Record<keyof MorphSelfResources, 
       if (bucket) into.r2Names.add(bucket);
     }
   }
+  for (const ae of asArray(section.analytics_engine_datasets)) {
+    const dataset = field(ae, "dataset");
+    if (dataset) into.analyticsEngineDatasets.add(dataset);
+  }
   const queues = (section.queues ?? {}) as { producers?: unknown; consumers?: unknown };
   for (const entry of [...asArray(queues.producers), ...asArray(queues.consumers)]) {
     const queue = field(entry, "queue");
@@ -113,6 +120,7 @@ export function deriveMorphSelfResources(config: unknown): MorphSelfResources {
     d1Names: new Set<string>(),
     kvIds: new Set<string>(),
     r2Names: new Set<string>(),
+    analyticsEngineDatasets: new Set<string>(),
     queueNames: new Set<string>(),
     ratelimitNamespaceIds: new Set<string>(),
     workerNames: new Set<string>(),
@@ -131,6 +139,9 @@ export function deriveMorphSelfResources(config: unknown): MorphSelfResources {
     d1Names: [...into.d1Names].sort(),
     kvIds: [...into.kvIds].sort(),
     r2Names: [...into.r2Names].sort(),
+    ...(into.analyticsEngineDatasets.size > 0
+      ? { analyticsEngineDatasets: [...into.analyticsEngineDatasets].sort() }
+      : {}),
     queueNames: [...into.queueNames].sort(),
     ratelimitNamespaceIds: [...into.ratelimitNamespaceIds].sort(),
     workerNames: [...into.workerNames].sort(),
@@ -181,7 +192,18 @@ export function readMorphSelfResources(raw: unknown): ParsedSelfResources {
     if (!Array.isArray(list) || !list.every((item) => typeof item === "string" && item !== "")) {
       return { ok: false, problem: `${MORPH_SELF_RESOURCES_VAR}.${key} is not a list of names` };
     }
-    out[key] = [...new Set([...(list as string[]), ...STATIC_PRODUCTION_SELF_RESOURCES[key]])];
+    out[key] = [...new Set([...(list as string[]), ...(STATIC_PRODUCTION_SELF_RESOURCES[key] ?? [])])];
+  }
+  const rawAe = record.analyticsEngineDatasets;
+  if (rawAe !== undefined) {
+    if (!Array.isArray(rawAe) || !rawAe.every((item) => typeof item === "string" && item !== "")) {
+      return { ok: false, problem: `${MORPH_SELF_RESOURCES_VAR}.analyticsEngineDatasets is not a list of names` };
+    }
+    out.analyticsEngineDatasets = [
+      ...new Set([...(rawAe as string[]), ...(STATIC_PRODUCTION_SELF_RESOURCES.analyticsEngineDatasets ?? [])]),
+    ];
+  } else {
+    out.analyticsEngineDatasets = [...(STATIC_PRODUCTION_SELF_RESOURCES.analyticsEngineDatasets ?? [])];
   }
   if (!(record.d1Ids as string[]).length || !(record.workerNames as string[]).length) {
     return { ok: false, problem: `${MORPH_SELF_RESOURCES_VAR} lists no D1 database or no Worker; it cannot be Core's own list` };
@@ -206,6 +228,7 @@ export function selfResourceMatch(
   const names = [
     ...self.d1Names,
     ...self.r2Names,
+    ...(self.analyticsEngineDatasets ?? []),
     ...self.queueNames,
     ...self.workerNames,
   ].map((value) => value.toLowerCase());

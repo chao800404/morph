@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import type { ViteDevServer } from "vite";
-import { THEME_PUBLIC_LIMITS } from "../theme-public-files";
+import { maxBinaryFileBytesForPath, THEME_SOURCE_ASSET_LIMITS } from "../theme-public-files";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   LocalThemeWorkspaceWriter,
@@ -35,6 +35,14 @@ import {
 } from "../theme-framework";
 import { ASTRO_PREVIEW_CONFIG_PATH } from "../theme-framework/astro-preview-workspace";
 import {
+  createDiskPrebuildStores,
+  ensurePrebuildGeneratedAssets,
+  type PrebuildGeneratedAssetCacheStore,
+  type PrebuildProgressEvent,
+} from "./prebuild-generated-assets";
+import type { ThemeSourceBlobStore } from "../storage/theme-storage.types";
+import {
+  isBinaryWorkspaceFile,
   materializeThemeSandboxWorkspace,
   themeWorkspaceFingerprint,
   type ThemePreviewRuntime,
@@ -192,6 +200,12 @@ export type LocalVitePreviewServerOptions = Readonly<{
    * `localNativePreviewUntrustedMessage`.
    */
   trustNativePreview?: boolean;
+  /** Optional R2/custom cache store for controlled Astro prebuild generated assets. */
+  prebuildAssetCacheStore?: PrebuildGeneratedAssetCacheStore;
+  /** Optional immutable blob store paired with `prebuildAssetCacheStore`. */
+  prebuildBlobStore?: ThemeSourceBlobStore;
+  /** Optional progress callback emitted while restoring or generating prebuild assets. */
+  onPrebuildProgress?: (event: PrebuildProgressEvent) => void;
 }>;
 
 /**
@@ -782,8 +796,8 @@ export function previewIdProblem(previewId: string): string | null {
   return null;
 }
 
-/** The largest staged file: the per-file quota of `public/`. */
-const LOCAL_PREVIEW_MAX_BINARY_BYTES = THEME_PUBLIC_LIMITS.maxFileBytes;
+/** The largest staged file: matches the per-file ceiling for `src/` build inputs. */
+const LOCAL_PREVIEW_MAX_BINARY_BYTES = THEME_SOURCE_ASSET_LIMITS.maxFileBytes;
 
 /** A refused stage: the request was wrong, not the sidecar. */
 export class LocalPreviewStagingError extends Error {
@@ -951,9 +965,15 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly boundPorts = new Map<string, number>();
   /** `LocalVitePreviewServerOptions.trustNativePreview`. */
   private readonly trustNativePreview: boolean;
+  private readonly prebuildAssetCacheStore?: PrebuildGeneratedAssetCacheStore;
+  private readonly prebuildBlobStore?: ThemeSourceBlobStore;
+  private readonly onPrebuildProgress?: (event: PrebuildProgressEvent) => void;
 
   constructor(options: LocalVitePreviewServerOptions = {}) {
     this.trustNativePreview = options.trustNativePreview === true;
+    this.prebuildAssetCacheStore = options.prebuildAssetCacheStore;
+    this.prebuildBlobStore = options.prebuildBlobStore;
+    this.onPrebuildProgress = options.onPrebuildProgress;
     this.workspacesRoot = path.resolve(
       options.workspacesRoot ?? path.join(process.cwd(), ".morph-previews"),
     );
@@ -1131,6 +1151,14 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const workspacePlanStartedAt = Date.now();
     let prepared: ReturnType<typeof framework.planWorkspace>;
     try {
+      // Uploads are addressed by digest. Apply the narrower public quota
+      // once the start request supplies the destination of each blob.
+      for (const file of input.files) {
+        if ("binary" in file && file.binary &&
+            file.binary.sizeBytes > maxBinaryFileBytesForPath(file.path)) {
+          throw new Error(`BINARY_TOO_LARGE: "${file.path}" exceeds its file size limit.`);
+        }
+      }
       prepared = framework.planWorkspace({
         files: input.files,
         entry: input.entry,
@@ -1141,6 +1169,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         previewContent: input.previewContent,
         astroHidePlan: input.astroHidePlan,
         previewRuntime: input.previewRuntime,
+        ...(input.externalAssets && input.externalAssets.length > 0
+          ? { externalAssets: input.externalAssets }
+          : {}),
         hostWorkspaceRoot,
         toolchainRoot: this.toolchainRootFor(toolchain).split(path.sep).join("/"),
         nativeStartBuild: input.nativeStartBuild === true,
@@ -1446,6 +1477,68 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         // a Start Theme previewed with its own configuration (`vite-dev`).
         const devServer = prepared.devServer ?? framework.preview.devServer;
         const frameworkDevServer = devServer?.kind === "astro-dev";
+        if (frameworkDevServer && framework.id === "astro") {
+          const textSources = input.files.flatMap((file) =>
+            !isBinaryWorkspaceFile(file)
+              ? [{ path: file.path, content: file.content }]
+              : [],
+          );
+          const binaryRefs = input.files.flatMap((file) =>
+            isBinaryWorkspaceFile(file)
+              ? [
+                  {
+                    path: file.path,
+                    digest: file.binary.digest,
+                    sizeBytes: file.binary.sizeBytes,
+                  },
+                ]
+              : [],
+          );
+          const fallbackStores =
+            this.prebuildAssetCacheStore && this.prebuildBlobStore
+              ? null
+              : createDiskPrebuildStores(
+                  path.join(this.workspacesRoot, ".prebuild-cache"),
+                );
+          const prebuildScope =
+            /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(input.previewId)
+              ? input.previewId
+              : createHash("sha256").update(input.previewId).digest("hex");
+          const prebuildOutcome = await ensurePrebuildGeneratedAssets({
+            workspaceRoot: root,
+            files: textSources,
+            binaryFiles: binaryRefs,
+            scope: prebuildScope,
+            ...(input.sourceGeneration !== undefined
+              ? { revisionId: `gen-${input.sourceGeneration}` }
+              : {}),
+            cacheStore:
+              this.prebuildAssetCacheStore ?? fallbackStores!.cacheStore,
+            blobStore: this.prebuildBlobStore ?? fallbackStores!.blobStore,
+            onProgress: (event) => {
+              addLog(event.message);
+              this.onPrebuildProgress?.(event);
+            },
+          });
+          if (
+            prebuildOutcome.status === "refused" ||
+            prebuildOutcome.status === "failed"
+          ) {
+            // As on the cloud transport: `astro dev` never runs `prebuild`.
+            addLog(
+              `PREVIEW_PREBUILD_SKIPPED: ${prebuildOutcome.code}: ${prebuildOutcome.message}`,
+            );
+          }
+          if (prebuildOutcome.status === "cache-hit") {
+            addLog(
+              `PREBUILD_CACHE_HIT: restored ${prebuildOutcome.restoredCount} generated assets in ${prebuildOutcome.elapsedMs}ms (0 puts).`,
+            );
+          } else if (prebuildOutcome.status === "generated") {
+            addLog(
+              `PREBUILD_GENERATED: created ${prebuildOutcome.generatedFiles.length} assets in ${prebuildOutcome.elapsedMs}ms (${prebuildOutcome.r2Ops.puts} puts).`,
+            );
+          }
+        }
         if (input.previewRuntime === "start" || devServer) {
           try {
             // Stamped into the content file before the server starts, so its

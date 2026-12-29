@@ -76,6 +76,9 @@ function largestDeployment(large: Partial<MeteredFile> = {}) {
     writeFile: sink.writeFile,
     exec: async (command: string) => {
       const result = await sink.exec(command);
+      if (command.includes(" secret list ")) {
+        return { ...result, stdout: "[]" };
+      }
       return command.includes("wrangler")
         ? { ...result, stdout: "Current Version ID: 1a2b3c4d-5e6f" }
         : result;

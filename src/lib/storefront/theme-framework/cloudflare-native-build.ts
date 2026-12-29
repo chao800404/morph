@@ -1,3 +1,7 @@
+import { isWorkerFirstList } from "./worker-first";
+import { startWorkersPreset } from "./start-workers-preset";
+import { resolveThemeStartServerEntry } from "../compiler/theme-start-toolchain";
+import { callsCloudflarePlugin } from "./config-source";
 import {
   isIgnoredThemeProjectFile,
   isPackageManagerConfigPath,
@@ -59,7 +63,6 @@ const BINDING_KEYS = [
   "services",
   "vectorize",
   "hyperdrive",
-  "analytics_engine_datasets",
   "ai",
   "browser",
   "workflows",
@@ -80,6 +83,12 @@ export type NativeThemeBuildPlan =
       /** Environment the build runs with. */
       env: Readonly<Record<string, string>>;
       command: readonly string[];
+      /** A validated project-relative entry, never a shell command. */
+      assetScript?: string;
+      /** Optional validated literal Node prebuild scripts executed offline before `command`. */
+      prebuildScripts?: readonly string[];
+      /** Optional post-build official Wrangler Pages Functions compile step. */
+      pagesFunctionsCompile?: Readonly<{ args: readonly string[] }>;
       /** Non-blocking notices for the author, reported with the build. */
       warnings?: readonly NativeBuildWarning[];
     }>
@@ -171,18 +180,180 @@ export function refuseNativeReservedPaths(
     : null;
 }
 
+// Only a Start project already targeting the Cloudflare Vite plugin can
+// use a binding-free default. Never replace a different deployment config.
+function startWorkerDefaults(
+  files: ReadonlyMap<string, string>,
+): string | null {
+  if (files.has("cloudflare.config.ts")) return null;
+  const config = [...files.keys()].find((path) =>
+    /^vite\.config\.(ts|js|mjs)$/.test(path),
+  );
+  if (!config || !callsCloudflarePlugin(files.get(config)!)) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(files.get("package.json") ?? "null");
+  } catch {
+    return null;
+  }
+  if (
+    ![manifest?.dependencies, manifest?.devDependencies].some(
+      (group) => typeof group?.["@cloudflare/vite-plugin"] === "string",
+    )
+  )
+    return null;
+  return JSON.stringify({
+    name: "morph-start",
+    main: resolveThemeStartServerEntry(
+      [...files.keys()].map((path) => ({ path })),
+    ),
+    compatibility_date: "2025-09-02",
+    compatibility_flags: ["nodejs_compat"],
+  });
+}
+
+const DEPLOY_ENV_IDENTITY_KEYS = new Set(["name", "workers_dev", "routes", "route"]);
+
+function canonicalReducedBindings(
+  config: Readonly<Record<string, unknown>>,
+  file: string,
+): { ok: true; hasAny: boolean; bindings: DeclaredSiteBinding[]; signature: string } | NativeBuildRefusal {
+  const bindings: DeclaredSiteBinding[] = [];
+  let hasAny = false;
+  for (const [key, value] of Object.entries(config)) {
+    if (!isWranglerSiteBindingKey(key) || value === undefined) continue;
+    hasAny = true;
+    if (!Array.isArray(value)) {
+      return refuseNativeBuild(
+        "SITE_BINDING_INVALID",
+        `${file} sets ${key} to something that is not a list. Fix "${key}" in ${file}.`,
+      );
+    }
+    for (const [index, entry] of value.entries()) {
+      const admitted = admitWranglerEntry(key, index, entry, file);
+      if ("ok" in admitted) return refuseNativeBuild(admitted.code, admitted.message.slice(admitted.code.length + 2));
+      if (admitted.kind !== "binding") {
+        return refuseNativeBuild(
+          "SITE_BINDING_INVALID",
+          `${file} declares ${key}[${index}] in a shape Morph has not checked.`,
+        );
+      }
+      bindings.push(admitted.binding);
+    }
+  }
+  const sorted = [...bindings].sort((a, b) =>
+    `${a.type}:${a.name}`.localeCompare(`${b.type}:${b.name}`),
+  );
+  return { ok: true, hasAny, bindings: sorted, signature: JSON.stringify(sorted) };
+}
+
+/**
+ * Strips named `env.*` blocks when they differ ONLY in deployment identity
+ * (`name`, `workers_dev`, `routes`, `route`) and/or resource IDs/names/datasets
+ * for identical reduced site bindings (e.g. Atlas's `env.preview` and
+ * `env.production` carrying different D1 UUIDs for the same `PLAYBACK_DB`).
+ * Fails closed with `NATIVE_WRANGLER_ENVIRONMENTS` on any divergence.
+ */
+export function normalizeWranglerEnvironments(
+  wrangler: Readonly<Record<string, unknown>>,
+  file: string,
+):
+  | Readonly<{ ok: true; config: Record<string, unknown>; notices: readonly NativeBuildWarning[] }>
+  | NativeBuildRefusal {
+  if (wrangler.env === undefined) {
+    return { ok: true, config: { ...wrangler }, notices: [] };
+  }
+  if (!isPlainObject(wrangler.env)) {
+    return refuseNativeBuild(
+      "NATIVE_WRANGLER_ENVIRONMENTS",
+      `${file} sets env to something other than an object.`,
+    );
+  }
+  const topBindings = canonicalReducedBindings(wrangler, file);
+  if (!topBindings.ok) return topBindings;
+
+  let expectedSignature = topBindings.hasAny ? topBindings.signature : null;
+  let promotedBindings: DeclaredSiteBinding[] | null = null;
+  for (const [envName, entry] of Object.entries(wrangler.env)) {
+    if (!isPlainObject(entry)) {
+      return refuseNativeBuild(
+        "NATIVE_WRANGLER_ENVIRONMENTS",
+        `${file} env.${envName} must be an object.`,
+      );
+    }
+    for (const key of Object.keys(entry)) {
+      if (!DEPLOY_ENV_IDENTITY_KEYS.has(key) && !isWranglerSiteBindingKey(key)) {
+        return refuseNativeBuild(
+          "NATIVE_WRANGLER_ENVIRONMENTS",
+          `${file} env.${envName}.${key} differs outside deployment identity and site bindings. Move the settings to the top level and remove "env".`,
+        );
+      }
+    }
+    const envBindings = canonicalReducedBindings(entry, `${file} (env.${envName})`);
+    if (!envBindings.ok) return envBindings;
+    if (!envBindings.hasAny) continue;
+    if (expectedSignature === null) {
+      expectedSignature = envBindings.signature;
+      promotedBindings = envBindings.bindings;
+    } else if (envBindings.signature !== expectedSignature) {
+      return refuseNativeBuild(
+        "NATIVE_WRANGLER_ENVIRONMENTS",
+        `${file} env.${envName} declares different binding names, types, or options than the other environments. Keep bindings identical across environments so Morph can map them cleanly.`,
+      );
+    }
+  }
+
+  const next: Record<string, unknown> = { ...wrangler };
+  delete next.env;
+  if (!topBindings.hasAny && promotedBindings) {
+    for (const binding of promotedBindings) {
+      const key = (Object.entries(WRANGLER_SITE_BINDING_KEYS).find(([, type]) => type === binding.type)?.[0]) as
+        | keyof typeof WRANGLER_SITE_BINDING_KEYS
+        | undefined;
+      if (!key) continue;
+      const list = (Array.isArray(next[key]) ? [...(next[key] as unknown[])] : []);
+      if (binding.type === "d1") {
+        list.push({ binding: binding.name, ...(binding.migrationsDir ? { migrations_dir: binding.migrationsDir } : {}) });
+      } else if (binding.type === "r2" || binding.type === "kv" || binding.type === "analytics_engine") {
+        list.push({ binding: binding.name });
+      } else if (binding.type === "send_email") {
+        list.push({
+          name: binding.name,
+          allowed_sender_addresses: [...binding.allowedSenderAddresses],
+          ...(binding.destinationAddress ? { destination_address: binding.destinationAddress } : {}),
+        });
+      } else if (binding.type === "ratelimit") {
+        list.push({ name: binding.name, simple: { limit: binding.limit, period: binding.period } });
+      }
+      next[key] = list;
+    }
+  }
+  return {
+    ok: true,
+    config: next,
+    notices: [
+      {
+        code: "NATIVE_IGNORED_DEPLOY_ENV",
+        message:
+          "Morph uses its own Worker name, domains, and isolated site resources. Named environment targets and resource identifiers are not applied.",
+        path: file,
+      },
+    ],
+  };
+}
+
 /**
  * Morph's copy of the project's Wrangler config, the file the Cloudflare
  * plugin is pointed at, or why the project's config cannot be supplied.
  *
- * The project has exactly one `wrangler.jsonc` or `wrangler.json`; it is read
+ * Where present, a single `wrangler.jsonc` or `wrangler.json` is read
  * as written and declares no binding Morph cannot map.
  *
  * `contract: "start-ssr"` holds the config to the Wrangler key contract
  * (`checkNativeWranglerConfig`, author shape) and writes a copy carrying only
  * what the build may read (`nativeWranglerBuildCopy`). Without it — Astro's
- * planner — the copy is the config as written, exactly as before the
- * contract, so an Astro build's input does not change.
+ * planner — site resources go into the manifest, with no resource ids
+ * supplied to the adapter. Other Astro configs retain their original shape.
  */
 export function planNativeWranglerConfig(
   byPath: ReadonlyMap<string, string>,
@@ -202,17 +373,32 @@ export function planNativeWranglerConfig(
   const wranglerConfigs = WRANGLER_CONFIG_FILES.filter((path) =>
     byPath.has(path),
   );
-  if (wranglerConfigs.length !== 1) {
+  const preset =
+    options.contract === "start-ssr" && !wranglerConfigs.length
+      ? startWorkersPreset(byPath)
+      : null;
+  const defaults = preset
+    ? JSON.stringify({
+        ...preset.worker,
+        main: resolveThemeStartServerEntry([...byPath.keys()].map((path) => ({ path }))),
+      })
+    : options.contract === "start-ssr" && !wranglerConfigs.length
+      ? startWorkerDefaults(byPath)
+      : null;
+  if (!defaults && wranglerConfigs.length !== 1) {
     return refuseNativeBuild(
       "NATIVE_WRANGLER_CONFIG",
       wranglerConfigs.length === 0
-        ? "The project has no wrangler.jsonc."
+        ? options.contract === "start-ssr"
+          ? "Morph could not verify the Cloudflare Vite plugin or find a root wrangler.jsonc or wrangler.json. Configurations generated during a Nitro build or by wrangler deploy are not available at this step. Morph currently requires @cloudflare/vite-plugin for native Start builds."
+          : "The project has no wrangler.jsonc."
         : "The project has both wrangler.jsonc and wrangler.json.",
     );
   }
+  const file = wranglerConfigs[0] ?? NATIVE_WRANGLER_CONFIG_PATH;
   let wrangler: Record<string, unknown>;
   try {
-    const parsed = parseJsonc(byPath.get(wranglerConfigs[0]!)!);
+    const parsed = parseJsonc(defaults ?? byPath.get(file)!);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("not an object");
     }
@@ -224,25 +410,68 @@ export function planNativeWranglerConfig(
     );
   }
   if (options.contract === "start-ssr") {
-    const file = wranglerConfigs[0]!;
+    // Only deployment identities can vary. Never pick an environment or
+    // silently discard bindings, code, variables or runtime options.
+    const deploymentOnly = isPlainObject(wrangler.env) &&
+      Object.values(wrangler.env).every((entry) => isPlainObject(entry) &&
+        Object.keys(entry).every((key) =>
+          ["name", "workers_dev", "routes", "route"].includes(key)));
+    if (deploymentOnly) delete wrangler.env;
+    const retired = retiredClasses(wrangler);
     const refused = checkNativeWranglerConfig(wrangler, {
       shape: "author",
+      allowWorkerFirst: true,
       file,
     });
     if (refused) return refused;
     const copy = nativeWranglerBuildCopy(wrangler, byPath, file);
     if (!copy.ok) return copy;
     const site = declareNativeWranglerSiteBindings(wrangler, file);
+    const notices: NativeBuildWarning[] = site.ok
+      ? site.notices.map((notice) => ({ ...notice, path: file }))
+      : [];
+    if (deploymentOnly)
+      notices.push({
+        code: "NATIVE_IGNORED_DEPLOY_ENV",
+        message: "Morph uses its own Worker name and domains. Named environment deployment targets are not applied.",
+        path: file,
+      });
+    if (retired)
+      notices.push({
+        code: "NATIVE_RETIRED_MIGRATIONS",
+        message:
+          "The original Worker deleted all SQLite classes in this migration history. Morph creates a separate Worker without replaying those migrations.",
+      });
+    if (preset)
+      notices.push({
+        code: "NATIVE_NITRO_WORKERS",
+        message:
+          "Morph uses the Cloudflare Vite plugin for this Nitro cloudflare-module target in the isolated workspace.",
+      });
+    else if (defaults)
+      notices.push({
+        code: "NATIVE_WRANGLER_DEFAULTS",
+        message:
+          "No Wrangler file was provided. Morph uses a binding-free Start Worker with nodejs_compat and compatibility date 2025-09-02.",
+      });
     return {
       ok: true,
       file: {
         path: NATIVE_WRANGLER_CONFIG_PATH,
         content: `${JSON.stringify(copy.config, null, 2)}\n`,
       },
-      ...(site.ok && site.notices.length > 0
-        ? { notices: site.notices.map((notice) => ({ ...notice, path: file })) }
-        : {}),
+      ...(notices.length ? { notices } : {}),
     };
+  }
+  const resources = checkedWranglerResources(wrangler, file);
+  if (resources && !resources.ok) return resources;
+  if (resources) {
+    // Astro 14 must keep its adapter entry point. Strip deployment inputs
+    // without applying Start's entry-point rewriting.
+    for (const key of Object.keys(WRANGLER_SITE_BINDING_KEYS)) delete wrangler[key];
+    delete wrangler.secrets;
+    delete wrangler.account_id;
+    for (const key of WRANGLER_ROUTING_KEYS) delete wrangler[key];
   }
   const declaredBindings = unmappedBindings(wrangler);
   if (declaredBindings.length > 0) {
@@ -257,6 +486,7 @@ export function planNativeWranglerConfig(
       path: NATIVE_WRANGLER_CONFIG_PATH,
       content: `${JSON.stringify(wrangler, null, 2)}\n`,
     },
+    ...(resources ? { notices: resources.notices } : {}),
   };
 }
 
@@ -588,7 +818,11 @@ const WRANGLER_KEY_TABLE: Readonly<
  */
 const PINNED_ADAPTER_DEFAULTS: Readonly<Record<string, readonly unknown[]>> = {
   no_bundle: [true],
-  rules: [[{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }]],
+  // The Cloudflare plugin and Nitro emit the same positive globs in opposite orders.
+  rules: [
+    [{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] }],
+    [{ type: "ESModule", globs: ["**/*.mjs", "**/*.js"] }],
+  ],
   jsx_factory: ["React.createElement"],
   jsx_fragment: ["React.Fragment"],
   python_modules: [{ exclude: ["**/*.pyc"] }],
@@ -718,7 +952,7 @@ function findRemote(value: unknown, at: string): string | null {
  */
 export function checkNativeWranglerConfig(
   config: unknown,
-  options: Readonly<{ shape: NativeWranglerConfigShape; file: string }>,
+  options: Readonly<{ shape: NativeWranglerConfigShape; file: string; allowWorkerFirst?: boolean }>,
 ): NativeBuildRefusal | null {
   const { shape, file } = options;
   if (!isPlainObject(config)) {
@@ -738,6 +972,8 @@ export function checkNativeWranglerConfig(
         `Remove "${key}"`,
       );
     }
+    if (shape === "author" && key === "migrations" && retiredClasses(config))
+      continue;
     const rule = row[shape];
     const refused = checkKey(key, value, rule, options);
     if (refused) return refused;
@@ -844,7 +1080,7 @@ function checkKey(
   key: string,
   value: unknown,
   rule: KeyRule,
-  { shape, file }: Readonly<{ shape: NativeWranglerConfigShape; file: string }>,
+  { shape, file, allowWorkerFirst }: Readonly<{ shape: NativeWranglerConfigShape; file: string; allowWorkerFirst?: boolean }>,
 ): NativeBuildRefusal | null {
   switch (rule.kind) {
     case "ignore":
@@ -929,7 +1165,7 @@ function checkKey(
       }
       return null;
     case "keep":
-      return checkKeptKey(key, value, file);
+      return checkKeptKey(key, value, file, allowWorkerFirst);
   }
 }
 
@@ -937,6 +1173,7 @@ function checkKeptKey(
   key: string,
   value: unknown,
   file: string,
+  allowWorkerFirst = false,
 ): NativeBuildRefusal | null {
   switch (key) {
     case "main":
@@ -955,6 +1192,7 @@ function checkKeptKey(
     case "assets": {
       if (!isPlainObject(value)) return invalidType(file, key, "an object");
       for (const [field, inner] of Object.entries(value)) {
+        if (allowWorkerFirst && field === "run_worker_first" && isWorkerFirstList(inner)) continue;
         if ((ASSET_ROUTING_KEYS as readonly string[]).includes(field)) {
           return contractRefusal(
             "NATIVE_WRANGLER_ASSET_ROUTING",
@@ -989,6 +1227,14 @@ function checkKeptKey(
     case "observability": {
       if (!isPlainObject(value)) return invalidType(file, key, "an object");
       for (const [field, inner] of Object.entries(value)) {
+        if (
+          field === "logs" &&
+          Object.keys(value).length === 1 &&
+          isPlainObject(inner) &&
+          Object.keys(inner).length === 1 &&
+          typeof inner.enabled === "boolean"
+        )
+          continue;
         if (field === "enabled") {
           if (typeof inner !== "boolean") {
             return invalidType(file, "observability.enabled", "true or false");
@@ -1376,7 +1622,10 @@ export function nativeWranglerBuildCopy(
       continue;
     }
     if (key === "observability") {
-      const enabled = (value as Record<string, unknown>).enabled;
+      const settings = value as Record<string, unknown>;
+      const enabled = isPlainObject(settings.logs)
+        ? settings.logs.enabled
+        : settings.enabled;
       copy.observability = enabled === undefined ? {} : { enabled };
       continue;
     }
@@ -1504,9 +1753,14 @@ export async function collectNativeCloudflareArtifact(
     serverConfigPath.lastIndexOf("/"),
   );
   const worker = JSON.parse(serverConfig) as {
+    upload_source_maps?: unknown;
     main?: unknown;
     assets?: { directory?: unknown };
   };
+  // Current Workers plugins emit this flag for Vite source maps. The
+  // deployer disables uploads and server maps are excluded below.
+  if (typeof worker.upload_source_maps === "boolean")
+    delete worker.upload_source_maps;
   const main =
     typeof worker.main === "string"
       ? normalizeRelative(`${serverDir}/${worker.main}`)
@@ -1566,4 +1820,58 @@ export async function collectNativeCloudflareArtifact(
     clientAssetsDirectory: CLIENT_PREFIX,
     sourceDirectories: { server: serverDir, client: clientDir },
   };
+}
+
+// Only one create/delete pair with no surviving class, binding, rename or
+// transfer can be omitted on a fresh Worker. Emitted migrations stay refused.
+function retiredClasses(config: Readonly<Record<string, unknown>>) {
+  const list = config.migrations;
+  if (
+    config.durable_objects !== undefined ||
+    !Array.isArray(list) ||
+    list.length !== 2
+  )
+    return false;
+  const [a, b] = list;
+  if (
+    !isPlainObject(a) ||
+    !isPlainObject(b) ||
+    Object.keys(a).length !== 2 ||
+    Object.keys(b).length !== 2
+  )
+    return false;
+  const created = a.new_sqlite_classes,
+    deleted = b.deleted_classes;
+  return (
+    typeof a.tag === "string" &&
+    typeof b.tag === "string" &&
+    a.tag.trim() !== "" &&
+    b.tag.trim() !== "" &&
+    a.tag !== b.tag &&
+    Array.isArray(created) &&
+    created.length === 1 &&
+    typeof created[0] === "string" &&
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(created[0]) &&
+    Array.isArray(deleted) &&
+    deleted.length === 1 &&
+    created[0] === deleted[0]
+  );
+}
+
+/** Only explicit, top-level Wrangler resources enter the site's declaration.
+ * A config with no resources keeps the original Astro adapter contract. */
+export function checkedWranglerResources(
+  config: Record<string, unknown>,
+  file: string,
+): SiteBindingAdmission | null {
+  if (!Object.keys(config).some(key => isWranglerSiteBindingKey(key) || key === "secrets")) {
+    return null;
+  }
+  if (!config.compatibility_date) {
+    return refuseNativeBuild("NATIVE_BINDINGS_UNMAPPED",
+      `${file} requires a compatibility_date to map site bindings.`);
+  }
+  const error = checkNativeWranglerConfig(config, { shape: "author", file });
+  if (error) return error;
+  return declareNativeWranglerSiteBindings(config, file);
 }

@@ -382,3 +382,28 @@ describe("checkResolvedSiteBindingsAllowed (plan layer)", () => {
     ).toBeNull();
   });
 });
+
+it("keeps Astro Wrangler resources separate across storefronts and reuses each store on rollback", async () => {
+  const { astroWranglerSiteBindings } = await import("../theme-framework/astro-native-build");
+  const declaration = astroWranglerSiteBindings([{
+    path: "wrangler.json",
+    content: JSON.stringify({
+      compatibility_date: "2026-09-01",
+      d1_databases: [{ binding: "DB", database_id: "customer-db" }],
+      kv_namespaces: [{ binding: "CACHE", id: "customer-kv" }],
+      r2_buckets: [{ binding: "OBJECTS", bucket_name: "customer-objects" }],
+      secrets: { required: ["SITE_TOKEN"] },
+    }),
+  }])!;
+  const resolve = (storefrontId: string, provision: boolean) =>
+    resolveSiteBindings({ ...input(declaration.bindings, provision), storefrontId }, deps());
+  const a = await resolve(STOREFRONT, true);
+  const b = await resolve("87654321-abc0-4321-accd-000000000000", true);
+  if (!a.ok || !b.ok) throw new Error("Expected local resources");
+  expect(a.bindings).toHaveLength(3);
+  expect(b.bindings).toHaveLength(3);
+  expect(JSON.stringify([a, b])).not.toContain("customer-");
+  for (const binding of a.bindings) expect(b.bindings).not.toContainEqual(binding);
+  expect(await resolve(STOREFRONT, false)).toMatchObject({ ok: true, bindings: a.bindings });
+  expect(cloudflare.creates).toHaveLength(6);
+});

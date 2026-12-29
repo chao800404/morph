@@ -187,8 +187,7 @@ export function defaultImportCallDeclaresOption(
       }
       let key: string | null;
       if (property.computed) {
-        key =
-          property.key.type === "StringLiteral" ? property.key.value : null;
+        key = property.key.type === "StringLiteral" ? property.key.value : null;
         if (key === null) {
           if (result !== "declared") result = "unverifiable";
           continue;
@@ -200,4 +199,47 @@ export function defaultImportCallDeclaresOption(
     }
   });
   return result;
+}
+
+/** A hint for a missing Wrangler file only. The loader still has to observe
+ * and approve the actual Cloudflare calls in both preview and build. */
+export function callsCloudflarePlugin(source: string): boolean {
+  const program = parseConfig(source);
+  if (program?.type !== "Program") return false;
+  const namespaces = new Set<string>();
+  const names = new Set<string>();
+  for (const node of program.body) {
+    if (
+      node.type !== "ImportDeclaration" ||
+      node.importKind === "type" ||
+      node.source.value !== "@cloudflare/vite-plugin"
+    )
+      continue;
+    for (const spec of node.specifiers) {
+      if (spec.type === "ImportNamespaceSpecifier")
+        namespaces.add(spec.local.name);
+      if (
+        spec.type === "ImportSpecifier" &&
+        spec.importKind !== "type" &&
+        spec.imported.type === "Identifier" &&
+        spec.imported.name === "cloudflare"
+      )
+        names.add(spec.local.name);
+    }
+  }
+  let found = false;
+  visit(program, (node) => {
+    if (
+      node.type === "CallExpression" &&
+      ((node.callee.type === "Identifier" && names.has(node.callee.name)) ||
+        (node.callee.type === "MemberExpression" &&
+          !node.callee.computed &&
+          node.callee.object.type === "Identifier" &&
+          namespaces.has(node.callee.object.name) &&
+          node.callee.property.type === "Identifier" &&
+          node.callee.property.name === "cloudflare"))
+    )
+      found = true;
+  });
+  return found;
 }

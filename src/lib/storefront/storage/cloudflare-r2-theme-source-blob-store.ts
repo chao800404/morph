@@ -49,7 +49,7 @@ export const themeSourcePackKey = (scope: ThemeSourcePackScope) =>
 export class CloudflareR2ThemeSourceBlobStore implements ThemeSourceBlobStore {
   constructor(private readonly r2Bucket?: R2BucketLike) {}
 
-  async putImmutable(blob: ThemeSourceBlob): Promise<void> {
+  async putImmutable(blob: ThemeSourceBlob): Promise<boolean> {
     if (!this.r2Bucket) {
       throw new Error(
         "R2_BUCKET_UNAVAILABLE: Theme source blob storage is not configured.",
@@ -75,7 +75,7 @@ export class CloudflareR2ThemeSourceBlobStore implements ThemeSourceBlobStore {
         sizeBytes: String(bytes.byteLength),
       },
     });
-    if (created !== null) return;
+    if (created !== null) return true;
 
     // A conditional-create collision is only idempotent after verifying the
     // existing object's actual bytes. Metadata alone is not authoritative.
@@ -92,6 +92,7 @@ export class CloudflareR2ThemeSourceBlobStore implements ThemeSourceBlobStore {
         `IMMUTABLE_THEME_SOURCE_OVERWRITE_FORBIDDEN: Blob "${digest}" already contains different content (actual: ${existingDigest}).`,
       );
     }
+    return false;
   }
 
   async hasImmutable(digest: string): Promise<boolean> {

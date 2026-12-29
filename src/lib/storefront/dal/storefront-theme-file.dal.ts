@@ -17,9 +17,16 @@ import {
   storefrontThemes,
   storefronts,
 } from "@/db/storefront.schema";
+import type {
+  ResolvedThemeTextBlobFile,
+  ThemeTextBlobFileWritten,
+} from "../storage/theme-text-blob-commit";
 import {
   isBinaryThemeFile,
+  isBlobBackedThemeFile,
+  isUtf8BlobThemeFile,
   type StorefrontThemeBinaryFileDTO,
+  type StorefrontThemeUtf8BlobFileDTO,
   type StorefrontThemeWorkspaceEntryDTO,
   type StorefrontThemeFileDTO,
   type ThemeSourceRevisionManifest,
@@ -32,7 +39,7 @@ import {
   starterPlanFilesRequiringStartPreview,
 } from "../starter-upgrade-start-preview";
 import { deriveThemeSourceIndex } from "../theme-source-index";
-import { isThemePublicPath } from "../theme-public-files";
+import { requiresPublicAssetUpload } from "../theme-public-files";
 import { paginationOf, type Pagination } from "@/lib/db/server-result";
 import { firstOrNull } from "@/lib/db/single-row";
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
@@ -124,6 +131,19 @@ function mapWorkspaceRowToDTO(row: {
       sizeBytes: row.sizeBytes,
     };
   }
+  if (row.encoding === "utf8-blob") {
+    if (!row.blobDigest || row.sizeBytes === null) {
+      throw new Error(
+        `CORRUPT_UTF8_BLOB_THEME_FILE: "${row.path}" is utf8-blob but has no blob reference.`,
+      );
+    }
+    return {
+      ...common,
+      encoding: "utf8-blob",
+      blobDigest: row.blobDigest,
+      sizeBytes: row.sizeBytes,
+    };
+  }
   return {
     ...common,
     content: row.content,
@@ -131,6 +151,99 @@ function mapWorkspaceRowToDTO(row: {
       ? { lastWriteAttemptId: row.lastWriteAttemptId }
       : {}),
   };
+}
+
+type PackedThemeFileRow = Readonly<{
+  id: string;
+  path: string;
+  content: string;
+  mimeType: string;
+  isEntry: number;
+  version: number;
+  encoding: "utf8" | "binary" | "utf8-blob";
+  blobDigest: string | null;
+  sizeBytes: number | null;
+}>;
+
+const PACKED_MAX_ROWS_PER_STATEMENT = 10; // 3 shared params + 10 * 9 = 93 <= 100 D1 param limit
+const PACKED_MAX_BYTES_PER_STATEMENT = 512 * 1024;
+const _packedUtf8Encoder = new TextEncoder();
+
+function packThemeFileUpserts(
+  storefrontId: string,
+  themeId: string,
+  now: string,
+  rows: readonly PackedThemeFileRow[],
+  upsertOnIdConflict: boolean,
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  let chunk: PackedThemeFileRow[] = [];
+  let chunkBytes = 0;
+
+  const flush = () => {
+    if (chunk.length === 0) return;
+    const binds: unknown[] = [storefrontId, themeId, now];
+    const tuples: string[] = [];
+    for (const r of chunk) {
+      const base = binds.length + 1;
+      tuples.push(
+        `(?${base}, ?1, ?2, ?${base + 1}, ?${base + 2}, ?${base + 3}, ?${base + 4}, ?${base + 5}, ?3, ?3, ?${base + 6}, ?${base + 7}, ?${base + 8}, NULL)`,
+      );
+      binds.push(
+        r.id,
+        r.path,
+        r.content,
+        r.mimeType,
+        r.isEntry,
+        r.version,
+        r.encoding,
+        r.blobDigest,
+        r.sizeBytes,
+      );
+    }
+    const conflictClause = upsertOnIdConflict
+      ? ` ON CONFLICT(\`id\`) DO UPDATE SET
+          \`path\` = excluded.\`path\`,
+          \`content\` = excluded.\`content\`,
+          \`mime_type\` = excluded.\`mime_type\`,
+          \`is_entry\` = excluded.\`is_entry\`,
+          \`version\` = excluded.\`version\`,
+          \`updated_at\` = excluded.\`updated_at\`,
+          \`encoding\` = excluded.\`encoding\`,
+          \`blob_digest\` = excluded.\`blob_digest\`,
+          \`size_bytes\` = excluded.\`size_bytes\`,
+          \`last_write_attempt_id\` = NULL,
+          \`deleted_at\` = NULL
+        WHERE storefront_theme_files.\`storefront_id\` = excluded.\`storefront_id\`
+          AND storefront_theme_files.\`theme_id\` = excluded.\`theme_id\``
+      : "";
+    statements.push(
+      env.DATABASE.prepare(
+        `INSERT INTO storefront_theme_files (
+          id, storefront_id, theme_id, path, content, mime_type,
+          is_entry, version, created_at, updated_at,
+          encoding, blob_digest, size_bytes, last_write_attempt_id
+        ) VALUES ${tuples.join(", ")}${conflictClause}`,
+      ).bind(...binds),
+    );
+    chunk = [];
+    chunkBytes = 0;
+  };
+
+  for (const r of rows) {
+    const rowBytes =
+      r.encoding === "utf8" ? _packedUtf8Encoder.encode(r.content).byteLength : 0;
+    if (
+      chunk.length >= PACKED_MAX_ROWS_PER_STATEMENT ||
+      (chunk.length > 0 && chunkBytes + rowBytes > PACKED_MAX_BYTES_PER_STATEMENT)
+    ) {
+      flush();
+    }
+    chunk.push(r);
+    chunkBytes += rowBytes;
+  }
+  flush();
+  return statements;
 }
 
 function detectThemeMimeType(path: string, mimeType?: string | null) {
@@ -1340,6 +1453,52 @@ export const storefrontThemeFileDal = {
     };
   },
 
+  async getTextBlobFileByPath(
+    storefrontId: string,
+    themeId: string,
+    path: string,
+  ): Promise<StorefrontThemeUtf8BlobFileDTO | null> {
+    const isOwner = await this.verifyOwnership(storefrontId, themeId);
+    if (!isOwner) return null;
+
+    const db = await getDb();
+    const row = firstOrNull(
+      await db
+        .select()
+        .from(storefrontThemeFiles)
+        .where(
+          and(
+            eq(storefrontThemeFiles.storefrontId, storefrontId),
+            eq(storefrontThemeFiles.themeId, themeId),
+            eq(storefrontThemeFiles.path, path),
+            isNull(storefrontThemeFiles.deletedAt),
+            eq(storefrontThemeFiles.encoding, "utf8-blob"),
+          ),
+        )
+        .limit(1),
+    );
+    if (!row) return null;
+    if (!row.blobDigest || row.sizeBytes === null) {
+      throw new Error(
+        `CORRUPT_UTF8_BLOB_THEME_FILE: "${row.path}" is utf8-blob but has no blob reference.`,
+      );
+    }
+    return {
+      id: row.id,
+      storefrontId: row.storefrontId,
+      themeId: row.themeId,
+      path: row.path,
+      encoding: "utf8-blob",
+      blobDigest: row.blobDigest,
+      sizeBytes: row.sizeBytes,
+      mimeType: row.mimeType ?? "text/plain",
+      isEntry: Boolean(row.isEntry),
+      version: row.version ?? 1,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  },
+
   async saveFile(
     storefrontId: string,
     themeId: string,
@@ -1409,6 +1568,7 @@ export const storefrontThemeFileDal = {
       writeAttemptId?: string;
     }>,
     options: {
+      sourceImport?: boolean;
       expectedSourceGeneration: number;
       deletions?: Array<{
         path: string;
@@ -1423,6 +1583,8 @@ export const storefrontThemeFileDal = {
       binaryCopies?: ReadonlyArray<ResolvedThemeBinaryCopy>;
       /** Checked by the store (`planThemeBinaryCommit`); held here to it. */
       binaryFiles?: ReadonlyArray<ResolvedThemeBinaryFile>;
+      /** Checked by the store (`planThemeTextBlobCommit`); held here to it. */
+      textBlobs?: ReadonlyArray<ResolvedThemeTextBlobFile>;
       createRevision?: boolean;
       revisionMessage?: string;
       createdBy?: string;
@@ -1436,6 +1598,7 @@ export const storefrontThemeFileDal = {
     StorefrontThemeFileDTO[] & {
       sourceGeneration?: number;
       binaryFiles?: ThemeBinaryFileWritten[];
+      textBlobs?: ThemeTextBlobFileWritten[];
     }
   > {
     if (!options || typeof options.expectedSourceGeneration !== "number") {
@@ -1447,7 +1610,7 @@ export const storefrontThemeFileDal = {
     // stands in front of. A text file in public/ would be served as it is
     // without any of the byte checks — an SVG without `validateSvg` — so the
     // refusal is held at the write itself, not only at the edge.
-    const publicText = files.find((file) => isThemePublicPath(file.path));
+    const publicText = files.find((file) => requiresPublicAssetUpload(file.path));
     if (publicText) {
       throw new Error(
         `THEME_PUBLIC_FILE_REFUSED: ${publicText.path}: Files in public/ are uploaded, not written as text.`,
@@ -1505,15 +1668,236 @@ export const storefrontThemeFileDal = {
     }
     const binaryCopies = options.binaryCopies ?? [];
     const binaryFiles = options.binaryFiles ?? [];
+    const textBlobs = options.textBlobs ?? [];
     if (
       files.length === 0 &&
       deletions.length === 0 &&
       binaryCopies.length === 0 &&
-      binaryFiles.length === 0
+      binaryFiles.length === 0 &&
+      textBlobs.length === 0
     ) {
       const empty: StorefrontThemeFileDTO[] & { sourceGeneration?: number } =
         [];
       return empty;
+    }
+
+    // Explicit full-site `sourceImport` replace path: OCC ownership guard +
+    // single soft-delete for removed IDs + packed multi-row upserts (<= 93
+    // bound params / <= 512 KiB per statement). Preserves existing file IDs,
+    // created_at, and version + 1 continuity inside ONE atomic D1 batch.
+    // Non-`sourceImport` saves keep the per-file guard path unchanged below.
+    if (options.sourceImport === true && routePathMoves.length === 0 && binaryCopies.length === 0) {
+      const hiddenSourceImport = await prepareAstroHiddenSourceGuard({
+        storefrontId,
+        themeId,
+        framework:
+          framework ?? (await readOwnedThemeFramework(storefrontId, themeId)),
+        prospective: async () =>
+          files.map((file) => ({ path: file.path, content: file.content })),
+      });
+      const nowImport = new Date().toISOString();
+      const packedRows: PackedThemeFileRow[] = [];
+      const keptIds: string[] = [];
+      const savedBinaryImport: ThemeBinaryFileWritten[] = [];
+      const savedTextBlobImport: ThemeTextBlobFileWritten[] = [];
+      const resultInlineImport: StorefrontThemeFileDTO[] = [];
+
+      for (const file of files) {
+        const replaces = !file.expectMissing;
+        if (replaces && (!file.expectedFileId || file.expectedVersion === undefined)) {
+          throw new Error(
+            `INVALID_WRITE_PRECONDITION: "${file.path}" requires either expectedFileId+expectedVersion or expectMissing=true.`,
+          );
+        }
+        const rowId = replaces ? file.expectedFileId! : crypto.randomUUID();
+        const nextVersion = replaces ? file.expectedVersion! + 1 : 1;
+        const mimeType = detectThemeMimeType(file.path, file.mimeType);
+        const isEntry = file.path === "src/pages/index.tsx";
+        if (replaces) keptIds.push(rowId);
+        packedRows.push({
+          id: rowId,
+          path: file.path,
+          content: file.content,
+          mimeType,
+          isEntry: isEntry ? 1 : 0,
+          version: nextVersion,
+          encoding: "utf8",
+          blobDigest: null,
+          sizeBytes: null,
+        });
+        resultInlineImport.push({
+          id: rowId,
+          storefrontId,
+          themeId,
+          path: file.path,
+          content: file.content,
+          mimeType,
+          isEntry,
+          version: nextVersion,
+          createdAt: nowImport,
+          updatedAt: nowImport,
+        });
+      }
+      for (const blob of textBlobs) {
+        const replaces = !blob.expectMissing;
+        if (replaces && (!blob.expectedFileId || blob.expectedVersion === undefined)) {
+          throw new Error(
+            `INVALID_WRITE_PRECONDITION: "${blob.path}" requires either expectedFileId+expectedVersion or expectMissing=true.`,
+          );
+        }
+        const rowId = replaces ? blob.expectedFileId! : crypto.randomUUID();
+        const nextVersion = replaces ? blob.expectedVersion! + 1 : 1;
+        if (replaces) keptIds.push(rowId);
+        packedRows.push({
+          id: rowId,
+          path: blob.path,
+          content: "",
+          mimeType: blob.mimeType,
+          isEntry: 0,
+          version: nextVersion,
+          encoding: "utf8-blob",
+          blobDigest: blob.blobDigest,
+          sizeBytes: blob.sizeBytes,
+        });
+        savedTextBlobImport.push({ path: blob.path, id: rowId, version: nextVersion });
+      }
+      for (const bin of binaryFiles) {
+        const replaces = !bin.expectMissing;
+        if (replaces && (!bin.expectedFileId || bin.expectedVersion === undefined)) {
+          throw new Error(
+            `INVALID_WRITE_PRECONDITION: "${bin.path}" requires either expectedFileId+expectedVersion or expectMissing=true.`,
+          );
+        }
+        const rowId = replaces ? bin.expectedFileId! : crypto.randomUUID();
+        const nextVersion = replaces ? bin.expectedVersion! + 1 : 1;
+        if (replaces) keptIds.push(rowId);
+        packedRows.push({
+          id: rowId,
+          path: bin.path,
+          content: "",
+          mimeType: bin.mimeType,
+          isEntry: 0,
+          version: nextVersion,
+          encoding: "binary",
+          blobDigest: bin.blobDigest,
+          sizeBytes: bin.sizeBytes,
+        });
+        savedBinaryImport.push({ path: bin.path, id: rowId, version: nextVersion });
+      }
+
+      const importStatements: D1PreparedStatement[] = [
+        prepareThemeOwnershipGuard(
+          storefrontId,
+          themeId,
+          options.expectedSourceGeneration,
+        ),
+        ...(hiddenSourceImport ? [hiddenSourceImport.guard] : []),
+        ...(options.requirePreviewRuntime
+          ? [
+              prepareThemePreviewRuntimeGuard(
+                storefrontId,
+                themeId,
+                options.requirePreviewRuntime,
+              ),
+            ]
+          : []),
+        // Soft-delete every previously active row not replaced in place by ID.
+        keptIds.length > 0
+          ? env.DATABASE.prepare(
+              `UPDATE storefront_theme_files
+               SET deleted_at = ?1, updated_at = ?1, last_write_attempt_id = NULL
+               WHERE storefront_id = ?2 AND theme_id = ?3 AND deleted_at IS NULL
+                 AND id NOT IN (SELECT value FROM json_each(?4))`,
+            ).bind(nowImport, storefrontId, themeId, JSON.stringify(keptIds))
+          : env.DATABASE.prepare(
+              `UPDATE storefront_theme_files
+               SET deleted_at = ?1, updated_at = ?1, last_write_attempt_id = NULL
+               WHERE storefront_id = ?2 AND theme_id = ?3 AND deleted_at IS NULL`,
+            ).bind(nowImport, storefrontId, themeId),
+        ...packThemeFileUpserts(storefrontId, themeId, nowImport, packedRows, true),
+      ];
+
+      if (options.createRevision) {
+        importStatements.push(
+          prepareRevisionInsert({
+            storefrontId,
+            themeId,
+            revisionId: crypto.randomUUID(),
+            message:
+              options.revisionMessage ??
+              `Import site source (${packedRows.length} files)`,
+            source: "manual",
+            createdBy: options.createdBy,
+            now: nowImport,
+            sourceGeneration: options.expectedSourceGeneration + 1,
+            sourceManifest: options.sourceManifest,
+            sourceIndex: options.sourceIndex,
+          }),
+        );
+      }
+      importStatements.push(
+        prepareIncrementThemeSourceGeneration(
+          storefrontId,
+          themeId,
+          nowImport,
+          options.sourceIndex,
+        ),
+        env.DATABASE.prepare(
+          `SELECT source_generation FROM storefront_themes
+           WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL`,
+        ).bind(themeId, storefrontId),
+      );
+
+      const batchStartedAt = Date.now();
+      let batchResults: unknown[] = [];
+      try {
+        batchResults = (await env.DATABASE.batch(importStatements)) as unknown[];
+        options.onD1BatchMeta?.({
+          sqlDurationMs: sumD1BatchSqlDurationMs(batchResults),
+          wallMs: Date.now() - batchStartedAt,
+          statements: importStatements.length,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (
+          message.includes("malformed JSON") ||
+          message.includes("constraint") ||
+          message.includes("UNIQUE")
+        ) {
+          const currentGen = await this.getSourceGeneration(storefrontId, themeId);
+          if (
+            currentGen !== null &&
+            currentGen !== options.expectedSourceGeneration
+          ) {
+            throw new Error(
+              `CONFLICT_SOURCE_GENERATION_MISMATCH: Server source generation is ${currentGen}, but expected ${options.expectedSourceGeneration}.`,
+            );
+          }
+          if (await hiddenDraftChangedSince(themeId, hiddenSourceImport)) {
+            throw hiddenDraftChangedError();
+          }
+          throw new Error(
+            `CONFLICT_VERSION_MISMATCH: batch precondition failed. ${message}`,
+          );
+        }
+        throw error;
+      }
+
+      const lastResult = batchResults[batchResults.length - 1] as any;
+      const sourceGeneration = Number(
+        lastResult?.results?.[0]?.source_generation ??
+          lastResult?.[0]?.source_generation ??
+          lastResult?.source_generation ??
+          options.expectedSourceGeneration + 1,
+      );
+      const tagged = resultInlineImport.map((dto) =>
+        Object.assign(dto, { sourceGeneration }),
+      );
+      return Object.assign(tagged, {
+        sourceGeneration,
+        ...(savedBinaryImport.length > 0 ? { binaryFiles: savedBinaryImport } : {}),
+        ...(savedTextBlobImport.length > 0 ? { textBlobs: savedTextBlobImport } : {}),
+      });
     }
 
     // D3 (M3b) D5: on an Astro Theme, judged on the source this write
@@ -1916,6 +2300,102 @@ export const storefrontThemeFileDal = {
       }
     }
 
+    const savedTextBlobs: ThemeTextBlobFileWritten[] = [];
+    for (const file of textBlobs) {
+      const replaces = !file.expectMissing;
+      if (
+        replaces &&
+        (!file.expectedFileId || file.expectedVersion === undefined)
+      ) {
+        throw new Error(
+          `INVALID_WRITE_PRECONDITION: "${file.path}" requires either expectedFileId+expectedVersion or expectMissing=true.`,
+        );
+      }
+      if (replaces) {
+        preconditionStatements.push(
+          env.DATABASE.prepare(
+            `
+            SELECT CASE WHEN EXISTS (
+              SELECT 1 FROM storefront_theme_files
+              WHERE storefront_id = ?1 AND theme_id = ?2 AND path = ?3
+                AND id = ?4 AND version = ?5 AND encoding IN ('utf8', 'utf8-blob')
+                AND deleted_at IS NULL
+            ) THEN 1 ELSE json('') END AS ok
+          `,
+          ).bind(
+            storefrontId,
+            themeId,
+            file.path,
+            file.expectedFileId!,
+            file.expectedVersion!,
+          ),
+        );
+        mutationStatements.push(
+          env.DATABASE.prepare(
+            `
+            UPDATE storefront_theme_files
+            SET content = '', encoding = 'utf8-blob', blob_digest = ?1,
+                size_bytes = ?2, mime_type = ?3, version = version + 1,
+                updated_at = ?4, last_write_attempt_id = NULL
+            WHERE storefront_id = ?5 AND theme_id = ?6 AND path = ?7
+              AND id = ?8 AND version = ?9 AND encoding IN ('utf8', 'utf8-blob')
+              AND deleted_at IS NULL
+          `,
+          ).bind(
+            file.blobDigest,
+            file.sizeBytes,
+            file.mimeType,
+            now,
+            storefrontId,
+            themeId,
+            file.path,
+            file.expectedFileId!,
+            file.expectedVersion!,
+          ),
+        );
+        savedTextBlobs.push({
+          path: file.path,
+          id: file.expectedFileId!,
+          version: file.expectedVersion! + 1,
+        });
+      } else {
+        const newId = crypto.randomUUID();
+        savedTextBlobs.push({ path: file.path, id: newId, version: 1 });
+        preconditionStatements.push(
+          env.DATABASE.prepare(
+            `
+            SELECT CASE WHEN NOT EXISTS (
+              SELECT 1 FROM storefront_theme_files
+              WHERE storefront_id = ?1 AND theme_id = ?2 AND path = ?3
+                AND deleted_at IS NULL
+            ) THEN 1 ELSE json('') END AS ok
+          `,
+          ).bind(storefrontId, themeId, file.path),
+        );
+        mutationStatements.push(
+          env.DATABASE.prepare(
+            `
+            INSERT INTO storefront_theme_files (
+              id, storefront_id, theme_id, path, content, mime_type,
+              is_entry, version, created_at, updated_at,
+              encoding, blob_digest, size_bytes
+            )
+            VALUES (?1, ?2, ?3, ?4, '', ?5, 0, 1, ?6, ?6, 'utf8-blob', ?7, ?8)
+          `,
+          ).bind(
+            newId,
+            storefrontId,
+            themeId,
+            file.path,
+            file.mimeType,
+            now,
+            file.blobDigest,
+            file.sizeBytes,
+          ),
+        );
+      }
+    }
+
     mutationStatements.push(...routeMutationStatements);
 
     const fileMutationStartIndex = 1 + preconditionStatements.length;
@@ -2063,6 +2543,7 @@ export const storefrontThemeFileDal = {
     return Object.assign(resultFiles, {
       sourceGeneration,
       ...(savedBinaryFiles.length > 0 ? { binaryFiles: savedBinaryFiles } : {}),
+      ...(savedTextBlobs.length > 0 ? { textBlobs: savedTextBlobs } : {}),
     });
   },
 
@@ -2107,6 +2588,21 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
   ): Promise<string[] | null> {
+    return (await storefrontThemeFileDal.getLatestRevisionManifestMeta(storefrontId, themeId)).digests;
+  },
+
+  /**
+   * Returns the latest non-deleted revision's `source_manifest` externalAssets
+   * (if any) so unrelated source saves preserve confirmed external assets,
+   * together with known digests in a single D1 query.
+   */
+  async getLatestRevisionManifestMeta(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{
+    digests: string[] | null;
+    externalAssets: ThemeSourceRevisionManifest["externalAssets"] | undefined;
+  }> {
     const row = await env.DATABASE.prepare(
       `
       SELECT source_manifest AS sourceManifest
@@ -2118,12 +2614,14 @@ export const storefrontThemeFileDal = {
     )
       .bind(storefrontId, themeId)
       .first<{ sourceManifest: string | null }>();
-    if (!row?.sourceManifest) return null;
+    if (!row?.sourceManifest) {
+      return { digests: null, externalAssets: undefined };
+    }
     let manifest: unknown;
     try {
       manifest = JSON.parse(row.sourceManifest);
     } catch {
-      return null;
+      return { digests: null, externalAssets: undefined };
     }
     const candidate = manifest as Partial<ThemeSourceRevisionManifest> | null;
     if (
@@ -2132,7 +2630,7 @@ export const storefrontThemeFileDal = {
       candidate.algorithm !== "sha256" ||
       !Array.isArray(candidate.files)
     ) {
-      return null;
+      return { digests: null, externalAssets: undefined };
     }
     const digests: string[] = [];
     for (const file of candidate.files) {
@@ -2140,11 +2638,29 @@ export const storefrontThemeFileDal = {
         typeof file?.digest !== "string" ||
         !/^[a-f0-9]{64}$/.test(file.digest)
       ) {
-        return null;
+        return { digests: null, externalAssets: candidate.externalAssets };
       }
       digests.push(file.digest);
     }
-    return digests;
+    if (Array.isArray(candidate.externalAssets)) {
+      for (const asset of candidate.externalAssets) {
+        if (
+          typeof asset?.digest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(asset.digest)
+        ) {
+          return { digests: null, externalAssets: candidate.externalAssets };
+        }
+        digests.push(asset.digest);
+      }
+    }
+    return {
+      digests,
+      externalAssets:
+        Array.isArray(candidate.externalAssets) &&
+        candidate.externalAssets.length > 0
+          ? candidate.externalAssets
+          : undefined,
+    };
   },
 
   async deleteFile(
@@ -2634,11 +3150,17 @@ export const storefrontThemeFileDal = {
     themeId: string,
   ): Promise<{
     sourceGeneration: number;
+    externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
     entries: StorefrontThemeWorkspaceEntryDTO[];
   } | null> {
     const [themeResult, filesResult] = await env.DATABASE.batch([
       env.DATABASE.prepare(
-        `SELECT t.source_generation AS sourceGeneration
+        `SELECT t.source_generation AS sourceGeneration,
+                (SELECT json_extract(r.source_manifest, '$.externalAssets')
+                 FROM storefront_theme_revisions r
+                 WHERE r.storefront_id = t.storefront_id AND r.theme_id = t.id
+                   AND r.deleted_at IS NULL
+                 ORDER BY r.revision_number DESC LIMIT 1) AS externalAssets
          FROM storefront_themes t
          JOIN storefronts s
            ON s.id = t.storefront_id
@@ -2667,13 +3189,14 @@ export const storefrontThemeFileDal = {
       ).bind(storefrontId, themeId),
     ]);
     const theme = (themeResult?.results ?? [])[0] as
-      { sourceGeneration: number | null } | undefined;
+      { sourceGeneration: number | null; externalAssets?: string | null } | undefined;
     if (!theme || typeof theme.sourceGeneration !== "number") return null;
     const rows = (filesResult?.results ?? []) as Array<
       Parameters<typeof mapWorkspaceRowToDTO>[0]
     >;
     return {
       sourceGeneration: theme.sourceGeneration,
+      ...(theme.externalAssets ? { externalAssets: JSON.parse(theme.externalAssets) } : {}),
       entries: rows.map(mapWorkspaceRowToDTO),
     };
   },
@@ -3001,7 +3524,7 @@ export const storefrontThemeFileDal = {
       documentMoves: routeDocuments.documentMoves,
       prospective: async () =>
         snapshot.flatMap((file) =>
-          isBinaryThemeFile(file)
+          isBlobBackedThemeFile(file)
             ? []
             : [{ path: file.path, content: file.content }],
         ),
@@ -3065,35 +3588,35 @@ export const storefrontThemeFileDal = {
       );
     });
 
-    for (const file of snapshot) {
-      // A binary file comes back as the reference it was: its bytes never
-      // left the immutable blob store, and the revision named them by digest.
-      const binary = isBinaryThemeFile(file) ? file : null;
-      statements.push(
-        env.DATABASE.prepare(
-          `
-          INSERT INTO storefront_theme_files (
-            id, storefront_id, theme_id, path, content, mime_type,
-            is_entry, version, created_at, updated_at,
-            encoding, blob_digest, size_bytes
-          )
-          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?8, ?9, ?10, ?11)
-        `,
-        ).bind(
-          crypto.randomUUID(),
-          storefrontId,
-          themeId,
-          file.path,
-          isBinaryThemeFile(file) ? "" : file.content,
-          file.mimeType,
-          file.isEntry ? 1 : 0,
-          now,
-          binary ? "binary" : "utf8",
-          binary ? binary.blobDigest : null,
-          binary ? binary.sizeBytes : null,
-        ),
-      );
-    }
+    const rollbackRows: PackedThemeFileRow[] = snapshot.map((file) => {
+      if (isBinaryThemeFile(file) || isUtf8BlobThemeFile(file)) {
+        return {
+          id: crypto.randomUUID(),
+          path: file.path,
+          content: "",
+          mimeType: file.mimeType,
+          isEntry: file.isEntry ? 1 : 0,
+          version: 1,
+          encoding: file.encoding,
+          blobDigest: file.blobDigest,
+          sizeBytes: file.sizeBytes,
+        };
+      }
+      return {
+        id: crypto.randomUUID(),
+        path: file.path,
+        content: file.content,
+        mimeType: file.mimeType,
+        isEntry: file.isEntry ? 1 : 0,
+        version: 1,
+        encoding: "utf8",
+        blobDigest: null,
+        sizeBytes: null,
+      };
+    });
+    statements.push(
+      ...packThemeFileUpserts(storefrontId, themeId, now, rollbackRows, false),
+    );
 
     statements.push(
       prepareRevisionInsert({

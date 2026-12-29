@@ -632,22 +632,24 @@ export const storefrontThemeFiles = sqliteTable(
       .references(() => storefrontThemes.id, { onDelete: "cascade" }),
     path: text("path").notNull(), // e.g. "src/components/Hero.tsx", "src/styles/global.css"
     /**
-     * Source text. For a binary file this is always the empty string, kept
-     * only because the column is NOT NULL: its bytes live in the immutable
-     * blob store under `blobDigest`, and nothing may read them from here.
+     * Source text. For a binary or `utf8-blob` file this is always the empty
+     * string, kept only because the column is NOT NULL: its bytes live in the
+     * immutable blob store under `blobDigest`, and nothing may read them from
+     * here.
      */
     content: text("content").notNull(),
     mimeType: text("mime_type").default("text/plain"),
     /**
-     * `utf8` source, or `binary` bytes held in the blob store. A trigger in
-     * the migration refuses a row whose columns disagree with it.
+     * `utf8` inline source, `utf8-blob` UTF-8 text held in the immutable R2
+     * blob store, or `binary` bytes held in the blob store. Triggers in
+     * migration `0059` / `0096` refuse any row whose columns disagree with it.
      */
-    encoding: text("encoding", { enum: ["utf8", "binary"] })
+    encoding: text("encoding", { enum: ["utf8", "binary", "utf8-blob"] })
       .notNull()
       .default("utf8"),
-    /** SHA-256 of a binary file's bytes; null for source text. */
+    /** SHA-256 of a binary or `utf8-blob` file's bytes; null for inline `utf8`. */
     blobDigest: text("blob_digest"),
-    /** Byte length of a binary file; null for source text. */
+    /** Byte length of a binary or `utf8-blob` file; null for inline `utf8`. */
     sizeBytes: integer("size_bytes"),
     isEntry: integer("is_entry", { mode: "boolean" }).default(false),
     version: integer("version").notNull().default(1),
@@ -710,6 +712,20 @@ export const storefrontThemeRevisions = sqliteTable(
         sizeBytes: number;
         mimeType: string;
         isEntry: boolean;
+        encoding?: "binary" | "utf8-blob";
+      }>;
+      externalAssets?: Array<{
+        requestUrl: string;
+        finalUrl: string;
+        kind: "image" | "font" | "font-metadata" | "font-stylesheet";
+        digest: string;
+        sizeBytes: number;
+        mimeType: string;
+        varyUserAgent?: string;
+        width?: number;
+        height?: number;
+        acquiredAt: string;
+        origin: string;
       }>;
     }>(),
     /** Source-derived index for this immutable byte snapshot. */

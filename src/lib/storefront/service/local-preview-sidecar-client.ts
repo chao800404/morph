@@ -4,6 +4,7 @@ import type {
   StartPreviewServerResult,
   ThemePreviewServer,
 } from "@/lib/storefront/compiler/theme-preview-server.types";
+import { EXTERNAL_ASSET_BLOBS_DIR } from "@/lib/storefront/external-assets/external-asset-types";
 import {
   LOCAL_PREVIEW_SIDECAR_DIGEST_HEADER,
   LOCAL_PREVIEW_SIDECAR_PREVIEW_ID_HEADER,
@@ -335,6 +336,38 @@ export class LocalPreviewSidecarClient implements ThemePreviewServer {
           errorMessage: staged.reason,
           logs: [],
         };
+      }
+    }
+    const externalAssets = input.externalAssets ?? [];
+    if (externalAssets.length > 0) {
+      if (!input.loadBinary) {
+        return {
+          ok: false,
+          stage: "preview-sidecar-external-assets",
+          errorMessage:
+            "EXTERNAL_ASSET_LOADER_MISSING: nothing can read the Theme's cached external assets.",
+          logs: [],
+        };
+      }
+      const seenDigests = new Set<string>();
+      for (const asset of externalAssets) {
+        if (seenDigests.has(asset.digest)) continue;
+        seenDigests.add(asset.digest);
+        const blobFile = {
+          path: `${EXTERNAL_ASSET_BLOBS_DIR}/${asset.digest}`,
+          binary: { digest: asset.digest, sizeBytes: asset.sizeBytes },
+        };
+        const staged = await this.stageBinary(input.previewId, blobFile, () =>
+          input.loadBinary!(blobFile.binary, blobFile.path),
+        );
+        if (!staged.ok) {
+          return {
+            ok: false,
+            stage: "preview-sidecar-external-assets",
+            errorMessage: staged.reason,
+            logs: [],
+          };
+        }
       }
     }
     // The start leaves the Worker here. Its host vars are picked again by

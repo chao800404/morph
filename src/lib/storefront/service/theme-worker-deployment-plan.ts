@@ -13,6 +13,18 @@ import {
   readManifestSiteBindings,
 } from "../site-bindings/site-binding-admission";
 import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
+import {
+  isPagesRunWorkerFirstList,
+  isWorkerFirstList,
+} from "../theme-framework/worker-first";
+import {
+  parseStaticHeadersFile,
+  parseStaticRedirectsFile,
+} from "../theme-framework/pages-routing-config";
+import {
+  isValidPagesProtectedRoutes,
+  type PagesProtectedRoute,
+} from "../pages-access-guard";
 import { wranglerImagesBinding } from "../theme-framework/theme-images-binding";
 import { workerConfigCachesPages } from "./theme-worker-page-cache";
 import { checkResolvedSiteBindingsAllowed } from "../site-bindings/site-binding-resolver";
@@ -95,6 +107,21 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
    * reaches the Worker's own assets only, nothing of the platform's.
    */
   assetsBinding?: string;
+  runWorkerFirst?: string[];
+  /** Validated authored static `_headers` text, composed with platform isolation last. */
+  staticHeaders?: string;
+  /** Validated authored static `_redirects` text (Workers-supported statuses). */
+  staticRedirects?: string;
+  /** Native Workers Static Assets 404 handling (translated from `/* /404.html 404`). */
+  notFoundHandling?: "404-page";
+  /** Fail-closed Pages Functions routes requiring Access or staff auth. */
+  protectedRoutes?: readonly PagesProtectedRoute[];
+  /**
+   * Production only, and only when `protectedRoutes` is non-empty: tells the
+   * Pages Functions Access wrapper that Core gates protected routes before
+   * forwarding requests to the Worker (`MORPH_ACCESS_GATED_BY_CORE="1"`).
+   */
+  accessGatedByCore?: true;
   /**
    * What the Wrangler key contract keeps from a native Start build's Worker
    * config (cloudflare-native-build.ts), present only for an artifact whose
@@ -363,6 +390,7 @@ export function planThemeWorkerDeployment(args: {
   if (contract) {
     const refused = checkNativeWranglerConfig(args.workerConfig, {
       shape: "emitted",
+      allowWorkerFirst: true,
       file: NATIVE_EMITTED_WORKER_CONFIG_LABEL,
     });
     if (refused) return fail("INVALID_WORKER_CONFIG", refused.message);
@@ -481,6 +509,54 @@ export function planThemeWorkerDeployment(args: {
   }
 
   const assetsConfig = args.workerConfig.assets;
+  const runWorkerFirst = runtime?.runWorkerFirst;
+  const isAstroNative = args.manifest?.compilerId === NATIVE_ASTRO_COMPILER_ID;
+  if (contract && JSON.stringify(runWorkerFirst) !== JSON.stringify(
+    isRecord(assetsConfig) ? assetsConfig.run_worker_first : undefined
+  )) return fail("INVALID_WORKER_CONFIG", "Worker-first routes differ from the sealed manifest.");
+  if (isAstroNative && runWorkerFirst !== undefined) {
+    if (!isPagesRunWorkerFirstList(runWorkerFirst)) {
+      return fail("INVALID_WORKER_CONFIG", "Invalid Astro Pages Worker-first routes.");
+    }
+    if (
+      JSON.stringify(runWorkerFirst) !==
+      JSON.stringify(isRecord(assetsConfig) ? assetsConfig.run_worker_first : undefined)
+    ) {
+      return fail("INVALID_WORKER_CONFIG", "Worker-first routes differ from the sealed manifest.");
+    }
+  }
+  if (!contract && !isAstroNative && runWorkerFirst !== undefined) {
+    return fail("INVALID_WORKER_CONFIG", "Unexpected Worker-first routes.");
+  }
+  if (contract && runWorkerFirst !== undefined && !isWorkerFirstList(runWorkerFirst)) {
+    return fail("INVALID_WORKER_CONFIG", "Invalid Start Worker-first routes.");
+  }
+  const staticHeaders = runtime?.staticHeaders;
+  if (staticHeaders !== undefined) {
+    if (typeof staticHeaders !== "string" || !parseStaticHeadersFile(staticHeaders).ok) {
+      return fail("INVALID_WORKER_CONFIG", "Invalid static _headers configuration in manifest.");
+    }
+  }
+  const staticRedirects = runtime?.staticRedirects;
+  if (staticRedirects !== undefined) {
+    if (typeof staticRedirects !== "string" || !parseStaticRedirectsFile(staticRedirects).ok) {
+      return fail("INVALID_WORKER_CONFIG", "Invalid static _redirects configuration in manifest.");
+    }
+  }
+  const notFoundHandling = runtime?.notFoundHandling;
+  if (notFoundHandling !== undefined) {
+    if (notFoundHandling !== "404-page") {
+      return fail("INVALID_WORKER_CONFIG", "Invalid notFoundHandling setting in manifest.");
+    }
+    const emittedNotFound = isRecord(assetsConfig) ? assetsConfig.not_found_handling : undefined;
+    if (emittedNotFound !== "404-page") {
+      return fail("INVALID_WORKER_CONFIG", "assets.not_found_handling differs from the sealed manifest.");
+    }
+  }
+  const protectedRoutes = runtime?.protectedRoutes;
+  if (protectedRoutes !== undefined && !isValidPagesProtectedRoutes(protectedRoutes)) {
+    return fail("INVALID_WORKER_CONFIG", "Invalid protectedRoutes metadata in manifest.");
+  }
   const assetsBinding = isRecord(assetsConfig)
     ? assetsConfig.binding
     : undefined;
@@ -611,6 +687,14 @@ export function planThemeWorkerDeployment(args: {
               ...THEME_WORKER_PLATFORM_COMPATIBILITY_FLAGS,
             ],
           }
+        : {}),
+      ...(runWorkerFirst ? { runWorkerFirst } : {}),
+      ...(staticHeaders !== undefined ? { staticHeaders } : {}),
+      ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+      ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
+      ...(protectedRoutes !== undefined ? { protectedRoutes } : {}),
+      ...(args.target === "production" && protectedRoutes && protectedRoutes.length > 0
+        ? { accessGatedByCore: true as const }
         : {}),
       ...(assetsBinding ? { assetsBinding } : {}),
       ...(contract ? { native: nativeSettings(args.workerConfig) } : {}),

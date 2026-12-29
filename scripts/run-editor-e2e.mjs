@@ -816,6 +816,8 @@ function settlesWithin(promise, ms) {
 
 /** The one teardown, once it has started. See `cleanUp`. */
 let teardown = null;
+// A signal may start teardown before the suite's finally block runs.
+let sidecarSwap = null;
 
 /** Files the teardown copies out of the state directory before removing it. */
 const keptAfterTeardown = [];
@@ -946,6 +948,9 @@ async function runTeardown() {
         stopResults.set(result.value.pid, result.value.stopped);
       }
     }
+    // The swap can still be writing a refusal after the old process exits.
+    // Drain that writer before removing its state directory.
+    await sidecarSwap?.close();
     started.length = 0;
 
     // After the children are gone, so a container a stopping dev server was about
@@ -1580,7 +1585,7 @@ function openSidecarSwap({ swap, report, secrets, oldSidecar }) {
   const cancelled = () => closed || teardown !== null;
 
   async function answer(requestId, kind, body) {
-    if (!stateDir) return;
+    if (!stateDir || teardown !== null) return;
     const name = `sidecar-swap.${requestId}.${kind}`;
     try {
       // Whole or not at all: the spec never reads half an answer.
@@ -1743,6 +1748,7 @@ function openSidecarSwap({ swap, report, secrets, oldSidecar }) {
       MORPH_E2E_SIDECAR_SWAP_TIMEOUT_MS: String(swap.timeoutMs),
     },
     async close() {
+      if (closed) return inflight;
       closed = true;
       clearInterval(timer);
       await inflight;
@@ -2211,7 +2217,7 @@ async function main() {
   // This existing log is the runner's boundary: dependency messages from Vite
   // before Playwright is launched are startup work and are not late events.
   suiteStarted = true;
-  const sidecarSwap = swap
+  sidecarSwap = swap
     ? openSidecarSwap({
         swap,
         report,

@@ -1,3 +1,12 @@
+import {
+  isPagesRunWorkerFirstList,
+  isWorkerFirstList,
+} from "../theme-framework/worker-first";
+import {
+  parseStaticHeadersFile,
+  parseStaticRedirectsFile,
+} from "../theme-framework/pages-routing-config";
+import { isValidPagesProtectedRoutes } from "../pages-access-guard";
 import { artifactStorageKey } from "./artifact-storage-key.mjs";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
@@ -662,8 +671,53 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     const withStaticPages = staticPages.length > 0
       ? { ...runtime, staticPages, ...(publicHtml?.length ? { publicHtml } : {}) }
       : runtime;
+    const runWorkerFirst = runtimeMetadata?.runWorkerFirst;
+    const validRunWorkerFirst =
+      buildInput.compilerId === NATIVE_START_COMPILER_ID
+        ? isWorkerFirstList(runWorkerFirst)
+        : buildInput.compilerId === NATIVE_ASTRO_COMPILER_ID
+          ? isPagesRunWorkerFirstList(runWorkerFirst)
+          : false;
+    if (runWorkerFirst !== undefined && (
+      runtime.kind !== "cloudflare-worker" || !validRunWorkerFirst
+    )) throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: invalid Worker-first routes.");
+    const staticHeaders = runtimeMetadata?.staticHeaders;
+    if (staticHeaders !== undefined) {
+      if (typeof staticHeaders !== "string" || runtime.kind !== "cloudflare-worker") {
+        throw new Error("STATIC_HEADERS_INVALID: invalid staticHeaders metadata.");
+      }
+      const checked = parseStaticHeadersFile(staticHeaders);
+      if (!checked.ok) throw new Error(checked.message);
+    }
+    const staticRedirects = runtimeMetadata?.staticRedirects;
+    if (staticRedirects !== undefined) {
+      if (typeof staticRedirects !== "string" || runtime.kind !== "cloudflare-worker") {
+        throw new Error("STATIC_REDIRECTS_INVALID: invalid staticRedirects metadata.");
+      }
+      const checked = parseStaticRedirectsFile(staticRedirects);
+      if (!checked.ok) throw new Error(checked.message);
+    }
+    const notFoundHandling = runtimeMetadata?.notFoundHandling;
+    if (notFoundHandling !== undefined) {
+      if (runtime.kind !== "cloudflare-worker" || notFoundHandling !== "404-page") {
+        throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: invalid notFoundHandling metadata.");
+      }
+    }
+    const protectedRoutes = runtimeMetadata?.protectedRoutes;
+    if (protectedRoutes !== undefined) {
+      if (runtime.kind !== "cloudflare-worker" || !isValidPagesProtectedRoutes(protectedRoutes)) {
+        throw new Error("INVALID_PROTECTED_ROUTES: invalid protectedRoutes metadata.");
+      }
+    }
+    const pagesExtras = {
+      ...(runWorkerFirst ? { runWorkerFirst } : {}),
+      ...(staticHeaders !== undefined ? { staticHeaders } : {}),
+      ...(staticRedirects !== undefined ? { staticRedirects } : {}),
+      ...(notFoundHandling !== undefined ? { notFoundHandling } : {}),
+      ...(protectedRoutes !== undefined ? { protectedRoutes } : {}),
+    };
     const canonicalRuntime = withNativeProof(
-      withStaticPages,
+      Object.keys(pagesExtras).length > 0 ? { ...withStaticPages, ...pagesExtras } : withStaticPages,
       runtimeMetadata?.nativeProof,
       buildInput.compilerId,
       new Set(validatedFiles.map((file) => file.relPath)),

@@ -84,9 +84,21 @@ describe("the preview's local stand-ins", () => {
       ],
       kv_namespaces: [{ binding: "USAGE", id: `${PREVIEW_LOCAL_RESOURCE_PREFIX}-usage` }],
       r2_buckets: [{ binding: "UPLOADS", bucket_name: `${PREVIEW_LOCAL_RESOURCE_PREFIX}-uploads` }],
+      analytics_engine_datasets: [],
       send_email: [{ name: "EMAIL", allowed_sender_addresses: ["noreply@mail.showtrue.com.tw"] }],
       ratelimits: [{ name: "AI_RATE_LIMIT", namespace_id: "5", simple: { limit: 30, period: 60 } }],
     });
+  });
+
+  it("gives analytics_engine a local stand-in without leaking owner dataset names", () => {
+    const aeConfig = previewLocalBindingsWranglerConfig({
+      bindings: [{ name: "AGENT_LOG", type: "analytics_engine" }],
+      secrets: [],
+      ignoredRoutingKeys: [],
+    });
+    expect(aeConfig.analytics_engine_datasets).toEqual([
+      { binding: "AGENT_LOG", dataset: `${PREVIEW_LOCAL_RESOURCE_PREFIX}-agent-log` },
+    ]);
   });
 
   it("never names a remote resource, an account or a secret", () => {

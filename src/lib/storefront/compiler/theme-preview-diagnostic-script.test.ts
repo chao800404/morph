@@ -711,3 +711,9 @@ describe("a page whose burst of module reads was only partly interrupted", () =>
     });
   });
 });
+
+it("removes its bootstrap node before React matches the author's head scripts", () => {
+  const remove = vi.fn();
+  runInPage({ document: { currentScript: { remove } } });
+  expect(remove).toHaveBeenCalledOnce();
+});

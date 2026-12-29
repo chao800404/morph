@@ -343,3 +343,374 @@ describe("the project's own settings of its package manager", () => {
     ).toBe("accepted");
   });
 });
+
+describe("pnpm lockfile layouts", () => {
+  const header = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm: {specifier: 12.9.1, version: 12.9.1}
+packages:
+  pnpm@12.9.1:
+    resolution: {integrity: sha512-abc}
+snapshots:
+  pnpm@12.9.1: {}
+---
+`;
+  const two = (prefix = header, version = "12.9.1") =>
+    project("pnpm", {
+      manifest: { packageManager: "pnpm@" + version },
+      lockfile: (source) => prefix + source,
+    });
+
+  it("checks pnpm 12's manager and project documents separately, installing the original bytes", () => {
+    const install = installed(two());
+    expect(installed(project("pnpm", { lockfile: (s) => header + s })).manager?.version).toBe("12.9.1");
+    expect(install.lockfile).toBe(header + MANAGED_LOCKFILES.pnpm.content);
+    expect(install.manager?.version).toBe("12.9.1");
+    expect(install.packageNames).not.toContain("pnpm");
+    expect(install.packageNames).toContain("astro");
+    expect(refusal(two(header, "12.9.2"))).toMatch(/LOCKFILE_UNSUPPORTED/);
+    for (const invalid of [
+      header + header,
+      header.replace("configDependencies: {}", "configDependencies: {hook: 1}"),
+      header.replace("sha512-abc", ""),
+      header.replace("integrity: sha512-abc", "tarball: 'file:./pnpm'"),
+      header.replace("packages:", "packages:\n  'other@1': {}"),
+    ])
+      expect(refusal(two(invalid))).toMatch(/LOCKFILE_UNSUPPORTED/);
+  });
+
+  it("reads pnpm 8 package keys and peer variants without flattening the dependency graph", () => {
+    const source = `lockfileVersion: '6.0'
+dependencies:
+  alias: {specifier: 'npm:lib@1.0.0', version: /lib@1.0.0}
+packages:
+  /lib@1.0.0:
+    resolution: {integrity: sha512-abc}
+  /@scope/pkg@2.0.0(react@18.0.0):
+    resolution: {integrity: sha512-abc}
+    dependencies: {lib: 1.0.0}
+  /@scope/pkg@2.0.0(react@19.0.0):
+    resolution: {integrity: sha512-abc}
+    dependencies: {lib: 1.0.0}
+`;
+    const read = readThemeLockfile("pnpm", source);
+    if (!read.ok) throw new Error(read.detail);
+    expect(read.packages.find((p) => p.name === "@scope/pkg")).toMatchObject({
+      version: "2.0.0",
+      copies: 2,
+    });
+    expect(read.packages.find((p) => p.installedAs === "alias")?.name).toBe(
+      "lib",
+    );
+    expect(
+      read.packages.find((p) => p.name === "@scope/pkg")?.dependency("lib"),
+    ).toContain("1.0.0");
+    expect(
+      readThemeLockfile("pnpm", source.replace("/lib@1.0.0}", "link:../lib}")),
+    ).toMatchObject({ ok: false, reason: "local" });
+  });
+});
+
+describe("pnpm adapter supply", () => {
+  const files = (hoist: boolean, legacy: boolean) =>
+    project("pnpm", {
+      manifest: { dependencies: { astro: "7.5.2", ms: "2.1.3" } },
+      files: hoist ? [{ path: ".npmrc", content: "node-linker=hoisted" }] : [],
+      lockfile: () => `lockfileVersion: '${legacy ? "6.0" : "9.0"}'
+packages:
+  ${legacy ? "/" : ""}astro@7.5.2:
+    resolution: {integrity: sha512-abc}
+  ${legacy ? "/" : ""}vite@8.4.4:
+    resolution: {integrity: sha512-abc}
+  ${legacy ? "/" : ""}ms@2.1.3:
+    resolution: {integrity: sha512-abc}
+`,
+    });
+  it.each([false, true])(
+    "only supplies a missing adapter to an explicitly hoisted tree (legacy %s)",
+    (legacy) => {
+      expect(refusal(files(false, legacy))).toContain("@astrojs/cloudflare");
+      const install = installed(files(true, legacy));
+      expect(install.suppliedPackages).toEqual(["@astrojs/cloudflare"]);
+      expect(install.supplyFrom).toBeTruthy();
+      if (legacy) expect(install.manager?.version).toBe("8.15.9");
+    },
+  );
+});
+
+describe("alternate Cloudflare dependency sets", () => {
+  function astroFiles(newer: boolean, consumer = "prettier-plugin-astro") {
+    const astro = newer ? "7.5.2" : "7.4.12";
+    const compiler = newer ? "0.6.0" : "0.5.2";
+    const vite = newer ? "8.4.4" : "8.3.7";
+    const ids = [
+      "ms@2.1.3",
+      `astro@${astro}`,
+      `vite@${vite}`,
+      "@astrojs/compiler-rs@0.5.2",
+    ];
+    if (newer) ids.push("@astrojs/compiler-rs@0.6.0", consumer + "@1.1.2");
+    return project("pnpm", {
+      manifest: { dependencies: { astro, ms: "2.1.3" }, devDependencies: {} },
+      lockfile: () => `lockfileVersion: '9.0'
+packages:
+${ids.map((id) => "  '" + id + "': {resolution: {integrity: sha512-test}}").join("\n")}
+snapshots:
+  astro@${astro}:
+    dependencies: {vite: ${vite}, '@astrojs/compiler-rs': ${compiler}}
+  ${consumer}@1.1.2:
+    dependencies: {'@astrojs/compiler-rs': 0.5.2}
+`,
+    });
+  }
+  it.each([false, true])(
+    "supplies an adapter without swapping pnpm's Vite (%s)",
+    (newer) => {
+      const files = astroFiles(newer);
+      expect(installed(files).suppliedPackages).toEqual([
+        "@astrojs/cloudflare",
+      ]);
+      expect(
+        refusal(
+          files.map((file) => ({
+            ...file,
+            content: file.content.replace("vite: 8.", "vite: 9."),
+          })),
+        ),
+      ).not.toBe("accepted");
+    },
+  );
+  it("accepts the locked Astro 7.4.12 npm version set with pnpm too, without mixing pairs", () => {
+    const files = (vite: string, compiler: string) =>
+      astroFiles(false).map((file) => ({
+        ...file,
+        content: file.content.replaceAll("8.3.7", vite).replaceAll("0.5.2", compiler),
+      }));
+    expect(installed(files("8.3.8", "0.5.3")).suppliedPackages).toEqual([
+      "@astrojs/cloudflare",
+    ]);
+    expect(refusal(files("8.3.7", "0.5.3"))).not.toBe("accepted");
+    expect(refusal(files("8.3.8", "0.5.2"))).not.toBe("accepted");
+  });
+
+  it("does not treat an arbitrary compiler consumer as a formatter", () => {
+    expect(refusal(astroFiles(true, "runtime"))).toContain("compiler-rs");
+  });
+
+  function lockedStartPlan(deps: Record<string, string>, config?: string) {
+    const entries = Object.entries(deps);
+    const files = [
+      ...(config ? [{ path: "vite.config.ts", content: config }] : []),
+      {
+        path: "package.json",
+        content: JSON.stringify({ dependencies: deps }),
+      },
+      {
+        path: "pnpm-lock.yaml",
+        content:
+          [
+            "lockfileVersion: '9.0'",
+            "importers:",
+            "  .:",
+            "    dependencies:",
+            ...entries.map(
+              ([k, v]) =>
+                "      '" +
+                k +
+                "': {specifier: " +
+                v +
+                ", version: " +
+                v +
+                "}",
+            ),
+            "packages:",
+            ...entries.map(
+              ([k, v]) =>
+                "  '" +
+                k +
+                "@" +
+                v +
+                "': {resolution: {integrity: sha512-test}}",
+            ),
+            "snapshots:",
+            ...entries.map(([k, v]) => "  '" + k + "@" + v + "': {}"),
+          ].join("\n") + "\n",
+      },
+    ];
+    return planThemeDependencyInstall(
+      files,
+      selectThemeToolchain("tanstack-start", files),
+    );
+  }
+  it("binds the pnpm Nitro graph to one literal Cloudflare module target", () => {
+    const deps = {
+      "@tanstack/react-start": "1.167.13",
+      "@tanstack/react-router": "1.168.8",
+      "@tanstack/router-core": "1.168.7",
+      "@tanstack/router-plugin": "1.167.9",
+      "@tanstack/start-server-core": "1.167.7",
+      "@tanstack/start-client-core": "1.167.7",
+      "@tanstack/react-start-client": "1.166.23",
+      "@tanstack/react-start-server": "1.166.23",
+      "@tanstack/start-plugin-core": "1.167.14",
+      "@vitejs/plugin-react": "6.0.1",
+      react: "19.2.4",
+      "react-dom": "19.2.4",
+      vite: "8.0.3",
+      nitro: "3.0.260311-beta",
+      rolldown: "1.0.0-rc.12",
+      rollup: "4.59.0",
+      wrangler: "4.107.1",
+    };
+    const config = 'import {nitro} from "nitro/vite";export default {plugins:[nitro({preset:"cloudflare-module",cloudflare:{wrangler:{name:"app",compatibility_date:"2026-07-02"}}})]}';
+    expect(lockedStartPlan(deps, config)).toMatchObject({
+      ok: true, install: { alternateStartVite: "8.0.3" },
+    });
+    for (const plan of [
+      lockedStartPlan(deps),
+      lockedStartPlan(deps, config.replace("cloudflare-module", "node-server")),
+      lockedStartPlan(deps, config.replace('name:"app"', 'name:"app",vars:{}')),
+      lockedStartPlan({ ...deps, nitro: "3.0.0" }, config),
+      lockedStartPlan({ ...deps, vite: "8.0.4" }, config),
+    ]) expect(plan).toMatchObject({ ok: true, install: null });
+  });
+
+  it("certifies the pnpm Start 1.159 and Vite 7 set only as a unit", () => {
+    const testGraph = (change: Record<string, string>) => {
+      const deps = {
+        "@tanstack/react-start": "1.159.5",
+        "@tanstack/react-router": "1.159.5",
+        "@tanstack/router-core": "1.159.4",
+        "@tanstack/router-plugin": "1.159.5",
+        "@tanstack/start-server-core": "1.159.4",
+        "@tanstack/start-client-core": "1.159.4",
+        "@tanstack/react-start-client": "1.159.5",
+        "@tanstack/react-start-server": "1.159.5",
+        "@tanstack/start-plugin-core": "1.159.5",
+        "@cloudflare/vite-plugin": "1.45.0",
+        rollup: "4.57.1",
+        react: "19.2.4",
+        "react-dom": "19.2.4",
+        vite: "7.3.1",
+        wrangler: "4.111.0",
+        ...change,
+      };
+      return lockedStartPlan(deps);
+    };
+    expect(testGraph({})).toMatchObject({
+      ok: true,
+      install: { alternateStartVite: "7.3.1" },
+    });
+    const variants: Record<string, string>[] = [
+      { rollup: "4.57.2" },
+      { vite: "7.3.2" },
+      { "@tanstack/start-client-core": "1.159.3" },
+    ];
+    for (const change of variants) {
+      expect(testGraph(change)).toMatchObject({
+        ok: true,
+        install: null,
+        notUsed: { code: "UNSUPPORTED_THEME_TOOLCHAIN" },
+      });
+    }
+  });
+  function bunPlan(server = "1.169.45", nested = "4.168.0") {
+    const deps = {
+      "@cloudflare/vite-plugin": "1.70.2",
+      "@tanstack/react-start": "1.169.7",
+      "@tanstack/router-plugin": "1.169.0",
+      "@tanstack/router-core": "1.171.39",
+      "@tanstack/react-router": "1.170.46",
+      vite: "8.4.0",
+      wrangler: "4.169.0",
+      react: "19.3.1",
+      "react-dom": "19.3.1",
+      "@tanstack/start-server-core": server,
+    };
+    const packages = Object.fromEntries(
+      Object.entries(deps).map(([name, v]) => [
+        name,
+        [name + "@" + v, "", {}, "sha512-test"],
+      ]),
+    );
+    packages["@cloudflare/vite-plugin/wrangler"] = [
+      "wrangler@" + nested,
+      "",
+      {},
+      "sha512-test",
+    ];
+    const files = [
+      { path: "package.json", content: JSON.stringify({ dependencies: deps }) },
+      {
+        path: "bun.lock",
+        content: JSON.stringify({
+          lockfileVersion: 1,
+          workspaces: { "": {} },
+          packages,
+        }),
+      },
+    ];
+    return planThemeDependencyInstall(
+      files,
+      selectThemeToolchain("tanstack-start", files),
+    );
+  }
+  it("keeps the plugin CLI distinct from Bun's root CLI", () => {
+    expect(bunPlan()).toMatchObject({ ok: true, install: { mode: "install" } });
+    expect(bunPlan("1.169.44")).toMatchObject({ ok: true, install: null });
+    expect(bunPlan(undefined, "4.166.0")).toMatchObject({
+      ok: true,
+      install: null,
+    });
+  });
+});
+
+describe("frozen pnpm Astro 5 static projects", () => {
+  const source = (output = "static") => [
+    { path: "astro.config.mjs", content: 'export default { output: "' + output + '" }' },
+    { path: "package.json", content: '{"dependencies":{"astro":"5.0.5","ms":"2.1.3"}}' },
+    {
+      path: "pnpm-lock.yaml",
+      content: `lockfileVersion: '6.0'
+packages:
+  /ms@2.1.3:
+    resolution: {integrity: sha512-test}
+  /astro@5.0.5:
+    resolution: {integrity: sha512-test}
+    dependencies: {vite: 6.0.3, '@astrojs/compiler': 2.10.3}
+  /vite@6.0.3:
+    resolution: {integrity: sha512-test}
+  /rollup@4.28.1:
+    resolution: {integrity: sha512-test}
+  /@astrojs/compiler@2.10.3:
+    resolution: {integrity: sha512-test}
+  /@astrojs/compiler@2.7.0:
+    resolution: {integrity: sha512-test}
+  /astro-eslint-parser@0.16.3:
+    resolution: {integrity: sha512-test}
+    dependencies: {'@astrojs/compiler': 2.7.0}
+  /astrojs-compiler-sync@0.3.5:
+    resolution: {integrity: sha512-test}
+    dependencies: {'@astrojs/compiler': 2.7.0}
+`,
+    },
+  ];
+
+  it("keeps the project's static renderer and rejects server routes and drift", () => {
+    expect(installed(source()).manager?.version).toBe("8.15.9");
+    expect(refusal(source("server"))).not.toBe("accepted");
+    for (const [from, to] of [
+      ["vite: 6.0.3", "vite: 6.0.4"],
+      ["compiler': 2.10.3", "compiler': 2.7.0"],
+      ["/rollup@4.28.1", "/rollup@4.28.2"],
+    ] as const) {
+      expect(refusal(source().map((file) => ({
+        ...file, content: file.content.replace(from, to),
+      })))).not.toBe("accepted");
+    }
+  });
+});

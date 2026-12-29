@@ -1,5 +1,13 @@
+import { runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
+import {
+  EXTERNAL_ASSET_BLOBS_DIR,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+  externalAssetPreloadSource,
+  serializeOfflineExternalAssetsManifest,
+} from "../external-assets/external-asset-offline-replay";
 import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
   BUILD_PUBLIC_FILES_NODE_OPTION,
@@ -79,6 +87,7 @@ import {
 } from "../theme-framework";
 import {
   shortToolchainId,
+  SANDBOX_PLATFORM_WRANGLER_BIN,
   themeToolchainById,
   unregisteredToolchainRefusal,
   type ThemeToolchain,
@@ -285,6 +294,8 @@ function getMimeType(filePath: string): string {
       return "audio/mpeg";
     case ".wav":
       return "audio/wav";
+    case ".webm":
+      return "video/webm";
     case ".ogg":
       return "audio/ogg";
     case ".m4a":
@@ -692,9 +703,20 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
 
-    // Binary files: the same containment, and something to read them with.
+    // Binary and large UTF-8 text-blob files: the same containment, and something to read them with.
     const binaryFiles = input.binaryFiles ?? [];
-    for (const file of binaryFiles) {
+    const textBlobFiles = input.textBlobFiles ?? [];
+    const externalAssets = input.externalAssets ?? [];
+    const externalAssetBlobs = [
+      ...new Map(
+        externalAssets.map((asset) => [
+          asset.digest,
+          { digest: asset.digest, sizeBytes: asset.sizeBytes },
+        ]),
+      ).values(),
+    ];
+    const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
+    for (const file of blobBackedFiles) {
       const refusal = refuseThemeWorkspacePath(file.path);
       if (refusal) {
         addLog("error", refusal);
@@ -711,15 +733,23 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
     }
     const readBinaryFile = input.readBinaryFile;
-    if (binaryFiles.length > 0 && !readBinaryFile) {
+    if (
+      (blobBackedFiles.length > 0 || externalAssets.length > 0) &&
+      !readBinaryFile
+    ) {
       const msg =
-        "BINARY_LOADER_MISSING: The build holds binary files but nothing can read their bytes.";
+        externalAssets.length > 0 && blobBackedFiles.length === 0
+          ? "EXTERNAL_ASSET_LOADER_MISSING: The build holds cached external assets but nothing can read their bytes."
+          : "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.";
       addLog("error", msg);
       return {
         success: false,
         errorMessage: msg,
         diagnosticsJson: {
-          stage: "binary-files",
+          stage:
+            externalAssets.length > 0 && blobBackedFiles.length === 0
+              ? "external-assets"
+              : "binary-files",
           errors: [{ severity: "error", message: msg }],
         },
         logs,
@@ -848,7 +878,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const dependencyStart = Date.now();
       const binaries = readBuildBinaries(
         sandboxSession,
-        binaryFiles,
+        [...blobBackedFiles, ...externalAssetBlobs],
         this.sourceBlobKey,
       );
       if (dependencyInstall) {
@@ -1008,7 +1038,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const prepared = themeFramework(input.framework).planWorkspace({
         files: [
           ...input.files,
-          ...binaryFiles.map((file) => ({
+          ...blobBackedFiles.map((file) => ({
             path: file.path,
             binary: { digest: file.digest, sizeBytes: file.sizeBytes },
           })),
@@ -1509,6 +1539,15 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     const routeRegistry = native.routeRegistry(input.files);
     // This pass's own: records the build leaves are accepted only with it.
     const nonce = passNonce();
+    const externalAssets = input.externalAssets ?? [];
+    const externalAssetBlobs = [
+      ...new Map(
+        externalAssets.map((asset) => [
+          asset.digest,
+          { digest: asset.digest, sizeBytes: asset.sizeBytes },
+        ]),
+      ).values(),
+    ];
     const plan = native.plan(input.files, {
       // A Theme that installs its own packages may import what its lockfile
       // installs; one linked to the toolchain, what the platform approved.
@@ -1521,6 +1560,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       prerenderContent,
       nonce,
       toolchain: context.toolchain,
+      ...(externalAssets.length > 0
+        ? {
+            externalAssets: {
+              manifestFile: EXTERNAL_ASSET_MANIFEST_PATH,
+              blobsDir: EXTERNAL_ASSET_BLOBS_DIR,
+            },
+          }
+        : {}),
     });
     if (!plan.ok) return fail("native-plan", plan.message);
     const planWarnings = plan.warnings ?? [];
@@ -1554,6 +1601,32 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           path: `${root}/${file.path}`,
           binary: { digest: file.digest, sizeBytes: file.sizeBytes },
         })),
+        ...(input.textBlobFiles ?? []).map((file) => ({
+          path: `${root}/${file.path}`,
+          binary: { digest: file.digest, sizeBytes: file.sizeBytes },
+        })),
+        ...(externalAssets.length > 0
+          ? [
+              ...externalAssetBlobs.map((asset) => ({
+                path: `${root}/${EXTERNAL_ASSET_BLOBS_DIR}/${asset.digest}`,
+                binary: { digest: asset.digest, sizeBytes: asset.sizeBytes },
+              })),
+              {
+                path: `${root}/${EXTERNAL_ASSET_MANIFEST_PATH}`,
+                content: serializeOfflineExternalAssetsManifest(
+                  nonce,
+                  externalAssets,
+                ),
+              },
+              {
+                path: `${root}/${EXTERNAL_ASSET_PRELOAD_PATH}`,
+                content: externalAssetPreloadSource({
+                  workspaceRoot: root,
+                  nonce,
+                }),
+              },
+            ]
+          : []),
       ],
       context.binaries,
       loadBinary,
@@ -1568,7 +1641,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const scripts = await runThemeRootInstallScripts(
         sandbox,
         context.dependencyInstall,
-        { cwd: root, addLog, deadline: this.deadlineOf(startTime) },
+        { assetPhase: plan.prebuildScripts?.length ? undefined : "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
       );
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }
@@ -1615,7 +1688,23 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const compileStart = Date.now();
-    const built = await sandbox.exec(commandLine, {
+    // Run the checked script only inside the installed workspace, with
+    // the same deadline, credential-free environment and offline asset replay.
+    if (plan.prebuildScripts?.length && !(await runContainerAstroPrebuild(
+      sandbox, root, plan.prebuildScripts, () => this.deadlineOf(startTime).bound(this.maxDurationMs),
+    ))) return fail("native-prebuild", "NATIVE_PREBUILD_FAILED: offline asset generation failed.");
+    let buildCommand = commandLine;
+    if (plan.assetScript) {
+      if (!context.dependencyInstall?.packageNames.includes("tsx") ||
+          !/^scripts\/[\w-]+\.[cm]?[jt]sx?$/.test(plan.assetScript)) {
+        return fail("native-plan", "NATIVE_COMMAND: missing locked tsx or invalid asset script.");
+      }
+      if (!externalAssets.length) {
+        return fail("external-assets", "EXTERNAL_ASSET_APPROVAL_REQUIRED: confirm the build script's font assets before building.");
+      }
+      buildCommand = `${binRoot}/node_modules/.bin/tsx '${plan.assetScript}' && ${commandLine}`;
+    }
+    let built = await sandbox.exec(buildCommand, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
       timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
@@ -1627,6 +1716,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         NODE_OPTIONS: [
           "--unhandled-rejections=strict",
           plan.env.NODE_OPTIONS,
+          ...(externalAssets.length > 0
+            ? [`--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`]
+            : []),
           ...(startRoutes ? [routeManifestNodeOption(root)] : []),
           ...(publicFilesMarked ? [BUILD_PUBLIC_FILES_NODE_OPTION] : []),
         ]
@@ -1634,6 +1726,27 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           .join(" "),
       },
     });
+    if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {
+      addLog("info", "Compiling Cloudflare Pages Functions with platform Wrangler in Sandbox.");
+      const wranglerArgs = plan.pagesFunctionsCompile.args
+        .map((arg) => `'${arg.replace(/'/g, "'\\''")}'`)
+        .join(" ");
+      const pagesCmd = `mkdir -p .morph && ${SANDBOX_PLATFORM_WRANGLER_BIN} ${wranglerArgs}`;
+      const pagesBuilt = await sandbox.exec(pagesCmd, {
+        cwd: root,
+        timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
+        timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
+        env: {
+          CI: "true",
+          WRANGLER_SEND_METRICS: "false",
+          WRANGLER_HIDE_BANNER: "true",
+        },
+      });
+      if (pagesBuilt.stdout) addLog("info", pagesBuilt.stdout);
+      if (!(pagesBuilt.success ?? pagesBuilt.exitCode === 0)) {
+        built = pagesBuilt;
+      }
+    }
     const unreadFiles = publicFilesMarked
       ? await readUnreadFiles(sandbox, root)
       : new Set<string>();
@@ -1695,10 +1808,17 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // at a time, and the artifact's files are read when they are stored.
     const budget = {
       maxFiles:
-        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+        this.maxSourceFiles +
+        binaryFiles.length +
+        (input.textBlobFiles?.length ?? 0) +
+        (externalAssetBlobs.length > 0 ? externalAssetBlobs.length + 2 : 0) +
+        2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        (input.textBlobFiles ?? []).reduce((sum, file) => sum + file.sizeBytes, 0) +
+        externalAssetBlobs.reduce((sum, asset) => sum + asset.sizeBytes, 0) +
+        (externalAssetBlobs.length > 0 ? 512 * 1024 : 0) +
         this.maxOutputSizeBytes,
     };
     let readListed: ((relative: string) => Promise<Uint8Array>) | null = null;
@@ -1774,9 +1894,18 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }));
     }
     // No file the build left may be larger than one read is allowed to be:
-    // refused from the listing, before anything is read.
+    // refused from the listing, before anything is read. Exact admitted binary
+    // source inputs under `src/` (e.g., high-res images resized into smaller
+    // outputs) are not build outputs; every output stays strictly bounded.
+    const admittedSourceInputs = new Set(
+      binaryFiles
+        .filter((file) => file.path.startsWith("src/"))
+        .map((file) => `${file.path}\0${file.sizeBytes}\0${file.digest}`),
+    );
     const oversized = listed.find(
-      (file) => file.size > this.maxOutputFileBytes,
+      (file) =>
+        file.size > this.maxOutputFileBytes &&
+        !admittedSourceInputs.has(`${file.path}\0${file.size}\0${file.sha256}`),
     );
     if (oversized) {
       return fail(
@@ -1989,7 +2118,7 @@ function packedReadSession(
 }
 
 /** One file of the container, as its bytes exactly as they lie there. */
-async function readSandboxFile(
+export async function readSandboxFile(
   sandbox: CloudflareSandboxSession,
   fullPath: string,
 ): Promise<Uint8Array> {

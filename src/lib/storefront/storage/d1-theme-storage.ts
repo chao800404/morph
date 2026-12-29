@@ -1,4 +1,24 @@
-import { classify, checkImportFramework } from "../source-import";
+import {
+  classify,
+  checkImportFramework,
+  isBuildCriticalTextPath,
+  refuseLegacyManifestReplace,
+  IMPORT_MAX_TEXT_BLOB_FILE_BYTES,
+} from "../source-import";
+import {
+  formatImportSessionRevisionMessage,
+  readVerifiedImportSessionReceipts,
+  stageVerifiedImportBatch,
+  validateImportSessionId,
+} from "./theme-source-import-staging";
+import {
+  detectTextBlobMimeType,
+  planThemeTextBlobCommit,
+  THEME_TEXT_BLOB_REFUSALS,
+  type ResolvedThemeTextBlobFile,
+  type StagedThemeTextBlob,
+  type ThemeTextBlobCommitRequest,
+} from "./theme-text-blob-commit";
 import {
   planThemeBinaryCopies,
   themeBinaryRoutePaths,
@@ -18,6 +38,7 @@ import {
 } from "@/lib/storefront/dal/storefront-theme-file.dal";
 import {
   isBinaryThemeFile,
+  isBlobBackedThemeFile,
   type StorefrontThemeBinaryFileDTO,
   type StorefrontThemeFileDTO,
   type StorefrontThemeListedPublishedRevisionDTO,
@@ -47,6 +68,10 @@ import {
   type ThemeRevisionReason,
 } from "@/lib/storefront/editor/theme-revision-policy";
 import { persistThemeSourceRevisionBlobs } from "./theme-source-revision-manifest";
+import { validateLosslessUtf8SourceBytes } from "@/lib/storefront/utf8-source-validation";
+import {
+  validateExternalAssetManifestEntries,
+} from "../external-assets/external-asset-types";
 import {
   deriveThemeSourceIndex,
   type ThemeSourceIndex,
@@ -66,12 +91,13 @@ const runtimeThemeSourceBlobStore = runtimeR2Bucket
   ? new CloudflareR2ThemeSourceBlobStore(runtimeR2Bucket)
   : undefined;
 
-/** A binary file a batch puts at `to`, as the revision's manifest names it. */
-type BinaryPlacement = Readonly<{
+/** A binary or `utf8-blob` file a batch puts at `to`, as the revision's manifest names it. */
+type BlobPlacement = Readonly<{
   to: string;
   blobDigest: string;
   sizeBytes: number;
   mimeType: string;
+  encoding?: "binary" | "utf8-blob";
 }>;
 
 function nextWorkspaceFilesForRevision(
@@ -84,33 +110,50 @@ function nextWorkspaceFilesForRevision(
     mimeType?: string;
   }[],
   deletions: readonly { path: string }[],
-  binaryCopies: readonly BinaryPlacement[] = [],
+  blobPlacements: readonly BlobPlacement[] = [],
 ): StorefrontThemeWorkspaceEntryDTO[] {
   const byPath = new Map<string, StorefrontThemeWorkspaceEntryDTO>(
     currentFiles.map((file) => [file.path, file]),
   );
   for (const deletion of deletions) byPath.delete(deletion.path);
-  for (const copy of binaryCopies) {
-    byPath.set(copy.to, {
-      id: `pending:${copy.to}`,
-      storefrontId,
-      themeId,
-      path: copy.to,
-      encoding: "binary",
-      blobDigest: copy.blobDigest,
-      sizeBytes: copy.sizeBytes,
-      mimeType: copy.mimeType,
-      isEntry: false,
-      version: 1,
-      createdAt: "",
-      updatedAt: "",
-    });
+  for (const placement of blobPlacements) {
+    if (placement.encoding === "utf8-blob") {
+      byPath.set(placement.to, {
+        id: `pending:${placement.to}`,
+        storefrontId,
+        themeId,
+        path: placement.to,
+        encoding: "utf8-blob",
+        blobDigest: placement.blobDigest,
+        sizeBytes: placement.sizeBytes,
+        mimeType: placement.mimeType,
+        isEntry: false,
+        version: 1,
+        createdAt: "",
+        updatedAt: "",
+      });
+    } else {
+      byPath.set(placement.to, {
+        id: `pending:${placement.to}`,
+        storefrontId,
+        themeId,
+        path: placement.to,
+        encoding: "binary",
+        blobDigest: placement.blobDigest,
+        sizeBytes: placement.sizeBytes,
+        mimeType: placement.mimeType,
+        isEntry: false,
+        version: 1,
+        createdAt: "",
+        updatedAt: "",
+      });
+    }
   }
   for (const file of files) {
     const found = byPath.get(file.path);
     // A source write cannot land on a binary file's path; the guard refuses
-    // it. Only a source file is carried over as the one being replaced.
-    const previous = found && !isBinaryThemeFile(found) ? found : undefined;
+    // it. A previous `utf8-blob` row may be replaced by inline `utf8` on import.
+    const previous = found && !isBlobBackedThemeFile(found) ? found : undefined;
     byPath.set(file.path, {
       ...(previous ?? {
         id: `pending:${file.path}`,
@@ -134,15 +177,15 @@ function nextWorkspaceFilesForRevision(
  * The digests the Theme's latest committed R2 manifest names, whose blobs
  * need not be put again; undefined (put everything) when there is none.
  */
-async function knownSourceDigests(
-  storefrontId: string,
-  themeId: string,
-): Promise<ReadonlySet<string> | undefined> {
-  const digests = await storefrontThemeFileDal.getLatestRevisionSourceDigests(
-    storefrontId,
-    themeId,
-  );
-  return digests ? new Set(digests) : undefined;
+async function latestSourceMetadata(storefrontId: string, themeId: string) {
+  const { digests, externalAssets } =
+    typeof storefrontThemeFileDal.getLatestRevisionManifestMeta === "function"
+      ? await storefrontThemeFileDal.getLatestRevisionManifestMeta(storefrontId, themeId)
+      : {
+          digests: await storefrontThemeFileDal.getLatestRevisionSourceDigests(storefrontId, themeId),
+          externalAssets: undefined,
+        };
+  return { knownDigests: digests ? new Set(digests) : undefined, externalAssets };
 }
 
 async function manifestForWorkspaceMutation(args: {
@@ -150,10 +193,9 @@ async function manifestForWorkspaceMutation(args: {
   themeId: string;
   files: readonly { path: string; content: string; mimeType?: string }[];
   deletions: readonly { path: string }[];
-  binaryCopies?: readonly BinaryPlacement[];
+  binaryCopies?: readonly BlobPlacement[];
   currentFiles?: readonly StorefrontThemeWorkspaceEntryDTO[];
-  knownDigests?: ReadonlySet<string>;
-  hasKnownDigests?: boolean;
+  metadata?: Awaited<ReturnType<typeof latestSourceMetadata>>;
 }): Promise<ThemeSourceRevisionManifest> {
   if (!runtimeThemeSourceBlobStore) {
     throw new Error(
@@ -163,17 +205,14 @@ async function manifestForWorkspaceMutation(args: {
   // The whole workspace: a revision written from source files alone would
   // leave every binary file out of it.
   const needFiles = args.currentFiles === undefined;
-  const needKnownDigests = !args.hasKnownDigests;
-  const [currentFiles, knownDigests] = await Promise.all([
+  const [currentFiles, latestMeta] = await Promise.all([
     needFiles
       ? storefrontThemeFileDal.listWorkspaceEntries(
           args.storefrontId,
           args.themeId,
         )
       : Promise.resolve(args.currentFiles!),
-    needKnownDigests
-      ? knownSourceDigests(args.storefrontId, args.themeId)
-      : Promise.resolve(args.knownDigests),
+    args.metadata ?? latestSourceMetadata(args.storefrontId, args.themeId),
   ]);
   const nextFiles = nextWorkspaceFilesForRevision(
     args.storefrontId,
@@ -191,7 +230,7 @@ async function manifestForWorkspaceMutation(args: {
   return persistThemeSourceRevisionBlobs(
     nextFiles,
     runtimeThemeSourceBlobStore,
-    { knownDigests },
+    latestMeta,
   );
 }
 
@@ -205,7 +244,7 @@ async function sourceIndexForWorkspaceMutation(args: {
 }) {
   const currentFiles = args.currentFiles
     ? args.currentFiles.filter(
-        (file): file is StorefrontThemeFileDTO => !isBinaryThemeFile(file),
+        (file): file is StorefrontThemeFileDTO => !isBlobBackedThemeFile(file),
       )
     : await storefrontThemeFileDal.listFiles(args.storefrontId, args.themeId);
   const nextFiles = nextWorkspaceFilesForRevision(
@@ -275,7 +314,7 @@ export async function recordsForWorkspaceSave(args: {
     themeId: args.themeId,
     reason: "save",
   });
-  const [currentFiles, knownDigests] = await Promise.all([
+  const [currentFiles, metadata] = await Promise.all([
     args.workspaceSnapshot
       ? Promise.resolve(args.workspaceSnapshot)
       : createRevision
@@ -285,7 +324,7 @@ export async function recordsForWorkspaceSave(args: {
           )
         : storefrontThemeFileDal.listFiles(args.storefrontId, args.themeId),
     createRevision
-      ? knownSourceDigests(args.storefrontId, args.themeId)
+      ? latestSourceMetadata(args.storefrontId, args.themeId)
       : Promise.resolve(undefined),
   ]);
   const sourceManifest = createRevision
@@ -293,8 +332,7 @@ export async function recordsForWorkspaceSave(args: {
         ...args,
         deletions: [],
         currentFiles,
-        knownDigests,
-        hasKnownDigests: true,
+        metadata,
       })
     : undefined;
   const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -320,7 +358,12 @@ export async function recordsForWorkspaceSave(args: {
  */
 export async function stageThemeBinaryFile(
   blobStore: ThemeSourceBlobStore,
-  file: { path: string; bytes: Uint8Array; sourceImport?: boolean },
+  file: {
+    path: string;
+    bytes: Uint8Array;
+    sourceImport?: boolean;
+    skipExistenceCheck?: boolean;
+  },
 ): Promise<StagedThemeBinary> {
   if (file.sourceImport ? classify(file.path) !== "binary" : !isThemePublicPath(file.path)) {
     throw new Error(
@@ -353,21 +396,139 @@ export async function stageThemeBinaryFile(
     );
   }
   const digest = calculateThemeSourceSha256(file.bytes);
-  const present = (await blobStore.hasImmutable?.(digest)) === true;
-  if (!present) {
-    await blobStore.putImmutable({
-      digest,
-      content: file.bytes,
-      mimeType: pathCheck.mimeType,
-    });
+  let stored = true;
+  if (file.skipExistenceCheck) {
+    stored =
+      (await blobStore.putImmutable({
+        digest,
+        content: file.bytes,
+        mimeType: pathCheck.mimeType,
+      })) !== false;
+  } else {
+    const present = (await blobStore.hasImmutable?.(digest)) === true;
+    stored = !present;
+    if (!present) {
+      await blobStore.putImmutable({
+        digest,
+        content: file.bytes,
+        mimeType: pathCheck.mimeType,
+      });
+    }
   }
   return {
     path: file.path,
     digest,
     sizeBytes: file.bytes.byteLength,
     mimeType: pathCheck.mimeType,
-    stored: !present,
+    stored,
   };
+}
+
+/**
+ * Validates and stages one large non-`public/` UTF-8 text file in R2 under its
+ * SHA-256 digest (`op=stage-text`). Never mutates D1.
+ */
+export async function stageThemeTextBlobFile(
+  blobStore: ThemeSourceBlobStore,
+  file: { path: string; bytes: Uint8Array; skipExistenceCheck?: boolean },
+): Promise<StagedThemeTextBlob> {
+  if (isThemePublicPath(file.path) || classify(file.path) !== "text") {
+    throw new Error(
+      `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: Only valid non-public text paths may be staged as utf8-blob.`,
+    );
+  }
+  if (file.bytes.byteLength > IMPORT_MAX_TEXT_BLOB_FILE_BYTES) {
+    throw new Error(
+      `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`,
+    );
+  }
+  const validation = validateLosslessUtf8SourceBytes(file.bytes, file.path);
+  if (!validation.ok) {
+    throw new Error(
+      `${THEME_TEXT_BLOB_REFUSALS.refused}: ${file.path}: ${validation.reason}`,
+    );
+  }
+  const mimeType = detectTextBlobMimeType(file.path);
+  const digest = calculateThemeSourceSha256(file.bytes);
+  let stored = true;
+  if (file.skipExistenceCheck) {
+    stored =
+      (await blobStore.putImmutable({
+        digest,
+        content: file.bytes,
+        mimeType,
+      })) !== false;
+  } else {
+    const present = (await blobStore.hasImmutable?.(digest)) === true;
+    stored = !present;
+    if (!present) {
+      await blobStore.putImmutable({
+        digest,
+        content: file.bytes,
+        mimeType,
+      });
+    }
+  }
+  return {
+    path: file.path,
+    digest,
+    sizeBytes: file.bytes.byteLength,
+    mimeType,
+    stored,
+  };
+}
+
+async function resolveThemeTextBlobCommit(args: {
+  blobStore: ThemeSourceBlobStore;
+  entries: readonly StorefrontThemeWorkspaceEntryDTO[];
+  requests: readonly ThemeTextBlobCommitRequest[];
+  inlineTextBytes: number;
+  fullReplace?: boolean;
+}): Promise<ResolvedThemeTextBlobFile[]> {
+  const verified = new Map<string, { sizeBytes: number }>();
+  const byDigest = new Map<string, number[]>();
+  args.requests.forEach((request, index) => {
+    const named = byDigest.get(request.digest);
+    if (named) named.push(index);
+    else byDigest.set(request.digest, [index]);
+  });
+  let refusedAt = Number.POSITIVE_INFINITY;
+  let refusal: string | undefined;
+  for (const [digest, indexes] of byDigest) {
+    if (indexes[0]! > refusedAt) break;
+    const bytes = await args.blobStore.getImmutable(digest);
+    for (const index of indexes) {
+      if (index > refusedAt) break;
+      const request = args.requests[index]!;
+      if (!bytes) {
+        refusedAt = index;
+        refusal = `${THEME_TEXT_BLOB_REFUSALS.notStaged}: "${request.path}" has no staged bytes under ${request.digest}.`;
+        break;
+      }
+      if (bytes.byteLength > IMPORT_MAX_TEXT_BLOB_FILE_BYTES) {
+        refusedAt = index;
+        refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: File exceeds the ${IMPORT_MAX_TEXT_BLOB_FILE_BYTES} byte limit.`;
+        break;
+      }
+      const validation = validateLosslessUtf8SourceBytes(bytes, request.path);
+      if (!validation.ok) {
+        refusedAt = index;
+        refusal = `${THEME_TEXT_BLOB_REFUSALS.refused}: ${request.path}: ${validation.reason}`;
+        break;
+      }
+      verified.set(request.path, { sizeBytes: bytes.byteLength });
+    }
+  }
+  if (refusal !== undefined) throw new Error(refusal);
+  const planned = planThemeTextBlobCommit({
+    entries: args.entries,
+    requests: args.requests,
+    verified,
+    inlineTextBytes: args.inlineTextBytes,
+    fullReplace: args.fullReplace,
+  });
+  if (!planned.ok) throw new Error(planned.message);
+  return planned.files;
 }
 
 /**
@@ -480,7 +641,7 @@ export async function saveThemeBinaryFile(
     themeId,
   );
   const sourceFiles = entries.filter(
-    (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+    (entry): entry is StorefrontThemeFileDTO => !isBlobBackedThemeFile(entry),
   );
   const routes = themeBinaryRoutePaths(framework, sourceFiles);
   if (!routes.ok) throw new Error(routes.message);
@@ -568,7 +729,7 @@ export async function saveThemeBinaryFile(
     ? await persistThemeSourceRevisionBlobs(
         [...entries.filter((entry) => entry.path !== file.path), stored],
         blobStore,
-        { knownDigests: await knownSourceDigests(storefrontId, themeId) },
+        await latestSourceMetadata(storefrontId, themeId),
       )
     : undefined;
 
@@ -613,6 +774,18 @@ export async function readThemeBinaryFile(
   return bytes;
 }
 
+// Deploy a compatible reader before admitting the first new-format import.
+// Check the server binding again at commit: uploads and receipts outlive a deploy.
+// Reading, restoring and editing existing revisions must not depend on this switch.
+function requireTextBlobImportWrites(): void {
+  const bindings = env as unknown as { MORPH_THEME_TEXT_BLOB_WRITES?: string };
+  if (bindings.MORPH_THEME_TEXT_BLOB_WRITES !== "1") {
+    throw new Error(
+      "THEME_TEXT_BLOB_REFUSED: Large text imports are paused until a compatible rollback version is available.",
+    );
+  }
+}
+
 export const d1ThemeSourceStore: ThemeSourceStore = {
   initStarterTheme: (...args) =>
     storefrontThemeFileDal.initStarterTheme(...args),
@@ -622,6 +795,8 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
   getFileByPath: (...args) => storefrontThemeFileDal.getFileByPath(...args),
   getBinaryFileByPath: (...args) =>
     storefrontThemeFileDal.getBinaryFileByPath(...args),
+  getTextBlobFileByPath: (...args) =>
+    storefrontThemeFileDal.getTextBlobFileByPath(...args),
   async saveFile(storefrontId, themeId, path, content, mimeType, options) {
     const manifestStartedAt = Date.now();
     const createRevision = await shouldRecordRevision({
@@ -629,14 +804,14 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       themeId,
       reason: options.createRevision ? "explicit" : "save",
     });
-    const [currentFiles, knownDigests] = await Promise.all([
+    const [currentFiles, metadata] = await Promise.all([
       options.workspaceSnapshot
         ? Promise.resolve(options.workspaceSnapshot)
         : createRevision
           ? storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId)
           : storefrontThemeFileDal.listFiles(storefrontId, themeId),
       createRevision
-        ? knownSourceDigests(storefrontId, themeId)
+        ? latestSourceMetadata(storefrontId, themeId)
         : Promise.resolve(undefined),
     ]);
     const sourceManifest = createRevision
@@ -646,8 +821,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
           files: [{ path, content, mimeType }],
           deletions: [],
           currentFiles,
-          knownDigests,
-          hasKnownDigests: true,
+          metadata,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -687,6 +861,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     return saved;
   },
   async saveFilesBatch(storefrontId, themeId, files, options) {
+    if (options.textBlobs?.length) requireTextBlobImportWrites();
     if (options.sourceImport) {
       const target = await storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId);
       checkImportFramework(target, files);
@@ -751,7 +926,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       }
       const nextSource = new Map<string, { path: string; content: string }>();
       for (const entry of entries) {
-        if (!isBinaryThemeFile(entry) && !deleted.has(entry.path)) {
+        if (!isBlobBackedThemeFile(entry) && !deleted.has(entry.path)) {
           nextSource.set(entry.path, entry as StorefrontThemeFileDTO);
         }
       }
@@ -765,11 +940,44 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         framework,
       });
     }
+    let textBlobs: ResolvedThemeTextBlobFile[] = [];
+    if ((options.textBlobs?.length ?? 0) > 0) {
+      if (!runtimeThemeSourceBlobStore) {
+        throw new Error(
+          "R2_BUCKET_UNAVAILABLE: Externalized UTF-8 Theme files require immutable R2 source blob storage.",
+        );
+      }
+      const entries = currentFiles
+        ? currentFiles
+        : await storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId);
+      currentFiles = entries;
+      const deleted = new Set((options.deletions ?? []).map((d) => d.path));
+      const both = (options.textBlobs ?? []).find((file) =>
+        deleted.has(file.path),
+      );
+      if (both) {
+        throw new Error(
+          `INVALID_INPUT: "${both.path}" is both deleted and written in one batch; write it in place instead.`,
+        );
+      }
+      const inlineTextBytes = files.reduce(
+        (sum, f) => sum + new TextEncoder().encode(f.content).byteLength,
+        0,
+      );
+      textBlobs = await resolveThemeTextBlobCommit({
+        blobStore: runtimeThemeSourceBlobStore,
+        entries: entries.filter((entry) => !deleted.has(entry.path)),
+        requests: options.textBlobs ?? [],
+        inlineTextBytes,
+        fullReplace: options.sourceImport === true,
+      });
+    }
     const changesSomething =
       files.length > 0 ||
       (options.deletions?.length ?? 0) > 0 ||
       binaryCopies.length > 0 ||
-      binaryFiles.length > 0;
+      binaryFiles.length > 0 ||
+      textBlobs.length > 0;
     const createRevision =
       changesSomething &&
       (await shouldRecordRevision({
@@ -783,12 +991,12 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
               ? "explicit"
               : "save",
       }));
-    const [loadedFiles, knownDigests] = await Promise.all([
+    const [loadedFiles, metadata] = await Promise.all([
       currentFiles
         ? Promise.resolve(currentFiles)
         : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
       createRevision
-        ? knownSourceDigests(storefrontId, themeId)
+        ? latestSourceMetadata(storefrontId, themeId)
         : Promise.resolve(undefined),
     ]);
     currentFiles = loadedFiles;
@@ -805,11 +1013,21 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
               blobDigest: file.blobDigest,
               sizeBytes: file.sizeBytes,
               mimeType: file.mimeType,
+              encoding: "binary" as const,
+            })),
+            ...textBlobs.map((file) => ({
+              to: file.path,
+              blobDigest: file.blobDigest,
+              sizeBytes: file.sizeBytes,
+              mimeType: file.mimeType,
+              encoding: "utf8-blob" as const,
             })),
           ],
           currentFiles,
-          knownDigests,
-          hasKnownDigests: true,
+          // A replacement ZIP cannot inherit the previous site’s asset approvals.
+          metadata: options.sourceImport && metadata
+            ? { ...metadata, externalAssets: undefined }
+            : metadata,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -827,6 +1045,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       workspaceSnapshot: _ignoredSnapshot,
       onTiming,
       binaryFiles: _requestedBinaryFiles,
+      textBlobs: _requestedTextBlobs,
       ...dalOptions
     } = options;
     const saved = await storefrontThemeFileDal.saveFilesBatch(
@@ -837,6 +1056,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         ...dalOptions,
         binaryCopies,
         binaryFiles,
+        textBlobs,
         createRevision,
         sourceManifest,
         sourceIndex,
@@ -875,11 +1095,11 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     let sourceManifest: ThemeSourceRevisionManifest | undefined;
     let revisionSourceIndex: ThemeSourceIndex | undefined;
     try {
-      const [entries, knownDigests] = await Promise.all([
+      const [entries, metadata] = await Promise.all([
         currentFiles
           ? Promise.resolve(currentFiles)
           : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
-        knownSourceDigests(storefrontId, themeId),
+        latestSourceMetadata(storefrontId, themeId),
       ]);
       currentFiles = entries;
       sourceManifest = await manifestForWorkspaceMutation({
@@ -888,12 +1108,11 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         files: [],
         deletions: [],
         currentFiles,
-        knownDigests,
-        hasKnownDigests: true,
+        metadata,
       });
       revisionSourceIndex = deriveThemeSourceIndex({
         files: currentFiles.filter(
-          (file): file is StorefrontThemeFileDTO => !isBinaryThemeFile(file),
+          (file): file is StorefrontThemeFileDTO => !isBlobBackedThemeFile(file),
         ),
         scope: "revision",
         sourceManifest,
@@ -968,6 +1187,289 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       );
     }
     return stageThemeBinaryFile(runtimeThemeSourceBlobStore, file);
+  },
+  async stageTextBlobFile(file) {
+    requireTextBlobImportWrites();
+    if (!runtimeThemeSourceBlobStore) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Externalized UTF-8 Theme files require immutable R2 source blob storage.",
+      );
+    }
+    return stageThemeTextBlobFile(runtimeThemeSourceBlobStore, file);
+  },
+  async stageImportBatch(args) {
+    if (args.items.some((item) => item.kind === "utf8-blob")) {
+      requireTextBlobImportWrites();
+    }
+    if (!runtimeR2Bucket || !runtimeThemeSourceBlobStore) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Staged Theme imports require immutable R2 source blob storage.",
+      );
+    }
+    return stageVerifiedImportBatch(
+      {
+        bucket: runtimeR2Bucket,
+        blobStore: runtimeThemeSourceBlobStore,
+        hasOwnedTheme: async (storefrontId, themeId) =>
+          (await storefrontThemeFileDal.getSourceGeneration(
+            storefrontId,
+            themeId,
+          )) !== null,
+        getLatestManifest: async (storefrontId, themeId) => {
+          const row = await env.DATABASE.prepare(
+            `SELECT r.source_manifest AS sourceManifest
+             FROM storefront_theme_revisions r
+             INNER JOIN storefront_themes t
+               ON t.id = r.theme_id AND t.storefront_id = r.storefront_id
+             WHERE r.storefront_id = ?1 AND r.theme_id = ?2
+               AND r.deleted_at IS NULL AND t.deleted_at IS NULL
+               AND r.source_manifest IS NOT NULL
+             ORDER BY r.revision_number DESC
+             LIMIT 1`,
+          )
+            .bind(storefrontId, themeId)
+            .first<{ sourceManifest: string | null }>();
+          if (!row?.sourceManifest) return null;
+          try {
+            return JSON.parse(row.sourceManifest) as ThemeSourceRevisionManifest;
+          } catch {
+            return null;
+          }
+        },
+        getActiveInlineByDigests: async (storefrontId, themeId, digests) => {
+          const wanted = new Set(digests);
+          const rows = await storefrontThemeFileDal.listFiles(
+            storefrontId,
+            themeId,
+          );
+          const encoder = new TextEncoder();
+          const matched = new Map<
+            string,
+            { content: string; mimeType: string; sizeBytes: number }
+          >();
+          for (const row of rows) {
+            const bytes = encoder.encode(row.content);
+            const digest = calculateThemeSourceSha256(bytes);
+            if (wanted.has(digest) && !matched.has(digest)) {
+              matched.set(digest, {
+                content: row.content,
+                mimeType: row.mimeType,
+                sizeBytes: bytes.byteLength,
+              });
+            }
+          }
+          return matched;
+        },
+      },
+      args,
+    );
+  },
+  async commitStagedImportSession(args) {
+    if (!runtimeR2Bucket) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Staged Theme imports require immutable R2 source blob storage.",
+      );
+    }
+    const merged = await readVerifiedImportSessionReceipts({
+      bucket: runtimeR2Bucket,
+      storefrontId: args.storefrontId,
+      themeId: args.themeId,
+      sessionId: args.sessionId,
+      batchIds: args.batchIds,
+      batchDigests: args.batchDigests,
+      expectedSourceGeneration: args.expectedSourceGeneration,
+      actorUserId: args.createdBy,
+      nowMs: args.nowMs,
+    });
+    if (merged.textBlobs.length) requireTextBlobImportWrites();
+    const [snapshot, framework] = await Promise.all([
+      storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        args.storefrontId,
+        args.themeId,
+      ),
+      storefrontThemeBuildDal.readThemeFramework(
+        args.storefrontId,
+        args.themeId,
+      ),
+    ]);
+    if (
+      !snapshot ||
+      snapshot.sourceGeneration !== args.expectedSourceGeneration
+    ) {
+      throw new Error(
+        `CONFLICT_SOURCE_GENERATION: Theme workspace changed (expected ${args.expectedSourceGeneration}, found ${snapshot?.sourceGeneration ?? "missing"}).`,
+      );
+    }
+    refuseLegacyManifestReplace(snapshot.entries.map((entry) => entry.path));
+    checkImportFramework(framework, merged.inlineFiles);
+
+    if (merged.binaryFiles.length > 0) {
+      const routes = themeBinaryRoutePaths(framework, merged.inlineFiles);
+      if (!routes.ok) throw new Error(routes.message);
+      const setCheck = checkThemePublicFiles(
+        merged.binaryFiles.map((file) => ({
+          path: file.path,
+          size: file.sizeBytes,
+        })),
+        routes.paths,
+      );
+      if (!setCheck.ok) {
+        throw new Error(
+          `THEME_PUBLIC_FILE_REFUSED: ${setCheck.problems
+            .map(
+              (problem) =>
+                `${problem.path}: ${describeThemePublicProblem(problem.reason)}`,
+            )
+            .join(" ")}`,
+        );
+      }
+    }
+
+    const remaining = new Map(
+      snapshot.entries.map((entry) => [entry.path, entry]),
+    );
+    const writes: Array<{
+      path: string;
+      content: string;
+      mimeType: string;
+      expectMissing?: boolean;
+      expectedFileId?: string;
+      expectedVersion?: number;
+    }> = [];
+    const textBlobs: ResolvedThemeTextBlobFile[] = [];
+    const binaryFiles: ResolvedThemeBinaryFile[] = [];
+
+    for (const file of merged.inlineFiles) {
+      const previous = remaining.get(file.path);
+      remaining.delete(file.path);
+      if (previous && isBinaryThemeFile(previous)) {
+        throw new Error(
+          `INVALID_INPUT: The file type differs from the existing file: ${file.path}`,
+        );
+      }
+      writes.push({
+        ...file,
+        ...(previous
+          ? { expectedFileId: previous.id, expectedVersion: previous.version }
+          : { expectMissing: true }),
+      });
+    }
+    for (const blob of merged.textBlobs) {
+      const previous = remaining.get(blob.path);
+      remaining.delete(blob.path);
+      if (previous && isBinaryThemeFile(previous)) {
+        throw new Error(
+          `INVALID_INPUT: The file type differs from the existing file: ${blob.path}`,
+        );
+      }
+      textBlobs.push({
+        ...blob,
+        ...(previous
+          ? {
+              expectMissing: false,
+              expectedFileId: previous.id,
+              expectedVersion: previous.version,
+            }
+          : { expectMissing: true }),
+      });
+    }
+    for (const bin of merged.binaryFiles) {
+      const previous = remaining.get(bin.path);
+      remaining.delete(bin.path);
+      if (previous && !isBinaryThemeFile(previous)) {
+        throw new Error(
+          `INVALID_INPUT: The file type differs from the existing file: ${bin.path}`,
+        );
+      }
+      binaryFiles.push({
+        ...bin,
+        ...(previous
+          ? {
+              expectMissing: false,
+              expectedFileId: previous.id,
+              expectedVersion: previous.version,
+            }
+          : { expectMissing: true }),
+      });
+    }
+    const deletions = [...remaining.values()].map((entry) => ({
+      path: entry.path,
+      expectedFileId: entry.id,
+      expectedVersion: entry.version,
+    }));
+
+    const sourceIndex = deriveThemeSourceIndex({
+      files: merged.inlineFiles.map((file) => ({
+        path: file.path,
+        content: file.content,
+      })),
+      scope: "workspace",
+      sourceGeneration: args.expectedSourceGeneration + 1,
+    });
+    const saved = await storefrontThemeFileDal.saveFilesBatch(
+      args.storefrontId,
+      args.themeId,
+      writes,
+      {
+        binaryFiles,
+        textBlobs,
+        deletions,
+        expectedSourceGeneration: args.expectedSourceGeneration,
+        createdBy: args.createdBy,
+        createRevision: true,
+        revisionMessage: formatImportSessionRevisionMessage(
+          args.sessionId,
+          args.revisionMessage,
+        ),
+        sourceManifest: merged.sourceManifest,
+        sourceIndex,
+        sourceImport: true,
+      },
+    );
+    return {
+      sourceGeneration: saved.sourceGeneration ?? args.expectedSourceGeneration + 1,
+      sourceManifestBytes: merged.sourceManifestBytes,
+      receiptCount: merged.receiptCount,
+      merged,
+    };
+  },
+  async checkImportSessionStatus(args) {
+    const sessionId = validateImportSessionId(args.sessionId);
+    const currentGen = await storefrontThemeFileDal.getSourceGeneration(
+      args.storefrontId,
+      args.themeId,
+    );
+    if (currentGen === null) {
+      throw new Error("THEME_NOT_FOUND: Theme does not belong to storefront.");
+    }
+    const { results } = await env.DATABASE.prepare(
+      `SELECT revision_number AS revisionNumber, message, source_generation AS sourceGeneration
+       FROM storefront_theme_revisions
+       WHERE storefront_id = ?1 AND theme_id = ?2 AND deleted_at IS NULL
+       ORDER BY revision_number DESC
+       LIMIT 10`,
+    )
+      .bind(args.storefrontId, args.themeId)
+      .all<{
+        revisionNumber: number;
+        message: string;
+        sourceGeneration: number | null;
+      }>();
+    const marker = `[session:${sessionId}]`;
+    const matched = (results ?? []).find(
+      (row) => typeof row.message === "string" && row.message.includes(marker),
+    );
+    if (matched) {
+      return {
+        status: "committed" as const,
+        sourceGeneration: currentGen,
+        revisionNumber: matched.revisionNumber,
+      };
+    }
+    if (currentGen === args.expectedSourceGeneration) {
+      return { status: "not-committed" as const, sourceGeneration: currentGen };
+    }
+    return { status: "superseded" as const, sourceGeneration: currentGen };
   },
   async missingBinaryDigests(digests) {
     if (!runtimeThemeSourceBlobStore) {
@@ -1056,6 +1558,9 @@ function validateManifest(manifest: ThemeSourceRevisionManifest): void {
     }
     paths.add(file.path);
   }
+  if (manifest.externalAssets !== undefined) {
+    validateExternalAssetManifestEntries(manifest.externalAssets);
+  }
 }
 
 /**
@@ -1088,17 +1593,24 @@ export async function materializeR2SourceRevision(
   // that same string anyway). The bytes themselves are let go.
   type BlobInfo = { sizeBytes: number; hashes?: boolean; text?: string | null };
   const read = new Map<string, PromiseSettledResult<BlobInfo>>();
-  // Whether each digest is named as a binary file, as a text file, or both.
-  const named = new Map<string, { binary: boolean; text: boolean }>();
+  type Entry = (typeof manifest.files)[number];
+  // Only inline UTF-8 source files enter the single-object pack (16 MiB cap);
+  // large `utf8-blob` files are excluded so they never crowd out the pack.
+  const isInlineTextEntry = (file: Entry) =>
+    file.encoding !== "binary" && file.encoding !== "utf8-blob";
+  const shouldKeepUtf8BlobReference = (file: Entry) =>
+    file.encoding === "utf8-blob" &&
+    (binaries === "verify" || (!needed && !isBuildCriticalTextPath(file.path)));
+  const named = new Map<string, { binary: boolean; text: boolean; keepUtf8BlobRef: boolean }>();
   for (const file of asked) {
-    const as = named.get(file.digest) ?? { binary: false, text: false };
+    const as = named.get(file.digest) ?? { binary: false, text: false, keepUtf8BlobRef: false };
     if (file.encoding === "binary") as.binary = true;
+    else if (shouldKeepUtf8BlobReference(file)) as.keepUtf8BlobRef = true;
     else as.text = true;
     named.set(file.digest, as);
   }
-  type Entry = (typeof manifest.files)[number];
   const textDigests = new Set(
-    asked.flatMap((file) => (file.encoding === "binary" ? [] : [file.digest])),
+    asked.flatMap((file) => (isInlineTextEntry(file) ? [file.digest] : [])),
   );
   const packed =
     textDigests.size >= SOURCE_PACK_MIN_FILES && blobStore.readPack
@@ -1128,7 +1640,7 @@ export async function materializeR2SourceRevision(
     if (textDigests.has(file.digest)) forPack?.set(file.digest, bytes);
     const as = named.get(file.digest)!;
     const blob: BlobInfo = { sizeBytes: bytes.byteLength };
-    if (as.binary) {
+    if (as.binary || as.keepUtf8BlobRef) {
       blob.hashes = calculateThemeSourceSha256(bytes) === file.digest;
     }
     if (as.text) {
@@ -1137,6 +1649,11 @@ export async function materializeR2SourceRevision(
       } catch {
         blob.text = null;
       }
+    } else if (as.keepUtf8BlobRef) {
+      // Validate strict UTF-8 (allowing sparse literal NUL separators without
+      // rewriting bytes), then release bytes immediately.
+      const validation = validateLosslessUtf8SourceBytes(bytes);
+      blob.text = validation.ok ? "" : null;
     }
     return blob;
   }
@@ -1150,9 +1667,13 @@ export async function materializeR2SourceRevision(
   let pendingBytes = 0;
   let cursor = 0;
   let failed = false;
-  const files = binaries === "verify"
-    ? asked
-    : asked.filter((file) => file.encoding !== "binary");
+  const files =
+    binaries === "verify"
+      ? asked
+      : asked.filter(
+          (file) =>
+            file.encoding !== "binary" && !shouldKeepUtf8BlobReference(file),
+        );
   function refill() {
     while (!failed && pending.size < 6 && cursor < files.length) {
       const file = files[cursor]!;
@@ -1181,6 +1702,17 @@ export async function materializeR2SourceRevision(
   // Consume in manifest order, including errors, even when reads finish out of order.
   try {
     for (const file of asked) {
+      if (binaries === "reference" && shouldKeepUtf8BlobReference(file)) {
+        snapshot.push({
+          path: file.path,
+          encoding: "utf8-blob",
+          blobDigest: file.digest,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+          isEntry: file.isEntry,
+        });
+        continue;
+      }
       if (binaries === "reference" && file.encoding === "binary") {
         snapshot.push({
           path: file.path,
@@ -1223,6 +1755,27 @@ export async function materializeR2SourceRevision(
         });
         continue;
       }
+      if (shouldKeepUtf8BlobReference(file)) {
+        if (!blob.hashes) {
+          throw new Error(
+            `SOURCE_BLOB_DIGEST_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" does not hash to its digest.`,
+          );
+        }
+        if (typeof blob.text !== "string") {
+          throw new Error(
+            `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${file.digest}" for "${file.path}" is not valid UTF-8 text.`,
+          );
+        }
+        snapshot.push({
+          path: file.path,
+          encoding: "utf8-blob",
+          blobDigest: file.digest,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+          isEntry: file.isEntry,
+        });
+        continue;
+      }
       if (typeof blob.text !== "string") {
         throw new Error(
           `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${file.digest}" for "${file.path}" is not valid UTF-8 text.`,
@@ -1244,6 +1797,33 @@ export async function materializeR2SourceRevision(
   if (forPack && missed > SOURCE_PACK_MAX_MISSES) {
     // Only the next load is slower without it.
     await blobStore.writePack?.(revision, forPack).catch(() => undefined);
+  }
+  // On `"verify"` (e.g., rollback), fail closed if any historical external
+  // asset blob is missing, resized, or corrupted in R2.
+  if (
+    binaries === "verify" &&
+    manifest.externalAssets &&
+    manifest.externalAssets.length > 0
+  ) {
+    const verifiedDigests = new Set<string>();
+    for (const asset of manifest.externalAssets) {
+      if (verifiedDigests.has(asset.digest)) continue;
+      const bytes = await blobStore.getImmutable(asset.digest);
+      if (!bytes) {
+        throw new Error(
+          `EXTERNAL_ASSET_INTEGRITY_FAILED: Immutable external asset blob "${asset.digest}" is missing.`,
+        );
+      }
+      if (
+        bytes.byteLength !== asset.sizeBytes ||
+        calculateThemeSourceSha256(bytes) !== asset.digest
+      ) {
+        throw new Error(
+          `EXTERNAL_ASSET_INTEGRITY_FAILED: Immutable external asset blob "${asset.digest}" failed size or SHA-256 verification.`,
+        );
+      }
+      verifiedDigests.add(asset.digest);
+    }
   }
   return { ...revision, snapshot };
 }
@@ -1285,6 +1865,7 @@ async function publishedComparison(
   blobStore: ThemeSourceBlobStore,
   current: ReadonlyMap<string, string>,
   omitMatchingContent: true,
+  currentBlobDigests?: ReadonlyMap<string, string>,
 ): Promise<StorefrontThemeListedPublishedRevisionDTO>;
 async function publishedComparison(
   revision: StorefrontThemeRevisionDTO,
@@ -1292,6 +1873,7 @@ async function publishedComparison(
   blobStore: ThemeSourceBlobStore,
   current: ReadonlyMap<string, string>,
   omitMatchingContent?: false,
+  currentBlobDigests?: ReadonlyMap<string, string>,
 ): Promise<StorefrontThemeRevisionDTO>;
 async function publishedComparison(
   revision: StorefrontThemeRevisionDTO,
@@ -1299,6 +1881,7 @@ async function publishedComparison(
   blobStore: ThemeSourceBlobStore,
   current: ReadonlyMap<string, string>,
   omitMatchingContent = false,
+  currentBlobDigests?: ReadonlyMap<string, string>,
 ): Promise<StorefrontThemeRevisionDTO | StorefrontThemeListedPublishedRevisionDTO> {
   validateManifest(manifest);
   const files = new Map<string, ThemeListedPublishedRevisionFile>();
@@ -1307,6 +1890,20 @@ async function publishedComparison(
     const { path, mimeType, isEntry, digest, sizeBytes } = file;
     if (file.encoding === "binary") {
       files.set(path, { path, mimeType, isEntry, encoding: "binary", blobDigest: digest, sizeBytes });
+      continue;
+    }
+    if (file.encoding === "utf8-blob") {
+      const currentDigest = currentBlobDigests?.get(path);
+      if (currentDigest !== undefined && currentDigest === digest) {
+        files.set(
+          path,
+          omitMatchingContent
+            ? { path, mimeType, isEntry, encoding: "same-as-workspace" }
+            : { path, mimeType, isEntry, encoding: "utf8-blob", blobDigest: digest, sizeBytes },
+        );
+      } else {
+        files.set(path, { path, mimeType, isEntry, encoding: "utf8-blob", blobDigest: digest, sizeBytes });
+      }
       continue;
     }
     const content = current.get(path);
@@ -1356,6 +1953,7 @@ export function createD1ThemeRevisionStore(
     themeId: string,
     options: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent: true;
     },
   ): Promise<StorefrontThemeListedPublishedRevisionDTO | null>;
@@ -1364,6 +1962,7 @@ export function createD1ThemeRevisionStore(
     themeId: string,
     options?: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent?: false;
     },
   ): Promise<StorefrontThemeRevisionDTO | null>;
@@ -1372,6 +1971,7 @@ export function createD1ThemeRevisionStore(
     themeId: string,
     options?: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent?: boolean;
     },
   ): Promise<
@@ -1395,6 +1995,7 @@ export function createD1ThemeRevisionStore(
             blobStore,
             options.compareWith,
             true,
+            options.compareBlobDigests,
           )
         : publishedComparison(
             revision,
@@ -1402,6 +2003,7 @@ export function createD1ThemeRevisionStore(
             blobStore,
             options.compareWith,
             false,
+            options.compareBlobDigests,
           );
     }
     return materializeR2SourceRevision(revision, blobStore);
@@ -1423,13 +2025,22 @@ export function createD1ThemeRevisionStore(
           "EMPTY_THEME_WORKSPACE: Initialize starter theme files before creating a source revision.",
         );
       }
+      const latestMeta = await latestSourceMetadata(storefrontId, themeId);
       const sourceManifest = await persistThemeSourceRevisionBlobs(
         files,
         blobStore,
-        { knownDigests: await knownSourceDigests(storefrontId, themeId) },
+        {
+          knownDigests: latestMeta.knownDigests,
+          externalAssets: Object.prototype.hasOwnProperty.call(
+            createOptions,
+            "externalAssets",
+          )
+            ? createOptions.externalAssets
+            : latestMeta.externalAssets,
+        },
       );
       const sourceIndex = deriveThemeSourceIndex({
-        files: files.filter((file) => !isBinaryThemeFile(file)),
+        files: files.filter((file) => !isBlobBackedThemeFile(file)),
         scope: "revision",
         sourceManifest,
       });
@@ -1491,6 +2102,7 @@ export function createD1ThemeRevisionStore(
         );
         return file &&
           file.encoding !== "binary" &&
+          file.encoding !== "utf8-blob" &&
           typeof file.content === "string"
           ? file.content
           : null;
@@ -1580,7 +2192,7 @@ export function createD1ThemeRevisionStore(
           sourceManifest: target.sourceManifest ?? undefined,
           sourceSnapshot: target.snapshot,
           sourceIndex: deriveThemeSourceIndex({
-            files: target.snapshot.filter((file) => !isBinaryThemeFile(file)),
+            files: target.snapshot.filter((file) => !isBlobBackedThemeFile(file)),
             scope: "workspace",
             sourceGeneration: rollbackOptions.expectedSourceGeneration + 1,
             sourceManifest: target.sourceManifest,

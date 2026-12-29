@@ -141,3 +141,15 @@ describe("the toolchain a Theme's own files choose", () => {
     ]);
   });
 });
+
+it("uses the declared pnpm lock over a stale npm lock, including v6 keys", () => {
+  const files = [
+    lock("7.4.4"),
+    { path: "pnpm-lock.yaml", content: "packages:\n  /astro@7.5.2(vite@8): {}" },
+  ];
+  expect(selectThemeToolchain("astro", files)).toBe(ASTRO_74);
+  expect(selectThemeToolchain("astro", [
+    ...files,
+    { path: "package.json", content: '{"packageManager":"pnpm@8.15.9"}' },
+  ])).toBe(ASTRO_75);
+});

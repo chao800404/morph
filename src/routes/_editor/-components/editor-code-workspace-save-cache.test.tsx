@@ -176,6 +176,7 @@ beforeEach(() => {
     data: {
       files: [heroFile],
       binaryFiles: [],
+      textBlobFiles: [],
       tree: buildFileTree([heroFile]),
       sourceGeneration: 2,
       latestPublishedRevision: published,
@@ -208,6 +209,7 @@ describe("EditorCodeWorkspace single-file save cache behavior", () => {
     queryClient.setQueryData(treeKey, {
       files: [heroFile],
       binaryFiles: [],
+      textBlobFiles: [],
       tree: buildFileTree([heroFile]),
       sourceGeneration: 1,
       latestPublishedRevision: published,
@@ -289,6 +291,7 @@ describe("EditorCodeWorkspace single-file save cache behavior", () => {
     queryClient.setQueryData(treeKey, {
       files: [heroFile],
       binaryFiles: [],
+      textBlobFiles: [],
       tree: buildFileTree([heroFile]),
       sourceGeneration: 1,
       latestPublishedRevision: published,
@@ -364,6 +367,7 @@ describe("EditorCodeWorkspace single-file save cache behavior", () => {
           updatedAt: "2026-01-01T00:00:00Z",
         },
       ],
+      textBlobFiles: [],
       tree: buildFileTree([heroFile]),
       sourceGeneration: 1,
       latestPublishedRevision: published,
@@ -408,6 +412,7 @@ describe("EditorCodeWorkspace single-file save cache behavior", () => {
     queryClient.setQueryData(treeKey, {
       files: [heroFile],
       binaryFiles: [],
+      textBlobFiles: [],
       tree: buildFileTree([heroFile]),
       sourceGeneration: 1,
       latestPublishedRevision: published,

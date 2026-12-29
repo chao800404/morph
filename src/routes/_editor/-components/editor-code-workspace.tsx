@@ -63,6 +63,7 @@ import type {
   StorefrontThemeBinaryFileDTO,
   StorefrontThemeFileDTO,
   StorefrontThemeFileTreeNode,
+  StorefrontThemeUtf8BlobFileDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import {
   BinaryFileIcon,
@@ -139,6 +140,7 @@ import {
   Search as SearchIcon,
   SaveAll,
   Trash2,
+  DownloadCloud,
   FileCode2,
   FileJson,
   FileText,
@@ -238,6 +240,10 @@ import {
   type EditorCodeDiagnostic,
 } from "./editor-code-status-panel";
 import { EditorThemeDependenciesDialog } from "./editor-theme-dependencies";
+import {
+  EditorExternalAssetsDialog,
+  EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX,
+} from "./editor-external-assets-dialog";
 import { usePanelResize } from "./use-panel-resize";
 
 const DEFAULT_CODE_SIDEBAR_WIDTH = 280;
@@ -259,6 +265,11 @@ type EditorCodeWorkspaceProps = {
    * read-only; nothing here opens them as source or writes them.
    */
   binaryFiles?: readonly StorefrontThemeBinaryFileDTO[];
+  /**
+   * Large non-`public/` UTF-8 text data files stored in R2 (`encoding = 'utf8-blob'`).
+   * Listed in the tree and loaded on demand read-only without blocking initial editor load.
+   */
+  textBlobFiles?: readonly StorefrontThemeUtf8BlobFileDTO[];
   initialActiveFilePath?: string;
   jumpLocation?: { filePath: string; line?: number; column?: number };
   externalConflictFiles?: Record<
@@ -379,6 +390,8 @@ function getLanguage(path: string): string {
 }
 
 const EMPTY_BINARY_FILES: readonly StorefrontThemeBinaryFileDTO[] = [];
+const EMPTY_TEXT_BLOB_FILES: readonly StorefrontThemeUtf8BlobFileDTO[] = [];
+const MAX_EDITOR_TEXT_BLOB_PREVIEW_BYTES = 10 * 1024 * 1024;
 
 const GENERATED_ROUTE_TREE_NODE: StorefrontThemeFileTreeNode = {
   name: "routeTree.gen.ts",
@@ -721,7 +734,7 @@ const MemoizedExplorerFileLeaf = memo(function MemoizedExplorerFileLeaf({
 }: {
   path: string;
   name: string;
-  encoding?: "utf8" | "binary";
+  encoding?: "utf8" | "binary" | "utf8-blob";
   depth: number;
   isActive: boolean;
   isDirty: boolean;
@@ -1091,6 +1104,7 @@ const EditorCodeWorkspaceContent = forwardRef<
     files: sourceFiles,
     tree,
     binaryFiles = EMPTY_BINARY_FILES,
+    textBlobFiles = EMPTY_TEXT_BLOB_FILES,
     initialActiveFilePath,
     jumpLocation,
     externalConflictFiles,
@@ -1132,6 +1146,10 @@ const EditorCodeWorkspaceContent = forwardRef<
     () => new Map(binaryFiles.map((file) => [file.path, file])),
     [binaryFiles],
   );
+  const textBlobFileByPath = useMemo(
+    () => new Map(textBlobFiles.map((file) => [file.path, file])),
+    [textBlobFiles],
+  );
   /** Binary files at or under any of `paths`. */
   const binaryFilesUnder = useCallback(
     (paths: readonly string[]) =>
@@ -1141,6 +1159,15 @@ const EditorCodeWorkspaceContent = forwardRef<
         ),
       ),
     [binaryFiles],
+  );
+  const textBlobFilesUnder = useCallback(
+    (paths: readonly string[]) =>
+      textBlobFiles.filter((file) =>
+        paths.some(
+          (path) => file.path === path || file.path.startsWith(`${path}/`),
+        ),
+      ),
+    [textBlobFiles],
   );
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
@@ -1266,6 +1293,20 @@ const EditorCodeWorkspaceContent = forwardRef<
     "closed" | "files" | "commands"
   >("closed");
   const [dependenciesDialogOpen, setDependenciesDialogOpen] = useState(false);
+  const [externalAssetsDialogOpen, setExternalAssetsDialogOpen] = useState(false);
+  const [externalAssetsPrompted, setExternalAssetsPrompted] = useState(false);
+  useEffect(() => {
+    try {
+      const key = `${EXTERNAL_ASSETS_IMPORT_FLAG_PREFIX}${themeId}`;
+      if (window.sessionStorage.getItem(key) === "1") {
+        window.sessionStorage.removeItem(key);
+        setExternalAssetsPrompted(true);
+        setExternalAssetsDialogOpen(true);
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+  }, [themeId]);
   const [localSyncDialogOpen, setLocalSyncDialogOpen] = useState(false);
   const [bottomPanelOpen, setBottomPanelOpen] = useState(false);
   const [bottomPanelTab, setBottomPanelTab] = useState<"problems" | "output">(
@@ -1775,8 +1816,9 @@ const EditorCodeWorkspaceContent = forwardRef<
       openTabs.length > 0 &&
       files.length > 0 &&
       !files.some((f) => f.path === activeFilePath) &&
-      // A binary file is shown read-only; it is not a missing source file.
+      // A binary or R2-backed text blob file is shown read-only; it is not a missing source file.
       !binaryFileByPath.has(activeFilePath) &&
+      !textBlobFileByPath.has(activeFilePath) &&
       !(activeFilePath === GENERATED_ROUTE_TREE_PATH && generatedRouteTreeFile)
     ) {
       const fallback = defaultFile?.path ?? files[0].path;
@@ -1789,6 +1831,7 @@ const EditorCodeWorkspaceContent = forwardRef<
     files,
     activeFilePath,
     binaryFileByPath,
+    textBlobFileByPath,
     defaultFile,
     generatedRouteTreeFile,
     openTabs.length,
@@ -1804,6 +1847,21 @@ const EditorCodeWorkspaceContent = forwardRef<
   }, [activeFilePath, files, generatedRouteTreeFile]);
   const activeFileIsGenerated = activeFilePath === GENERATED_ROUTE_TREE_PATH;
   const activePublicTextMetadata = binaryFileByPath.get(activeFilePath);
+  const activeTextBlobMetadata = textBlobFileByPath.get(activeFilePath);
+  const textBlobQuery = useQuery({
+    ...storefrontThemeFileQueries.file(
+      storefrontId,
+      themeId,
+      activeFilePath,
+      activeTextBlobMetadata
+        ? `${activeTextBlobMetadata.blobDigest}:${activeTextBlobMetadata.version}`
+        : undefined,
+    ),
+    enabled: Boolean(
+      activeTextBlobMetadata &&
+        activeTextBlobMetadata.sizeBytes <= MAX_EDITOR_TEXT_BLOB_PREVIEW_BYTES,
+    ),
+  });
   const publicTextQuery = useQuery({
     ...storefrontThemeFileQueries.file(storefrontId, themeId, activeFilePath,
       activePublicTextMetadata ? `${activePublicTextMetadata.blobDigest}:${activePublicTextMetadata.version}` : undefined),
@@ -2366,6 +2424,20 @@ const EditorCodeWorkspaceContent = forwardRef<
       ) ?? null,
     [files],
   );
+  // Zero-request fast check: only surface the button for sites that could have
+  // build-time external images/fonts (or just prompted after import).
+  const showExternalAssetsButton = useMemo(
+    () =>
+      externalAssetsPrompted ||
+      files.some((file) => {
+        const p = file.path.replace(/\\/g, "/");
+        return (
+          /^astro\.config\.(?:mjs|js|ts|mts)$/.test(p) ||
+          (p.startsWith("scripts/") && /\.[cm]?[jt]sx?$/.test(p))
+        );
+      }),
+    [externalAssetsPrompted, files],
+  );
   const [manifestMigrationDialogOpen, setManifestMigrationDialogOpen] =
     useState(false);
   const manifestMigrationPreviewQuery = useQuery({
@@ -2863,6 +2935,11 @@ const EditorCodeWorkspaceContent = forwardRef<
           path: binary.path,
           expectedFileId: binary.id,
           expectedVersion: binary.version,
+        })),
+        ...textBlobFilesUnder([folderPath]).map((blob) => ({
+          path: blob.path,
+          expectedFileId: blob.id,
+          expectedVersion: blob.version,
         })),
       ];
       if (deletions.length === 0) {
@@ -3622,6 +3699,7 @@ const EditorCodeWorkspaceContent = forwardRef<
     const prepared = prepareThemeFileRename(renameName, renamingPath, [
       ...files.map((file) => file.path),
       ...binaryFiles.map((file) => file.path),
+      ...textBlobFiles.map((file) => file.path),
     ]);
     if (!prepared.ok) {
       toast.error(prepared.message);
@@ -3638,7 +3716,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       setRenamingPath(null);
       setRenameName("");
     });
-  }, [binaryFiles, files, moveMutation, renameName, renamingPath, requestMove]);
+  }, [binaryFiles, textBlobFiles, files, moveMutation, renameName, renamingPath, requestMove]);
 
   const handleDuplicateFile = useCallback(
     (path: string) => {
@@ -4009,6 +4087,8 @@ const EditorCodeWorkspaceContent = forwardRef<
 
       if (source === "manual") clearAutoSaveTimer(path);
 
+      const fileAtStart = readFileState(path);
+      const unconfirmedAtStart = fileAtStart?.unconfirmedContent;
       const originalContent = getCurrentEditorContent(path);
       if (!inFlightWriteRef.current && isConfirmed(path, originalContent)) {
         return "already-confirmed";
@@ -4088,6 +4168,17 @@ const EditorCodeWorkspaceContent = forwardRef<
           writeKey = buildWriteKey(path, content);
         }
 
+        // Formatting or waiting on another write can outlive its failure.
+        // A shortcut queued before that failure cannot acknowledge it.
+        const fileNow = readFileState(path);
+        const unconfirmedNow = fileNow?.unconfirmedContent;
+        if (
+          (unconfirmedNow !== undefined && unconfirmedNow !== unconfirmedAtStart) ||
+          (fileNow?.refusedEarlier && !fileAtStart?.refusedEarlier) ||
+          (fileNow?.sourceConflict && !fileAtStart?.sourceConflict)
+        ) {
+          return "held";
+        }
         if (isConfirmed(path, content)) return "already-confirmed";
         if (
           source === "auto" &&
@@ -4638,6 +4729,7 @@ const EditorCodeWorkspaceContent = forwardRef<
       return;
     }
     const binaryInFolder = binaryFilesUnder([path]);
+    const textBlobsInFolder = textBlobFilesUnder([path]);
     const filesInFolder = files.filter((file) =>
       file.path.startsWith(`${path}/`),
     );
@@ -4647,6 +4739,7 @@ const EditorCodeWorkspaceContent = forwardRef<
     if (
       filesInFolder.length === 0 &&
       binaryInFolder.length === 0 &&
+      textBlobsInFolder.length === 0 &&
       !hasPendingFolder
     ) {
       toast.error("This folder is not available for deletion.");
@@ -4656,7 +4749,8 @@ const EditorCodeWorkspaceContent = forwardRef<
     setPendingConfirmation({
       kind: "delete-folder",
       path,
-      fileCount: filesInFolder.length + binaryInFolder.length,
+      fileCount:
+        filesInFolder.length + binaryInFolder.length + textBlobsInFolder.length,
       // Only public/ files have a URL a Theme might reference; a src/ file
       // is reached by import, which the build reports if it breaks.
       ...(binaryInFolder.some((binary) => themePublicUrlPath(binary.path))
@@ -5108,11 +5202,13 @@ const EditorCodeWorkspaceContent = forwardRef<
     if (moveMutation.isPending) return;
     const draggedIsFolder =
       !files.some((file) => file.path === draggedPath) &&
-      !binaryFileByPath.has(draggedPath);
+      !binaryFileByPath.has(draggedPath) &&
+      !textBlobFileByPath.has(draggedPath);
     const moves = planDropMoves(
       [
         ...files.map((file) => file.path),
         ...binaryFiles.map((file) => file.path),
+        ...textBlobFiles.map((file) => file.path),
       ],
       draggedPath,
       folderPath,
@@ -5416,6 +5512,17 @@ const EditorCodeWorkspaceContent = forwardRef<
                     <PackagePlus className="size-3.5" />
                   </button>
                 </>
+              ) : null}
+              {showExternalAssetsButton ? (
+                <button
+                  type="button"
+                  title="External build assets"
+                  aria-label="External build assets"
+                  onClick={() => setExternalAssetsDialogOpen(true)}
+                  className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <DownloadCloud className="size-3.5" />
+                </button>
               ) : null}
               {legacyManifestFile ? (
                 <button
@@ -5810,6 +5917,94 @@ const EditorCodeWorkspaceContent = forwardRef<
                 <Button variant="outline" size="sm" onClick={() => void publicTextQuery.refetch()}>Retry</Button>
               </> : <>Loading public text file…</>}
             </div>
+          ) : activeTextBlobMetadata ? (
+            <div className="flex h-full flex-col min-h-0">
+              <div className="flex items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                <span>
+                  Read-only UTF-8 data file stored in R2 (
+                  {activeTextBlobMetadata.sizeBytes.toLocaleString()} bytes)
+                  {activeTextBlobMetadata.sizeBytes > 1024 * 1024
+                    ? " — exceeds the 1 MiB inline edit limit; edit locally and re-import to update."
+                    : " — externalized to keep the initial editor payload bounded; edit locally and re-import to update."}
+                </span>
+                <span className="font-mono text-[10px]">
+                  sha256:{activeTextBlobMetadata.blobDigest.slice(0, 12)}
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 relative">
+                {activeTextBlobMetadata.sizeBytes >
+                MAX_EDITOR_TEXT_BLOB_PREVIEW_BYTES ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                    <p className="font-medium text-foreground">
+                      {activeTextBlobMetadata.path}
+                    </p>
+                    <p>
+                      This UTF-8 data file (
+                      {activeTextBlobMetadata.sizeBytes.toLocaleString()} bytes)
+                      exceeds the 10 MiB inline preview limit. Its full contents
+                      are stored intact in R2 and included in builds.
+                    </p>
+                  </div>
+                ) : textBlobQuery.isError ? (
+                  <div
+                    className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground"
+                    role="status"
+                  >
+                    Could not load this UTF-8 data file.
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void textBlobQuery.refetch()}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                ) : textBlobQuery.data && MonacoEditor ? (
+                  <div className="flex h-full flex-col">
+                    {textBlobQuery.data.content.includes("\0") ? (
+                      <div
+                        className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200"
+                        role="status"
+                      >
+                        Read-only: contains literal NUL (<code>\x00</code>)
+                        bytes preserved verbatim in R2 to keep its original
+                        SHA-256 hash intact for build integrity checks.
+                      </div>
+                    ) : null}
+                    <div className="min-h-0 flex-1">
+                      <MonacoEditor
+                        height="100%"
+                        path={getThemeModelUri(workspaceScope, activeFilePath)}
+                        language={getLanguage(activeFilePath)}
+                        value={
+                          textBlobQuery.data.content.includes("\0")
+                            ? textBlobQuery.data.content.replace(/\0/g, "\\x00")
+                            : textBlobQuery.data.content
+                        }
+                        theme="vs-dark"
+                        options={{
+                          ...MONACO_BASE_EDITOR_OPTIONS,
+                          readOnly: true,
+                          domReadOnly: true,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : monacoLoad.status !== "ready" ? (
+                  <EditorCodeMonacoStatus
+                    state={monacoLoad}
+                    onRetry={retryMonacoLoad}
+                  />
+                ) : (
+                  <div
+                    className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground"
+                    role="status"
+                  >
+                    Loading UTF-8 data file…
+                  </div>
+                )}
+              </div>
+            </div>
           ) : binaryFileByPath.has(activeFilePath) ? (
             <EditorCodeBinaryFile
               file={binaryFileByPath.get(activeFilePath)!}
@@ -6103,6 +6298,12 @@ const EditorCodeWorkspaceContent = forwardRef<
         storefrontId={storefrontId}
         themeId={themeId}
         sourceRevisionId={dependencySourceRevisionId}
+      />
+      <EditorExternalAssetsDialog
+        open={externalAssetsDialogOpen}
+        onOpenChange={setExternalAssetsDialogOpen}
+        storefrontId={storefrontId}
+        themeId={themeId}
       />
       <input
         ref={uploadInputRef}

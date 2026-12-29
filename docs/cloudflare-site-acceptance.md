@@ -1,0 +1,55 @@
+# Native site acceptance on a462719
+
+Each row uses the linked source revision with its own lockfile. The audit ran the
+ZIP planner, committed accepted files into a fresh local D1 and R2 environment,
+materialized each revision and compared text and binary bytes with every accepted
+file. Counts exclude files skipped by import policy. A failed prerequisite blocks
+the remaining stages. A preview plan alone does not count as a rendered page.
+Some upstream projects target other hosting providers and are compatibility
+probes only.
+
+| Source revision | Files verified | First blocker or result |
+| --- | ---: | --- |
+| [Web-Osu-Mania](https://github.com/HecticKiwi/Web-Osu-Mania/tree/a67393d062e0c1e28305f842e4a4aae2ee1e8524) | 285 | Local release exercise below |
+| [karngyan.com](https://github.com/karngyan/karngyan.com/tree/854505f2d1998abd4242ac8ad027791ae0a156b4) | 103 | @tanstack/react-start 1.167.13 |
+| [effect-institute](https://github.com/kitlangton/effect-institute/tree/4826cce85ada849501e882104e1d635f41f63244) | 498 | @tanstack/react-start 1.169.7 |
+| [mkgame-sudoku](https://github.com/MkThingsHQ/mkgame-sudoku/tree/2f8af39a365f328f8420d658cd595b79ecf92d14) | 61 | @tanstack/react-start 1.159.5 |
+| [cocktail.glass](https://github.com/jdevalk/cocktail.glass/tree/e2788156c7768c73734a8308c99858b7abbddb68) | 600 | Pages Functions and Astro 6.1.1 |
+| [professional-sports-injury-atlas](https://github.com/keanu77/professional-sports-injury-atlas/tree/0e78d3cd9d4dd7b5e2370144548affe3fdd4bb3a) | Blocked | Aggregate inline text limit |
+| [astrowind](https://github.com/arthelokyo/astrowind/tree/14e1a691f80548dcc36370847b1a02c0d0b12821) | 175 | @astrojs/compiler-rs 0.3.2 |
+| [astro-paper](https://github.com/satnaing/astro-paper/tree/217c4e3362aa481951a6e1cc8ebde4a468f1074c) | 150 | astro 7.4.12 |
+| [ScrewFast](https://github.com/mearashadowfax/ScrewFast/tree/6e5be2404c073dcca4d4a3f3e175548bf9c3bac3) | 250 | @astrojs/compiler-rs 0.5.2 |
+| [astro-nano](https://github.com/markhorn-dev/astro-nano/tree/66aa017d614828ba5dba02a9e51a1a714850ad31) | 67 | astro 5.0.5 |
+| [fuwari](https://github.com/saicaca/fuwari/tree/6d39b0dec41282e7852e23e032998a5789abee28) | Blocked | JPEG signature on a PNG path |
+| [tanstack-start-dashboard](https://github.com/Kiranism/tanstack-start-dashboard/tree/95cb452f1ff4501bc6da19171515e429fc550973) | 317 | @tanstack/react-start 1.169.3 |
+| [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | Blocked | SVG DOCTYPE |
+| [octochangelog](https://github.com/Belco90/octochangelog/tree/b5a7b1ff6587ca76a738ec062d29081cbd773aef) | 154 | @tanstack/react-start 1.167.58 |
+
+## Release exercise
+
+Web-Osu-Mania declares a single offline document. Its Vite configuration and
+service worker were left intact. Two local builds produced 119 artifacts each.
+The release service selected A, then B, then A with a recording deployer and
+three KV binding names. No customer resources were provisioned. Separately,
+Wrangler served each build locally in that order. The home page, FAQ and
+offline page returned 200 and a missing path returned 404 on all three runs.
+The updates page and the three beatmap API probes returned 500 in the isolated
+environment, as in the upstream control. External services remain unverified.
+
+Chromium exercised selection, a temporary color change and reset in Live
+Preview. A hydration warning remains. This does not verify a persisted edit or
+an offline browser restart. The separate karngyan.com preview used adjusted
+dependencies and is excluded from the original-source results.
+
+## Regression checks
+
+Run the following with the project toolchains installed.
+
+```sh
+pnpm exec vitest run src/lib/storefront/compiler/offline-shell.test.ts src/lib/storefront/service/storefront-production.static-pages.test.ts src/lib/storefront/service/storefront-ssg-release-selection.integration.test.ts src/lib/storefront/service/astro-static-release.test.ts
+```
+
+The tests exercise shell registration, route isolation, release-specific ETags,
+static content, rollback and SSR handoff. The Astro and Start container suites
+use controlled fixtures. They cannot demonstrate compatibility with the blocked
+projects or verify a live OAuth provider.

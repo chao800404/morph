@@ -9,7 +9,7 @@ import * as storefrontSchema from "@/db/storefront.schema";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  isBinaryThemeFile,
+  isBlobBackedThemeFile,
   type ThemeSourceRevisionManifest,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import {
@@ -1392,7 +1392,7 @@ describe("moving a binary file with its URL references rewritten", () => {
     const entries = await d1ThemeSourceStore.getWorkspaceSnapshot(STORE, THEME);
     const planned = withPublicUrlRewrites({
       saved: entries
-        .filter((entry) => !isBinaryThemeFile(entry))
+        .filter((entry) => !isBlobBackedThemeFile(entry))
         .map((entry) => ({
           id: entry.id,
           path: entry.path,

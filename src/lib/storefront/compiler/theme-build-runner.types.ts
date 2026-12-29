@@ -2,6 +2,7 @@ import type { StorefrontThemeBuildContentDependency } from "@/db/storefront.sche
 import type {
   StorefrontThemeBuildInput,
   ThemeBuildBinaryFile,
+  ThemeBuildTextBlobFile,
 } from "@/lib/storefront/dto/storefront-theme-build.dto";
 
 export type ThemeBuildDiagnosticSeverity = "info" | "warning" | "error";
@@ -165,6 +166,8 @@ export type ThemeBuildRunnerInput = Readonly<{
   contentSnapshot?: StorefrontThemeBuildInput["contentSnapshot"];
   files: ReadonlyArray<Readonly<StorefrontThemeBuildInput["files"][number]>>;
   binaryFiles?: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
+  textBlobFiles?: ReadonlyArray<Readonly<ThemeBuildTextBlobFile>>;
+  externalAssets?: StorefrontThemeBuildInput["externalAssets"];
   /**
    * Reads a binary file's bytes by digest, checked against it, as the runner
    * writes the file. Required whenever `binaryFiles` is not empty.

@@ -1,9 +1,15 @@
 import {
   isBinaryThemeFile,
+  isUtf8BlobThemeFile,
   type StorefrontThemeWorkspaceEntryDTO,
   type ThemeSourceRevisionManifest,
   type ThemeSourceRevisionManifestFile,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import {
+  validateExternalAssetManifestEntries,
+  type ThemeExternalAssetManifestEntry,
+} from "@/lib/storefront/external-assets/external-asset-types";
+import { D1_SAFE_MANIFEST_MAX_BYTES } from "@/lib/storefront/source-import-client-plan";
 import {
   calculateThemeSourceSha256,
 } from "./cloudflare-r2-theme-source-blob-store";
@@ -21,6 +27,11 @@ export type PersistThemeSourceRevisionBlobsOptions = {
    * is then put.
    */
   knownDigests?: ReadonlySet<string>;
+  /**
+   * Confirmed build-time external assets carried with this revision. Omitted
+   * from the serialized manifest when empty so normal sites stay byte-identical.
+   */
+  externalAssets?: readonly ThemeExternalAssetManifestEntry[];
 };
 
 async function runBounded<T>(
@@ -89,6 +100,18 @@ export async function persistThemeSourceRevisionBlobs(
       });
       continue;
     }
+    if (isUtf8BlobThemeFile(file)) {
+      // Already validated & stored immutably in R2 during staging.
+      manifestFiles.push({
+        path: file.path,
+        digest: file.blobDigest,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType,
+        isEntry: file.isEntry,
+        encoding: "utf8-blob",
+      });
+      continue;
+    }
     const digest = calculateThemeSourceSha256(file.content);
     const sizeBytes = new TextEncoder().encode(file.content).byteLength;
     if (!options.knownDigests?.has(digest) && !pending.has(digest)) {
@@ -110,12 +133,32 @@ export async function persistThemeSourceRevisionBlobs(
   await runBounded(
     [...pending.values()],
     THEME_SOURCE_BLOB_PUT_CONCURRENCY,
-    (blob) => blobStore.putImmutable(blob),
+    async (blob) => {
+      await blobStore.putImmutable(blob);
+    },
   );
 
-  return {
+  const validatedExternalAssets =
+    options.externalAssets && options.externalAssets.length > 0
+      ? validateExternalAssetManifestEntries(options.externalAssets)
+      : undefined;
+  const manifest: ThemeSourceRevisionManifest = {
     version: 1,
     algorithm: "sha256",
     files: manifestFiles,
+    ...(validatedExternalAssets
+      ? { externalAssets: validatedExternalAssets }
+      : {}),
   };
+  if (validatedExternalAssets) {
+    const encodedBytes = new TextEncoder().encode(
+      JSON.stringify(manifest),
+    ).byteLength;
+    if (encodedBytes > D1_SAFE_MANIFEST_MAX_BYTES) {
+      throw new Error(
+        `MANIFEST_TOO_LARGE: Serialized sourceManifest (${encodedBytes.toLocaleString("en-US")} bytes) exceeds the safe D1 limit (${D1_SAFE_MANIFEST_MAX_BYTES.toLocaleString("en-US")} bytes).`,
+      );
+    }
+  }
+  return manifest;
 }

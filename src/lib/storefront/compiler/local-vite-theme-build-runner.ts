@@ -5,6 +5,10 @@ import {
   staticScan,
 } from "./astro-static-scan";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
+import {
+  ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  prebuildOfflinePreloadSource,
+} from "../theme-framework/astro-prebuild-scripts";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import {
   themeMorphSdkAliases,
@@ -38,6 +42,14 @@ import type {
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
 import { listLocalFiles } from "./local-workspace-listing";
+import { calculateThemeSourceSha256 } from "../storage/cloudflare-r2-theme-source-blob-store";
+import {
+  EXTERNAL_ASSET_BLOBS_DIR,
+  EXTERNAL_ASSET_MANIFEST_PATH,
+  EXTERNAL_ASSET_PRELOAD_PATH,
+  externalAssetPreloadSource,
+  serializeOfflineExternalAssetsManifest,
+} from "../external-assets/external-asset-offline-replay";
 import {
   outputLimitExceeded,
   releaseOnce,
@@ -184,6 +196,8 @@ function getMimeType(filePath: string): string {
       return "audio/mpeg";
     case ".wav":
       return "audio/wav";
+    case ".webm":
+      return "video/webm";
     case ".ogg":
       return "audio/ogg";
     case ".m4a":
@@ -529,16 +543,17 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         }
       }
 
-      // Binary files, one at a time: read, checked, written, released, so a
-      // build never holds more than one file's bytes. The containment rule
-      // is the one source is held to.
+      // Binary and large UTF-8 text-blob files, one at a time: read, checked,
+      // written, released, so a build never holds more than one file's bytes.
       const binaryFiles = input.binaryFiles ?? [];
-      if (binaryFiles.length > 0 && !input.readBinaryFile) {
+      const textBlobFiles = input.textBlobFiles ?? [];
+      const blobBackedFiles = [...binaryFiles, ...textBlobFiles];
+      if (blobBackedFiles.length > 0 && !input.readBinaryFile) {
         throw new Error(
-          "BINARY_LOADER_MISSING: The build holds binary files but nothing can read their bytes.",
+          "BINARY_LOADER_MISSING: The build holds blob-backed files but nothing can read their bytes.",
         );
       }
-      for (const file of binaryFiles) {
+      for (const file of blobBackedFiles) {
         const refusal = refuseThemeWorkspacePath(file.path);
         if (refusal) throw new Error(refusal);
         const fullPath = path.resolve(tempDir, file.path);
@@ -1370,6 +1385,13 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     const routeRegistry = native.routeRegistry(input.files);
     // This pass's own: records the build leaves are accepted only with it.
     const nonce = randomBytes(16).toString("hex");
+    const externalAssets = input.externalAssets ?? [];
+    if (externalAssets.length > 0 && !input.readBinaryFile) {
+      return fail(
+        "external-assets",
+        "EXTERNAL_ASSET_LOADER_MISSING: The build holds cached external assets but nothing can read their bytes.",
+      );
+    }
     const recordedToolchain = themeToolchainById(input.toolchainId!)!;
     const plan = native.plan(input.files, {
       allowedPackages: native.allowedPackages(
@@ -1379,6 +1401,14 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       prerenderContent,
       nonce,
       toolchain: recordedToolchain,
+      ...(externalAssets.length > 0
+        ? {
+            externalAssets: {
+              manifestFile: EXTERNAL_ASSET_MANIFEST_PATH,
+              blobsDir: EXTERNAL_ASSET_BLOBS_DIR,
+            },
+          }
+        : {}),
     });
     if (!plan.ok) return fail("native-plan", plan.message);
     const planWarnings = plan.warnings ?? [];
@@ -1397,6 +1427,50 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       }
       await fs.mkdir(path.dirname(fullPath), { recursive: true });
       await fs.writeFile(fullPath, file.content);
+    }
+    if (externalAssets.length > 0) {
+      const writtenDigests = new Set<string>();
+      const blobsRoot = path.join(tempDir, EXTERNAL_ASSET_BLOBS_DIR);
+      await fs.mkdir(blobsRoot, { recursive: true });
+      for (const asset of externalAssets) {
+        if (writtenDigests.has(asset.digest)) continue;
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await input.readBinaryFile!(asset.digest);
+        } catch {
+          return fail(
+            "external-assets",
+            `EXTERNAL_ASSET_INTEGRITY_FAILED: Cached external asset blob "${asset.digest}" could not be read.`,
+          );
+        }
+        if (
+          !bytes ||
+          bytes.byteLength !== asset.sizeBytes ||
+          calculateThemeSourceSha256(bytes) !== asset.digest
+        ) {
+          return fail(
+            "external-assets",
+            `EXTERNAL_ASSET_INTEGRITY_FAILED: Cached external asset blob "${asset.digest}" failed size or SHA-256 verification.`,
+          );
+        }
+        await fs.writeFile(path.join(blobsRoot, asset.digest), bytes);
+        bytes = null;
+        writtenDigests.add(asset.digest);
+      }
+      const manifestTarget = path.join(tempDir, EXTERNAL_ASSET_MANIFEST_PATH);
+      await fs.mkdir(path.dirname(manifestTarget), { recursive: true });
+      await fs.writeFile(
+        manifestTarget,
+        serializeOfflineExternalAssetsManifest(nonce, externalAssets),
+        "utf8",
+      );
+      const preloadTarget = path.join(tempDir, EXTERNAL_ASSET_PRELOAD_PATH);
+      await fs.mkdir(path.dirname(preloadTarget), { recursive: true });
+      await fs.writeFile(
+        preloadTarget,
+        externalAssetPreloadSource({ workspaceRoot: tempDir, nonce }),
+        "utf8",
+      );
     }
     // The pinned toolchain, linked as the workspace's node_modules when the
     // workspace was laid out; each pass's copy carries the link.
@@ -1423,6 +1497,48 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     );
     let buildFailure: { stage: string; message: string } | undefined;
     try {
+      if (plan.prebuildScripts && plan.prebuildScripts.length > 0) {
+        const preloadPath = path.join(
+          tempDir,
+          ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+        );
+        await fs.mkdir(path.dirname(preloadPath), { recursive: true });
+        await fs.writeFile(preloadPath, prebuildOfflinePreloadSource(), "utf8");
+        for (const scriptPath of plan.prebuildScripts) {
+          const resolvedScript = path.resolve(tempDir, scriptPath);
+          const relScript = path.relative(tempDir, resolvedScript);
+          if (relScript.startsWith("..") || path.isAbsolute(relScript)) {
+            throw new Error(
+              `NATIVE_PREBUILD_UNSUPPORTED: Script path "${scriptPath}" escapes workspace root.`,
+            );
+          }
+          addLog("info", `Executing controlled offline prebuild: node ${scriptPath}`);
+          await promisify(execFile)(
+            process.execPath,
+            [
+              "--unhandled-rejections=strict",
+              "--import",
+              preloadPath,
+              scriptPath,
+            ],
+            {
+              cwd: tempDir,
+              env: {
+                PATH: process.env.PATH,
+                HOME: tempDir,
+                NODE_ENV: "production",
+                WRANGLER_SEND_METRICS: "false",
+                ASTRO_TELEMETRY_DISABLED: "1",
+                ...(process.platform === "win32"
+                  ? { SystemRoot: process.env.SystemRoot }
+                  : {}),
+              },
+              timeout: Math.max(1, this.maxDurationMs - (Date.now() - startTime)),
+              maxBuffer: 16 * 1024 * 1024,
+            },
+          );
+        }
+      }
       await promisify(execFile)(
         process.execPath,
         ["--unhandled-rejections=strict", ...cli],
@@ -1434,6 +1550,16 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
             NODE_ENV: "production",
             WRANGLER_SEND_METRICS: "false",
             ...plan.env,
+            ...(externalAssets.length > 0
+              ? {
+                  NODE_OPTIONS: [
+                    plan.env.NODE_OPTIONS,
+                    `--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" "),
+                }
+              : {}),
             ...(process.platform === "win32"
               ? { SystemRoot: process.env.SystemRoot }
               : {}),
@@ -1442,6 +1568,32 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           maxBuffer: 16 * 1024 * 1024,
         },
       );
+      if (plan.pagesFunctionsCompile) {
+        await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });
+        const wranglerEntry = path.join(
+          path.resolve(process.cwd(), "node_modules/wrangler/bin/wrangler.js"),
+        );
+        addLog("info", "Compiling Cloudflare Pages Functions with official Wrangler.");
+        await promisify(execFile)(
+          process.execPath,
+          [wranglerEntry, ...plan.pagesFunctionsCompile.args],
+          {
+            cwd: tempDir,
+            env: {
+              PATH: process.env.PATH,
+              HOME: tempDir,
+              CI: "true",
+              WRANGLER_SEND_METRICS: "false",
+              WRANGLER_HIDE_BANNER: "true",
+              ...(process.platform === "win32"
+                ? { SystemRoot: process.env.SystemRoot }
+                : {}),
+            },
+            timeout: Math.max(1, this.maxDurationMs - (Date.now() - startTime)),
+            maxBuffer: 16 * 1024 * 1024,
+          },
+        );
+      }
     } catch (error) {
       const detail = error as {
         stdout?: string;
@@ -1489,11 +1641,21 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       });
     }
     // A build that succeeded is held to the per-file limit over everything
-    // it left, before anything is read. A failed build's workspace is only
-    // asked for its records, and no read is larger than the limit either way.
+    // it left, before anything is read. Exact admitted binary source inputs
+    // under `src/` (e.g., high-res images resized into smaller outputs) are
+    // not build outputs and are exempt; all outputs remain strictly bounded.
     if (!buildFailure) {
+      const admittedSourceInputs = new Set(
+        (input.binaryFiles ?? [])
+          .filter((file) => file.path.startsWith("src/"))
+          .map((file) => `${file.path}\0${file.sizeBytes}\0${file.digest}`),
+      );
       const oversized = listed.find(
-        (file) => file.size > this.maxOutputFileBytes,
+        (file) =>
+          file.size > this.maxOutputFileBytes &&
+          !admittedSourceInputs.has(
+            `${file.path}\0${file.size}\0${file.sha256}`,
+          ),
       );
       if (oversized) {
         return fail(
@@ -1537,12 +1699,25 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     maxBytes: number;
   } {
     const binaryFiles = input.binaryFiles ?? [];
+    const textBlobFiles = input.textBlobFiles ?? [];
+    const externalAssetBlobs = [
+      ...new Map(
+        (input.externalAssets ?? []).map((asset) => [asset.digest, asset]),
+      ).values(),
+    ];
     return {
       maxFiles:
-        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+        this.maxSourceFiles +
+        binaryFiles.length +
+        textBlobFiles.length +
+        (externalAssetBlobs.length > 0 ? externalAssetBlobs.length + 2 : 0) +
+        2 * this.maxOutputFiles,
       maxBytes:
         this.maxSourceSizeBytes +
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        textBlobFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        externalAssetBlobs.reduce((sum, asset) => sum + asset.sizeBytes, 0) +
+        (externalAssetBlobs.length > 0 ? 512 * 1024 : 0) +
         this.maxOutputSizeBytes,
     };
   }

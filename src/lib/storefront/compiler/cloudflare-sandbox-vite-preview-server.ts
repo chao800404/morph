@@ -1,4 +1,7 @@
+import { runContainerAstroPrebuild } from "./container-astro-prebuild";
+import { planAstroPrebuildScripts } from "../theme-framework/astro-prebuild-scripts";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
+import type { ThemeExternalAssetManifestEntry } from "../external-assets/external-asset-types";
 import {
   PREVIEW_KEPT_SITE,
   type PreviewSitePlan,
@@ -62,6 +65,7 @@ import {
   materializeThemeSandboxWorkspace,
   unplannedWorkspaceFiles,
   type ThemeWorkspaceFile,
+  type ThemeWorkspaceTextFile,
   type ThemeWorkspaceWriter,
   isBinaryWorkspaceFile,
   type ThemeWorkspaceBinaryLoader,
@@ -427,6 +431,11 @@ export type StartPreviewServerInput = Readonly<{
    * including when that save created a file this start's plan never had.
    */
   sourceGeneration?: number;
+  /**
+   * Confirmed build-time external assets shared between Live Preview and Build.
+   * Omitted when empty so normal sites remain unchanged.
+   */
+  externalAssets?: readonly ThemeExternalAssetManifestEntry[];
   /**
    * Reads a binary file's bytes when it is written. Required whenever
    * `files` holds one; never serialised, so a transport that crosses a
@@ -2926,6 +2935,9 @@ export class CloudflareSandboxVitePreviewServer {
         previewContent: input.previewContent,
         astroHidePlan: input.astroHidePlan,
         previewRuntime: input.previewRuntime,
+        ...(input.externalAssets && input.externalAssets.length > 0
+          ? { externalAssets: input.externalAssets }
+          : {}),
         toolchainRoot: packagesRoot,
         ...(dependencyInstall
           ? {
@@ -4315,13 +4327,14 @@ export class CloudflareSandboxVitePreviewServer {
         if (!(looked.success ?? looked.exitCode === 0)) viteCache = null;
         await beforeContainerStep();
       }
-      if (dependencyInstall && dependencyInstall.rootScripts.length > 0) {
+      if (dependencyInstall && (dependencyInstall.rootScripts.length > 0 || dependencyInstall.assetScripts?.includes("predev"))) {
         // The Theme's own install scripts, in the workspace they were written
         // for, before the server that reads what they write.
         const scripted = await runThemeRootInstallScripts(
           session as unknown as SandboxDependencySession,
           dependencyInstall,
           {
+            assetPhase: "predev",
             cwd: prepared.workspaceRoot,
             addLog: (_level, message) => addLog(message),
           },
@@ -4333,6 +4346,33 @@ export class CloudflareSandboxVitePreviewServer {
             errorMessage: scripted.message,
             logs,
           };
+        }
+      }
+      // An existing predev lifecycle owns generation when present. Run only
+      // on a fresh Astro launch, never on save, route delta or process reuse.
+      // The author's own `astro dev` never runs `prebuild`, so a form Morph
+      // does not run, or a script that fails, is logged and the preview still
+      // opens. A build refuses both.
+      if (launchedDevServer?.kind === "astro-dev" && !dependencyInstall?.assetScripts?.includes("predev")) {
+        const prebuild = planAstroPrebuildScripts(input.files.filter(
+          (file): file is ThemeWorkspaceTextFile => !isBinaryWorkspaceFile(file),
+        ));
+        if (prebuild.kind === "refused") {
+          addLog(`PREVIEW_PREBUILD_SKIPPED: ${prebuild.refusal.message}`);
+        }
+        if (prebuild.kind === "scripts") {
+          await beforeContainerStep();
+          const end = Date.now() + 120_000;
+          const ok = await runContainerAstroPrebuild(
+            session as unknown as SandboxDependencySession, prepared.workspaceRoot,
+            prebuild.scripts, () => end - Date.now(),
+          );
+          if (!ok) {
+            addLog(
+              "PREVIEW_PREBUILD_SKIPPED: scripts.prebuild failed; files it generates may be missing from the preview.",
+            );
+          }
+          await beforeContainerStep();
         }
       }
       // A strict port so the server cannot quietly land on another one and

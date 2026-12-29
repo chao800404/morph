@@ -4,6 +4,7 @@ import type {
   StorefrontThemeBuildInput,
   ThemeBuildBinaryFile,
   ThemeBuildContentSnapshot,
+  ThemeBuildTextBlobFile,
 } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { safeThemeFilePathSchema } from "@/lib/validations/storefront-theme-file";
@@ -39,7 +40,9 @@ import {
   describeThemePublicProblem,
   isThemeBinaryPath,
   isThemePublicPath,
+  requiresPublicAssetUpload,
 } from "../theme-public-files";
+import { validateExternalAssetManifestEntries } from "../external-assets/external-asset-types";
 
 export type MaterializeThemeBuildInputParams = {
   build: StorefrontThemeBuildDTO;
@@ -63,6 +66,7 @@ export type MaterializeThemeBuildInputParams = {
   astroThemes?: boolean;
 };
 
+import { planNativeWranglerConfig } from "../theme-framework/cloudflare-native-build";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 
 export { NATIVE_START_COMPILER_ID };
@@ -95,6 +99,7 @@ export function normalizeRevisionSnapshot(
 ): {
   files: ThemeCompilerFile[];
   binaryFiles: ThemeBuildBinaryFile[];
+  textBlobFiles: ThemeBuildTextBlobFile[];
   entry: string;
   framework: ThemeFrameworkId;
   buildMode?: "native";
@@ -115,6 +120,7 @@ export function normalizeRevisionSnapshot(
 
   const fileMap = new Map<string, ThemeCompilerFile>();
   const binaryMap = new Map<string, ThemeBuildBinaryFile>();
+  const textBlobMap = new Map<string, ThemeBuildTextBlobFile>();
   const detectedEntries: string[] = [];
   const startConfigPaths: string[] = [];
 
@@ -142,7 +148,7 @@ export function normalizeRevisionSnapshot(
           `CORRUPT_REVISION_FILE_ENTRY: Binary file "${raw.path}" in source revision ${sourceRevisionId} is not a well-formed binary file reference under public/ or src/.`,
         );
       }
-      if (binaryMap.has(binaryPath.data) || fileMap.has(binaryPath.data)) {
+      if (binaryMap.has(binaryPath.data) || fileMap.has(binaryPath.data) || textBlobMap.has(binaryPath.data)) {
         throw new Error(
           `CORRUPT_REVISION_SNAPSHOT: Duplicate file path found in source revision ${sourceRevisionId}: "${binaryPath.data}".`,
         );
@@ -152,6 +158,50 @@ export function normalizeRevisionSnapshot(
         digest: raw.blobDigest,
         sizeBytes: raw.sizeBytes,
         mimeType: typeof raw.mimeType === "string" ? raw.mimeType : "",
+      });
+      continue;
+    }
+    if (raw?.encoding === "utf8-blob") {
+      const parsedPath = safeThemeFilePathSchema.safeParse(
+        String(raw.path ?? "")
+          .replace(/\\/g, "/")
+          .trim(),
+      );
+      if (
+        !parsedPath.success ||
+        typeof raw.blobDigest !== "string" ||
+        !SHA256_DIGEST.test(raw.blobDigest) ||
+        !Number.isInteger(raw.sizeBytes) ||
+        raw.sizeBytes < 0
+      ) {
+        throw new Error(
+          `CORRUPT_REVISION_FILE_ENTRY: Text blob file "${raw.path}" in source revision ${sourceRevisionId} is not a well-formed utf8-blob reference.`,
+        );
+      }
+      if (isThemePublicPath(parsedPath.data)) {
+        throw new Error(
+          `PUBLIC_FILE_REFUSED: Source revision ${sourceRevisionId}: ${parsedPath.data}: Files in public/ are uploaded, not stored as utf8-blob text.`,
+        );
+      }
+      if (isPlatformOwnedThemeBuildPath(parsedPath.data)) {
+        throw new Error(
+          `PLATFORM_OWNED_THEME_BUILD_PATH: Theme source cannot author platform-owned build file "${parsedPath.data}" in source revision ${sourceRevisionId}.`,
+        );
+      }
+      if (
+        fileMap.has(parsedPath.data) ||
+        binaryMap.has(parsedPath.data) ||
+        textBlobMap.has(parsedPath.data)
+      ) {
+        throw new Error(
+          `CORRUPT_REVISION_SNAPSHOT: Duplicate file path found in source revision ${sourceRevisionId}: "${parsedPath.data}".`,
+        );
+      }
+      textBlobMap.set(parsedPath.data, {
+        path: parsedPath.data,
+        digest: raw.blobDigest,
+        sizeBytes: raw.sizeBytes,
+        mimeType: typeof raw.mimeType === "string" ? raw.mimeType : "text/plain",
       });
       continue;
     }
@@ -174,10 +224,10 @@ export function normalizeRevisionSnapshot(
     }
     const path = parseResult.data;
 
-    // A revision is only ever given public/ files as bytes; a text one would
+    // Public assets other than Pages control files must be bytes. Text would
     // be served without the byte checks every write makes (for an SVG,
     // `validateSvg`), so it is refused here too, whatever wrote it.
-    if (isThemePublicPath(path)) {
+    if (requiresPublicAssetUpload(path)) {
       throw new Error(
         `PUBLIC_FILE_REFUSED: Source revision ${sourceRevisionId}: ${path}: Files in public/ are uploaded, not written as text.`,
       );
@@ -204,7 +254,7 @@ export function normalizeRevisionSnapshot(
       );
     }
 
-    if (fileMap.has(path) || binaryMap.has(path)) {
+    if (fileMap.has(path) || binaryMap.has(path) || textBlobMap.has(path)) {
       throw new Error(
         `CORRUPT_REVISION_SNAPSHOT: Duplicate file path found in source revision ${sourceRevisionId}: "${path}".`,
       );
@@ -342,9 +392,23 @@ export function normalizeRevisionSnapshot(
       const upgrade = hasEarlierStarterPins(sortedFiles)
         ? ` Apply the Starter upgrade (Starter ${STOREFRONT_STARTER_TEMPLATE_VERSION}) in the editor before building again: package.json still has toolchain versions an earlier Starter wrote.`
         : "";
-      throw new Error(
-        `INVALID_START_PACKAGE: ${packageDiagnostics.join("; ")}${upgrade}${ownPackages?.ok && ownPackages.install === null && ownPackages.notUsed ? ` To build with this project's own packages instead: ${ownPackages.notUsed.message}` : ""}`,
-      );
+      // A package mismatch must not hide a second, independent deployment
+      // blocker. Read the author config with the same contract as the build.
+      const diagnostics = [packageDiagnostics.join("; ") + upgrade];
+      if (ownPackages) {
+        if (!ownPackages.ok) diagnostics.push(ownPackages.message);
+        else if (!ownPackages.install && ownPackages.notUsed) {
+          diagnostics.push(
+            `To build with this project's own packages instead: ${ownPackages.notUsed.message}`,
+          );
+        }
+        const config = planNativeWranglerConfig(
+          new Map(sortedFiles.map(({ path, content }) => [path, content])),
+          { contract: "start-ssr" },
+        );
+        if (!config.ok) diagnostics.push(config.message);
+      }
+      throw new Error(`INVALID_START_PACKAGE: ${diagnostics.join(" ")}`);
     }
   }
 
@@ -365,6 +429,9 @@ export function normalizeRevisionSnapshot(
   // same revision must build the same way whenever it is built, and a route
   // added since it was taken is not in it.
   const binaryFiles = Array.from(binaryMap.values()).sort((a, b) =>
+    a.path.localeCompare(b.path),
+  );
+  const textBlobFiles = Array.from(textBlobMap.values()).sort((a, b) =>
     a.path.localeCompare(b.path),
   );
   if (binaryFiles.length > 0) {
@@ -407,6 +474,7 @@ export function normalizeRevisionSnapshot(
   return {
     files: sortedFiles,
     binaryFiles,
+    textBlobFiles,
     entry,
     framework: framework.id,
     ...(native ? { buildMode: "native" as const } : {}),
@@ -452,7 +520,7 @@ export function materializeThemeBuildInput({
 
   // Normalize files strictly from revision snapshot. First, because a native
   // build has a compiler identity of its own.
-  const { files, binaryFiles, entry, framework, buildMode } =
+  const { files, binaryFiles, textBlobFiles, entry, framework, buildMode } =
     normalizeRevisionSnapshot(revision.snapshot, revision.id, {
       nativeStartBuild,
       framework: build.framework,
@@ -461,6 +529,13 @@ export function materializeThemeBuildInput({
         ? themeToolchainById(build.toolchainId)
         : null,
     });
+  const externalAssets =
+    revision.sourceManifest?.externalAssets &&
+    revision.sourceManifest.externalAssets.length > 0
+      ? validateExternalAssetManifestEntries(
+          revision.sourceManifest.externalAssets,
+        )
+      : [];
   // The hash format and toolchain come from the build's record, and only from
   // it: no step re-reads what is "current".
   const recordedFormat = build.inputHashFormat ?? null;
@@ -576,6 +651,8 @@ export function materializeThemeBuildInput({
     {
       files,
       binaryFiles,
+      ...(textBlobFiles.length > 0 ? { textBlobFiles } : {}),
+      ...(externalAssets.length > 0 ? { externalAssets } : {}),
       entry,
       framework,
       ...(toolchainId ? { inputHashFormat: 2 as const, toolchainId } : {}),
@@ -604,6 +681,8 @@ export function materializeThemeBuildInput({
     files,
     ...(contentSnapshot ? { contentSnapshot } : {}),
     ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
+    ...(textBlobFiles.length > 0 ? { textBlobFiles } : {}),
+    ...(externalAssets.length > 0 ? { externalAssets } : {}),
     entry,
     inputHash,
     compilerId,

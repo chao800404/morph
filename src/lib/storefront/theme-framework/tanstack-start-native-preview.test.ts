@@ -544,3 +544,17 @@ describe("an own-config Start Theme that declares the site's own resources", () 
     expect(wrangler).not.toHaveProperty("d1_databases");
   });
 });
+
+it("discovers an installed MDX provider before the first client request", () => {
+  const files = OFFICIAL.map((file) =>
+    file.path === "vite.config.ts"
+      ? { ...file, content: file.content + '\nconst mdx = { providerImportSource: "@mdx-js/react" };' }
+      : file,
+  );
+  const wrapper = (deps: string[]) => text(planStartThemeWorkspace(
+    input(files, { nativeStartBuild: true, approvedDependencies: new Set([...DEFAULT_APPROVED_DEPENDENCIES, ...deps]) }),
+  ), "/workspace/" + NATIVE_PREVIEW_CONFIG_PATH);
+  expect(wrapper([])).not.toContain('include: ["@mdx-js/react"]');
+  expect(wrapper(["@mdx-js/react"])).toContain('include: ["@mdx-js/react"]');
+  expect(wrapper(["@mdx-js/react"])).toContain("merged.environments?.ssr?.optimizeDeps");
+});

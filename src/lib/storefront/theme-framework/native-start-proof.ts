@@ -1,3 +1,6 @@
+import { planThemeDependencyInstall } from "../compiler/theme-dependency-install";
+import { themeToolchainForFramework } from "./theme-toolchains";
+import { beforePrecache } from "./native-service-worker";
 import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
 import { spaShellConflict, readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
@@ -83,14 +86,14 @@ import {
  * sentinel statement or `verifyNativeStartSdkProof` changes after a release
  * (native-start-proof.test.ts pins the plugin's hash).
  */
-export const NATIVE_PROOF_VERSION = "np-2";
+export const NATIVE_PROOF_VERSION = "np-4";
 
 /**
  * Every proof schema Morph has sealed into an artifact, with the Vite
  * versions certified under it: the tuples a stored proof may name.
  *
  * A new build, and a publish of one, must carry the current tuple
- * (`NATIVE_PROOF_VERSION` with one of `SUPPORTED_THEME_START_VITE_VERSIONS`:
+ * (`NATIVE_PROOF_VERSION` with one of `CURRENT_PROOF_VITE`:
  * a Theme's own packages may hold the toolchain's Vite of a patch ago). An artifact
  * that was sealed earlier keeps the tuple it was sealed with: its bytes do
  * not change when the toolchain moves, so putting its release back (a
@@ -107,7 +110,13 @@ export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
   // The react-start 1.170.0 toolchain (Vite 8, Rolldown): the plugin reads
   // a module's tree by parsing its code, since Rolldown keeps none.
   "np-2": ["8.3.3", "8.3.8"],
+  // Standalone browser worker builds with a verified precache manifest.
+  "np-3": ["8.3.3", "8.3.8", "8.4.0", "7.3.1"],
+  "np-4": ["8.3.3", "8.3.8", "8.4.0", "7.3.1", "8.0.3"],
 };
+
+// Historical tuples remain readable even after an install profile is retired.
+const CURRENT_PROOF_VITE = [...SUPPORTED_THEME_START_VITE_VERSIONS, "8.4.0", "7.3.1", "8.0.3"];
 
 /**
  * Which proofs a reader accepts: `current` for a build being stored or
@@ -274,10 +283,12 @@ function imports(ast) {
 // with scope "worker", and each such build records under its own number.
 let workerBuilds = 0;
 
-export default function morphNativeResolution({ workspaceRoot, nonce, scope, allowedPackages }) {
+export default function morphNativeResolution({ workspaceRoot, nonce, scope, allowedPackages, nativeNitro }) {
   const root = fs.realpathSync(workspaceRoot);
   const worker = scope === "worker" ? ++workerBuilds : 0;
   const allowed = Array.isArray(allowedPackages) ? new Set(allowedPackages) : null;
+  const service = nativeNitro
+    ? path.join(fs.realpathSync(path.join(root, "node_modules")), ".nitro/vite/services/ssr") : null;
   const where = (id) => {
     const raw = String(id).replace(/\\/g, "/");
     const query = raw.includes("?") ? raw.slice(raw.indexOf("?")) : "";
@@ -288,6 +299,9 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
     try {
       real = fs.realpathSync(file);
     } catch {}
+    if (service && real.startsWith(service + path.sep)) {
+      return { path: "node_modules/.nitro/vite/services/ssr/" + path.relative(service, real).split(path.sep).join("/"), query };
+    }
     const relative = path.relative(root, real).split(path.sep).join("/");
     if (relative.startsWith("..") || path.isAbsolute(relative)) return { outside: true };
     return { path: relative, query };
@@ -463,11 +477,16 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
       const unparsed = [];
       const computed = [];
       const modules = new Set();
+      const serviceHashes = {};
       for (const id of this.getModuleIds()) {
         const info = this.getModuleInfo(id);
         if (!info || info.isExternal) continue;
         const moduleKey = key(id);
         if (moduleKey) modules.add(moduleKey);
+        if (service && environment.name === "nitro" && moduleKey &&
+            moduleKey.startsWith("node_modules/.nitro/vite/services/ssr/")) {
+          serviceHashes[moduleKey] = createHash("sha256").update(fs.readFileSync(id)).digest("hex");
+        }
         if (typeof info.code !== "string" || !info.code.includes(MENTION)) continue;
         const file = String(id).split("?")[0].replace(/\\/g, "/");
         if (file.includes("/node_modules/")) continue;
@@ -545,6 +564,7 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
         edges,
         unparsed,
         computed,
+        ...(service ? { serviceHashes } : {}),
         modules: [...modules].sort(),
       });
     },
@@ -561,6 +581,7 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
             isDynamicEntry: Boolean(output.isDynamicEntry),
             modules: (output.moduleIds || []).map(ref).filter(Boolean).sort(),
             sha256: createHash("sha256").update(output.code).digest("hex"),
+            ...(worker && output.isEntry && output.code.includes("self.__SW_MANIFEST") ? {precacheAt:output.code.indexOf("self.__SW_MANIFEST"),codeLength:output.code.length} : {}),
           });
         }
         chunks.sort((a, b) => (a.fileName < b.fileName ? -1 : 1));
@@ -647,6 +668,8 @@ type ResolutionRecord = {
   outDir: string;
   publicDir: string | null;
   vite: string | null;
+  rollup?: string | null;
+  serviceHashes?: Record<string, string>;
   edges: RecordedEdge[];
   unparsed: string[];
   computed: Array<{ importer: string; kind: string }>;
@@ -654,6 +677,8 @@ type ResolutionRecord = {
 };
 
 type BundleChunk = {
+  precacheAt?: number;
+  codeLength?: number;
   fileName: string;
   isEntry: boolean;
   isDynamicEntry: boolean;
@@ -1260,8 +1285,44 @@ export async function verifyNativeStartSdkProof(args: {
     }
   }
 
+  // Nitro bundles the Vite SSR service again into the Worker. Its Vite
+  // environment reports "dist", but the final chunks are in .output/server.
+  // Bind this only to the locked profile, then prove the actual emitted bytes
+  // in that directory below. Never treat the intermediate SSR service as a
+  // deployable Worker or infer SDK reachability across the two bundlers.
+  const nitro = [...resolutions.values()].some(({ record }) => record.vite === "8.0.3");
+  const serviceDir = "node_modules/.nitro/vite/services/ssr";
+  const verifiedService = new Set<string>();
+  if (nitro) {
+    const main = [...resolutions.values()].map(({ record }) => record).filter(r => !r.worker);
+    const worker = main.find(r => r.environment === "nitro");
+    const service = main.find(r => r.environment === "ssr");
+    const client = main.find(r => r.environment === "client");
+    if (main.length !== 3 || !worker || !service || !client ||
+        worker.consumer !== "server" || worker.outDir !== "dist" ||
+        service.consumer !== "server" || service.outDir !== serviceDir ||
+        service.edges.length || client.consumer !== "client" ||
+        client.outDir !== ".output/public" || args.directories.client !== client.outDir ||
+        args.directories.server !== ".output/server" || args.workerEntry !== ".output/server/index.mjs" ||
+        !bundles.get(keyOf(service))?.record.chunks.some(c => c.isEntry && c.fileName === "index.js") ||
+        !bundles.get(keyOf(worker))?.record.chunks.some(c => c.modules.includes(serviceDir + "/index.js"))) {
+      return refuse("Nitro requires the checked SSR service, Worker and browser output together.");
+    }
+    const hashes = worker.serviceHashes;
+    if (!isRecordObject(hashes)) return refuse("Nitro SSR service digests are missing.");
+    const serviceChunks = bundles.get(keyOf(service))!.record.chunks;
+    const byPath = new Map(serviceChunks.map(c => [serviceDir + "/" + c.fileName, c.sha256]));
+    for (const name of worker.modules) {
+      if (!name.startsWith(serviceDir + "/")) continue;
+      if (!byPath.has(name) || hashes[name] !== byPath.get(name)) {
+        return refuse("Nitro consumed a changed or unverified SSR service chunk.");
+      }
+      verifiedService.add(name);
+    }
+    if (!verifiedService.has(serviceDir + "/index.js")) return refuse("Nitro did not load the SSR entry.");
+  }
   const outputOf = (outDir: string): "client" | "server" | null =>
-    outDir === args.directories.server
+    (nitro ? outDir === "dist" : outDir === args.directories.server)
       ? "server"
       : outDir === args.directories.client
         ? "client"
@@ -1324,10 +1385,46 @@ export async function verifyNativeStartSdkProof(args: {
     if (record.nonce !== args.nonce) {
       return refuse(`${path} was not written by this build. Rebuild the Theme.`);
     }
-    if (!SUPPORTED_THEME_START_VITE_VERSIONS.includes(record.vite ?? "")) {
+    if (
+      vite === null &&
+      (record.vite === "8.0.3" || record.vite === "8.4.0" ||
+        record.vite === "7.3.1" ||
+        args.sources.has("bun.lock") ||
+        args.sources.has("pnpm-lock.yaml"))
+    ) {
+      // Only immutable build inputs can authorize the alternate plugin graph.
+      const plan = planThemeDependencyInstall(
+        Array.from(args.sources, ([path, content]) => ({ path, content })),
+        themeToolchainForFramework("tanstack-start"),
+      );
+      const alternate = plan.ok ? plan.install?.alternateStartVite : undefined;
+      if (
+        (record.vite === "7.3.1" || alternate === "7.3.1") &&
+        alternate !== record.vite
+      ) {
+        return refuse(
+          "Vite 7.3.1 requires the matching Cloudflare dependency set in pnpm-lock.yaml.",
+        );
+      }
+      if ((record.vite === "8.0.3" || alternate === "8.0.3") && alternate !== record.vite) {
+        return refuse("Vite 8.0.3 requires the matching locked Nitro Workers dependency set.");
+      }
+      if ((record.vite === "8.4.0" || alternate) && alternate !== record.vite) {
+        return refuse(
+          "Vite 8.4.0 requires the matching Cloudflare dependency set in bun.lock.",
+        );
+      }
+    }
+    if (record.vite === "7.3.1" && record.rollup !== "4.57.1") {
+      return refuse("Vite 7.3.1 requires Rollup 4.57.1 in every build environment.");
+    }
+    if (!CURRENT_PROOF_VITE.includes(record.vite ?? "")) {
       return refuse(
         `the ${name} environment ran Vite ${record.vite ?? "(unknown)"}, not the certified ${THEME_START_TOOLCHAIN.vite}. Use vite ${THEME_START_TOOLCHAIN.vite}.`,
       );
+    }
+    if (vite !== null && vite !== record.vite) {
+      return refuse("the build environments used different Vite versions.");
     }
     vite = record.vite;
     if (output === "client" && record.worker === 0) publicDir = record.publicDir;
@@ -1364,9 +1461,11 @@ export async function verifyNativeStartSdkProof(args: {
     // The Worker's graph: a Theme source that imports a reserved name as a
     // value still does so in its final code. Read from the build's own
     // prepared inputs, never from the workspace the build could change.
-    if (output === "server" && record.worker === 0) {
+    if ((output === "server" || (nitro && record.environment === "ssr")) && record.worker === 0) {
       const refused = await checkWorkerSources({
-        record,
+        record: nitro && name === "nitro"
+          ? { ...record, modules: record.modules.filter(m => !verifiedService.has(m)) }
+          : record,
         name,
         sources: args.sources,
         outputs,
@@ -1390,6 +1489,7 @@ export async function verifyNativeStartSdkProof(args: {
       return refuse(`${bundle.path} names another output directory. Rebuild the Theme.`);
     }
     const proofBundle: ProofBundle = {
+      worker: record.worker,
       name,
       edges: record.edges,
       chunks: bundle.record.chunks,
@@ -1472,6 +1572,7 @@ export async function verifyNativeStartSdkProof(args: {
 
 /** One Rollup bundle's edges and chunks, proven on its own. */
 type ProofBundle = Readonly<{
+  worker: number;
   name: string;
   edges: readonly RecordedEdge[];
   chunks: readonly BundleChunk[];
@@ -1614,7 +1715,22 @@ async function proveBundle(args: {
           `the ${bundle.name} environment emitted ${chunk.fileName}, but the build did not write it. A Vite plugin changes the output after it is generated; remove it.`,
         );
       }
-      if (listed.sha256 !== chunk.sha256) {
+      const original =
+        listed.sha256 !== chunk.sha256 &&
+        args.artifactPrefix === "runtime/client" &&
+        bundle.worker > 0 &&
+        chunk.isEntry &&
+        chunk.precacheAt !== undefined
+          ? beforePrecache(
+              (await args.outputs.readText(file))!,
+              chunk.precacheAt,
+              chunk.codeLength,
+            )
+          : null;
+      if (
+        listed.sha256 !== chunk.sha256 &&
+        (!original || sha256(original) !== chunk.sha256)
+      ) {
         return refuse(
           `${chunk.fileName} in the ${bundle.name} output is not the code the bundler emitted. A Vite plugin rewrites the output after it is generated; remove it.`,
         );
@@ -1874,7 +1990,7 @@ export function readNativeBuildProof(
   const certifiedVite =
     evidence === "current"
       ? version === NATIVE_PROOF_VERSION
-        ? SUPPORTED_THEME_START_VITE_VERSIONS
+        ? CURRENT_PROOF_VITE
         : null
       : Object.hasOwn(SEALED_NATIVE_PROOF_TUPLES, version)
         ? SEALED_NATIVE_PROOF_TUPLES[version]!

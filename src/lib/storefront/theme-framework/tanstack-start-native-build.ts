@@ -1,4 +1,8 @@
-import { themeNpmrcUse } from "../compiler/theme-dependency-install";
+import { themeToolchainForFramework } from "./theme-toolchains";
+import { startAssetScript } from "./start-asset-script";
+import { instrumentServiceWorker } from "./native-service-worker";
+import { startWorkersPreset } from "./start-workers-preset";
+import { planThemeDependencyInstall, themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { buildThemeRouteRegistry } from "../compiler/theme-route-registry";
 import {
   asThemeBuildOutputs,
@@ -171,7 +175,30 @@ export function planNativeStartBuild(
   const wrangler = planNativeWranglerConfig(byPath, { contract: "start-ssr" });
   if (!wrangler.ok) return wrangler;
 
-  const stripped = prepareSourcesForBuild(authoredFiles);
+  const preset = startWorkersPreset(byPath);
+  const assetScript = preset?.nativeNitro ? startAssetScript(authoredFiles) : undefined;
+  if (preset?.nativeNitro) {
+    const deps = planThemeDependencyInstall(authoredFiles, themeToolchainForFramework("tanstack-start"));
+    if (!deps.ok || deps.install?.alternateStartVite !== "8.0.3") {
+      return refuseNativeBuild("UNSUPPORTED_THEME_TOOLCHAIN", "Nitro Workers requires the verified pnpm Start dependency graph.");
+    }
+    // The preset recognizer already parsed this manifest. Don't silently
+    // skip custom build steps or run a project-provided shell command.
+    const scripts = JSON.parse(byPath.get("package.json")!).scripts;
+    if (scripts?.prebuild || scripts?.postbuild ||
+        (scripts?.build && scripts.build !== "vite build" && !assetScript)) {
+      return refuseNativeBuild("NATIVE_COMMAND", "Unsupported Nitro build steps. No project scripts were executed.");
+    }
+  }
+  const stripped = prepareSourcesForBuild(
+    preset
+      ? authoredFiles.map((file) =>
+          file.path === preset.path
+            ? { ...file, content: preset.content }
+            : file,
+        )
+      : authoredFiles,
+  );
   // Morph's paths: whatever the project has there is replaced, never used.
   const morphOwned = new Set<string>([
     NATIVE_WRANGLER_CONFIG_PATH,
@@ -189,12 +216,23 @@ export function planNativeStartBuild(
   // records (native-start-proof.ts). A plan made only to see whether the
   // project can be built (the materializer's) has none and is not built.
   const nonce = options.nonce ?? "";
+  const allowedPackages = options.allowedPackages ?? nativeAllowedPackages();
+  for (const [index, file] of workspaceFiles.entries()) {
+    const content = instrumentServiceWorker(
+      file.path,
+      file.content,
+      nonce,
+      allowedPackages,
+    );
+    if (content !== file.content) workspaceFiles[index] = { ...file, content };
+  }
   workspaceFiles.push(wrangler.file);
   workspaceFiles.push({
     path: NATIVE_WRAPPER_CONFIG_PATH,
     content: nativeWrapperConfigSource({
       themeConfigPath: viteConfigs[0]!,
-      allowedPackages: options.allowedPackages ?? nativeAllowedPackages(),
+      nativeNitro: preset?.nativeNitro,
+      allowedPackages,
       resolutionNonce: nonce,
     }),
   });
@@ -246,6 +284,7 @@ export function planNativeStartBuild(
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
     },
     command: ["vite", "build", "--config", NATIVE_WRAPPER_CONFIG_PATH],
+    ...(assetScript ? { assetScript } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -371,8 +410,28 @@ export async function collectNativeStartArtifact(
   } catch {
     // Refused below as not a JSON object.
   }
+  const preset = startWorkersPreset(new Map(files.map(f => [f.path, f.content])));
+  if (preset?.nativeNitro) {
+    const metadata = JSON.parse(await outputs.readText(".output/nitro.json") ?? "null");
+    const config = worker as Record<string, unknown> | null;
+    const adapter = metadata?.config?.cloudflare;
+    if (metadata?.preset !== "cloudflare-module" ||
+        metadata?.versions?.nitro !== "3.0.260311-beta" ||
+        metadata?.serverEntry !== "server/index.mjs" || metadata?.publicDir !== "public" ||
+        adapter?.deployConfig !== true || adapter?.nodeCompat !== true ||
+        adapter.wrangler?.name !== preset.worker.name ||
+        adapter.wrangler?.compatibility_date !== preset.worker.compatibility_date ||
+        !config || config.main !== "index.mjs" || config.name !== preset.worker.name ||
+        config.compatibility_date !== preset.worker.compatibility_date ||
+        JSON.stringify(config.compatibility_flags) !== JSON.stringify(preset.worker.compatibility_flags) ||
+        config.no_bundle !== true ||
+        JSON.stringify(config.rules) !== JSON.stringify([{ type: "ESModule", globs: ["**/*.mjs", "**/*.js"] }])) {
+      throw new Error("NATIVE_ADAPTER_OPTION: Nitro output differs from the declared Workers preset.");
+    }
+  }
   const refused = checkNativeWranglerConfig(worker, {
     shape: "emitted",
+    allowWorkerFirst: true,
     file: NATIVE_EMITTED_WORKER_CONFIG_LABEL,
   });
   if (refused) throw new Error(refused.message);
@@ -402,7 +461,10 @@ export async function collectNativeStartArtifact(
   // The Worker was built by a checked cloudflare() call of this pass, whose
   // options Morph holds to the table again here, and whose environment is
   // the one that built the Worker.
-  const unchecked = nativeAdapterCallsRefusal(
+  const unchecked = preset?.nativeNitro
+    ? (sdk.vite === "8.0.3" && sdk.environments.some(e => e.output === "server" && e.name === "nitro")
+      && !outputs.has(NATIVE_ADAPTER_CALLS_PATH) ? null : "requires a verified Nitro Workers build")
+    : nativeAdapterCallsRefusal(
     await outputs.read(NATIVE_ADAPTER_CALLS_PATH),
     nonce,
     sdk.environments.find((environment) => environment.output === "server")
@@ -428,11 +490,18 @@ export async function collectNativeStartArtifact(
       publicDir: sdk.publicDir,
     }),
   };
+  const runWorkerFirst = (worker as { assets?: { run_worker_first?: string[] } }).assets?.run_worker_first;
+  const author = files.find(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
+  const declared = author ? (parseJsonc(author.content) as { assets?: { run_worker_first?: unknown } } | null)?.assets?.run_worker_first : undefined;
+  if (JSON.stringify(runWorkerFirst) !== JSON.stringify(declared)) {
+    throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: emitted assets.run_worker_first differs from the source.");
+  }
   const siteBindings = nativeStartSiteBindings(files);
   return {
     ...artifact,
     metadata: {
       nativeProof,
+      ...(runWorkerFirst ? { runWorkerFirst } : {}),
       ...(siteBindings ? { siteBindings } : {}),
     },
   };

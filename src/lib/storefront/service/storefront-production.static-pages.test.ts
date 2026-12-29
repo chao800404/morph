@@ -769,7 +769,7 @@ describe("asset-only Astro releases", () => {
 describe("native SPA document routing", () => {
   const artifactPath = "runtime/client/_shell.html";
   const shell = "<html>author shell</html>";
-  function setup(routes: string[], body = shell) {
+  function setup(routes: string[], body = shell, releaseId = "rel_1") {
     const m = manifest([
       {
         path: "/_shell.html",
@@ -792,9 +792,35 @@ describe("native SPA document routing", () => {
     };
     return service({
       manifestJson,
+      releaseId,
       bucket: r2({ [`${PREFIX}/${artifactPath}`]: body }),
     });
   }
+  it("keeps an offline shell scoped to its file across release changes and rollback", async () => {
+    const { service: a, theme } = setup([]);
+    const { service: b } = setup([], shell, "rel_2");
+    const url = "/_shell.html";
+    const first = await a.handleRequest(req(url));
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe(shell);
+    expect(theme.handle).not.toHaveBeenCalled();
+    const etag = first.headers.get("etag");
+    expect(etag).toBe(`"ssg:rel_1:${sha(shell)}"`);
+    const conditional = () => req(url, { headers: { "if-none-match": etag! } });
+    const changed = await b.handleRequest(conditional());
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("etag")).toBe(`"ssg:rel_2:${sha(shell)}"`);
+    expect(await changed.text()).toBe(shell);
+    expect((await a.handleRequest(conditional())).status).toBe(304);
+    for (const path of ["/", "/faq", "/api/search", "/missing"]) {
+      const response = await a.handleRequest(
+        req(path, { headers: { accept: "text/html" } }),
+      );
+      expect(await response.text()).toBe("rendered by the Theme Worker");
+    }
+    expect(theme.handle).toHaveBeenCalledTimes(4);
+  });
+
   it("serves a verified document on direct visit and reload and preserves server requests", async () => {
     const { service: core, theme } = setup(["/", "/deep/path"]);
     for (const path of ["/", "/deep/path", "/deep/path/?utm=example"]) {

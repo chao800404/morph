@@ -1,6 +1,6 @@
-import { parse } from "@babel/parser";
+import { parse, parseExpression } from "@babel/parser";
 import type { Node } from "@babel/types";
-import { literalOptions } from "./literal-config";
+import { literalOptions, runtimeValue, singleRuntimeImport } from "./literal-config";
 
 const allowed = new Map([
   ["vite", "defineConfig"],
@@ -56,18 +56,13 @@ function literalStartCall(source: string) {
     let config: Node | undefined;
     for (const statement of program.body) {
       if (statement.type === "ExportDefaultDeclaration") {
-        config = statement.declaration;
+        config = runtimeValue(statement.declaration);
         continue;
       }
-      if (
-        statement.type !== "ImportDeclaration" ||
-        statement.importKind === "type" ||
-        statement.specifiers.length !== 1
-      )
-        return null;
-      const spec = statement.specifiers[0]!;
-      if (spec.type === "ImportSpecifier" && spec.importKind === "type")
-        return null;
+      if (statement.type !== "ImportDeclaration") return null;
+      if (statement.importKind === "type") continue;
+      const spec = singleRuntimeImport(statement);
+      if (!spec) return null;
       const name =
         spec.type === "ImportDefaultSpecifier"
           ? "default"
@@ -231,7 +226,7 @@ export function nativeStartPages(
 export function startBuildNeedsSeal(
   files: readonly { path: string; content: string }[],
 ) {
-  return nativeStartPages(files).length > 0 || nativeStartSpa(files) !== null;
+  return nativeStartPages(files).length > 0 || nativeStartSpa(files) !== null || nativeOfflineShell(files) !== null;
 }
 
 /** Change only the supported plugin call. Never replace custom options or comments. */
@@ -240,7 +235,15 @@ export function startPageEdit(source: string, path: string) {
   if (!config || !/^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/.test(path))
     return null;
   const { from, to, callee, paths } = config;
-  if (/\/\*|\/\//.test(source.slice(from, to))) return null;
+  const original = source.slice(from, to);
+  if (/\/\*|\/\//.test(original)) return null;
+  // The editor serializes the entire plugin call as JS. Read typed options
+  // for the build, but never erase their assertions on a page toggle.
+  try {
+    if (parseExpression(original).type !== "CallExpression") return null;
+  } catch {
+    return null;
+  }
   const pages = paths.includes(path)
     ? paths.filter((p) => p !== path)
     : [...paths, path];
@@ -274,4 +277,109 @@ export function independentPublicHtml(path: string, routes: ReadonlySet<string>)
   const clean = url.replace(/\.html?$/, "");
   const index = clean.replace(/\/index$/, "") || "/";
   return !routes.has(url) && !routes.has(clean) && !routes.has(index);
+}
+/**
+ * A service worker may cache a single prerendered _shell page without using
+ * Start's global spa mode. Never infer a fallback from the filename alone.
+ * Read only the literal page declaration; do not rewrite custom Vite configs.
+ */
+export function nativeOfflineShell(
+  files: readonly { path: string; content: string }[],
+) {
+  const config = uniqueStartConfig(files);
+  if (!config || !config.content.includes("_shell")) return null;
+  try {
+    const { program } = parse(config.content, {
+      sourceType: "module",
+      plugins: ["typescript"],
+    });
+    const imports = new Map<string, string>();
+    let root: Node | undefined;
+    for (const stmt of program.body) {
+      if (stmt.type === "ExportDefaultDeclaration")
+        root = runtimeValue(stmt.declaration);
+      if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type")
+        continue;
+      for (const spec of stmt.specifiers) {
+        if (
+          spec.type === "ImportSpecifier" &&
+          spec.importKind !== "type" &&
+          spec.imported.type === "Identifier"
+        )
+          imports.set(
+            spec.local.name,
+            stmt.source.value + "#" + spec.imported.name,
+          );
+      }
+    }
+    if (
+      root?.type !== "CallExpression" ||
+      root.callee.type !== "Identifier" ||
+      imports.get(root.callee.name) !== "vite#defineConfig" ||
+      root.arguments.length !== 1
+    )
+      return null;
+    const plugins = literalOptions(root.arguments[0], [
+      "plugins",
+      "base",
+      "resolve",
+      "server",
+    ])?.get("plugins");
+    if (plugins?.type !== "ArrayExpression") return null;
+    const calls = plugins.elements.filter(
+      (p) =>
+        p?.type === "CallExpression" &&
+        p.callee.type === "Identifier" &&
+        imports.get(p.callee.name) ===
+          "@tanstack/react-start/plugin/vite#tanstackStart",
+    );
+    const call = calls[0];
+    if (
+      calls.length !== 1 ||
+      call?.type !== "CallExpression" ||
+      call.arguments.length !== 1
+    )
+      return null;
+    const options = literalOptions(call.arguments[0], ["prerender", "pages"]);
+    const flags = literalOptions(options?.get("prerender"), [
+      "enabled",
+      "crawlLinks",
+      "autoStaticPathsDiscovery",
+    ]);
+    const enabled = flags?.get("enabled"),
+      crawl = flags?.get("crawlLinks");
+    const pages = options?.get("pages");
+    if (
+      enabled?.type !== "BooleanLiteral" ||
+      !enabled.value ||
+      crawl?.type !== "BooleanLiteral" ||
+      crawl.value ||
+      pages?.type !== "ArrayExpression" ||
+      pages.elements.length !== 1
+    )
+      return null;
+    const page = literalOptions(pages.elements[0] ?? undefined, [
+      "path",
+      "prerender",
+    ]);
+    const path = page?.get("path");
+    const prerender = literalOptions(page?.get("prerender"), [
+      "enabled",
+      "outputPath",
+    ]);
+    const on = prerender?.get("enabled"),
+      output = prerender?.get("outputPath");
+    if (
+      path?.type !== "StringLiteral" ||
+      !/^\/(?:[a-zA-Z0-9_-]+\/)*_shell$/.test(path.value) ||
+      on?.type !== "BooleanLiteral" ||
+      !on.value ||
+      output?.type !== "StringLiteral" ||
+      output.value !== path.value + ".html"
+    )
+      return null;
+    return { path: path.value, artifactPath: "runtime/client" + output.value };
+  } catch {
+    return null;
+  }
 }

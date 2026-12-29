@@ -2569,6 +2569,22 @@ let documentChannel: PreviewMessageChannel | null = null;
 export function documentPreviewRuntimeChannel(): PreviewMessageChannel | null {
   if (documentChannel) return documentChannel;
   documentChannel = readPreviewRuntimeChannel(window.location.href);
+  // A filter script can replaceState before the async preview client loads.
+  // Use only this document's own navigation, never a resource or referrer.
+  if (!documentChannel && !window.location.search) {
+    try {
+      const navigation = window.performance.getEntriesByType?.("navigation")?.[0];
+      if (navigation?.entryType === "navigation") {
+        const original = new URL(navigation.name);
+        if (original.origin === window.location.origin &&
+            original.pathname === window.location.pathname) {
+          documentChannel = readPreviewRuntimeChannel(original.href);
+        }
+      }
+    } catch {
+      // Unsupported timing APIs still use the normal editor handshake.
+    }
+  }
   if (!channelBootstrapStarted) {
     channelBootstrapStarted = true;
     // A document with no channel in its URL waits for the editor's verified

@@ -19,13 +19,14 @@ const mocks = vi.hoisted(() => ({
   saveFilesBatch: vi.fn(),
   putImmutable: vi.fn(),
   getLatestRevisionSourceDigests: vi.fn(),
+  getLatestRevisionManifestMeta: vi.fn(),
 }));
 
 vi.mock("cloudflare:workers", () => ({
   env: { R2_BUCKET: { put: vi.fn(), get: vi.fn() } },
 }));
 vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
-  storefrontThemeBuildDal: {},
+  storefrontThemeBuildDal: { readThemeFramework: async () => "astro" },
 }));
 vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
   buildFileTree: vi.fn(() => []),
@@ -40,7 +41,7 @@ vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
       return mocks.listFiles(...args);
     },
     getLatestRevisionAt: mocks.getLatestRevisionAt,
-    getLatestRevisionSourceDigests: mocks.getLatestRevisionSourceDigests,
+    getLatestRevisionManifestMeta: mocks.getLatestRevisionManifestMeta,
     deleteFile: mocks.deleteFile,
     saveFile: mocks.saveFile,
     saveFilesBatch: mocks.saveFilesBatch,
@@ -73,6 +74,10 @@ const workspace = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getLatestRevisionManifestMeta.mockImplementation(async (...args) => ({
+    digests: await mocks.getLatestRevisionSourceDigests(...args),
+    externalAssets: undefined,
+  }));
   mocks.listFiles.mockResolvedValue(workspace);
   mocks.deleteFile.mockResolvedValue(true);
   mocks.saveFile.mockResolvedValue({ path: "src/components/Header.tsx" });
@@ -338,4 +343,28 @@ describe("workspace snapshot reuse and single-read deduplication", () => {
     expect(mocks.listWorkspaceEntries).toHaveBeenCalledTimes(1);
     expect(mocks.listFilesCalls).not.toHaveBeenCalled();
   });
+});
+
+it.each([true, false])("keeps confirmed assets only on edits, not source replacement (import=%s)", async (sourceImport) => {
+  const asset = {
+    requestUrl: "https://images.example.org/old.jpg",
+    finalUrl: "https://images.example.org/old.jpg",
+    origin: "https://images.example.org",
+    kind: "image",
+    digest: "b".repeat(64),
+    sizeBytes: 450,
+    mimeType: "image/jpeg",
+    acquiredAt: "2026-12-28T00:00:00.000Z",
+  };
+  mocks.getLatestRevisionManifestMeta.mockResolvedValueOnce({
+    digests: ["a".repeat(64)],
+    externalAssets: [asset],
+  });
+  await d1ThemeSourceStore.saveFilesBatch("s", "t", [
+    { path: "src/components/Header.tsx", content: "export default 2", expectedFileId: "f1", expectedVersion: 1 },
+  ], { expectedSourceGeneration: 3, sourceImport, createRevision: true });
+  const manifest = mocks.saveFilesBatch.mock.calls[0]?.[3].sourceManifest;
+  expect(manifest.files).toHaveLength(1);
+  expect(manifest.externalAssets).toEqual(sourceImport ? undefined : [asset]);
+  expect(mocks.putImmutable).not.toHaveBeenCalled();
 });

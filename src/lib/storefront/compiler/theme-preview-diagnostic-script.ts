@@ -94,6 +94,9 @@ const MAX_COMPILE_FRAME_LENGTH = 4_000;
 
 export function themePreviewDiagnosticScriptSource(): string {
   return `(function () {
+  // React hydrates the whole document. An extra inline script would be
+  // mistaken for the first authored script in HeadContent.
+  window.document?.currentScript?.remove();
   var params = new URLSearchParams(location.search);
   var target = params.get("editorOrigin");
   var session = params.get("previewSession");

@@ -124,6 +124,7 @@ const BUILD_OUTPUT_TYPES: Readonly<Record<string, SiteBindingType | "secret">> =
   d1: "d1",
   r2: "r2",
   kv: "kv",
+  "analytics-engine": "analytics_engine",
   "send-email": "send_email",
   "rate-limit": "ratelimit",
   secret: "secret",
@@ -255,6 +256,7 @@ export function admitBuildOutputEntry(
     d1: ["type", "name", "id", "dev"],
     r2: ["type", "name", "dev"],
     kv: ["type", "id", "dev"],
+    analytics_engine: ["type", "dataset", "dev"],
     send_email: ["type", "allowedSenderAddresses", "destinationAddress", "dev"],
     ratelimit: ["type", "namespace", "simple"],
     secret: ["type"],
@@ -273,6 +275,7 @@ export function admitBuildOutputEntry(
       return { kind: "binding", binding: { name, type, migrationsDir: null } };
     case "r2":
     case "kv":
+    case "analytics_engine":
       return { kind: "binding", binding: { name, type } };
     case "send_email": {
       const options = emailOptions(
@@ -304,6 +307,7 @@ export const WRANGLER_SITE_BINDING_KEYS = {
   d1_databases: "d1",
   r2_buckets: "r2",
   kv_namespaces: "kv",
+  analytics_engine_datasets: "analytics_engine",
   send_email: "send_email",
   ratelimits: "ratelimit",
 } as const satisfies Record<string, SiteBindingType>;
@@ -342,6 +346,7 @@ export function admitWranglerEntry(
     d1: ["binding", "database_id", "database_name", "preview_database_id", "migrations_dir", "remote"],
     r2: ["binding", "bucket_name", "preview_bucket_name", "remote"],
     kv: ["binding", "id", "preview_id", "remote"],
+    analytics_engine: ["binding", "dataset"],
     send_email: ["name", "allowed_sender_addresses", "destination_address", "remote"],
     ratelimit: ["name", "namespace_id", "simple"],
   };
@@ -370,6 +375,7 @@ export function admitWranglerEntry(
     }
     case "r2":
     case "kv":
+    case "analytics_engine":
       return { kind: "binding", binding: { name, type } };
     case "send_email": {
       const options = emailOptions(
@@ -511,6 +517,7 @@ const DECLARED_FIELDS: Record<SiteBindingType, readonly string[]> = {
   d1: ["name", "type", "migrationsDir"],
   r2: ["name", "type"],
   kv: ["name", "type"],
+  analytics_engine: ["name", "type"],
   send_email: ["name", "type", "allowedSenderAddresses", "destinationAddress"],
   ratelimit: ["name", "type", "limit", "period"],
 };
@@ -537,6 +544,8 @@ function readDeclaredBinding(value: unknown): DeclaredSiteBinding | null {
       return { name, type: "r2" };
     case "kv":
       return { name, type: "kv" };
+    case "analytics_engine":
+      return { name, type: "analytics_engine" };
     case "send_email": {
       const senders = value.allowedSenderAddresses;
       const destination = value.destinationAddress;
@@ -621,12 +630,14 @@ const D1_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KV_ID = /^[0-9a-f]{32}$/i;
 /** D1 database and R2 bucket names as Cloudflare accepts them. */
 const RESOURCE_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const ANALYTICS_DATASET_NAME = /^[A-Za-z0-9_-]{1,63}$/;
 const RATELIMIT_NAMESPACE = /^[1-9][0-9]{0,9}$/;
 
 const RESOLVED_FIELDS: Record<SiteBindingType, readonly string[]> = {
   d1: ["name", "type", "databaseId", "databaseName"],
   r2: ["name", "type", "bucketName"],
   kv: ["name", "type", "namespaceId"],
+  analytics_engine: ["name", "type", "dataset"],
   send_email: ["name", "type", "allowedSenderAddresses", "destinationAddress"],
   ratelimit: ["name", "type", "namespaceId", "limit", "period"],
 };
@@ -705,6 +716,9 @@ export function checkResolvedSiteBindings(
         break;
       case "kv":
         if (!KV_ID.test(entry.namespaceId)) return mismatch;
+        break;
+      case "analytics_engine":
+        if (!ANALYTICS_DATASET_NAME.test(entry.dataset)) return mismatch;
         break;
       case "send_email": {
         const want = declared as Extract<DeclaredSiteBinding, { type: "send_email" }>;

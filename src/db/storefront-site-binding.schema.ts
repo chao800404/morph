@@ -10,7 +10,7 @@ import { timestamps } from "./columns";
 import { storefronts } from "./storefront.schema";
 
 /** Kept in step with `SiteBindingType` minus `send_email`, which maps no resource. */
-export type StorefrontSiteBindingResourceType = "d1" | "r2" | "kv" | "ratelimit";
+export type StorefrontSiteBindingResourceType = "d1" | "r2" | "kv" | "analytics_engine" | "ratelimit";
 /** Kept in step with `SiteEnvironment` (site-binding-types.ts). */
 export type StorefrontSiteBindingEnvironment = "publish";
 

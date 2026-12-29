@@ -151,3 +151,14 @@ describe("checkThemePublicBytes", () => {
     });
   });
 });
+
+it("checks the WebM document type inside the EBML header", () => {
+  const header = [0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, ...text("webm")];
+  const segment = [0x18, 0x53, 0x80, 0x67, 0xff, 0x16];
+  const check = (bytes: number[]) =>
+    checkThemePublicBytes("public/content/lesson.webm", new Uint8Array(bytes)).ok;
+  expect(check([...header, ...segment])).toBe(true);
+  expect(check(header)).toBe(false);
+  expect(check([...header.slice(0, 4), 0x81, ...header.slice(5), ...segment])).toBe(false);
+  expect(check([...header.slice(0, 8), ...text("html"), ...segment])).toBe(false);
+});

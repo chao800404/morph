@@ -991,6 +991,22 @@ describe("installing a Theme's packages in a build container", () => {
   describe("a build's own directory", () => {
     const inBuild = { ...INSTALL, root: THEME_BUILD_DEPENDENCY_ROOT };
 
+    it("keeps isolated pnpm Astro component paths under the Vite root", async () => {
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, {
+        ...inBuild,
+        manager: {
+          name: "pnpm", version: "10.34.5", lockfilePath: "pnpm-lock.yaml",
+          files: [], settings: [],
+        },
+        supplyFrom: ASTRO.root,
+      }, { install: true, addLog: logs().addLog });
+      expect(result).toMatchObject({ ok: true });
+      expect(calls.at(-1)!.command).toContain(
+        `cp -a ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`,
+      );
+    });
+
     it("is the same for every lockfile, and holds the set whose key it records", async () => {
       expect(THEME_BUILD_DEPENDENCY_ROOT).toBe("/opt/morph-deps/build");
       const { session, calls } = standIn((command) =>
@@ -1703,6 +1719,20 @@ describe("the build container's disk", () => {
 });
 
 describe("the Theme's own root scripts", () => {
+  it.each(["predev", "prebuild"] as const)("runs only %s after install, without implicit extra hooks", async (assetPhase) => {
+    const { session, calls } = standIn(() => null);
+    const result = await runThemeRootInstallScripts(
+      session,
+      { root: ROOT, rootScripts: ["prepare"], assetScripts: ["predev", "prebuild"] },
+      { cwd: "/workspace", addLog: logs().addLog, assetPhase },
+    );
+    expect(result.ok).toBe(true);
+    expect(calls.map(call => call.command)).toEqual([
+      "npm run prepare 2>&1",
+      "npm --ignore-scripts run " + assetPhase + " 2>&1",
+    ]);
+  });
+
   it("run in the workspace, in npm's order, and a failure is the build's", async () => {
     const { session, calls } = standIn((command) =>
       command.startsWith("npm run prepare") ? { exitCode: 1, stdout: "boom" } : null,

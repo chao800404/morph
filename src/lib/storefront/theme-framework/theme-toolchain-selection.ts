@@ -1,5 +1,9 @@
 import type { ThemeFrameworkId } from "./theme-framework.types";
-import type { THEME_LOCKFILE_PATHS } from "./theme-package-files";
+import {
+  declaredManager,
+  MANAGER_LOCKFILES,
+  type THEME_LOCKFILE_PATHS,
+} from "./theme-package-files";
 import {
   astroCloudflareSetup,
   themeToolchainForFramework,
@@ -34,7 +38,11 @@ import {
 type SelectionFile = Readonly<{ path: string; content?: unknown }>;
 
 export const ASTRO_CLOUDFLARE_CONFIG_PATH = "cloudflare.config.ts";
-const WRANGLER_CONFIG_PATHS = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+const WRANGLER_CONFIG_PATHS = [
+  "wrangler.jsonc",
+  "wrangler.json",
+  "wrangler.toml",
+];
 
 /**
  * The files that decide alone, where one names an Astro version; the first
@@ -45,13 +53,17 @@ const LOCKED_ASTRO: Readonly<
   Record<(typeof THEME_LOCKFILE_PATHS)[number], (text: string) => string | null>
 > = {
   "package-lock.json": (text) => {
-    const locked = record(record(parseObject(text)?.packages)["node_modules/astro"]);
+    const locked = record(
+      record(parseObject(text)?.packages)["node_modules/astro"],
+    );
     return typeof locked.version === "string" ? locked.version : null;
   },
-  "pnpm-lock.yaml": (text) => /^ {2}'?astro@(\d[^:'(]*)/m.exec(text)?.[1] ?? null,
+  "pnpm-lock.yaml": (text) =>
+    /^ {2}['"]?\/?astro@(\d[^:'"(]*)/m.exec(text)?.[1] ?? null,
   "yarn.lock": (text) =>
     /^"?astro@[^\n]*:\r?\n {2}version:? "?(\d[^\s"]*)/m.exec(text)?.[1] ?? null,
-  "bun.lock": (text) => /^\s*"astro": \["astro@(\d[^"]*)"/m.exec(text)?.[1] ?? null,
+  "bun.lock": (text) =>
+    /^\s*"astro": \["astro@(\d[^"]*)"/m.exec(text)?.[1] ?? null,
 };
 /** Every other file `selectThemeToolchain` looks at. */
 export const THEME_TOOLCHAIN_HINT_PATHS: readonly string[] = [
@@ -113,12 +125,26 @@ function newestWithSetup(
 export function lockedAstroVersion(
   files: readonly SelectionFile[],
 ): string | null {
-  for (const [path, read] of Object.entries(LOCKED_ASTRO)) {
-    const content = files.find((file) => file.path === path)?.content;
-    const version = typeof content === "string" ? read(content) : null;
-    if (version !== null) return version;
-  }
-  return null;
+  const manifest = parseObject(
+    files.find((file) => file.path === "package.json")?.content,
+  );
+  const manager = manifest && declaredManager(manifest)?.name;
+  const available = Object.entries(LOCKED_ASTRO).filter(([path]) =>
+    files.some((file) => file.path === path),
+  );
+  // Same precedence as chooseThemePackageManager. An unused lock cannot
+  // select a different compiler, even if the active one has no Astro key.
+  const named = Object.entries(MANAGER_LOCKFILES).find(
+    ([name]) => name === manager,
+  )?.[1];
+  const selected =
+    available.find(([path]) => path === named) ??
+    available.find(([path]) => path === "package-lock.json") ??
+    (available.length === 1 ? available[0] : undefined);
+  if (!selected) return null;
+  const [path, read] = selected;
+  const content = files.find((file) => file.path === path)?.content;
+  return typeof content === "string" ? read(content) : null;
 }
 
 /** Whether two Astro versions share a minor (`7.5.2` and `7.5.0`). */

@@ -1,3 +1,4 @@
+import { declaredManager } from "../theme-framework/theme-package-files";
 import { JSON_SCHEMA, load as loadYaml } from "js-yaml";
 import {
   THEME_LOCKFILE_PATHS,
@@ -80,19 +81,6 @@ const refused = (
   code: Extract<ThemePackageManagerChoice, { kind: "refused" }>["code"],
   message: string,
 ): ThemePackageManagerChoice => ({ kind: "refused", code, message });
-
-/** `pnpm@10.34.5+sha512.…`, as Corepack writes it. */
-function declaredManager(
-  manifest: Readonly<Record<string, unknown>>,
-): Readonly<{ name: string; version: string }> | null {
-  const match =
-    typeof manifest.packageManager === "string"
-      ? /^([a-z]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/.exec(
-          manifest.packageManager,
-        )
-      : null;
-  return match ? { name: match[1]!, version: match[2]! } : null;
-}
 
 /**
  * A key that says where packages come from, who asks, or what code runs in
@@ -361,11 +349,25 @@ export function chooseThemePackageManager(
             `${lockfilePath} is not a lockfile Morph can read (${read.detail}). Write it again: ${relockCommand[name]}.`,
           );
   }
+  const legacyPnpm = name === "pnpm" && read.format === "6.0";
   const version =
     declared?.name === name
       ? declared.version
-      : defaultVersion(name, read.format);
-  if (!version || Number(version.split(".")[0]) < OLDEST_MAJOR[name]) {
+      : legacyPnpm
+        ? "8.15.9"
+        : (read.managerVersion ?? defaultVersion(name, read.format));
+  if (read.managerVersion && version !== read.managerVersion) {
+    return refused(
+      "THEME_DEPS_LOCKFILE_UNSUPPORTED",
+      `The pnpm lockfile names pnpm ${read.managerVersion}. Set packageManager to the same version and regenerate the lockfile.`,
+    );
+  }
+  if (
+    !version ||
+    (legacyPnpm
+      ? version !== "8.15.9"
+      : Number(version.split(".")[0]) < OLDEST_MAJOR[name])
+  ) {
     return refused(
       "THEME_DEPS_LOCKFILE_UNSUPPORTED",
       `${lockfilePath} (format ${read.format || "unknown"}) is of a ${name} older than Morph installs with. Write it again with a current ${name}: ${relockCommand[name]}.`,

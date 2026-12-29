@@ -1,14 +1,25 @@
+import type {
+  MergedStagedImportSession,
+  StageImportBatchItem,
+  StagedImportBatchResult,
+} from "./theme-source-import-staging";
 import type { SourcePack } from "./theme-source-pack";
 import type { ThemeBinaryCopyRequest } from "./theme-binary-copies";
 import type {
   ThemeBinaryCommitRequest,
   ThemeBinaryFileWritten,
 } from "./theme-binary-commit";
+import type {
+  StagedThemeTextBlob,
+  ThemeTextBlobCommitRequest,
+  ThemeTextBlobFileWritten,
+} from "./theme-text-blob-commit";
 import type { RouteDocumentRollbackPlan } from "../route-document-moves";
 import type {
   StorefrontThemeBinaryFileDTO,
   StorefrontThemeFileDTO,
   StorefrontThemeListedPublishedRevisionDTO,
+  StorefrontThemeUtf8BlobFileDTO,
   StorefrontThemeWorkspaceEntryDTO,
   ThemeSourceRevisionManifest,
   StorefrontThemeRevisionDTO,
@@ -24,7 +35,7 @@ export type ThemeSourceBlob = {
 
 /** Backend-neutral storage contract for immutable content-addressed source bytes. */
 export interface ThemeSourceBlobStore {
-  putImmutable(blob: ThemeSourceBlob): Promise<void>;
+  putImmutable(blob: ThemeSourceBlob): Promise<boolean | void>;
   getImmutable(digest: string): Promise<Uint8Array | null>;
   /**
    * Whether bytes are stored under `digest`, without reading them. Absent on
@@ -122,6 +133,11 @@ export type SaveThemeSourceFilesBatchOptions = {
    * `planThemeBinaryCommit`.
    */
   binaryFiles?: ReadonlyArray<ThemeBinaryCommitRequest>;
+  /**
+   * Large non-`public/` UTF-8 text files staged in R2 (`op=stage-text`),
+   * committed atomically as `encoding = 'utf8-blob'` pointer rows.
+   */
+  textBlobs?: ReadonlyArray<ThemeTextBlobCommitRequest>;
   createRevision?: boolean;
   revisionMessage?: string;
   createdBy?: string;
@@ -147,6 +163,12 @@ export type CreateThemeRevisionOptions = {
   createdBy?: string;
   sourceManifest?: ThemeSourceRevisionManifest;
   sourceIndex?: ThemeSourceIndex;
+  /**
+   * Explicitly replaces the revision's confirmed build-time external assets
+   * lock (used by controlled acquisition / explicit asset refresh). Omit to
+   * preserve the latest revision's confirmed assets automatically.
+   */
+  externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
 };
 
 export type RollbackThemeRevisionOptions = {
@@ -226,6 +248,13 @@ export interface ThemeSourceStore {
     path: string,
   ): Promise<StorefrontThemeBinaryFileDTO | null>;
 
+  /** A `utf8-blob` file's reference by path; null for inline/binary or none. */
+  getTextBlobFileByPath?(
+    storefrontId: string,
+    themeId: string,
+    path: string,
+  ): Promise<StorefrontThemeUtf8BlobFileDTO | null>;
+
   saveFile(
     storefrontId: string,
     themeId: string,
@@ -245,6 +274,8 @@ export interface ThemeSourceStore {
       sourceGeneration?: number;
       /** What a `binaryFiles` commit wrote, by path. */
       binaryFiles?: ThemeBinaryFileWritten[];
+      /** What a `textBlobs` commit wrote, by path. */
+      textBlobs?: ThemeTextBlobFileWritten[];
     }
   >;
 
@@ -304,9 +335,70 @@ export interface ThemeSourceStore {
    */
   stageBinaryFile(file: {
     sourceImport?: boolean;
+    skipExistenceCheck?: boolean;
     path: string;
     bytes: Uint8Array;
   }): Promise<StagedThemeBinary>;
+
+  /**
+   * Validates and stages one large non-`public/` UTF-8 text file in R2 under
+   * its SHA-256 digest (`op=stage-text`). Does not mutate D1.
+   */
+  stageTextBlobFile?(file: {
+    skipExistenceCheck?: boolean;
+    path: string;
+    bytes: Uint8Array;
+  }): Promise<StagedThemeTextBlob>;
+
+  /**
+   * Verifies and stages a bounded batch (<= 250 items) of a large-site import,
+   * writing only new SHA-256 blobs and recording one server-owned receipt.
+   */
+  stageImportBatch?(args: {
+    storefrontId: string;
+    themeId: string;
+    sessionId: string;
+    batchId: string;
+    createdBy: string;
+    expectedSourceGeneration?: number;
+    items: readonly StageImportBatchItem[];
+  }): Promise<StagedImportBatchResult>;
+
+  /**
+   * Commits a staged import session atomically in ONE D1 batch from its
+   * server-owned receipts (zero per-file R2 GET/PUT at commit time).
+   */
+  commitStagedImportSession?(args: {
+    storefrontId: string;
+    themeId: string;
+    sessionId: string;
+    batchIds: readonly string[];
+    batchDigests?: Readonly<Record<string, string>>;
+    expectedSourceGeneration: number;
+    createdBy: string;
+    revisionMessage?: string;
+    nowMs?: number;
+  }): Promise<{
+    sourceGeneration: number;
+    sourceManifestBytes: number;
+    receiptCount: number;
+    merged: MergedStagedImportSession;
+  }>;
+
+  /**
+   * Checks whether an import session already committed when the HTTP commit
+   * response was lost, so the client never blindly resends an import.
+   */
+  checkImportSessionStatus?(args: {
+    storefrontId: string;
+    themeId: string;
+    sessionId: string;
+    expectedSourceGeneration: number;
+  }): Promise<
+    | { status: "committed"; sourceGeneration: number; revisionNumber: number }
+    | { status: "not-committed"; sourceGeneration: number }
+    | { status: "superseded"; sourceGeneration: number }
+  >;
 
   /**
    * Which of these digests have no bytes stored, so a client uploads only
@@ -350,6 +442,7 @@ export interface ThemeSourceStore {
     themeId: string,
   ): Promise<{
     sourceGeneration: number;
+    externalAssets?: ThemeSourceRevisionManifest["externalAssets"];
     entries: StorefrontThemeWorkspaceEntryDTO[];
   } | null>;
 
@@ -464,6 +557,7 @@ export interface ThemeRevisionStore {
     /** Editor diff only. Binary references describe the seal, not blob availability. */
     options: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent: true;
     },
   ): Promise<StorefrontThemeListedPublishedRevisionDTO | null>;
@@ -473,6 +567,7 @@ export interface ThemeRevisionStore {
     /** Editor diff only. Binary references describe the seal, not blob availability. */
     options?: {
       compareWith: ReadonlyMap<string, string>;
+      compareBlobDigests?: ReadonlyMap<string, string>;
       omitMatchingContent?: false;
     },
   ): Promise<StorefrontThemeRevisionDTO | null>;
