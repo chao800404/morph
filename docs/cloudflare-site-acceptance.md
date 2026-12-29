@@ -116,6 +116,28 @@ with certainty, when there is no lockfile, or when the framework version is not
 supported. A site that has a Cloudflare config of its own, right or wrong, is
 left to its author.
 
+A site with its own Worker entry or source directory is refused too, because the
+setup would have to choose which entry runs. A file the site's own script copies
+beside the Worker for its former host, the same bytes as a project file and
+imported by nothing, is left out of the release with `NATIVE_UNUSED_COPY`.
+
+Measured on staging, 2026-12-30, through import, the dialog and Publish:
+
+| Site | Setup | Live Preview | Publish | Rollback |
+| --- | --- | --- | --- | --- |
+| octochangelog (Netlify) | converted | runs | runs, live GitHub data included | first release activated again; no host name to load it from |
+| tanstack-start-dashboard (Nitro) | converted | runs | every page answers 500 | not tested |
+| gitscout (Vercel) | refused: `routeRules` and `vercel` settings on Nitro | - | - | - |
+
+The dashboard hashes a password while a module loads, which Workers do not
+allow. Plain `wrangler dev` on the same files fails the same way, so the author
+has to move it into the request. A development server does not show this; a
+Build Preview does.
+
+An element on the canvas can be picked when the project's own source writes the
+HTML tag. octochangelog's home page is made of Chakra UI components, so its
+text is edited in the code view.
+
 ## Build scripts
 
 `scripts.build` (and `prebuild`, `postbuild`) may run steps before and after the
