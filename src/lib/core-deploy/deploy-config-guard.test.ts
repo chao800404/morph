@@ -203,7 +203,7 @@ describe("the artifact guard", () => {
   it("holds the artifact to the Theme Workers the source binds", () => {
     const services = [{ binding: "THEME_WORKER", service: "morph-theme-sf-1" }];
     const bound = { ...source, services: [...((source.services as unknown[]) ?? []), ...services] };
-    const good = { ...artifact(), ...built(bound) };
+    const good: Record<string, unknown> = { ...artifact(), ...built(bound) };
     expect(checkArtifactConfig(good, bound, TARGET, sourcePath)).toEqual([]);
     const { [THEME_WORKER_SERVICES_VAR]: _dropped, ...vars } = good.vars as Record<string, unknown>;
     expect(_dropped).toBeTypeOf("string");
