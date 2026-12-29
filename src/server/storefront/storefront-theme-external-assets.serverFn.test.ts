@@ -75,6 +75,7 @@ function makeHarness(files: Array<{ path: string; content: string }>, options?: 
     listTextFiles: async () => files,
     getSourceGeneration: async () => generation,
     getLatestRevisionManifestMeta: async () => ({
+      revisionId: revisions.at(-1)?.id ?? null,
       digests: [...blobs.keys()],
       externalAssets: revisions.at(-1)?.externalAssets,
     }),
@@ -116,6 +117,41 @@ describe("theme-external-assets.service", () => {
     { path: "astro.config.mjs", content: `export default { image: { domains: ['images.unsplash.com'] } };` },
     { path: "src/pages/index.astro", content: `---\nimport { Image } from 'astro:assets';\nconst u = '${imgUrl}';\n---\n<Image src={u} inferSize alt="" />` },
   ];
+
+  it("tells a repeated confirmation from another window's asset change", async () => {
+    const run = async (otherDigest?: string) => {
+      const h = makeHarness(astroFiles, {
+        bytesByUrl: { [imgUrl]: { bytes: PNG_1X1, contentType: "image/png" } },
+      });
+      const { createRevision } = h.deps;
+      const deps: ThemeExternalAssetsServiceDeps = {
+        ...h.deps,
+        // Another save commits first: the storage guard refuses this one.
+        createRevision: async (sf, th, opts) => {
+          expect(opts.externalAssetsBaseRevisionId).toBeNull();
+          await createRevision(sf, th, {
+            ...opts,
+            externalAssets: opts.externalAssets.map((entry) => ({
+              ...entry,
+              digest: otherDigest ?? entry.digest,
+            })),
+          });
+          throw new Error("CONFLICT_EXTERNAL_ASSETS_CHANGED: changed");
+        },
+      };
+      return acquireThemeExternalAssetsCore(deps, {
+        storefrontId: "sf-1",
+        themeId: "th-1",
+        expectedSourceGeneration: 3,
+        approvedOrigins: ["https://images.unsplash.com"],
+        mode: "confirm_missing",
+      });
+    };
+    expect(await run()).toMatchObject({ status: "unchanged", unchangedCount: 1 });
+    await expect(run("c".repeat(64))).rejects.toMatchObject({
+      code: "EXTERNAL_ASSETS_CHANGED",
+    });
+  });
 
   it("refuses unowned themes and enforces OCC expectedSourceGeneration", async () => {
     const unowned = makeHarness(astroFiles, { owned: false });

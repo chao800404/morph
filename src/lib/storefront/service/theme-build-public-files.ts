@@ -199,7 +199,7 @@ export async function buildFromPublicFiles(options: {
     const replaced = changed.get(file.path);
     return {
       path: file.path,
-      mimeType: file.contentType,
+      mimeType: replaced && /^image\/(jpeg|png|webp|gif)$/.test(replaced.mimeType) ? replaced.mimeType : file.contentType,
       size: replaced?.sizeBytes ?? file.sizeBytes,
       sha256: replaced?.digest ?? file.sha256,
       // Only asked for when the store cannot refer to the stored object.

@@ -9,6 +9,7 @@ import {
   checkSourceConfig,
 } from "./deploy-config-guard";
 import { parseDeployTarget, type DeployTarget } from "./deploy-target";
+import { THEME_WORKER_SERVICES_VAR, themeWorkerServiceVars } from "../storefront/service/theme-worker-services";
 import {
   deriveMorphSelfResources,
   MORPH_SELF_RESOURCES_VAR,
@@ -146,13 +147,14 @@ describe("the deploy redirect", () => {
   });
 });
 
-/** The source as the build emits it: vite.config.ts adds the self-resources var. */
+/** The source as the build emits it: vite.config.ts adds the derived vars. */
 function built(source: Record<string, unknown>): Record<string, unknown> {
   return {
     ...source,
     vars: {
       ...(source.vars as object),
       [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+      ...themeWorkerServiceVars(source),
     },
   };
 }
@@ -196,6 +198,18 @@ describe("the artifact guard", () => {
   it("refuses an artifact without the self-resources var the build adds", () => {
     const problems = checkArtifactConfig(artifact({ vars: source.vars }), source, TARGET, sourcePath);
     expect(problems).toEqual([expect.stringContaining("vars differ")]);
+  });
+
+  it("holds the artifact to the Theme Workers the source binds", () => {
+    const services = [{ binding: "THEME_WORKER", service: "morph-theme-sf-1" }];
+    const bound = { ...source, services: [...((source.services as unknown[]) ?? []), ...services] };
+    const good: Record<string, unknown> = { ...artifact(), ...built(bound) };
+    expect(checkArtifactConfig(good, bound, TARGET, sourcePath)).toEqual([]);
+    const { [THEME_WORKER_SERVICES_VAR]: _dropped, ...vars } = good.vars as Record<string, unknown>;
+    expect(_dropped).toBeTypeOf("string");
+    expect(checkArtifactConfig({ ...good, vars }, bound, TARGET, sourcePath)).toEqual([
+      expect.stringContaining("vars differ"),
+    ]);
   });
 
   it("refuses a self-resources var that is not what the source derives", () => {
@@ -319,12 +333,13 @@ describe("the staging-only vars (Astro staging gate)", () => {
   const withVars = (vars: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     config({ vars: { ...(config().vars as object), ...vars }, services: PARSERS, ...extra });
   const stageProblems = (problems: string[]) =>
-    problems.filter((p) => /MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES/.test(p));
+    problems.filter((p) => /MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES|MORPH_NATIVE_START_BUILD/.test(p));
 
   it.each([
     ["MORPH_DEPLOY_STAGE", { MORPH_DEPLOY_STAGE: "staging" }],
     ["MORPH_ASTRO_THEMES", { MORPH_ASTRO_THEMES: "1" }],
     ["MORPH_ASTRO_THEMES switched off", { MORPH_ASTRO_THEMES: "0" }],
+    ["MORPH_NATIVE_START_BUILD", { MORPH_NATIVE_START_BUILD: "1" }],
     ["an empty MORPH_DEPLOY_STAGE", { MORPH_DEPLOY_STAGE: "" }],
     ["both", { MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" }],
   ])("refuses %s in vars for a target that is not staging", (_label, vars) => {

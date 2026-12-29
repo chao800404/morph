@@ -72,7 +72,10 @@ import {
   nativeBuildHooksSource,
   nativeBuildLoaderSource,
 } from "./tanstack-start-native-wrapper";
-import { coreServedRouteWarnings } from "./core-served-routes";
+import {
+  coreServedRouteWarnings,
+  rootServiceWorkerWarnings,
+} from "./core-served-routes";
 import {
   collectPagesFunctionsArtifact,
   detectPagesFunctionsProject,
@@ -109,6 +112,7 @@ import {
 } from "../external-assets/external-asset-types";
 import {
   ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  planAuthorSteps,
   planAstroPrebuildScripts,
 } from "./astro-prebuild-scripts";
 import {
@@ -265,6 +269,7 @@ export function planNativeAstroBuild(
       themeNpmrcUse(files),
     ),
     ...coreServedRouteWarnings(files.map((file) => file.path)),
+    ...rootServiceWorkerWarnings(files),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),
@@ -329,8 +334,16 @@ export function planNativeAstroBuild(
       `The project has ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it is built with Astro ${astroVersion} and @astrojs/cloudflare ${adapterVersion}, which reads wrangler.jsonc and would ignore that file. Move the project to Astro 7.5 with @astrojs/cloudflare 15 (package.json and package-lock.json together), or write its settings in wrangler.jsonc and remove ${ASTRO_CLOUDFLARE_CONFIG_PATH}.`,
     );
   }
+  const allowStaticAdapterless =
+    !pagesFunctions && isAdapterlessAllStaticAstroCandidate(authoredFiles);
+  // Built without an adapter, as outside Morph: what an adapter reads or
+  // refuses is no concern of this project's.
+  const nativeStatic =
+    !!pagesFunctions ||
+    (allowStaticAdapterless && usesStaticNodeRenderer(authoredFiles));
   if (
     setup === "cloudflare-config" &&
+    !nativeStatic &&
     !hasCloudflareConfig &&
     rootWranglerFiles.length > 0
   ) {
@@ -357,13 +370,9 @@ export function planNativeAstroBuild(
   if (prebuild.kind === "refused") {
     return prebuild.refusal;
   }
-  if (prebuild.skippedSteps) {
-    warnings.push({
-      code: "NATIVE_PREBUILD_STEP_SKIPPED",
-      path: "package.json",
-      message: `Morph does not run these scripts.prebuild steps, because the build does not need them: ${prebuild.skippedSteps.join(", ")}. A type error they would report does not stop this build.`,
-    });
-  }
+  const author = planAuthorSteps(authoredFiles, "astro");
+  if (!author.ok) return author;
+  if (author.warning) warnings.push(author.warning);
   if (prebuild.hasPredev) {
     warnings.push({
       code: "NATIVE_PREDEV_NOT_AUTO_RUN",
@@ -403,7 +412,7 @@ export function planNativeAstroBuild(
       : null;
   if (wrangler && !wrangler.ok) return wrangler;
   if (wrangler?.notices) warnings.push(...wrangler.notices);
-  if (setup === "cloudflare-config" && hasOwnWranglerConfig) {
+  if (setup === "cloudflare-config" && !nativeStatic && hasOwnWranglerConfig) {
     const ignored = byPath.has("wrangler.jsonc") ? "wrangler.jsonc" : "wrangler.json";
     warnings.push({
       code: "NATIVE_WRANGLER_CONFIG_IGNORED",
@@ -423,13 +432,11 @@ export function planNativeAstroBuild(
     });
   }
   const staticWorker = planAstroStaticWorker(authoredFiles);
-  const allowStaticAdapterless =
-    !pagesFunctions && isAdapterlessAllStaticAstroCandidate(authoredFiles);
   workspaceFiles.push(
     ...astroPrerenderWorkspaceFiles({
       staticWorker,
       allowStaticAdapterless,
-      nativeStatic: !!pagesFunctions || (allowStaticAdapterless && usesStaticNodeRenderer(authoredFiles)),
+      nativeStatic,
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),
@@ -469,8 +476,9 @@ export function planNativeAstroBuild(
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
       ASTRO_TELEMETRY_DISABLED: "1",
     },
+    ...(author.authorSteps ? {authorSteps: author.authorSteps} : {}),
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
-    ...(prebuild.kind === "scripts" ? { prebuildScripts: prebuild.scripts } : {}),
+    ...(prebuild.kind === "steps" ? { prebuildSteps: prebuild.steps } : {}),
     ...(pagesFunctions
       ? { pagesFunctionsCompile: { args: pagesFunctions.compileArgs } }
       : {}),

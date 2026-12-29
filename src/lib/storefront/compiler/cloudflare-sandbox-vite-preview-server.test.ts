@@ -752,6 +752,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     const ownExec = session.exec;
     const attempted: string[] = [];
     session.exec = async (command, ...rest) => {
+      if (command.includes("morph-prebuild-baseline.tar")) {
+        return { success: true, exitCode: 0, stdout: "", stderr: "" };
+      }
       if (!command.includes("scripts/gen.mjs")) return ownExec(command, ...rest);
       attempted.push(command);
       return { success: false, exitCode: 1, stdout: "", stderr: "no network" };
@@ -1745,6 +1748,31 @@ describe("checking on a preview someone is watching", () => {
       }),
     ).resolves.toBe(true);
   });
+
+  it.each(["vite", "astro dev"])(
+    "knows the Theme's own %s as the server that is running",
+    async (bin) => {
+      const harness = createSession("silent");
+      (harness.session as { listProcesses?: unknown }).listProcesses =
+        async () => [
+          {
+            id: "own",
+            command: `/opt/morph-deps/${"a".repeat(64)}/node_modules/.bin/${bin} --config vite.preview.config.ts`,
+            status: "running",
+          },
+        ];
+      const server = new CloudflareSandboxVitePreviewServer({
+        sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
+      });
+
+      await expect(
+        server.isServing({
+          previewId: "preview-1",
+          previewHostname: "preview.example.com",
+        }),
+      ).resolves.toBe(true);
+    },
+  );
 
   it("does not call a preview gone just because no address is listed", async () => {
     // Measured against a local sandbox whose preview URL answered 200

@@ -484,29 +484,18 @@ describe("the binding view of an Astro page (readRouteBindings)", () => {
       expect(calls["0.6.0"]).toBeGreaterThan(0);
     });
 
-    it("refuses an Astro minor with no toolchain, asking neither parser", async () => {
+    it("reads an Astro minor with no toolchain of its own with the nearest parser", async () => {
       seedFiles(THEME, STOREFRONT, lockFiles("7.6.1"));
-      const asked: string[] = [];
-      for (const name of ["ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0"])
-        mock.env[name] = {
-          fetch: () => {
-            asked.push(name);
-            throw new Error(`${name} must not be asked`);
-          },
-        };
-      const result = await read();
-      expect(result).toMatchObject({
-        status: "view",
-        view: {
-          status: {
-            kind: "refused",
-            class: "capability-limit",
-            reason: "parser-toolchain-unsupported",
-          },
-          instances: [],
+      mock.env.ASTRO_PARSER_0_5_1 = {
+        fetch: () => {
+          throw new Error("the 0.5.1 parser must not be asked");
         },
+      };
+      mock.env.ASTRO_PARSER_0_6_0 = parser060.binding;
+      expect(await read()).toMatchObject({
+        status: "view",
+        view: { routeFile: INDEX, status: { kind: "confirmed" } },
       });
-      expect(asked).toEqual([]);
     });
   });
 

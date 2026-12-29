@@ -59,14 +59,21 @@ export interface MorphRenders {
   getStore(): Request | undefined;
 }
 
-let renders: MorphRenders | null = null;
+/**
+ * Where the storage is kept: on `globalThis`, under a registered symbol, not
+ * in this module. A dev server loads this module again after a save while the
+ * middleware, or Astro's kept handler, is still the one from before; a copy
+ * per load would leave the page without its request.
+ */
+const RENDERS = Symbol.for("morph.sdk.renders");
+const shared = globalThis as { [RENDERS]?: MorphRenders };
 
 /**
- * Called once by the platform's middleware, when it is loaded. The storage
- * holds no request outside a render, so keeping it here keeps none either.
+ * Called by the platform's middleware, when it is loaded. The storage holds
+ * no request outside a render, so keeping it keeps none either.
  */
 export function useMorphRenders(source: MorphRenders): void {
-  renders = source;
+  shared[RENDERS] = source;
 }
 
 /** The content origin a request may read: the platform's header only. */
@@ -81,7 +88,7 @@ export function contentOriginFor(request: Request): string {
  * next call, from this render or another, asks again.
  */
 export function morphForRequest(): Morph {
-  const request = renders?.getStore();
+  const request = shared[RENDERS]?.getStore();
   if (!request) throw new MorphError("no_content_source", null);
   const renderContext = request.headers.get(MORPH_RENDER_CONTEXT_HEADER);
   // As `@morph/sdk/start`: a published render (the release id marks it)

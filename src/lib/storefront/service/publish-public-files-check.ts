@@ -29,7 +29,7 @@ import {
  * release's own, which a content-only publish reuses. The build judged the
  * same revision's paths against its routes; this repeats the per-file part,
  * and reads the bytes whose safety is in their content (SVG and data text).
- * Raster and font bytes are not re-read: their signature was checked when
+ * Except for MIME overrides, raster and font bytes are not re-read: their signature was checked when
  * they were written and nothing about them is judged by rules that change.
  */
 
@@ -42,6 +42,7 @@ export type PublishPublicFilesDeps = Readonly<{
 }>;
 
 type RevisionPublicEntry = Readonly<{
+  mimeType?: string;
   path: string;
   encoding: "binary" | "text" | "utf8-blob";
   digest: string;
@@ -53,6 +54,7 @@ function revisionEntriesOf(
 ): RevisionPublicEntry[] {
   const fromManifest = revision.sourceManifest?.files.map((file) => ({
     path: file.path,
+    mimeType: file.mimeType,
     encoding:
       file.encoding === "binary"
         ? ("binary" as const)
@@ -69,6 +71,7 @@ function revisionEntriesOf(
         ? {
             path: file.path,
             encoding: "binary" as const,
+            mimeType: file.mimeType,
             digest: file.blobDigest,
             sizeBytes: file.sizeBytes,
           }
@@ -177,7 +180,9 @@ export async function findPublishPublicFileProblems(
       continue;
     }
     const svg = isThemePublicSvgPath(entry.path);
-    if (!svg && !themePublicTextMimeType(entry.path)) continue;
+    const override = entry.mimeType && entry.mimeType !== pathCheck.mimeType &&
+      /\.(png|jpe?g|gif|webp|avif)$/i.test(entry.path);
+    if (!svg && !override && !themePublicTextMimeType(entry.path)) continue;
     // Size first, from the revision: an oversized file is refused unread.
     if (
       entry.sizeBytes >
@@ -212,6 +217,8 @@ export async function findPublishPublicFileProblems(
         `${entry.path}: The stored bytes do not match the revision's size.`,
       );
     }
+    if (override && bytesCheck.ok && bytesCheck.mimeType !== entry.mimeType)
+      problems.push(entry.path + ": Stored MIME does not match the verified raster.");
     if (!bytesCheck.ok) problems.push(`${entry.path}: ${bytesCheck.message}`);
   }
   return problems;

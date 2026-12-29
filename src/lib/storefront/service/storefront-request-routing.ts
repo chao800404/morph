@@ -15,6 +15,7 @@ import {
 } from "./theme-runtimes";
 import type { ThemeRuntime } from "./theme-runtime.types";
 import { releaseWorkerMatchEnabled } from "./theme-worker-build-match";
+import { themeWorkerBindingFor } from "./theme-worker-services";
 
 // The hostname rules live in a module with no runtime dependencies, so the
 // Core deploy tooling reads the same ones (see platform-hostnames.ts). They
@@ -153,9 +154,11 @@ export const DEFAULT_THEME_SERVICE_BINDING = "THEME_WORKER";
  *
  * A single-storefront deployment needs no configuration and uses
  * `THEME_WORKER`. A deployment carrying several storefronts declares one
- * binding per storefront and maps them with `MORPH_THEME_SERVICE_BINDINGS`,
- * a JSON object of `{ storefrontId: bindingName }`. An unmapped storefront is
- * refused rather than falling back to another storefront's Theme Worker.
+ * binding per storefront; each is found by its Worker's name
+ * (theme-worker-services.ts), or by `MORPH_THEME_SERVICE_BINDINGS`, a JSON
+ * object of `{ storefrontId: bindingName }`, when that is set. A storefront
+ * with no Worker of its own is refused rather than falling back to another
+ * storefront's.
  */
 export function resolveThemeServiceBindingName(
   env: Record<string, unknown> | undefined,
@@ -177,7 +180,9 @@ export function resolveThemeServiceBindingTarget(
   | { ok: false; unmapped: "MAP_MALFORMED" | "ENTRY_MISSING" } {
   const raw = env?.MORPH_THEME_SERVICE_BINDINGS;
   if (typeof raw !== "string" || raw.trim() === "") {
-    return { ok: true, name: DEFAULT_THEME_SERVICE_BINDING };
+    const own = themeWorkerBindingFor(env, storefrontId);
+    if (own === null) return { ok: false, unmapped: "ENTRY_MISSING" };
+    return { ok: true, name: own ?? DEFAULT_THEME_SERVICE_BINDING };
   }
 
   let parsed: unknown;

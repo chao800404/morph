@@ -1,6 +1,6 @@
 import { buildSession } from "@/lib/storefront/service/build-session";
 import { createBuildContainerExternalAssetAcquirer } from "@/lib/storefront/external-assets/external-asset-container-runner";
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import type { R2BucketLike } from "@/lib/storefront/compiler/cloudflare-r2-theme-build-artifact-store";
@@ -60,6 +60,7 @@ function runtimeDeps(): ThemeExternalAssetsServiceDeps {
       ? {
           acquireViaBuildContainer: createBuildContainerExternalAssetAcquirer({
             blobStore,
+            keepAlive: (work) => waitUntil(work),
             openSession: async () => {
               const { readSandboxFile } = await import("@/lib/storefront/compiler/cloudflare-sandbox-vite-theme-build-runner");
               const session = await buildSession(bindings, "asset-" + crypto.randomUUID());

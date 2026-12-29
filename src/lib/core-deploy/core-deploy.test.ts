@@ -8,6 +8,7 @@ import { parseJsonc } from "../../../scripts/theme-runtime-wiring-scan.mjs";
 import { createBootstrapApi, createInventoryApi } from "./cloudflare-api";
 import { EXIT, runCoreDeploy, type CoreDeployDeps } from "./core-deploy";
 import { PINNED_VITE_PLUGIN_VERSION, PINNED_WRANGLER_VERSION } from "./deploy-invocation";
+import { themeWorkerServiceVars } from "../storefront/service/theme-worker-services";
 import {
   deriveMorphSelfResources,
   MORPH_SELF_RESOURCES_VAR,
@@ -195,6 +196,7 @@ async function harness(
           vars: {
             ...source.vars,
             [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+            ...themeWorkerServiceVars(source),
           },
           main: "index.js",
           // As the Vite plugin writes it: relative to dist/server.

@@ -77,6 +77,7 @@ import {
 } from "./config-source";
 import { astroCloudflareSetup } from "./theme-toolchains";
 import {
+  installsAnotherAstroMinor,
   ASTRO_CLOUDFLARE_CONFIG_PATH,
   selectThemeToolchain,
 } from "./theme-toolchain-selection";
@@ -521,7 +522,8 @@ function previewWorkerEntryPluginSource(): string {
 }
 
 function integrationSource(options: {
-  registeredToolchainRoot: string;
+  /** `astroPreviewLocatePluginSource`'s parserRoot. */
+  parserRoot?: string;
   nativeStatic: boolean;
   images: { requestUrl: string; finalUrl: string; digest: string; mimeType: string }[];
   buildId: string;
@@ -1001,7 +1003,7 @@ const loadMagicString = () => {
   const loaded = fromAstro("magic-string");
   return loaded.default ?? loaded.MagicString ?? loaded;
 };
-const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, options.nativeStatic ? options.registeredToolchainRoot : undefined)};
+const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce, { staticSite: options.nativeStatic, parserRoot: options.parserRoot })};
 `
     : ""
 }
@@ -1033,6 +1035,9 @@ const installedComponentPlugin = {
       if (!fs.existsSync(dir) || !fs.existsSync(file) ||
           fs.realpathSync(file) !== file || !isStrictlyInside(fs.realpathSync(dir), file)) return null;
     }
+    // Asked with no importer for a component script's address, Astro adds the
+    // prefix to the answer itself; the browser then asks for that address.
+    if (params.get("type") === "script" && from !== file && id === source) return id;
     return "/@fs" + id;
   },
 };
@@ -1225,8 +1230,17 @@ export function planAstroPreviewWorkspace(
   const setup = astroCloudflareSetup(toolchain);
   const authoredPaths = new Set(input.files.map((file) => file.path));
   const adapterVersion = toolchain.directDependencies["@astrojs/cloudflare"] ?? "";
+  const previewSources = input.files.filter(
+      (file): file is Extract<typeof file, { content: string }> =>
+        !isBinaryWorkspaceFile(file),
+  );
+  const pagesFunctions = detectPagesFunctionsProject(previewSources).kind === "pages-functions";
+  const staticAdapterlessCandidate = !pagesFunctions && isAdapterlessAllStaticAstroCandidate(previewSources);
+  const nativeStatic = pagesFunctions || (staticAdapterlessCandidate && usesStaticNodeRenderer(previewSources));
   if (
     setup === "cloudflare-config" &&
+    // Such a site runs without an adapter, here and in its build.
+    !nativeStatic &&
     !authoredPaths.has(ASTRO_CLOUDFLARE_CONFIG_PATH)
   ) {
     const wranglerFile = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"].find(
@@ -1349,13 +1363,6 @@ export function planAstroPreviewWorkspace(
   const directory = target && normalizeSiteMigrationsDir(target.sourceDir);
   const fixedD1 = target && directory ? { binding: target.binding, directory } : undefined;
   const siteD1Migrations = setup === "cloudflare-config" || !!fixedD1;
-  const previewSources = input.files.filter(
-      (file): file is Extract<typeof file, { content: string }> =>
-        !isBinaryWorkspaceFile(file),
-  );
-  const pagesFunctions = detectPagesFunctionsProject(previewSources).kind === "pages-functions";
-  const staticAdapterlessCandidate = !pagesFunctions && isAdapterlessAllStaticAstroCandidate(previewSources);
-  const nativeStatic = pagesFunctions || (staticAdapterlessCandidate && usesStaticNodeRenderer(previewSources));
   const validatedExternalAssets =
     input.externalAssets && input.externalAssets.length > 0
       ? validateExternalAssetManifestEntries(input.externalAssets)
@@ -1373,7 +1380,9 @@ export function planAstroPreviewWorkspace(
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
-        registeredToolchainRoot: toolchain.root,
+        ...(installsAnotherAstroMinor(previewSources, toolchain)
+          ? { parserRoot: toolchain.root }
+          : {}),
         nativeStatic,
         images: validatedExternalAssets
           .filter((asset) => asset.kind === "image" && !asset.varyUserAgent)
@@ -1386,7 +1395,8 @@ export function planAstroPreviewWorkspace(
         platformPackages: input.platformPackages ?? [],
         fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
         locateNonce,
-        resolvesWorkerEntry: setup === "cloudflare-config",
+        // Without an adapter there is no preview Worker to find.
+        resolvesWorkerEntry: setup === "cloudflare-config" && !nativeStatic,
         siteD1Migrations,
         ...(fixedD1 ? { fixedD1 } : {}),
       }),

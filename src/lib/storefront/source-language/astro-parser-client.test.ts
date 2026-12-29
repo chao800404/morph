@@ -139,11 +139,12 @@ describe("choosing the parser from the Theme's toolchain", () => {
   });
 
   it.each([
-    ["a later minor (newest fallback)", "7.6.1"],
-    ["an earlier minor (baseline fallback)", "7.3.5"],
+    ["a later minor (newest)", "7.6.1", "0.6.0"],
+    ["an earlier minor (baseline)", "7.3.1", "0.5.1"],
+    ["an earlier major (baseline)", "6.1.1", "0.5.1"],
   ])(
-    "refuses a Theme whose lockfile installs an Astro with no toolchain of its own: %s",
-    (_label, astro) => {
+    "reads a Theme whose Astro has no toolchain of its own with the parser its preview locates with: %s",
+    (_label, astro, compiler) => {
       const env = envWith("ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0");
       const chosen = astroParserForFiles(env, [
         {
@@ -161,12 +162,7 @@ describe("choosing the parser from the Theme's toolchain", () => {
           }),
         },
       ]);
-      expect(chosen).toMatchObject({
-        status: "unbound",
-        code: "toolchain-unsupported",
-      });
-      if (chosen.status === "unbound")
-        expect(chosen.detail).toContain(`astro ${astro}`);
+      expect(chosen).toMatchObject({ status: "bound", compiler });
     },
   );
 

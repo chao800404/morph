@@ -835,6 +835,42 @@ export function prepareIncrementThemeSourceGeneration(
   ).bind(now, themeId, storefrontId);
 }
 
+/**
+ * The stored text of the newest revision's confirmed external assets (`?2`
+ * storefront, `?3` theme), NULL when there is none. Read inside the write's
+ * own batch: saving assets does not advance `source_generation`, so a list
+ * read before the batch can already be out of date.
+ */
+const LATEST_EXTERNAL_ASSETS_SQL = `(
+        SELECT CASE WHEN json_valid(source_manifest)
+          THEN json_extract(source_manifest, '$.externalAssets') END
+        FROM storefront_theme_revisions
+        WHERE storefront_id = ?2 AND theme_id = ?3 AND deleted_at IS NULL
+        ORDER BY revision_number DESC
+        LIMIT 1
+      )`;
+
+/**
+ * Fails the batch unless the newest revision still holds the asset list the
+ * caller merged into (`baseRevisionId`; null: there was no revision).
+ */
+function prepareExternalAssetsGuard(
+  storefrontId: string,
+  themeId: string,
+  baseRevisionId: string | null,
+) {
+  return env.DATABASE.prepare(
+    `
+    SELECT CASE WHEN ${LATEST_EXTERNAL_ASSETS_SQL} IS (
+        SELECT CASE WHEN json_valid(source_manifest)
+          THEN json_extract(source_manifest, '$.externalAssets') END
+        FROM storefront_theme_revisions
+        WHERE id = ?1 AND storefront_id = ?2 AND theme_id = ?3
+      ) THEN 1 ELSE json('') END AS ok
+  `,
+  ).bind(baseRevisionId, storefrontId, themeId);
+}
+
 export function prepareRevisionInsert(args: {
   storefrontId: string;
   themeId: string;
@@ -846,6 +882,13 @@ export function prepareRevisionInsert(args: {
   sourceGeneration?: number;
   sourceManifest?: ThemeSourceRevisionManifest;
   sourceIndex?: ThemeSourceIndex;
+  /**
+   * An ordinary source write keeps whatever external assets are confirmed at
+   * the moment it commits, not the list its manifest was prepared with. Left
+   * out by the writers that decide the list: a source import (clears it), a
+   * rollback (restores the old one) and an asset save.
+   */
+  inheritExternalAssets?: boolean;
 }) {
   const sourceManifestJson = args.sourceManifest
     ? JSON.stringify(args.sourceManifest)
@@ -864,6 +907,15 @@ export function prepareRevisionInsert(args: {
           WHERE storefront_id = ?2 AND theme_id = ?3 AND deleted_at IS NULL
             AND encoding = 'binary'
         ) THEN json('') ELSE ${snapshot} END`;
+  const manifestValue =
+    args.sourceManifest && args.inheritExternalAssets
+      ? `(
+        SELECT CASE WHEN assets IS NULL
+          THEN json_remove(?7, '$.externalAssets')
+          ELSE json_set(?7, '$.externalAssets', json(assets)) END
+        FROM (SELECT ${LATEST_EXTERNAL_ASSETS_SQL} AS assets)
+      )`
+      : "?7";
   const statement =
     args.sourceManifest || args.sourceIndex
       ? `
@@ -880,7 +932,7 @@ export function prepareRevisionInsert(args: {
       ), 1),
       ?4, ?5,
       ${withoutBinaryFiles("json('[]')")},
-      ?6, ?7, ?8, ?9, ?10, ?10
+      ?6, ${manifestValue}, ?8, ?9, ?10, ?10
   `
       : `
     INSERT INTO storefront_theme_revisions (
@@ -1304,6 +1356,7 @@ export const storefrontThemeFileDal = {
           themeId,
           revisionId: crypto.randomUUID(),
           message: options.revisionMessage ?? `Upload ${file.path}`,
+          inheritExternalAssets: true,
           source: "manual",
           createdBy: options.createdBy,
           now,
@@ -2410,6 +2463,7 @@ export const storefrontThemeFileDal = {
           message:
             options.revisionMessage ??
             `Batch mutation of ${files.length} saved and ${deletions.length} deleted files`,
+          inheritExternalAssets: options.sourceImport !== true,
           source: "manual",
           createdBy: options.createdBy,
           now,
@@ -2600,12 +2654,13 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
   ): Promise<{
+    revisionId: string | null;
     digests: string[] | null;
     externalAssets: ThemeSourceRevisionManifest["externalAssets"] | undefined;
   }> {
     const row = await env.DATABASE.prepare(
       `
-      SELECT source_manifest AS sourceManifest
+      SELECT id AS revisionId, source_manifest AS sourceManifest
       FROM storefront_theme_revisions
       WHERE storefront_id = ?1 AND theme_id = ?2 AND deleted_at IS NULL
       ORDER BY revision_number DESC
@@ -2613,15 +2668,16 @@ export const storefrontThemeFileDal = {
     `,
     )
       .bind(storefrontId, themeId)
-      .first<{ sourceManifest: string | null }>();
+      .first<{ revisionId: string; sourceManifest: string | null }>();
+    const revisionId = row?.revisionId ?? null;
     if (!row?.sourceManifest) {
-      return { digests: null, externalAssets: undefined };
+      return { revisionId, digests: null, externalAssets: undefined };
     }
     let manifest: unknown;
     try {
       manifest = JSON.parse(row.sourceManifest);
     } catch {
-      return { digests: null, externalAssets: undefined };
+      return { revisionId, digests: null, externalAssets: undefined };
     }
     const candidate = manifest as Partial<ThemeSourceRevisionManifest> | null;
     if (
@@ -2630,7 +2686,7 @@ export const storefrontThemeFileDal = {
       candidate.algorithm !== "sha256" ||
       !Array.isArray(candidate.files)
     ) {
-      return { digests: null, externalAssets: undefined };
+      return { revisionId, digests: null, externalAssets: undefined };
     }
     const digests: string[] = [];
     for (const file of candidate.files) {
@@ -2638,7 +2694,7 @@ export const storefrontThemeFileDal = {
         typeof file?.digest !== "string" ||
         !/^[a-f0-9]{64}$/.test(file.digest)
       ) {
-        return { digests: null, externalAssets: candidate.externalAssets };
+        return { revisionId, digests: null, externalAssets: candidate.externalAssets };
       }
       digests.push(file.digest);
     }
@@ -2648,12 +2704,13 @@ export const storefrontThemeFileDal = {
           typeof asset?.digest !== "string" ||
           !/^[a-f0-9]{64}$/.test(asset.digest)
         ) {
-          return { digests: null, externalAssets: candidate.externalAssets };
+          return { revisionId, digests: null, externalAssets: candidate.externalAssets };
         }
         digests.push(asset.digest);
       }
     }
     return {
+      revisionId,
       digests,
       externalAssets:
         Array.isArray(candidate.externalAssets) &&
@@ -2744,6 +2801,7 @@ export const storefrontThemeFileDal = {
               themeId,
               revisionId: crypto.randomUUID(),
               message: options.revisionMessage ?? `Before deleting ${path}`,
+              inheritExternalAssets: true,
               source: "manual",
               createdBy: options.createdBy,
               now,
@@ -2827,6 +2885,9 @@ export const storefrontThemeFileDal = {
       createdBy?: string;
       sourceManifest?: ThemeSourceRevisionManifest;
       sourceIndex?: ThemeSourceIndex;
+      inheritExternalAssets?: boolean;
+      /** See `CreateThemeRevisionOptions`. */
+      externalAssetsBaseRevisionId?: string | null;
     },
   ): Promise<StorefrontThemeRevisionDTO> {
     const isOwner = await this.verifyOwnership(storefrontId, themeId);
@@ -2850,6 +2911,15 @@ export const storefrontThemeFileDal = {
         themeId,
         options.expectedSourceGeneration,
       ),
+      ...(options.externalAssetsBaseRevisionId !== undefined
+        ? [
+            prepareExternalAssetsGuard(
+              storefrontId,
+              themeId,
+              options.externalAssetsBaseRevisionId,
+            ),
+          ]
+        : []),
       prepareRevisionInsert({
         storefrontId,
         themeId,
@@ -2861,6 +2931,7 @@ export const storefrontThemeFileDal = {
         sourceGeneration: options.expectedSourceGeneration,
         sourceManifest: options.sourceManifest,
         sourceIndex: options.sourceIndex,
+        inheritExternalAssets: options.inheritExternalAssets,
       }),
     ];
 
@@ -2872,6 +2943,15 @@ export const storefrontThemeFileDal = {
         message.includes("malformed JSON") ||
         message.includes("constraint")
       ) {
+        if (
+          options.externalAssetsBaseRevisionId !== undefined &&
+          (await this.getSourceGeneration(storefrontId, themeId)) ===
+            options.expectedSourceGeneration
+        ) {
+          throw new Error(
+            "CONFLICT_EXTERNAL_ASSETS_CHANGED: The confirmed external assets were changed by another save.",
+          );
+        }
         throw new Error(
           "CONFLICT_SOURCE_GENERATION_MISMATCH: Theme source was modified concurrently. Refresh files to continue.",
         );

@@ -2384,7 +2384,11 @@ describe("getWorkspaceSnapshotWithGeneration", () => {
     expect(snapshot?.externalAssets).toEqual([asset]);
     expect(await storefrontThemeFileDal.getLatestRevisionManifestMeta(
       "storefront-a", "theme-a",
-    )).toEqual({ digests: [asset.digest], externalAssets: [asset] });
+    )).toEqual({
+      revisionId: "asset-2",
+      digests: [asset.digest],
+      externalAssets: [asset],
+    });
   });
 
   it("returns paired sourceGeneration plus UTF-8 and binary entries in a single batch and rejects non-owned or soft-deleted themes", async () => {

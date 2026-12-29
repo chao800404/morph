@@ -15,6 +15,16 @@ import type {
 } from "./theme-build-runner.types";
 
 describe("a failed native build's message", () => {
+  it("says where to save an external file the build could not read", () => {
+    const output =
+      "FailedToFetchRemoteImageDimensions: Failed to get the dimensions for https://cdn.example/a.png";
+    const message = nativeBuildFailureMessage(output);
+    expect(message).toMatch(
+      /^NATIVE_BUILD_FAILED: The build needs an external image or font .*External build assets/,
+    );
+    expect(message).toContain(output);
+  });
+
   it("is what the build printed, when that is short", () => {
     expect(nativeBuildFailureMessage("✘ [ERROR] Could not resolve")).toBe(
       "NATIVE_BUILD_FAILED: ✘ [ERROR] Could not resolve",
@@ -389,4 +399,59 @@ describe("a native build's warnings", () => {
       },
     });
   });
+});
+
+describe("a native build's Worker entry", () => {
+  const run = async (written: string) => {
+    const native = themeFramework().build.native;
+    const file = (path: string) =>
+      [path, { path, size: 1, sha256: "0".repeat(64), read: async () => new Uint8Array(1) }] as const;
+    const collect = vi.spyOn(native, "collect").mockResolvedValue({
+      files: new Map([file(written), file("runtime/client/assets/app.js")]),
+      workerEntry: "runtime/server/index.mjs",
+      clientAssetsDirectory: "runtime/client",
+      sourceDirectories: { server: ".output/server", client: ".output/public" },
+    } as unknown as Awaited<ReturnType<typeof native.collect>>);
+    try {
+      return await nativeBuildResult({
+        input: { entry: "", inputHash: "", files: [] } as unknown as ThemeBuildRunnerInput,
+        outputs: new Map(),
+        routeRegistry: null,
+        limits: { maxOutputFiles: 10, maxOutputSizeBytes: 100 },
+        mimeType: () => "application/javascript",
+        isText: () => true,
+        logs: [],
+        addLog: () => {},
+        startTime: 0,
+      });
+    } finally {
+      collect.mockRestore();
+    }
+  };
+
+  it("is the one the collected Worker config names, as a Nitro build's index.mjs", async () => {
+    const result = await run("runtime/server/index.mjs");
+    expect(result).not.toHaveProperty("errorMessage");
+    expect(result.success && result.manifestJson).toMatchObject({
+      artifactEntry: "runtime/server/index.mjs",
+      metadata: { workerEntry: "runtime/server/index.mjs" },
+    });
+  });
+
+  it("is refused when the build did not write it, whatever else it wrote", async () => {
+    const result = await run("runtime/server/index.js");
+    expect(result).toMatchObject({
+      success: false,
+      errorMessage:
+        "INCOMPLETE_START_ARTIFACT: The native build did not produce runtime/server/index.mjs.",
+    });
+  });
+});
+
+it("preserves a verified raster MIME only for identical bytes at a raster URL", async () => {
+  const { rasterOutputMime } = await import("./build-public-files");
+  const mime = rasterOutputMime([{digest:"original",mimeType:"image/jpeg"}], () => "fallback");
+  expect(mime("_astro/banner.x.png","original")).toBe("image/jpeg");
+  expect(mime("_astro/banner.x.png","converted")).toBe("fallback");
+  expect(mime("page.html","original")).toBe("fallback");
 });

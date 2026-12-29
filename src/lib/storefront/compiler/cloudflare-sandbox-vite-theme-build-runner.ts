@@ -1,4 +1,4 @@
-import { runContainerAstroPrebuild } from "./container-astro-prebuild";
+import { runContainerAuthorSteps, runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
 import {
@@ -14,6 +14,7 @@ import {
   markPublicFiles,
   publicCopyDirectories,
   readUnreadFiles,
+  rasterOutputMime,
   withPublicCopies,
 } from "./build-public-files";
 import {
@@ -68,6 +69,7 @@ import {
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
   type SandboxViteThemeBuildRunnerOptions,
+  THEME_BUILD_MAX_INLINE_SOURCE_BYTES,
   THEME_BUILD_OUTPUT_LIMITS,
 } from "./sandbox-vite-theme-build-runner.types";
 import type {
@@ -432,7 +434,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     this.maxDurationMs = options.maxDurationMs ?? SANDBOX_BUILD_TIMEOUT_MS;
     this.deadlineMs = options.deadlineMs ?? THEME_BUILD_DEADLINE_MS;
     this.maxSourceFiles = options.maxSourceFiles ?? 5000;
-    this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
+    this.maxSourceSizeBytes =
+      options.maxSourceSizeBytes ?? THEME_BUILD_MAX_INLINE_SOURCE_BYTES;
     this.maxOutputFiles =
       options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;
     this.maxOutputSizeBytes =
@@ -1349,10 +1352,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const metadata = themeFramework(input.framework).build.manifestMetadata(
         routeRegistry ?? null,
       );
+      const outputMime = rasterOutputMime(input.binaryFiles, getMimeType);
       const artifacts = withPublicCopies(
         listed.map((file) => ({
           path: file.path,
-          mimeType: getMimeType(file.path),
+          mimeType: outputMime(file.path, file.sha256),
           size: file.size,
           sha256: file.sha256,
           read: () => readOutput(file.path),
@@ -1641,7 +1645,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const scripts = await runThemeRootInstallScripts(
         sandbox,
         context.dependencyInstall,
-        { assetPhase: plan.prebuildScripts?.length ? undefined : "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
+        { assetPhase: plan.prebuildSteps?.length ? undefined : "prebuild", cwd: root, addLog, deadline: this.deadlineOf(startTime) },
       );
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }
@@ -1688,11 +1692,48 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const compileStart = Date.now();
-    // Run the checked script only inside the installed workspace, with
-    // the same deadline, credential-free environment and offline asset replay.
-    if (plan.prebuildScripts?.length && !(await runContainerAstroPrebuild(
-      sandbox, root, plan.prebuildScripts, () => this.deadlineOf(startTime).bound(this.maxDurationMs),
-    ))) return fail("native-prebuild", "NATIVE_PREBUILD_FAILED: offline asset generation failed.");
+    // Run the checked steps only inside the installed workspace, with the
+    // same deadline, credential-free environment and offline asset replay.
+    if (plan.prebuildSteps?.length) {
+      const configAt = args.indexOf("--config");
+      const prebuilt = await runContainerAstroPrebuild(
+        sandbox,
+        root,
+        plan.prebuildSteps,
+        {
+          binRoot,
+          configPath: args[configAt + 1]!,
+          env: {
+            NODE_ENV: "production",
+            ...plan.env,
+            NODE_OPTIONS: [
+              "--unhandled-rejections=strict",
+              plan.env.NODE_OPTIONS,
+              ...(externalAssets.length > 0
+                ? [`--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`]
+                : []),
+            ]
+              .filter(Boolean)
+              .join(" "),
+          },
+        },
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs),
+      );
+      if (!prebuilt.ok) {
+        return fail(
+          "native-prebuild",
+          `NATIVE_PREBUILD_FAILED: scripts.prebuild step ${prebuilt.reason}`,
+        );
+      }
+      // A sync resolves the routes too: only the build's own record counts.
+      if (captureRoutes === "astro" && plan.prebuildSteps.some((step) => step.kind === "sync" || step.kind === "check")) {
+        const cleared = await sandbox.exec(`rm -f ${routeRecord}`, {
+          timeout: 10_000,
+          timeoutMs: 10_000,
+        });
+        routeRecordCleared = cleared.success ?? cleared.exitCode === 0;
+      }
+    }
     let buildCommand = commandLine;
     if (plan.assetScript) {
       if (!context.dependencyInstall?.packageNames.includes("tsx") ||
@@ -1703,6 +1744,15 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         return fail("external-assets", "EXTERNAL_ASSET_APPROVAL_REQUIRED: confirm the build script's font assets before building.");
       }
       buildCommand = `${binRoot}/node_modules/.bin/tsx '${plan.assetScript}' && ${commandLine}`;
+    }
+    const ranAuthorStep = (step: string, durationMs: number) => {
+      addLog("info", `Ran "${step}" from the build script in ${durationMs} ms.`);
+      console.info("[build-author-step]", JSON.stringify({ step, durationMs }));
+    };
+    if (plan.authorSteps) {
+      const before = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.before, binRoot,
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep);
+      if (!before.ok) return fail("native-prebuild", "NATIVE_COMMAND: " + before.reason);
     }
     let built = await sandbox.exec(buildCommand, {
       cwd: root,
@@ -1726,6 +1776,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           .join(" "),
       },
     });
+    if ((built.success ?? built.exitCode === 0) && plan.authorSteps) {
+      const after = await runContainerAuthorSteps(sandbox, root, plan.authorSteps.after, binRoot,
+        () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep);
+      if (!after.ok) return fail("native-postbuild", "NATIVE_COMMAND: " + after.reason);
+    }
     if ((built.success ?? built.exitCode === 0) && plan.pagesFunctionsCompile) {
       addLog("info", "Compiling Cloudflare Pages Functions with platform Wrangler in Sandbox.");
       const wranglerArgs = plan.pagesFunctionsCompile.args

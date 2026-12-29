@@ -7,6 +7,7 @@ import {
   MORPH_SELF_RESOURCES_VAR,
   serializeMorphSelfResources,
 } from "../storefront/site-bindings/morph-self-resources";
+import { themeWorkerServiceVars } from "../storefront/service/theme-worker-services";
 
 /**
  * The effective-config guard for a Core deploy (design 2, option B).
@@ -33,7 +34,8 @@ import {
  * checks both and the redirect between them.
  *
  * The staging-only vars are the third lock on the Astro gate
- * (`astroThemesEnabled`): `MORPH_DEPLOY_STAGE` and `MORPH_ASTRO_THEMES` are
+ * (`astroThemesEnabled`) and the native Start one (`nativeStartBuildEnabled`):
+ * `MORPH_DEPLOY_STAGE`, `MORPH_ASTRO_THEMES` and `MORPH_NATIVE_START_BUILD` are
  * refused in `vars` unless the target itself says `"stage": "staging"`, and
  * `MORPH_DEPLOY_STAGE` is refused with any value but `"staging"`. A
  * production target has no `stage`, so a config that would open the gate is
@@ -131,7 +133,11 @@ function checkBindingPolicy(config: Config, label: string): string[] {
 }
 
 /** Vars only a deployment that says it is staging may hold. */
-export const STAGING_ONLY_VARS = ["MORPH_DEPLOY_STAGE", "MORPH_ASTRO_THEMES"] as const;
+export const STAGING_ONLY_VARS = [
+  "MORPH_DEPLOY_STAGE",
+  "MORPH_ASTRO_THEMES",
+  "MORPH_NATIVE_START_BUILD",
+] as const;
 
 /**
  * One `vars` object. `in`, not an own-key check, for the reason the route
@@ -313,12 +319,13 @@ export function checkArtifactConfig(
   if (artifact.topLevelName !== undefined && artifact.topLevelName !== target.workerName) {
     problems.push(`${ARTIFACT_CONFIG_PATH}: topLevelName is ${JSON.stringify(artifact.topLevelName)}.`);
   }
-  // The build adds exactly one var: Morph's own resources, derived by
-  // vite.config.ts from this same config (site-bindings deny list). It is
-  // recomputed here from the source, so it must match byte for byte.
+  // The build adds only vars vite.config.ts derives from this same config:
+  // Morph's own resources (site-bindings deny list) and the storefront Workers
+  // it binds. They are recomputed here, so they must match byte for byte.
   const sourceVars = {
     ...(isObject(source) && isObject(source.vars) ? source.vars : {}),
     [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+    ...themeWorkerServiceVars(source),
   };
   const artifactVars = isObject(artifact.vars) ? artifact.vars : {};
   if (stableJson(sourceVars) !== stableJson(artifactVars)) {

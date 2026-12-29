@@ -375,6 +375,123 @@ describe("StorefrontProductionService", () => {
     expect(bucket.get).not.toHaveBeenCalled();
   });
 
+  it("asks the Theme Worker for a page Core does not serve, before the site's 404 page", async () => {
+    const handled: string[] = [];
+    const runtime: ThemeRuntime = {
+      kind: "local-direct",
+      handle: async ({ request }) => {
+        handled.push(new URL(request.url).pathname);
+        return { success: true, response: new Response("from the Worker") };
+      },
+    };
+    const deps = resolverDeps();
+    const build = await deps.buildDal!.getBuildById("bld_1");
+    const service = new StorefrontProductionService({
+      runtime,
+      resolverDeps: servingHostDeps({
+        ...deps,
+        buildDal: {
+          getBuildById: async () => ({
+            ...build!,
+            manifestJson: {
+              ...manifest,
+              files: ["index.html", "about/index.html", "404.html"].map((path) => ({
+                path: `runtime/client/${path}`,
+                sha256: "deadbeef",
+                contentType: "text/html",
+              })),
+              runtime: { ...manifest.runtime, notFoundHandling: "404-page" },
+            },
+          }),
+        },
+      }),
+      r2Bucket: r2("404"),
+    });
+    // What has no file is the Worker's too: its own assets hold the 404 page,
+    // and a route of its own may answer the path.
+    for (const path of ["/", "/about", "/about/", "/api/items"]) {
+      const response = await service.handleRequest(req(path));
+      expect([path, response.status]).toEqual([path, 200]);
+    }
+    expect(handled).toEqual(["/", "/about", "/about/", "/api/items"]);
+  });
+
+  describe("a part of a video the site's Worker answers whole", () => {
+    // Over a service binding an answer has no `content-length` (measured in
+    // workerd and on staging); `answered` adds what one case needs.
+    async function ask(
+      path: string,
+      headers: Record<string, string>,
+      answered: Record<string, string> = { etag: '"worker"' },
+    ) {
+      const deps = resolverDeps();
+      const build = await deps.buildDal!.getBuildById("bld_1");
+      const service = new StorefrontProductionService({
+        runtime: {
+          kind: "local-direct",
+          handle: async () => ({
+            success: true,
+            response: new Response("0123456789", {
+              headers: { "content-type": "video/mp4", ...answered },
+            }),
+          }),
+        },
+        r2Bucket: r2(),
+        resolverDeps: servingHostDeps({
+          ...deps,
+          buildDal: {
+            getBuildById: async () => ({
+              ...build!,
+              manifestJson: {
+                ...manifest,
+                files: [
+                  {
+                    path: "runtime/client/intro.mp4",
+                    sha256: "deadbeef",
+                    contentType: "video/mp4",
+                    sizeBytes: 10,
+                  },
+                ],
+                runtime: { ...manifest.runtime, runWorkerFirst: ["/*"] },
+              },
+            }),
+          },
+        }),
+      });
+      const request = req(path);
+      return service.handleRequest(
+        new Request(request, {
+          headers: { ...Object.fromEntries(request.headers), ...headers },
+        }),
+      );
+    }
+
+    it("answers the part asked for", async () => {
+      const response = await ask("/intro.mp4", { range: "bytes=2-4" });
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-range")).toBe("bytes 2-4/10");
+      expect(await response.text()).toBe("234");
+    });
+
+    it("leaves an answer the site made itself at a file's address", async () => {
+      const response = await ask("/intro.mp4", { range: "bytes=2-4" }, {});
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("0123456789");
+    });
+
+    it("answers the whole file when no part is asked for", async () => {
+      const response = await ask("/intro.mp4", {});
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("0123456789");
+    });
+
+    it("leaves the site's own route as it answered", async () => {
+      const response = await ask("/api/stream", { range: "bytes=2-4" });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("0123456789");
+    });
+  });
+
   it("serves a declared client asset from the immutable artifact with public caching", async () => {
     const bucket = r2();
     const runtime = { kind: "local-direct" as const, handle: vi.fn() };

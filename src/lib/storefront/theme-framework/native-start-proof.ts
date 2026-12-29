@@ -5,6 +5,7 @@ import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
 import { spaShellConflict, readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
+import { Parser as AcornParser, type Node as AcornNode } from "acorn";
 import {
   THEME_MORPH_SDK_MODULES,
   themeMorphSdkFiles,
@@ -838,6 +839,7 @@ const isMember = (node: unknown, object: string, property: string) =>
   isRecordObject(node) &&
   node.type === "MemberExpression" &&
   node.computed !== true &&
+  node.optional !== true &&
   isIdentifier(node.object, object) &&
   isIdentifier(node.property, property);
 
@@ -848,15 +850,14 @@ const isMember = (node: unknown, object: string, property: string) =>
  */
 function fixedString(node: unknown): string | null {
   if (!isRecordObject(node)) return null;
-  if (node.type === "StringLiteral" && typeof node.value === "string") {
-    return node.value;
+  if (node.type === "Literal") {
+    return typeof node.value === "string" ? node.value : null;
   }
   if (
     node.type === "TemplateLiteral" &&
     Array.isArray(node.expressions) &&
     node.expressions.length === 0 &&
-    Array.isArray(node.quasis) &&
-    node.quasis.length === 1
+    Array.isArray(node.quasis)
   ) {
     const cooked = (node.quasis as Array<{ value?: { cooked?: unknown } }>)[0]
       ?.value?.cooked;
@@ -867,7 +868,11 @@ function fixedString(node: unknown): string | null {
 
 /** The sentinel a call node sets, when it is Morph's sentinel statement. */
 function sentinelOf(node: Record<string, unknown>): string | null {
-  if (node.type !== "CallExpression" || !isMember(node.callee, "Reflect", "set")) {
+  if (
+    node.type !== "CallExpression" ||
+    node.optional === true ||
+    !isMember(node.callee, "Reflect", "set")
+  ) {
     return null;
   }
   const args = node.arguments as unknown[];
@@ -888,12 +893,72 @@ function sentinelOf(node: Record<string, unknown>): string | null {
 }
 
 /**
+ * Parses `code` whole, handing each node over as it is finished, its
+ * children before it, and keeping no tree. The tree of a 5.5 MB chunk is
+ * over 200 MB, more than the isolate that checks a build may hold.
+ *
+ * What is let go is only what the parser is done with and no check looks
+ * down into: the statements of a finished block or class body, a finished
+ * expression statement's expression, a finished declarator's value. Every
+ * node in them was already handed over.
+ */
+function eachNode(
+  code: string,
+  sourceType: "module" | "script",
+  visit: (node: Record<string, unknown>) => void,
+): void {
+  const finished = <T extends AcornNode>(result: T): T => {
+    const node = result as unknown as Record<string, unknown>;
+    visit(node);
+    switch (node.type) {
+      case "BlockStatement":
+      case "StaticBlock":
+      case "ClassBody":
+        node.body = [];
+        break;
+      case "ExpressionStatement":
+        // A string stays: it may be a directive the parser reads next.
+        if ((node.expression as AcornNode).type !== "Literal") {
+          node.expression = RELEASED;
+        }
+        break;
+      case "VariableDeclarator":
+        if (node.init) node.init = RELEASED;
+        break;
+    }
+    return result;
+  };
+  const Releasing = AcornParser.extend((Base) => {
+    const Internal = Base as unknown as new (...args: unknown[]) => {
+      finishNode(node: AcornNode, type: string): AcornNode;
+      finishNodeAt(node: AcornNode, type: string, pos: number, loc: unknown): AcornNode;
+    };
+    return class extends Internal {
+      override finishNode(node: AcornNode, type: string) {
+        return finished(super.finishNode(node, type));
+      }
+      override finishNodeAt(node: AcornNode, type: string, pos: number, loc: unknown) {
+        return finished(super.finishNodeAt(node, type, pos, loc));
+      }
+    } as unknown as typeof AcornParser;
+  });
+  Releasing.parse(code, {
+    ecmaVersion: "latest",
+    sourceType,
+    allowReturnOutsideFunction: true,
+    allowAwaitOutsideFunction: true,
+  });
+}
+
+const RELEASED = { type: "Released" };
+
+/**
  * The imports a chunk's code makes, read from its bytes with a parser:
  * static (`import`, `export … from`) and dynamic (`import()` with a string or
  * expression-free template). Relative specifiers are resolved against the
  * chunk's own path; others are kept for the reserved-name check.
  */
-function chunkImports(
+export function chunkImports(
   path: string,
   code: string,
   root: string,
@@ -905,39 +970,18 @@ function chunkImports(
    * one, else as a classic script, where only `import()` can load code.
    */
   mode: "module" | "script-or-module" = "module",
+  /** Whether an inline Web Worker is to be looked for in the strings. */
+  withStrings = true,
 ): ChunkImports {
-  const parseAs = (sourceType: "module" | "script") =>
-    parse(code, {
-      sourceType,
-      allowReturnOutsideFunction: true,
-      allowAwaitOutsideFunction: true,
-      createImportExpressions: true,
-    });
-  let ast: ReturnType<typeof parse>;
-  try {
-    ast = parseAs("module");
-  } catch {
-    if (mode === "module") {
-      return refuse(
-        `${path} is not JavaScript Morph can read. A Vite plugin rewrites the build's output; remove it.`,
-      );
-    }
-    try {
-      ast = parseAs("script");
-    } catch {
-      return refuse(
-        `${path}, copied from the public directory, is not JavaScript Morph can read as a script or a module. Fix the file or remove it.`,
-      );
-    }
-  }
-  const result: ChunkImports = {
+  const empty = (): ChunkImports => ({
     static: [],
     dynamic: [],
     reserved: [],
     sentinels: [],
     strings: [],
-  };
-  const literal = (node: unknown): string | null => {
+  });
+  let result = empty();
+  const specifierOf = (node: unknown): string | null => {
     if (
       isRecordObject(node) &&
       node.type === "TemplateLiteral" &&
@@ -952,21 +996,7 @@ function chunkImports(
       }
       return null;
     }
-    if (!isRecordObject(node)) return null;
-    if (node.type === "StringLiteral" && typeof node.value === "string") {
-      return node.value;
-    }
-    if (
-      node.type === "TemplateLiteral" &&
-      Array.isArray(node.expressions) &&
-      node.expressions.length === 0 &&
-      Array.isArray(node.quasis)
-    ) {
-      return (node.quasis as Array<{ value: { cooked: string } }>)
-        .map((quasi) => quasi.value.cooked)
-        .join("");
-    }
-    return null;
+    return fixedString(node);
   };
   const add = (specifier: string | null, kind: "static" | "dynamic") => {
     if (specifier === null) return;
@@ -980,68 +1010,51 @@ function chunkImports(
       : normalize(`${dirname(path)}/${specifier}`);
     if (target !== null) result[kind].push(target);
   };
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child);
-      return;
-    }
-    if (!isRecordObject(node)) return;
+  const visit = (node: Record<string, unknown>): void => {
     const type = node.type;
     if (
       type === "ImportDeclaration" ||
       type === "ExportAllDeclaration" ||
       (type === "ExportNamedDeclaration" && node.source)
     ) {
-      add(literal(node.source), "static");
+      add(specifierOf(node.source), "static");
     } else if (type === "ImportExpression") {
-      add(literal(node.source), "dynamic");
+      add(specifierOf(node.source), "dynamic");
     } else if (
       type === "CallExpression" &&
-      isRecordObject(node.callee) &&
-      (node.callee.type === "Import" ||
-        (node.callee.type === "Identifier" && node.callee.name === "require")) &&
+      isIdentifier(node.callee, "require") &&
       Array.isArray(node.arguments) &&
       node.arguments.length >= 1
     ) {
-      add(literal(node.arguments[0]), "dynamic");
+      add(specifierOf(node.arguments[0]), "dynamic");
     }
-    if (
-      node.type === "StringLiteral" &&
-      typeof node.value === "string" &&
-      node.value.length >= 64
-    ) {
-      result.strings.push(node.value);
-    } else if (
-      node.type === "TemplateLiteral" &&
-      Array.isArray(node.expressions) &&
-      node.expressions.length === 0 &&
-      Array.isArray(node.quasis)
-    ) {
-      const text = (node.quasis as Array<{ value: { cooked: string } }>)
-        .map((quasi) => quasi.value.cooked)
-        .join("");
-      if (text.length >= 64) result.strings.push(text);
+    if (withStrings && (type === "Literal" || type === "TemplateLiteral")) {
+      const text = fixedString(node);
+      if (text !== null && text.length >= 64) result.strings.push(text);
     }
     const sentinel = sentinelOf(node);
     if (sentinel !== null) result.sentinels.push(sentinel);
-    for (const [key, value] of Object.entries(node)) {
-      if (
-        key === "loc" ||
-        key === "start" ||
-        key === "end" ||
-        key === "extra" ||
-        key === "comments" ||
-        key === "leadingComments" ||
-        key === "trailingComments" ||
-        key === "innerComments"
-      ) {
-        continue;
-      }
-      if (value && typeof value === "object") visit(value);
-    }
   };
-  visit(ast.program);
-  return result;
+  try {
+    eachNode(code, "module", visit);
+    return result;
+  } catch {
+    if (mode === "module") {
+      return refuse(
+        `${path} is not JavaScript Morph can read. A Vite plugin rewrites the build's output; remove it.`,
+      );
+    }
+  }
+  // Nothing the unfinished reading as a module found counts.
+  result = empty();
+  try {
+    eachNode(code, "script", visit);
+    return result;
+  } catch {
+    return refuse(
+      `${path}, copied from the public directory, is not JavaScript Morph can read as a script or a module. Fix the file or remove it.`,
+    );
+  }
 }
 
 /** What `sourceSdkImports` reports for a computed reserved specifier. */
@@ -1770,7 +1783,13 @@ async function proveBundle(args: {
   for (const file of [...byFile.keys()]) {
     graph.set(
       file,
-      chunkImports(file, (await args.outputs.readText(file))!, args.outDir),
+      chunkImports(
+        file,
+        (await args.outputs.readText(file))!,
+        args.outDir,
+        "module",
+        args.inline.length > 0,
+      ),
     );
   }
   for (const file of publicCopies) {
@@ -1781,6 +1800,7 @@ async function proveBundle(args: {
         (await args.outputs.readText(file))!,
         args.outDir,
         "script-or-module",
+        false,
       ),
     );
   }

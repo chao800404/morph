@@ -22,6 +22,7 @@ import {
   THEME_DEPENDENCY_ROOT,
   THEME_DEPS_INTEGRITY_MISMATCH,
   THEME_DEPS_NOT_INSTALLED,
+  keepsPackageManager,
   themeRootScriptRuns,
 } from "./theme-dependency-install";
 import { relockCommand, type ThemePackageManager } from "./theme-package-manager";
@@ -403,6 +404,9 @@ type MutableDependencyInstallTimings = {
   -readonly [K in keyof ThemeDependencyInstallTimings]: ThemeDependencyInstallTimings[K];
 };
 
+/** Where an installed set holds the manager that installed it. */
+const KEPT_MANAGER = "node_modules/.morph-manager";
+
 type DependencySet = Readonly<{
   installKey: string;
   root: string;
@@ -414,6 +418,8 @@ type DependencySet = Readonly<{
   npmFlags?: readonly string[];
   /** A toolchain directory to fill missing packages in from, if any. */
   supplyFrom?: string | null;
+  /** The Theme's own root scripts, which may call the manager by its name. */
+  rootScripts?: readonly string[];
 }>;
 
 export type ThemeDependencyInstallOptions = Readonly<{
@@ -1492,7 +1498,12 @@ async function installWithinDeadline(
     }
     // npm's cache goes before the set is packed: the disk holds the set and
     // its parts at the peak, not the downloads as well.
-    const cleaned = await run("rm -rf .npm-cache .home/.npm", 60_000);
+    // The manager stays, with the set, where a root script may call it: a
+    // Live Preview runs those scripts too, and fetches nothing.
+    const kept = keepsPackageManager(set)
+      ? `if [ -d .npm-cache/manager/node_modules ]; then rm -rf ${KEPT_MANAGER} && mv .npm-cache/manager/node_modules ${KEPT_MANAGER}; fi && `
+      : "";
+    const cleaned = await run(`${kept}rm -rf .npm-cache .home/.npm`, 60_000);
     if (!succeeded(cleaned)) {
       return refuse(
         "THEME_DEPS_INSTALL_FAILED",
@@ -1755,7 +1766,12 @@ export function themeRootScriptCommands(
  */
 export async function runThemeRootInstallScripts(
   session: SandboxDependencySession,
-  set: Readonly<{ root: string; rootScripts: readonly string[]; assetScripts?: readonly string[] }>,
+  set: Readonly<{
+    root: string;
+    rootScripts: readonly string[];
+    assetScripts?: readonly string[];
+    manager?: ThemePackageManager;
+  }>,
   options: Readonly<{
     cwd: string;
     addLog: (level: "info" | "warn" | "error", message: string) => void;
@@ -1775,12 +1791,17 @@ export async function runThemeRootInstallScripts(
       events: [phase],
     });
   }
+  // pnpm 11 looks at the installed packages before it runs a script and would
+  // install over them; they are the lockfile's already.
+  const managed = keepsPackageManager(set)
+    ? `PATH="${set.root}/${KEPT_MANAGER}/.bin:$PATH" pnpm_config_verify_deps_before_run=false `
+    : "";
   for (const { command, events } of runs) {
     // Throws when the build's time is spent; the build's runner reports it.
     const timeoutMs = options.deadline
       ? options.deadline.bound(ROOT_SCRIPT_TIMEOUT_MS)
       : ROOT_SCRIPT_TIMEOUT_MS;
-    const ran = await session.exec(command, {
+    const ran = await session.exec(`${managed}${command}`, {
       cwd: options.cwd,
       timeout: timeoutMs,
       timeoutMs,

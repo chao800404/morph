@@ -10,6 +10,8 @@ import {
   singleRuntimeImport,
 } from "./literal-config";
 import { detectPagesFunctionsProject } from "./pages-functions";
+import { selectThemeToolchain } from "./theme-toolchain-selection";
+import { astroCloudflareSetup } from "./theme-toolchains";
 
 function off(node?: Node) {
   return !node || (node.type === "BooleanLiteral" && !node.value);
@@ -191,7 +193,7 @@ export function isAdapterlessAllStaticAstroCandidate(
       const parsed = parseWranglerConfigFile(config.path, config.content);
       if (Object.keys(parsed).some(key => !["$schema", "name", "compatibility_date", "assets"].includes(key))) return false;
       const assets = parsed.assets as Record<string, unknown> | undefined;
-      if (!assets || !["dist", "./dist"].includes(String(assets.directory)) ||
+      if (!assets || !["dist", "./dist", "dist/", "./dist/"].includes(String(assets.directory)) ||
           typeof assets.directory !== "string" ||
           Object.keys(assets).some(key => !["directory", "not_found_handling"].includes(key)) ||
           (assets.not_found_handling !== undefined && assets.not_found_handling !== "404-page")) return false;
@@ -303,8 +305,26 @@ export function isAdapterlessAllStaticAstroCandidate(
   }
 }
 
-/** An already admitted static install using its own Astro Node renderer. */
+/**
+ * A site that names no adapter and has a Wrangler file, on the adapter that
+ * refuses such a file. `astro build` loads no adapter for it, and Wrangler
+ * deploys what it wrote, so Morph supplies none either.
+ */
+function keepsWranglerFileWithoutAdapter(
+  files: readonly { path: string; content: string }[],
+): boolean {
+  if (!files.some((file) => /^wrangler\.jsonc?$/.test(file.path))) return false;
+  const manifest = files.find((file) => file.path === "package.json");
+  if (!manifest || manifest.content.includes('"@astrojs/cloudflare"')) return false;
+  return (
+    astroCloudflareSetup(selectThemeToolchain("astro", files)) ===
+    "cloudflare-config"
+  );
+}
+
+/** A static site built by its own Astro, with no adapter supplied. */
 export function usesStaticNodeRenderer(files: readonly { path: string; content: string }[]) {
+  if (keepsWranglerFileWithoutAdapter(files)) return true;
   const pnpm = files.find((file) => file.path === "pnpm-lock.yaml");
   if (pnpm?.content.includes("astro@5.0.5")) {
     const lock = readThemeLockfile("pnpm", pnpm.content);

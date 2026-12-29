@@ -25,6 +25,82 @@ probes only.
 | [gitscout](https://github.com/omergulcicek/gitscout/tree/2e4760afaa06a85e39e1e26eae6ef888a8614326) | Blocked | SVG DOCTYPE |
 | [octochangelog](https://github.com/Belco90/octochangelog/tree/b5a7b1ff6587ca76a738ec062d29081cbd773aef) | 154 | @tanstack/react-start 1.167.58 |
 
+## Staging acceptance, 2026-12-29
+
+Six of the sites above, imported from their own ZIP and run on the staging
+deployment. Nothing in a site was changed to make it pass. "Native" is what the
+same source does under its own toolchain or on its author's own site; it is a
+control, never staging evidence.
+
+| Site | Import | Live Preview | Visual editing | Build | Publish | Rollback | The site's own features | Left |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| karngyan.com | pass | pass | pass | pass | pass | pass | pages, client navigation, sitemap | none known |
+| mkgame-sudoku | pass | pass | pass | pass | pass | pass | `/play` runs; a React text mismatch when the browser is Chinese is the site's (it renders English on the server) | none known |
+| effect-institute | pass | pass | pass | pass | pass | pass | chapters, fonts, OG images; its `narrate` and `check-dist` steps run in the build | none known |
+| AstroWind | pass | pass | pass | pass | pass | pass | pages, colour scheme, RSS, sitemap, 404, `_headers` | none known |
+| cocktail.glass | pass | pass | pass | pass | pass | pass | filters, Pages Functions, middleware, `_redirects`, `_headers`, Markdown answers, MCP; `/admin/stats` is refused without Cloudflare Access | `/api/photos` needs the site's own storage |
+| Web-Osu-Mania | pass | pass | pass | pass | pass | pass | pages, updates, settings | beatmap API needs osu! credentials, 500 natively too; its offline worker is retired, see below |
+
+- **Visual editing** means the edit was saved, shown, and still there after the
+  editor was reloaded. **Publish** compared the public page before and after the
+  second release: its text or asset names changed. **Rollback** compared it again
+  against the first release.
+- A rollback is live in the database at once; Cloudflare took up to about a
+  minute to stop answering some requests with the previous Worker version, as it
+  does for any Worker deployment. During that minute two requests can get
+  different releases. No cache is purged: Core's page cache key holds the
+  release, build and content publication, so a rollback reads other entries.
+  `MORPH_RELEASE_WORKER_MATCH=1` would answer 503 instead of the wrong release;
+  it is off, because a minute of errors is worse for a shopper.
+- A root-scope service worker (Web-Osu-Mania's `/sw.js`) is answered with one
+  that unregisters itself. It would otherwise stand between the browser and
+  Core's own `/__morph` routes on the same host, so offline play is not
+  supported yet. The build says so (`NATIVE_SERVICE_WORKER_NOT_RUN`). Running
+  one needs staff sign-in and storage moved off the site's host first.
+- The Atlas site needs its Git history to build and is not covered.
+
+## Build scripts
+
+`scripts.build` (and `prebuild`, `postbuild`) may run steps before and after the
+framework's own build: the site's tools, its Node or Bun scripts, `cp`, `mkdir`,
+`mv`, `rm`, and aliases of these. They run in order, without a shell and without
+network, and a step that fails stops the build. A script that cannot be read
+whole (a pipe, a variable, `wrangler types`) runs the framework's build alone,
+and the build carries `NATIVE_BUILD_STEPS_NOT_RUN` listing every step that was
+not run. The editor shows it after each such build, and publishing one asks the
+author first: a step left out may be the site's own check.
+
+## Preview cold start
+
+Package and site snapshots belong to one sandbox image, so a new image makes
+the next start of every site install or unpack its packages again. The image
+used to copy all of `src`, and any source change therefore replaced it.
+`Dockerfile.sandbox` now mounts only the files its downloader reads, and
+`sandbox-image-inputs.test.ts` keeps that list equal to what the downloader
+imports.
+
+Measured on staging with one Astro site, from navigation to the preview's ready
+message: 37.5 s for the first start on a new image, then 16.1 s and 16.8 s for
+two starts after the container had stopped, from the site snapshot.
+
+## Toolchain versions
+
+An Astro 7 site is built with the versions its own lockfile names. A stable
+version of the same major as the image's toolchain is accepted and the build
+log names both; Vite 8 must be at least 8.3.7 (GHSA-p4f5-76q4-ffq7), and
+`@astrojs/compiler-rs` must share the editor parser's minor. Anything else is
+refused with `UNSUPPORTED_THEME_TOOLCHAIN`, which names the package and the
+reason, and the site's source is left as it is. Astro 5 and 6 projects are
+outside this, except the static graphs already listed, and so are TanStack
+Start projects, whose versions stay exact.
+
+Which Cloudflare config file a site needs follows what its own build would
+accept. With `@astrojs/cloudflare` 15 that is `cloudflare.config.ts`; a site
+that has only a Wrangler file is refused before the build, as the adapter
+refuses it. A site that names no adapter keeps its `wrangler.jsonc`: it is
+built and previewed without one, as `astro build` and `wrangler deploy` do
+outside Morph.
+
 ## Release exercise
 
 Web-Osu-Mania declares a single offline document. Its Vite configuration and

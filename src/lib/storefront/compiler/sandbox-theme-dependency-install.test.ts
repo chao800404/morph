@@ -1733,6 +1733,33 @@ describe("the Theme's own root scripts", () => {
     ]);
   });
 
+  // `"postinstall": "pnpm cf-typegen"`: the script names the manager that
+  // installed the project, and a preview has no network to fetch it from.
+  it("find the package manager the set was installed with", async () => {
+    const manager = {
+      name: "pnpm" as const, version: "10.30.3", lockfilePath: "pnpm-lock.yaml",
+      files: [], settings: [],
+    };
+    const { session, calls } = standIn(() => null);
+    const withScripts = { ...INSTALL, manager, rootScripts: ["postinstall"] };
+    await installThemeDependencies(session, withScripts, {
+      install: true,
+      addLog: logs().addLog,
+    });
+    const kept = calls.findIndex((call) =>
+      call.command.includes("mv .npm-cache/manager/node_modules node_modules/.morph-manager;"),
+    );
+    expect(kept).toBeGreaterThan(0);
+    expect(calls[kept]!.command).toMatch(/rm -rf \.npm-cache/);
+    await runThemeRootInstallScripts(session, withScripts, {
+      cwd: "/workspace",
+      addLog: logs().addLog,
+    });
+    expect(calls.at(-1)!.command).toBe(
+      `PATH="${ROOT}/node_modules/.morph-manager/.bin:$PATH" pnpm_config_verify_deps_before_run=false npm run postinstall 2>&1`,
+    );
+  });
+
   it("run in the workspace, in npm's order, and a failure is the build's", async () => {
     const { session, calls } = standIn((command) =>
       command.startsWith("npm run prepare") ? { exitCode: 1, stdout: "boom" } : null,

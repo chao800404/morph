@@ -28,8 +28,8 @@ import {
  *   resolves a range itself, so the same source installs the same packages;
  * - the install and the build run in a container that holds no platform
  *   credential (sandbox-toolchain.ts, `installThemeDependencies`);
- * - the packages the platform builds and proves with (`PLATFORM_PINNED`) are
- *   the certified toolchain's versions, and `@morph/*` is never the Theme's;
+ * - platform packages must match their toolchain's compatibility policy;
+ *   `@morph/*` is never the Theme's;
  * - the identity of what is installed (`installKey`) is part of the build's
  *   input hash and of a Live Preview's workspace.
  *
@@ -100,8 +100,8 @@ const MAX_LOCKED_PACKAGES = 3000;
 
 /**
  * The packages the platform builds and proves an Astro Theme with, which a
- * Theme's lockfile must hold at the certified toolchain's version (ROADMAP
- * 1.6: certified as a set). The version of each is the toolchain's own
+ * Theme's lockfile must match by the compatibility policy below. The
+ * reference version of each is the toolchain's own
  * declaration (`directDependencies`), so which are pinned is decided per
  * toolchain:
  *
@@ -200,22 +200,14 @@ const earlierSecurityPatchWarning = (
 /**
  * Pinned packages another package may bring a copy of at its own version
  * (lead decision, 2026-12-17): Vite, which a plugin commonly nests. The
- * top-level copy, the one the Theme builds on, stays the toolchain's
- * exactly, and each nested copy is named in a build-log warning. A nested
+ * top-level copy sets the expected version for framework consumers.
+ * A different nested copy is named in a build-log warning. A nested
  * copy of anything else pinned stays refused: two Astro runtimes or two
  * adapters in one build break rendering. So does a Vite nested under a
  * pinned package itself (`node_modules/astro/node_modules/vite`): that copy
  * is the one the framework or the adapter would load.
  */
 const NESTED_COPY_ALLOWED: ReadonlySet<string> = new Set(["vite"]);
-
-// This complete adapterless version set is shared by npm and pnpm.
-// Each lockfile reader still verifies package identity and resolution.
-const ASTRO_STATIC_74 = {
-  astro: "7.4.12",
-  vite: "8.3.8",
-  "@astrojs/compiler-rs": "0.5.3",
-} as const;
 
 // Pages Functions compile separately with Morph's own Wrangler. Do not
 // inject an Astro 7 Workers adapter into an Astro 6 static Pages install.
@@ -254,6 +246,45 @@ function declaresPagesOutput(files: readonly SourceFile[]) {
  * on the toolchain's exact version (astro-compiler-version.ts).
  */
 const CERTIFIED_BY_MINOR: ReadonlySet<string> = new Set(["@astrojs/compiler-rs"]);
+
+// Only the Astro install path can opt into a different stable version.
+// Start resolution proofs and pre-1.0 compiler bindings have separate
+// version contracts. Never turn an old compatibility graph into a range.
+function sameCompilerMinor(version: string, baseline: string): boolean {
+  return /^\d+\.\d+\.\d+$/.test(version) &&
+    version.startsWith(baseline.split(".").slice(0, 2).join(".") + ".");
+}
+
+function compatibleAstroVersion(
+  name: string,
+  baseline: string,
+  locked: string,
+): boolean {
+  const stable = /^[1-9]\d{0,8}\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+  if (!stable.test(locked) || !stable.test(baseline)) return false;
+  const [major, minor = 0, patch = 0] = locked.split(".").map(Number);
+  if (major !== Number(baseline.split(".")[0])) return false;
+  // GHSA-p4f5-76q4-ffq7. Existing individually grandfathered graphs
+  // still go through their own warning path below.
+  if (name === "vite" && major === 8)
+    return minor > 3 || (minor === 3 && patch >= 7);
+  return true;
+}
+
+function compatibilityHint(framework: string, name: string, baseline: string): string {
+  if (framework !== "astro") return "";
+  if (name === "vite" && baseline.startsWith("8."))
+    return " New Vite 8 resolutions must be stable and at least 8.3.7 (GHSA-p4f5-76q4-ffq7).";
+  if (name === "@astrojs/compiler-rs")
+    return " The compiler minor must match the editor parser.";
+  if (name === "@astrojs/cloudflare")
+    return " The adapter major determines the Cloudflare config and output format.";
+  return "";
+}
+
+function versionNotice(lock: string, name: string, locked: string, baseline: string) {
+  return `${lock} installs ${name} ${locked}. Morph uses this locked version; the tested platform baseline is ${name} ${baseline}.`;
+}
 
 /**
  * What Morph builds every Theme of a framework with, whether or not the
@@ -975,27 +1006,27 @@ function planOwnPackages(
   if (pages61) {
     for (const [name, version] of Object.entries(ASTRO_PAGES_61)) pins.set(name, version);
   }
-  // Adapterless static npm graph. Keep the normal registry, integrity,
-  // alias and duplicate checks below, changing only the expected Astro pin.
-  if (
-    toolchain.framework === "astro" &&
-    pins.get("astro") === "7.4.4" &&
-    pins.get("vite") === "8.3.8" &&
-    !packages["node_modules/@astrojs/cloudflare"] &&
-    !packages["node_modules/@cloudflare/vite-plugin"] &&
-    Object.entries(ASTRO_STATIC_74).every(
-      ([name, version]) =>
-        record(packages["node_modules/" + name])?.version === version,
-    )
-  ) {
-    pins.set("astro", ASTRO_STATIC_74.astro);
-  }
   if (alternate)
     pins.set(
       "@tanstack/start-server-core",
       START_WORKERS_GRAPH["@tanstack/start-server-core"]!,
     );
   const warnings: string[] = [];
+  // Resolve the root before checking nested consumers, independent of
+  // package-lock key order. The normal canonical URL check still follows.
+  if (toolchain.framework === "astro" && !pages61 && !static73) {
+    for (const [name, baseline] of pins) {
+      const entry = record(packages["node_modules/" + name]);
+      const locked = entry?.version;
+      if (typeof locked !== "string" || locked === baseline ||
+          !compatibleAstroVersion(name, baseline, locked)) continue;
+      if (entry?.name !== undefined && entry.name !== name) {
+        return refuse("UNSUPPORTED_THEME_TOOLCHAIN", `package-lock.json aliases ${name} instead of installing ${name} ${locked}.`);
+      }
+      pins.set(name, locked);
+      warnings.push(versionNotice("package-lock.json", name, locked, baseline));
+    }
+  }
   const pinnedNames: ReadonlySet<string> = new Set([
     ...pinned.framework,
     ...pinned.tools,
@@ -1040,8 +1071,7 @@ function planOwnPackages(
       // minor, from the registry.
       const minor = certified.split(".").slice(0, 2).join(".");
       if (
-        locked.split(".").slice(0, 2).join(".") === minor &&
-        /^\d+\.\d+\.\d+$/.test(locked) &&
+        sameCompilerMinor(locked, certified) &&
         entry.resolved ===
           `${REGISTRY_ORIGIN}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${locked}.tgz`
       ) {
@@ -1049,7 +1079,7 @@ function planOwnPackages(
       }
       return refuse(
         "UNSUPPORTED_THEME_TOOLCHAIN",
-        `package-lock.json installs ${name} ${locked || "from another source"}, and Morph supports ${name} ${minor}.x (its toolchain holds ${certified}). Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
+        `package-lock.json installs ${name} ${locked || "from another source"}, and Morph supports ${name} ${minor}.x (its toolchain holds ${certified}).${compatibilityHint(toolchain.framework, name, certified)} Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
       );
     }
     if (
@@ -1088,13 +1118,13 @@ function planOwnPackages(
       }
       if (!topLevel && NESTED_COPY_ALLOWED.has(name)) {
         warnings.push(
-          `${holder ? `"${holder}"` : "A package"} installs its own ${name} ${locked || "from another source"} (at ${key}). The Theme itself is built with ${name} ${certified}, the version Morph builds and proves ${toolchain.framework} Themes with; what ${holder ? `"${holder}"` : "that package"} does with its own copy is not covered by that.`,
+          `${holder ? `"${holder}"` : "A package"} installs its own ${name} ${locked || "from another source"} (at ${key}). The Theme itself is built with ${name} ${certified}; what ${holder ? `"${holder}"` : "that package"} does with its own copy is not covered by that.`,
         );
         continue;
       }
       return refuse(
         "UNSUPPORTED_THEME_TOOLCHAIN",
-        `package-lock.json installs ${name} ${locked || "from another source"}${topLevel ? "" : ` (at ${key})`}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${certified}. Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
+        `package-lock.json installs ${name} ${locked || "from another source"}${topLevel ? "" : ` (at ${key})`}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${certified}.${compatibilityHint(toolchain.framework, name, certified)} Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
       );
     }
   }
@@ -1332,25 +1362,23 @@ function compatibleManagedGraph(
     named("@cloudflare/vite-plugin").length
   )
     return;
-  const graph =
-    pins.astro === "7.4.4" && pins.vite === "8.3.8"
-      ? {
-          astro: [ASTRO_STATIC_74.astro],
-          ...(named("vite")[0]?.version === ASTRO_STATIC_74.vite
-            ? {
-                vite: [ASTRO_STATIC_74.vite],
-                "@astrojs/compiler-rs": [ASTRO_STATIC_74["@astrojs/compiler-rs"]],
-              }
-            : { vite: ["8.3.7"], "@astrojs/compiler-rs": ["0.5.2"] }),
-        }
-      : pins.astro === "7.5.2" && pins.vite === "8.4.4"
-        ? {
-            astro: ["7.5.2"],
-            vite: ["8.4.4"],
-            "@astrojs/compiler-rs": ["0.6.0", "0.5.2"],
-          }
-        : undefined;
-  if (!graph || !matches(graph)) return;
+  // Isolated pnpm: prove the exact edges Astro resolves, not a menu
+  // of previously seen pairs. A formatter may have a private compiler.
+  const astroVersion = named("astro")[0]?.version;
+  const viteVersion = named("vite")[0]?.version;
+  const compiler = pins["@astrojs/compiler-rs"];
+  if (!astroVersion || !viteVersion || !compiler || !pins.astro || !pins.vite ||
+      !compatibleAstroVersion("astro", pins.astro, astroVersion) ||
+      !compatibleAstroVersion("vite", pins.vite, viteVersion)) return;
+  const compilerVersion = named("astro")[0]?.dependency("@astrojs/compiler-rs")[0];
+  if (!compilerVersion || !sameCompilerMinor(compilerVersion, compiler)) return;
+  const graph = {
+    astro: [astroVersion],
+    vite: [viteVersion],
+    "@astrojs/compiler-rs": named("@astrojs/compiler-rs").length === 2 && compiler === "0.6.0"
+      ? [compilerVersion, "0.5.2"] : [compilerVersion],
+  };
+  if (!matches(graph)) return;
   const astro = named("astro")[0]!;
   if (
     astro.dependency("vite").join() !== graph.vite[0] ||
@@ -1479,16 +1507,42 @@ function planManagedPackages(
         `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of "${name}", so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
       );
     }
-    if (alternate?.[name]) continue;
+    const graphVersion = alternate?.[name]?.[0];
+    if (graphVersion) {
+      if (toolchain.framework === "astro" && !legacyStatic && graphVersion !== certified &&
+          compatibleAstroVersion(name, certified, graphVersion))
+        warnings.push(versionNotice(lock, name, graphVersion, certified));
+      continue;
+    }
     const minor = certified.split(".").slice(0, 2).join(".");
+    const versions = versionsOf(name);
+    const only = versions.length === 1 ? versions[0]! : undefined;
+    // Multiple Vites are meaningful only if Astro's own dependency is
+    // unambiguous. Keep the platform-consumer checks below: its adapter
+    // and plugins cannot load a different Vite. Never infer a direct pin.
+    let candidate = only;
+    if (toolchain.framework === "astro" && name === "vite" &&
+        versions.length > 1 && !declared.has(name)) {
+      const resolved = versionsOf("astro")[0]?.dependency(name);
+      if (resolved?.length === 1) {
+        candidate = versions.find(entry => entry.version === resolved[0]);
+      }
+    }
+    let expected = certified;
+    if (toolchain.framework === "astro" &&
+        candidate?.source === null && candidate.version !== certified &&
+        compatibleAstroVersion(name, certified, candidate.version) &&
+        packages.every(p => (p.name !== name && p.installedAs !== name) ||
+          (p.name === name && p.installedAs === name && p.source === null))) {
+      expected = candidate.version;
+      warnings.push(versionNotice(lock, name, expected, certified));
+    }
     const fits = ({ version, source }: LockedThemePackage) =>
       source === null &&
       (CERTIFIED_BY_MINOR.has(name)
-        ? version.startsWith(`${minor}.`) && /^\d+\.\d+\.\d+$/.test(version)
-        : version === certified);
-    const versions = versionsOf(name);
+        ? sameCompilerMinor(version, certified)
+        : version === expected);
     if (versions.length === 0) continue;
-    const only = versions.length === 1 ? versions[0]! : undefined;
     if (
       only?.source === null &&
       isEarlierSecurityPatch(toolchain, name, certified, only.version)
@@ -1518,12 +1572,12 @@ function planManagedPackages(
     if (others.length === versions.length || (others.length > 0 && !nested) || loads) {
       return refuse(
         "UNSUPPORTED_THEME_TOOLCHAIN",
-        `${lock} installs ${name} ${others.map(({ version }) => version || "from another source").join(" and ")}${loads ? ` for ${loads.name}` : ""}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${CERTIFIED_BY_MINOR.has(name) ? `${minor}.x` : certified}. ${pin(name, certified)}`,
+        `${lock} installs ${name} ${others.map(({ version }) => version || "from another source").join(" and ")}${loads ? ` for ${loads.name}` : ""}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${CERTIFIED_BY_MINOR.has(name) ? `${minor}.x` : certified}.${compatibilityHint(toolchain.framework, name, certified)} ${pin(name, certified)}`,
       );
     }
     if (others.length > 0) {
       warnings.push(
-        `A package installs its own ${name} ${others.map(({ version }) => version).join(" and ")}. The Theme itself is built with ${name} ${certified}, the version Morph builds and proves ${toolchain.framework} Themes with; what that package does with its own copy is not covered by that.`,
+        `A package installs its own ${name} ${others.map(({ version }) => version).join(" and ")}. The Theme itself is built with ${name} ${expected}; what that package does with its own copy is not covered by that.`,
       );
     }
     // One version, but pnpm makes a copy of it for every set of peers.
@@ -1587,6 +1641,9 @@ function planManagedPackages(
       manifest: sha256(installManifest),
       lockfile: sha256(lockfile),
       manager,
+      ...(keepsPackageManager({ manager, rootScripts: scripts.rootScripts })
+        ? { keptManager: true }
+        : {}),
       ...(supplyFrom ? { supplied } : {}),
     }),
   );
@@ -1638,6 +1695,19 @@ function planManagedPackages(
   function secondCopy(name: string): string {
     return `${lock} installs more than one copy of ${name}, and a ${toolchain.framework} Theme runs on one. Make every package use the same version and the same peers of it, then write the lockfile again: ${relock}.`;
   }
+}
+
+/**
+ * Whether the installed set keeps the manager that installed it: a root
+ * script may call it by name (`"postinstall": "pnpm cf-typegen"`), as it can
+ * wherever the project is built. npm and Bun are in the image.
+ */
+export function keepsPackageManager(
+  set: Readonly<{ manager?: ThemePackageManager; rootScripts?: readonly string[] }>,
+): boolean {
+  return Boolean(
+    set.manager && set.manager.name !== "bun" && set.rootScripts?.length,
+  );
 }
 
 /** What of an install enters a build's input hash and a preview's workspace. */

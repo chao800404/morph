@@ -1,3 +1,4 @@
+import { planAuthorSteps } from "./astro-prebuild-scripts";
 import { themeToolchainForFramework } from "./theme-toolchains";
 import { startAssetScript } from "./start-asset-script";
 import { instrumentServiceWorker } from "./native-service-worker";
@@ -45,7 +46,10 @@ import {
   type NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
 import { configDeclaresViteProxy } from "./config-source";
-import { coreServedRouteWarnings } from "./core-served-routes";
+import {
+  coreServedRouteWarnings,
+  rootServiceWorkerWarnings,
+} from "./core-served-routes";
 import { parseJsonc } from "./jsonc";
 import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
@@ -145,6 +149,7 @@ export function planNativeStartBuild(
       themeNpmrcUse(files),
     ),
     ...coreServedRouteWarnings(files.map((file) => file.path)),
+    ...rootServiceWorkerWarnings(files),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),
@@ -190,6 +195,8 @@ export function planNativeStartBuild(
       return refuseNativeBuild("NATIVE_COMMAND", "Unsupported Nitro build steps. No project scripts were executed.");
     }
   }
+  const author = assetScript ? undefined : planAuthorSteps(authoredFiles, "vite");
+  if (author && !author.ok) return author;
   const stripped = prepareSourcesForBuild(
     preset
       ? authoredFiles.map((file) =>
@@ -275,6 +282,7 @@ export function planNativeStartBuild(
   }
   // Routing settings the author's wrangler.jsonc sets, ignored (plan §3 c).
   warnings.push(...(wrangler.notices ?? []));
+  if (author?.warning) warnings.push(author.warning);
 
   return {
     ok: true,
@@ -283,6 +291,7 @@ export function planNativeStartBuild(
       CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: NATIVE_WRANGLER_CONFIG_PATH,
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
     },
+    ...(author?.authorSteps ? {authorSteps: author.authorSteps} : {}),
     command: ["vite", "build", "--config", NATIVE_WRAPPER_CONFIG_PATH],
     ...(assetScript ? { assetScript } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),

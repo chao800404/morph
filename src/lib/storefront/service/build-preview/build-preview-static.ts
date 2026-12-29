@@ -81,10 +81,14 @@ type StaticFile = Readonly<{
  */
 const KEPT_BUILDS = 4;
 type CachedStaticBuild = Readonly<{
+  /** Every file of the build, for its own container. */
+  stored: ReadonlyMap<string, StaticFile>;
+  /** Those a request reaches before the Worker does. */
   files: ReadonlyMap<string, StaticFile>;
   headerRules: readonly StaticHeaderRule[];
   redirectRules: readonly StaticRedirectRule[];
   notFoundHandling?: "404-page";
+  runWorkerFirst?: readonly string[];
 }>;
 const kept = new WeakMap<R2BucketLike, Map<string, CachedStaticBuild>>();
 
@@ -105,12 +109,12 @@ async function staticFiles(args: {
   const recorded = new Map(
     planned.manifest.files.map((file) => [file.path, file]),
   );
+  const stored = new Map<string, StaticFile>();
   const files = new Map<string, StaticFile>();
   for (const asset of planned.plan.assets) {
-    if (workerFirst(planned.plan.runWorkerFirst, asset.servedPath)) continue;
     const file = recorded.get(asset.artifactPath);
     if (!file || typeof file.sha256 !== "string") continue;
-    files.set(asset.servedPath, {
+    const entry: StaticFile = {
       key: artifactStorageKey(
         planned.artifactPrefix,
         asset.artifactPath,
@@ -119,7 +123,11 @@ async function staticFiles(args: {
       sizeBytes: file.sizeBytes,
       sha256: file.sha256.toLowerCase(),
       contentType: asset.contentType,
-    });
+    };
+    stored.set(asset.servedPath, entry);
+    if (!workerFirst(planned.plan.runWorkerFirst, asset.servedPath)) {
+      files.set(asset.servedPath, entry);
+    }
   }
   const parsedHeaders = planned.plan.staticHeaders
     ? parseStaticHeadersFile(planned.plan.staticHeaders)
@@ -128,10 +136,12 @@ async function staticFiles(args: {
     ? parseStaticRedirectsFile(planned.plan.staticRedirects)
     : null;
   const cached: CachedStaticBuild = {
+    stored,
     files,
     headerRules: parsedHeaders?.ok ? parsedHeaders.value : [],
     redirectRules: parsedRedirects?.ok ? parsedRedirects.value : [],
     ...(planned.plan.notFoundHandling ? { notFoundHandling: planned.plan.notFoundHandling } : {}),
+    ...(planned.plan.runWorkerFirst ? { runWorkerFirst: planned.plan.runWorkerFirst } : {}),
   };
   if (builds.size >= KEPT_BUILDS) {
     builds.delete(builds.keys().next().value!);
@@ -159,7 +169,7 @@ export async function openBuildPreviewStaticFile(args: {
 }): Promise<BuildPreviewStaticFile> {
   const { r2Bucket } = args;
   if (!r2Bucket) return { ok: false, reason: "ARTIFACT_UNREADABLE" };
-  const file = (await staticFiles({ ...args, r2Bucket }))?.files.get(args.path);
+  const file = (await staticFiles({ ...args, r2Bucket }))?.stored.get(args.path);
   if (!file) return { ok: false, reason: "NOT_IN_BUILD" };
   const opened = await openStoredArtifact(r2Bucket, file.key, file);
   if (opened.ok) return { ok: true, body: opened.body };
@@ -186,6 +196,8 @@ export async function answerBuildPreviewStatic(args: {
   }
   const cached = await staticFiles({ ...args, r2Bucket });
   if (!cached) return null;
+  // The Worker's own path: neither a redirect nor the 404 page comes before it.
+  if (workerFirst(cached.runWorkerFirst, url.pathname)) return null;
   const { files, headerRules, redirectRules, notFoundHandling } = cached;
   const applyHeaders = (res: Response, pathname: string) =>
     headerRules.length > 0
@@ -201,10 +213,16 @@ export async function answerBuildPreviewStatic(args: {
         headers: { location: matchedRedirect.location },
       });
     }
+    // As Cloudflare: the general 404 page answers a visit; anything else, and
+    // a page asked for by its file's name, is the instance's to answer.
+    const page = url.pathname.replace(/(?:\/index)?(?:\.html)?\/?$/, "");
+    const isPage = [`${page}.html`, `${page}/index.html`].some((path) => files.has(path));
     const notFoundPath =
       matchedRedirect?.status === 404
         ? matchedRedirect.location
-        : notFoundHandling === "404-page"
+        : notFoundHandling === "404-page" &&
+            !isPage &&
+            request.headers.get("sec-fetch-mode") === "navigate"
           ? "/404.html"
           : null;
     if (notFoundPath) {

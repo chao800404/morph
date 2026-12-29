@@ -1,5 +1,5 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
-import { takeNewBuildNotes } from "./build-notes";
+import { incompleteBuildNotes, takeNewBuildNotes } from "./build-notes";
 import { IsolatedPreviewFrame } from "./isolated-preview-frame";
 import { loadOrExplain } from "./lazy-workspace";
 import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
@@ -243,6 +243,7 @@ import {
   bindThemeRouteSection,
   createThemeRouteSectionAnalysis,
   deriveThemeRouteSections,
+  themeSourceCannotReadMorphContent,
   listThemeRouteSectionOptions,
   removeThemeRouteSection,
   replaceThemeRouteSectionComponent,
@@ -7910,6 +7911,10 @@ export function VisualEditorShell({
   const buildWaitAbortRef = useRef<AbortController | null>(null);
   const buildIdRef = useRef<string | null>(null);
   const shownBuildNotesRef = useRef(new Set<string>());
+  /** What the author agreed, this session, to publish without. */
+  const acceptedIncompleteBuildRef = useRef(new Set<string>());
+  /** Set once `handlePublish` exists: publishes again after that. */
+  const publishAgainRef = useRef<() => Promise<void>>(async () => {});
   const abortBuildWait = useCallback((reason: "user" | "unmount") => {
     const controller = buildWaitAbortRef.current;
     if (!controller || controller.signal.aborted) return;
@@ -8962,6 +8967,14 @@ export function VisualEditorShell({
     ],
   );
   const activeRouteSections = activeRouteStructure.sections;
+  // Sections kept from before a whole site was imported are on no page of
+  // it. Presenting them would wait for a frame that can never confirm them.
+  const sourceCannotReadContent = useMemo(
+    () =>
+      !sectionsUnavailableForFramework &&
+      themeSourceCannotReadMorphContent(effectiveThemeFiles),
+    [effectiveThemeFiles, sectionsUnavailableForFramework],
+  );
   // A source-authored route is the structure owner even when it does not use
   // `content(...)` slots.  The editor still needs to scope the Sections panel
   // to that route; otherwise the template document's legacy sections (for
@@ -9076,7 +9089,9 @@ export function VisualEditorShell({
         pageSections: activeRouteSections,
         pageUnboundSections: activeRouteStructure.unboundSections,
         pageOwnsStructure:
-          activeRouteStructure.hasContentImport || routeOwnsStructure,
+          activeRouteStructure.hasContentImport ||
+          routeOwnsStructure ||
+          sourceCannotReadContent,
         shellSections: layoutSections,
         shellUnboundSections: layoutStructure.unboundSections,
       }),
@@ -9090,6 +9105,7 @@ export function VisualEditorShell({
       layoutTemplate,
       pageTemplateId,
       routeOwnsStructure,
+      sourceCannotReadContent,
     ],
   );
   /**
@@ -14601,6 +14617,29 @@ export function VisualEditorShell({
         layoutPreparationRef.current,
       );
       lastPublishScopeRef.current = sealedScope;
+      // The site's own script may check the site or write part of it. Going
+      // live without that is the author's decision, never a default. Asked
+      // once the scope above is kept, which publishing anyway repeats.
+      const leftOut = incompleteBuildNotes(publishBuild?.diagnosticsJson);
+      if (
+        leftOut.some((note) => !acceptedIncompleteBuildRef.current.has(note))
+      ) {
+        for (const note of leftOut) toast.dismiss(note);
+        toast.warning(`Not published. ${leftOut.join(" ")}`, {
+          id: "publish-incomplete-build",
+          duration: Infinity,
+          closeButton: true,
+          action: {
+            label: "Publish anyway",
+            onClick: () => {
+              for (const note of leftOut)
+                acceptedIncompleteBuildRef.current.add(note);
+              void publishAgainRef.current();
+            },
+          },
+        });
+        return;
+      }
       await publishMutation.mutateAsync({
         templateId: publishTemplate.id,
         sourceRevisionId: publishBuild?.sourceRevisionId,
@@ -14637,6 +14676,12 @@ export function VisualEditorShell({
       workspaceScope,
     ],
   );
+
+  publishAgainRef.current = async () => {
+    const scope = lastPublishScopeRef.current;
+    if (!scope) return;
+    await handlePublish(scope, lastPublishNoteRef.current);
+  };
 
   rebuildAndPublishRef.current = async () => {
     const scope = lastPublishScopeRef.current;
@@ -15921,7 +15966,11 @@ export function VisualEditorShell({
             build.diagnosticsJson,
             shownBuildNotesRef.current,
           )) {
-            toast.warning(note.message, { id: note.key, duration: 20_000 });
+            toast.warning(note.message, {
+              id: note.key,
+              duration: note.incomplete ? Infinity : 20_000,
+              closeButton: note.incomplete,
+            });
           }
           let token = (buildResult.data as StorefrontThemeBuildPreviewDTO)
             .previewToken;

@@ -131,16 +131,16 @@ describe("a Theme installed by its own package manager", () => {
 });
 
 describe("what a lockfile may not install, whoever's it is", () => {
-  it.each(ALL)("%s: Astro, or the Vite it loads, at another version", (lock) => {
+  it.each(ALL)("%s: Astro, or the Vite it loads, at another major", (lock) => {
     const other = (from: string, to: string) =>
       refusal(project(lock, { lockfile: (text) => text.replaceAll(from, to) }));
-    expect(other("8.4.4", "8.9.9")).toMatch(/vite 8\.9\.9.*with vite 8\.4\.4/);
+    expect(other("8.4.4", "9.0.0")).toMatch(/vite 9\.0\.0.*with vite 8\.4\.4/);
     // Brought by another package, so pinned and not added beside it.
-    expect(other("8.4.4", "8.9.9")).toMatch(
+    expect(other("8.4.4", "9.0.0")).toMatch(
       lock === "pnpm" ? /under "overrides" in pnpm-workspace/ : /under "resolutions" in package\.json/,
     );
-    expect(other("7.5.2", "7.5.1")).toMatch(
-      /astro 7\.5\.1.*with astro 7\.5\.2.* add astro@7\.5\.2`/,
+    expect(other("7.5.2", "8.0.1")).toMatch(
+      /astro 8\.0\.1.*with astro 7\.5\.2.* add astro@7\.5\.2`/,
     );
   });
 
@@ -182,6 +182,15 @@ describe("what a lockfile may not install, whoever's it is", () => {
     expect(
       installed(project("pnpm", { lockfile: second("vite@7.1.0") })).warnings,
     ).toEqual([expect.stringContaining("own vite 7.1.0")]);
+
+    // A tool's own Vite must not force the framework back to the baseline.
+    const distinct = project("pnpm", {
+      lockfile: text => second("vite@7.1.0")(text.replaceAll("8.4.4", "8.4.6")),
+    });
+    expect(installed(distinct).warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining("vite 8.4.6"),
+      expect.stringContaining("own vite 7.1.0"),
+    ]));
 
     const start = (change: (text: string) => string) => {
       const files = startPnpmFixtureFiles().map((file) =>
@@ -484,7 +493,7 @@ snapshots:
       ).not.toBe("accepted");
     },
   );
-  it("accepts the locked Astro 7.4.12 npm version set with pnpm too, without mixing pairs", () => {
+  it("requires the actual Astro dependency edges before supplying an adapter", () => {
     const files = (vite: string, compiler: string) =>
       astroFiles(false).map((file) => ({
         ...file,
@@ -493,8 +502,9 @@ snapshots:
     expect(installed(files("8.3.8", "0.5.3")).suppliedPackages).toEqual([
       "@astrojs/cloudflare",
     ]);
-    expect(refusal(files("8.3.7", "0.5.3"))).not.toBe("accepted");
-    expect(refusal(files("8.3.8", "0.5.2"))).not.toBe("accepted");
+    expect(installed(files("8.4.6", "0.5.3")).suppliedPackages).toEqual(["@astrojs/cloudflare"]);
+    expect(refusal(files("8.3.6", "0.5.3"))).not.toBe("accepted");
+    expect(refusal(files("8.4.6", "0.6.0"))).not.toBe("accepted");
   });
 
   it("does not treat an arbitrary compiler consumer as a formatter", () => {
@@ -713,4 +723,10 @@ packages:
       })))).not.toBe("accepted");
     }
   });
+});
+
+it.each(ALL)("%s: uses a stable Vite update and keys the exact graph", lock => {
+  const own = installed(project(lock, { lockfile: text => text.replaceAll("8.4.4", "8.4.6") }));
+  expect(own.installKey).not.toBe(installed(project(lock)).installKey);
+  expect(own.warnings.join(" ")).toContain("vite 8.4.6");
 });

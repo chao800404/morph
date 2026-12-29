@@ -181,6 +181,63 @@ describe("external-asset-container-runner", () => {
     expect(destroy).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("a teardown that fails is retried once, logged, and does not lose the answer (keepAlive %s)", async (background) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const destroy = vi.fn(async () => {
+      throw new Error("container is stuck");
+    });
+    const work: Promise<unknown>[] = [];
+    const acquire = createBuildContainerExternalAssetAcquirer({
+      blobStore: makeBlobStore([validDigest]),
+      ...(background ? { keepAlive: (promise) => void work.push(promise) } : {}),
+      openSession: async () => ({
+        writeFile: async () => {},
+        exec: async () => ({ success: true }),
+        readFile: async () => ({ content: JSON.stringify({ entries: [validEntry] }) }),
+        destroy,
+      }),
+    });
+    const result = await acquire({
+      storefrontId: "sf", themeId: "th", expectedSourceGeneration: 1,
+      requests: [{ url: validEntry.requestUrl, expectedKind: "image" }],
+      approvedOrigins: [validEntry.origin], previousEntries: [], knownDigests: [],
+    });
+    expect(result.entries).toHaveLength(1);
+    await Promise.all(work);
+    expect(destroy).toHaveBeenCalledTimes(2);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls[0]![0]).toContain("container is stuck");
+    logged.mockRestore();
+  });
+
+  it("answers without waiting for the teardown it hands to keepAlive", async () => {
+    const destroy = vi.fn(() => new Promise<void>(() => {}));
+    const keepAlive = vi.fn();
+    const acquire = createBuildContainerExternalAssetAcquirer({
+      openSession: async () => ({
+        writeFile: async () => {},
+        exec: async () => ({ success: false, exitCode: 1, stderr: "boom" }),
+        readFile: async () => ({ content: "" }),
+        destroy,
+      }),
+      blobStore: makeBlobStore(),
+      keepAlive,
+    });
+    await expect(
+      acquire({
+        storefrontId: "sf-1",
+        themeId: "th-1",
+        expectedSourceGeneration: 1,
+        approvedOrigins: ["https://images.unsplash.com"],
+        requests: [{ url: validEntry.requestUrl, expectedKind: "image" }],
+        previousEntries: [],
+        knownDigests: [],
+      }),
+    ).rejects.toThrow(/EXTERNAL_ASSET_CONTAINER_FAILED/);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(keepAlive).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses empty/non-https origins and corrupt container result JSON while destroying session", async () => {
     const openSession = vi.fn();
     const acquireNoOrigin = createBuildContainerExternalAssetAcquirer({

@@ -20,6 +20,7 @@ import {
   parseAstroInstanceIdentity,
 } from "./astro-preview-locate";
 import { planAstroPreviewWorkspace } from "./astro-preview-workspace";
+import { selectThemeToolchain } from "./theme-toolchain-selection";
 import { THEME_PREVIEW_START_CLIENT_PATH } from "../compiler/theme-preview-start-runtime";
 import { PREVIEW_BOUNDARY_MARKER } from "../editor/preview-dom";
 import {
@@ -152,12 +153,13 @@ describe("the Astro preview locate pass", () => {
   });
 
   it.each([
-    ["5.0.5", "/registered/package.json"],
-    ["7.4.4", "/installed/astro/package.json"],
-  ])("resolves the editor parser for Astro %s without changing the site", async (version, expected) => {
+    ["5.0.5", "/registered", "/registered/package.json"],
+    ["7.3.1", "/registered", "/registered/package.json"],
+    ["7.4.4", undefined, "/installed/astro/package.json"],
+  ])("resolves the editor parser for Astro %s without changing the site", async (version, parserRoot, expected) => {
     const bases: string[] = [];
     const manifest = "/installed/astro/package.json";
-    const source = astroPreviewLocatePluginSource(NONCE, "/registered");
+    const source = astroPreviewLocatePluginSource(NONCE, { staticSite: true, parserRoot });
     const plugin = new Function(
       "fs", "path", "crypto", "workspaceRoot", "createRequire", "loadMagicString",
       `return ${source}`,
@@ -175,6 +177,30 @@ describe("the Astro preview locate pass", () => {
     );
     await plugin.load("/workspace/src/pages/index.astro");
     expect(bases).toEqual([expected]);
+  });
+
+  it.each([
+    ["7.3.1", true],
+    ["7.4.4", false],
+    ["7.5.4", false],
+  ])("locates with Morph's own parser only for an Astro minor Core has none for: %s", (astro, own) => {
+    const files = [
+      { path: "package.json", content: JSON.stringify({ dependencies: { astro } }) },
+      { path: "package-lock.json", content: JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/astro": { version: astro } } }) },
+      { path: "astro.config.mjs", content: "export default {};" },
+      { path: "src/pages/index.astro", content: "<p>x</p>" },
+    ];
+    const toolchain = selectThemeToolchain("astro", files);
+    const result = planAstroPreviewWorkspace({
+      files, toolchain, entry: "src/pages/index.astro", buildId: "preview-1",
+      dependencies: {}, approvedDependencies: [], mode: "preview-server",
+    } as unknown as Parameters<typeof planAstroPreviewWorkspace>[0]);
+    if (!result.ok) throw new Error(result.errorMessage);
+    const integration = (result.workspaceFiles.find((file) =>
+      file.path.endsWith(".morph/astro-preview-integration.mjs")) as { content: string }).content;
+    expect(integration.includes(
+      `createRequire(${JSON.stringify(toolchain.root + "/package.json")})("@astrojs/compiler-rs")`,
+    )).toBe(own);
   });
 
   it("is added to every Astro Live Preview's integration and client", () => {

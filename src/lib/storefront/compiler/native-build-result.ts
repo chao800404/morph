@@ -1,3 +1,4 @@
+import { rasterOutputMime } from "./build-public-files";
 import { startBuildNeedsSeal } from "../theme-framework/native-start-ssg";
 import type { NativeBuildWarning } from "../theme-framework/cloudflare-native-build";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
@@ -121,18 +122,28 @@ export async function runNativeBuildPasses(options: {
 const FAILURE_HEAD_CHARS = 6_000;
 const FAILURE_TAIL_CHARS = 2_000;
 
+const UNSAVED_EXTERNAL_ASSET_RE =
+  /EXTERNAL_ASSET_NOT_CACHED|FailedToFetchRemoteImageDimensions/;
+const UNSAVED_EXTERNAL_ASSET_HINT =
+  "The build needs an external image or font that is not saved with this site. Open Code, choose External build assets, and save them.\n";
+
 /**
  * A failed native build's message, from what the build printed. The first
  * error printed is usually the cause and the last its consequence — the
  * prerender server's stack, then the Response Start threw on seeing a 500 —
- * so a long output keeps both ends, not just the tail.
+ * so a long output keeps both ends, not just the tail. A build reads external
+ * files only from what the author saved, which the framework's own error
+ * cannot say, so that comes first.
  */
 export function nativeBuildFailureMessage(output: string): string {
+  const hint = UNSAVED_EXTERNAL_ASSET_RE.test(output)
+    ? UNSAVED_EXTERNAL_ASSET_HINT
+    : "";
   if (output.length <= FAILURE_HEAD_CHARS + FAILURE_TAIL_CHARS) {
-    return `NATIVE_BUILD_FAILED: ${output}`;
+    return `NATIVE_BUILD_FAILED: ${hint}${output}`;
   }
   const omitted = output.length - FAILURE_HEAD_CHARS - FAILURE_TAIL_CHARS;
-  return `NATIVE_BUILD_FAILED: ${output.slice(0, FAILURE_HEAD_CHARS)}\n… ${omitted} characters omitted …\n${output.slice(-FAILURE_TAIL_CHARS)}`;
+  return `NATIVE_BUILD_FAILED: ${hint}${output.slice(0, FAILURE_HEAD_CHARS)}\n… ${omitted} characters omitted …\n${output.slice(-FAILURE_TAIL_CHARS)}`;
 }
 
 /**
@@ -283,10 +294,11 @@ export async function nativeBuildResult(options: {
   // sha256 taken where the build wrote it, and a read that fetches the bytes
   // when the store asks. Nothing is read here, so the limits are held from
   // the listing alone.
+  const outputMime = rasterOutputMime(input.binaryFiles, options.mimeType);
   const artifacts: ThemeBuildArtifactFile[] = [...collected.files].map(
     ([relPath, file]) => ({
       path: relPath,
-      mimeType: options.mimeType(relPath),
+      mimeType: outputMime(relPath, file.sha256),
       size: file.size,
       sha256: file.sha256,
       read: file.read,
@@ -335,9 +347,13 @@ export async function nativeBuildResult(options: {
 
   const staticEntry =
     "staticEntry" in collected ? collected.staticEntry : undefined;
+  // The collector read it from the Worker config the build wrote and checked
+  // it: Nitro names `index.mjs` where the Cloudflare plugin names `index.js`.
+  const workerEntry = collected.workerEntry;
   try {
     native.verifyArtifact({
       staticEntry,
+      workerEntry,
       artifactPaths: new Set(artifacts.map((artifact) => artifact.path)),
       routeRegistry,
       contentSnapshot: input.contentSnapshot,
@@ -351,7 +367,7 @@ export async function nativeBuildResult(options: {
 
   const manifest: ThemeBuildArtifactManifest = {
     entry: input.entry,
-    artifactEntry: staticEntry ?? native.artifactEntry,
+    artifactEntry: staticEntry ?? workerEntry ?? native.artifactEntry,
     filesCount: input.files.length,
     inputHash: input.inputHash,
     bundleFiles: artifacts.map((artifact) => ({
@@ -370,8 +386,11 @@ export async function nativeBuildResult(options: {
     // manifest as it was.
     metadata:
       "metadata" in collected && collected.metadata
-        ? { ...native.manifestMetadata(routeRegistry), ...collected.metadata }
-        : native.manifestMetadata(routeRegistry, staticEntry),
+        ? {
+            ...native.manifestMetadata(routeRegistry, undefined, workerEntry),
+            ...collected.metadata,
+          }
+        : native.manifestMetadata(routeRegistry, staticEntry, workerEntry),
   };
   addLog(
     "info",

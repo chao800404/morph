@@ -458,6 +458,29 @@ const root = fs.realpathSync(process.cwd());
 const MORPH_SDK_MIDDLEWARE = ${JSON.stringify(THEME_MORPH_SDK_ASTRO_MIDDLEWARE)};
 const morphSdkAliases = ${themeMorphSdkAliasesSource("root")};
 
+// The packages are outside the workspace, behind its node_modules link. Astro
+// reads a component's style and script by the component's filename, and takes
+// a path outside the site's root for one relative to it, unless it carries
+// Vite's /@fs prefix. Only that lookup is given the prefix: the module keeps
+// its id, so the output is the one a site with its packages inside it builds.
+const installedComponentPlugin = {
+  name: "morph:astro-installed-component",
+  configResolved(config) {
+    const astro = config.plugins.find((plugin) => plugin.name === "astro:build");
+    const link = path.join(root, "node_modules");
+    if (!astro || !astro.load || !fs.existsSync(link)) return;
+    const packages = fs.realpathSync(link) + path.sep;
+    if (packages.startsWith(root + path.sep)) return;
+    const load = astro.load;
+    const own = typeof load === "function" ? load : load.handler;
+    const handler = function (id, ...rest) {
+      const installed = id.startsWith(packages) && id.includes(".astro?");
+      return own.call(this, installed ? "/@fs" + id : id, ...rest);
+    };
+    astro.load = typeof load === "function" ? handler : { ...load, handler };
+  },
+};
+
 // Judged on where an import resolves, as Start's build judges it
 // (tanstack-start-native-wrapper.ts): inside the workspace, or inside an
 // approved package; Astro's virtual modules resolve to plugin-made ids.
@@ -803,8 +826,8 @@ export function morphAstroBuild(options = {}) {
             // The worker guard's config plugin, not the prerender plugin, in
             // worker bundles: a worker runs only in the browser.
             plugins: importGuard
-              ? [importGuard, workerGuardConfigPlugin, prerenderFontsPlugin, prerenderPlugin]
-              : [prerenderFontsPlugin, prerenderPlugin],
+              ? [importGuard, workerGuardConfigPlugin, installedComponentPlugin, prerenderFontsPlugin, prerenderPlugin]
+              : [installedComponentPlugin, prerenderFontsPlugin, prerenderPlugin],
           },
         });
       },

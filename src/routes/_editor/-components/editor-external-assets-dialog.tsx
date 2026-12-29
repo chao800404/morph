@@ -65,7 +65,9 @@ function purposeLabel(purpose: ExternalAssetPurpose): string {
 }
 
 function OriginRow({ origin }: { origin: ExternalAssetOriginSummary }) {
-  const isCached = origin.newCount === 0 && !origin.companion;
+  // A companion host's files are only known once they have been fetched.
+  const isCached =
+    origin.newCount === 0 && (!origin.companion || origin.cachedCount > 0);
   return (
     <TableRow>
       <TableCell className="align-top font-medium">
@@ -172,9 +174,13 @@ export function EditorExternalAssetsDialog({
         },
       });
     },
-    onSuccess: async (res, mode) => {
+    onSuccess: (res, mode) => {
       if (!res.success || !res.data) {
         setActionError(res.message || "Could not save external assets.");
+        // What was refused may be out of date: show what there is to confirm now.
+        void queryClient.invalidateQueries({
+          queryKey: externalAssetsQueryKey(storefrontId, themeId),
+        });
         return;
       }
       const data = res.data;
@@ -189,13 +195,14 @@ export function EditorExternalAssetsDialog({
       }
       setActionError(null);
       setAdditionalOrigins([]);
-      await queryClient.invalidateQueries({
+      // The version is saved: the lists behind the dialog refresh on their own.
+      void queryClient.invalidateQueries({
         queryKey: externalAssetsQueryKey(storefrontId, themeId),
       });
-      await queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["storefront-theme-files", storefrontId, themeId],
       });
-      await queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["storefront-theme-revisions", storefrontId, themeId],
       });
       if (data.status === "updated") {
@@ -279,7 +286,10 @@ export function EditorExternalAssetsDialog({
               ) : null}
             </div>
 
-            <ScrollArea className="max-h-64 rounded-md border">
+            <ScrollArea
+              className="rounded-md border"
+              viewportClassName="max-h-64"
+            >
               <Table>
                 <TableHeader>
                   <TableRow>

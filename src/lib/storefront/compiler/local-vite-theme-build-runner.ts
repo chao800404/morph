@@ -1,3 +1,5 @@
+import { rasterOutputMime } from "./build-public-files";
+import { runLocalAuthorSteps, runLocalAstroPrebuildStep } from "./local-astro-prebuild-step";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   listStaticFiles,
@@ -7,6 +9,7 @@ import {
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import {
   ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
+  astroPrebuildStepLabel,
   prebuildOfflinePreloadSource,
 } from "../theme-framework/astro-prebuild-scripts";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
@@ -29,6 +32,7 @@ import {
 } from "./local-theme-toolchain";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
+  THEME_BUILD_MAX_INLINE_SOURCE_BYTES,
   THEME_BUILD_OUTPUT_LIMITS,
   type SandboxViteThemeBuildRunnerOptions,
 } from "./sandbox-vite-theme-build-runner.types";
@@ -264,7 +268,8 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     // reader this is a deployment path too.
     this.maxDurationMs = options.maxDurationMs ?? 30_000;
     this.maxSourceFiles = options.maxSourceFiles ?? 5000;
-    this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
+    this.maxSourceSizeBytes =
+      options.maxSourceSizeBytes ?? THEME_BUILD_MAX_INLINE_SOURCE_BYTES;
     this.maxOutputFiles =
       options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;
     this.maxOutputSizeBytes =
@@ -1210,9 +1215,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
+      const outputMime = rasterOutputMime(input.binaryFiles, getMimeType);
       const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
         ...file,
-        mimeType: getMimeType(file.path),
+        mimeType: outputMime(file.path, file.sha256),
       }));
 
       // One rule with the sandbox runner. That runner checks prerendered pages
@@ -1497,14 +1503,42 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     );
     let buildFailure: { stage: string; message: string } | undefined;
     try {
-      if (plan.prebuildScripts && plan.prebuildScripts.length > 0) {
+      if (plan.prebuildSteps && plan.prebuildSteps.length > 0) {
         const preloadPath = path.join(
           tempDir,
           ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH,
         );
         await fs.mkdir(path.dirname(preloadPath), { recursive: true });
         await fs.writeFile(preloadPath, prebuildOfflinePreloadSource(), "utf8");
-        for (const scriptPath of plan.prebuildScripts) {
+        for (const step of plan.prebuildSteps) {
+          if (step.kind !== "script") {
+            addLog("info", `Executing prebuild step: ${astroPrebuildStepLabel(step)}`);
+            await runLocalAstroPrebuildStep(
+              step,
+              tempDir,
+              {
+                modules: toolchainModules,
+                configPath: args[args.indexOf("--config") + 1]!,
+                env: {
+                  NODE_ENV: "production",
+                  ...plan.env,
+                  ...(externalAssets.length > 0
+                    ? {
+                        NODE_OPTIONS: [
+                          plan.env.NODE_OPTIONS,
+                          `--import ./${EXTERNAL_ASSET_PRELOAD_PATH}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" "),
+                      }
+                    : {}),
+                },
+              },
+              this.maxDurationMs - (Date.now() - startTime),
+            );
+            continue;
+          }
+          const scriptPath = step.path;
           const resolvedScript = path.resolve(tempDir, scriptPath);
           const relScript = path.relative(tempDir, resolvedScript);
           if (relScript.startsWith("..") || path.isAbsolute(relScript)) {
@@ -1539,6 +1573,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           );
         }
       }
+      if (plan.authorSteps) {
+        await runLocalAuthorSteps(plan.authorSteps.before, tempDir, toolchainModules, () =>
+          this.maxDurationMs - (Date.now() - startTime));
+      }
       await promisify(execFile)(
         process.execPath,
         ["--unhandled-rejections=strict", ...cli],
@@ -1568,6 +1606,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           maxBuffer: 16 * 1024 * 1024,
         },
       );
+      if (plan.authorSteps) {
+        await runLocalAuthorSteps(plan.authorSteps.after, tempDir, toolchainModules, () =>
+          this.maxDurationMs - (Date.now() - startTime));
+      }
       if (plan.pagesFunctionsCompile) {
         await fs.mkdir(path.join(tempDir, ".morph"), { recursive: true });
         const wranglerEntry = path.join(

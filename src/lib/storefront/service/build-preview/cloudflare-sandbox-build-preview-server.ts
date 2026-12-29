@@ -58,10 +58,12 @@ const PACKS_AT_ONCE = 3;
  */
 const PARTS = "/workspace/build-preview.parts";
 // Letters, digits and combining marks of any script (a page named in
-// Chinese is a file named in Chinese), and `. _ @ / -`. No quote, space,
-// control or other character a shell or a path gives a meaning to; and none
-// that does not show, as a collection item's slug allows none.
-const SAFE_PATH = /^[\p{L}\p{N}\p{M}._@/-]+$/u;
+// Chinese is a file named in Chinese), a space, and the punctuation build
+// tools and authors put in file names (`react+[...].mjs`, `photo (1).png`).
+// Every path is single-quoted where a shell reads it; no quote, `$`, `;`,
+// backslash or control character all the same, none a URL gives a meaning
+// to, and none that does not show, as a collection item's slug allows none.
+const SAFE_PATH = /^[\p{L}\p{N}\p{M} ._@/+~,=!&()[\]-]+$/u;
 const INVISIBLE_CHARACTER = /\p{Default_Ignorable_Code_Point}/u;
 
 export function buildPreviewSandboxName(instanceId: string): string {

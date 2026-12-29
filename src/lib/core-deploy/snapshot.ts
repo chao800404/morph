@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -11,8 +11,8 @@ import path from "node:path";
  *
  * - the build output (`dist/`: the Worker, its assets, the config itself);
  * - the D1 `migrations_dir`;
- * - each container's Dockerfile, and every file its `COPY`/`ADD` instructions
- *   take from the build context.
+ * - each container's Dockerfile, and everything its `COPY`/`ADD` instructions
+ *   and `RUN --mount=type=bind` mounts take from the build context.
  *
  * The config written into the snapshot is the checked artifact with exactly
  * one change: the paths of container image builds (`image` and
@@ -40,9 +40,14 @@ export type Snapshot = Readonly<{
 
 type Json = Record<string, unknown>;
 
+/** `..` or below it; a name that only starts with two dots (`..icons`) is not. */
+function leaves(relative: string): boolean {
+  return relative === ".." || /^\.\.[\\/]/.test(relative) || path.isAbsolute(relative);
+}
+
 function inside(root: string, file: string, what: string): string {
   const rel = path.relative(root, file);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (!rel || leaves(rel)) {
     throw new SnapshotRefusal(`${what} (${file}) is not inside the checkout ${root}; the snapshot cannot hold it.`);
   }
   return rel;
@@ -93,16 +98,89 @@ function moveImageBuilds(config: Json, root: string, configDir: string, dir: str
   return builds.length > 0;
 }
 
+/** A context path as the snapshot can hold it, or a refusal. */
+function contextSource(source: string, line: string): string {
+  if (/[*?[\]]/.test(source)) throw new SnapshotRefusal(`Dockerfile: "${line}" uses a wildcard source; list the files.`);
+  const normalized = path.posix.normalize(source);
+  if (leaves(normalized) || path.posix.isAbsolute(normalized)) {
+    throw new SnapshotRefusal(`Dockerfile: "${line}" copies from outside the build context.`);
+  }
+  return normalized;
+}
+
 /**
- * The context paths a Dockerfile copies in. Only plain sources are accepted:
+ * The context path one `RUN --mount=` reads, or null for a mount that does not
+ * read the context (cache, tmpfs, secret, ssh, or a bind `from` another
+ * stage). `type` defaults to bind, as in BuildKit.
+ */
+function bindMountSource(mount: string, line: string): string | null {
+  const unreadable = () => new SnapshotRefusal(`Dockerfile: cannot parse the mount in "${line}".`);
+  if (/["']/.test(mount)) throw unreadable();
+  const options = new Map(
+    mount.split(",").map((option): [string, string] => {
+      const equals = option.indexOf("=");
+      return equals < 0 ? [option.toLowerCase(), ""] : [option.slice(0, equals).toLowerCase(), option.slice(equals + 1)];
+    }),
+  );
+  // A variable matters only where it decides what is read from the context.
+  const type = options.get("type") ?? "bind";
+  if (type.includes("$") || [...options.keys()].some((key) => key.includes("$"))) throw unreadable();
+  if (type !== "bind" || options.get("from")) return null;
+  const source = options.get("source") ?? options.get("src");
+  if (source?.includes("$")) throw unreadable();
+  if (!source || path.posix.normalize(source).replace(/\/$/, "") === ".") {
+    throw new SnapshotRefusal(`Dockerfile: "${line}" mounts the whole build context; name what it reads.`);
+  }
+  return contextSource(source, line);
+}
+
+/**
+ * The Dockerfile's instructions, one per entry, as the builder joins them:
+ * a comment line is removed first, also between continued lines, and an empty
+ * line does not end a continuation.
+ */
+function dockerfileInstructions(dockerfile: string): string[] {
+  if (/^#\s*escape\s*=\s*[^\\\s]/im.test(dockerfile)) {
+    throw new SnapshotRefusal("Dockerfile: an escape directive other than a backslash is not read.");
+  }
+  const instructions: string[] = [];
+  let open: string | null = null;
+  for (const line of dockerfile.split(/\r?\n/)) {
+    if (/^\s*#/.test(line) || (open !== null && !line.trim())) continue;
+    const continued = /\\[ \t]*$/.test(line);
+    const text: string = `${open ?? ""}${continued ? line.replace(/\\[ \t]*$/, " ") : line}`;
+    if (continued) {
+      open = text;
+    } else {
+      instructions.push(text);
+      open = null;
+    }
+  }
+  if (open !== null) instructions.push(open);
+  return instructions;
+}
+
+/**
+ * The context paths a Dockerfile copies in or bind-mounts. Only plain sources
+ * are accepted:
  * `COPY --from=` reads another stage or image (not the context) and is
  * skipped; a wildcard, a remote URL or a path leaving the context is refused.
  */
 export function dockerfileSources(dockerfile: string): string[] {
-  const lines = dockerfile.replace(/\\\r?\n/g, " ").split(/\r?\n/);
   const sources: string[] = [];
-  for (const raw of lines) {
+  for (const raw of dockerfileInstructions(dockerfile)) {
     const line = raw.trim();
+    const run = /^RUN\s+(.*)$/i.exec(line);
+    if (run) {
+      // Flags come before the command; a later `--mount=` belongs to the command.
+      for (const word of run[1]!.split(/\s+/)) {
+        if (!word.startsWith("--")) break;
+        if (!word.toLowerCase().startsWith("--mount=")) continue;
+        const source = bindMountSource(word.slice("--mount=".length), line);
+        if (source !== null) sources.push(source);
+      }
+      continue;
+    }
     const match = /^(COPY|ADD)\s+(.*)$/i.exec(line);
     if (!match) continue;
     const instruction = match[1]!.toUpperCase();
@@ -126,15 +204,10 @@ export function dockerfileSources(dockerfile: string): string[] {
     }
     if (args.length < 2) throw new SnapshotRefusal(`Dockerfile: "${line}" has no source.`);
     for (const source of args.slice(0, -1)) {
-      if (/[*?[\]]/.test(source)) throw new SnapshotRefusal(`Dockerfile: "${line}" uses a wildcard source; list the files.`);
       if (instruction === "ADD" && /^[a-z]+:\/\//i.test(source)) {
         throw new SnapshotRefusal(`Dockerfile: "${line}" adds a remote URL; the snapshot cannot verify it.`);
       }
-      const normalized = path.posix.normalize(source);
-      if (normalized.startsWith("..") || path.posix.isAbsolute(normalized)) {
-        throw new SnapshotRefusal(`Dockerfile: "${line}" copies from outside the build context.`);
-      }
-      sources.push(normalized);
+      sources.push(contextSource(source, line));
     }
   }
   return sources;
@@ -174,7 +247,7 @@ export function createSnapshot(input: {
     const { dockerfile, context } = buildPaths(build, artifactDir);
     const dockerfileRel = inside(root, dockerfile, build.label);
     const contextRel = path.relative(root, context);
-    if (contextRel.startsWith("..") || path.isAbsolute(contextRel)) {
+    if (leaves(contextRel)) {
       throw new SnapshotRefusal(`${build.label}: its ${build.context} (${context}) is not inside the checkout.`);
     }
     if (!existsSync(dockerfile)) throw new SnapshotRefusal(`${build.label}: ${dockerfile} does not exist.`);
@@ -187,6 +260,7 @@ export function createSnapshot(input: {
     }
   }
 
+  const realRoot = realpathSync(root);
   const dir = mkdtempSync(path.join(input.parent ?? tmpdir(), "morph-core-deploy-"));
   chmodSync(dir, 0o700);
   // Longest paths last never matters for cpSync; sorted so the copy is deterministic.
@@ -195,7 +269,17 @@ export function createSnapshot(input: {
     const to = path.join(dir, rel);
     mkdirSync(path.dirname(to), { recursive: true });
     if (existsSync(to) && statSync(to).isDirectory() && statSync(from).isDirectory()) continue;
-    cpSync(from, to, { recursive: true, dereference: true, force: false, errorOnExist: false });
+    cpSync(from, to, {
+      recursive: true,
+      dereference: true,
+      force: false,
+      errorOnExist: false,
+      // A link is copied as what it points at, which must be the checkout's.
+      filter: (file) => {
+        if (lstatSync(file).isSymbolicLink()) inside(realRoot, realpathSync(file), `The link ${path.relative(root, file)}`);
+        return true;
+      },
+    });
   }
 
   const configText = moveImageBuilds(config, root, artifactDir, dir) ? JSON.stringify(config) : input.artifactText;

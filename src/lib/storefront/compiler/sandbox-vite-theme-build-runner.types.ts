@@ -45,6 +45,15 @@ export type SandboxViteThemeBuildRunnerOptions = {
 };
 
 /**
+ * The most text a build takes inline. An import keeps up to
+ * `IMPORT_INLINE_TOTAL_TEXT_JSON_BYTES` (6 MiB) of a site inline, so a lower
+ * limit here refuses to build a site Morph has just accepted. The rest is for
+ * edits made since and the files Morph adds. Text stored as blobs is counted
+ * with the binary input.
+ */
+export const THEME_BUILD_MAX_INLINE_SOURCE_BYTES = 8 * 1024 * 1024;
+
+/**
  * What a build may leave as its artifact, for every runner. The limits are
  * held from the listing of the outputs (file count, each file's size, their
  * sum) before any file is read. No file is ever held with another: Core

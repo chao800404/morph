@@ -69,7 +69,7 @@ export function planThemeBinaryCommit(args: {
   sourceImport?: boolean;
   entries: readonly StorefrontThemeWorkspaceEntryDTO[];
   requests: readonly ThemeBinaryCommitRequest[];
-  verified: ReadonlyMap<string, { sizeBytes: number }>;
+  verified: ReadonlyMap<string, { sizeBytes: number; mimeType?: string }>;
   /** Route paths of the Theme (`themeBinaryRoutePaths`). */
   routePaths: readonly string[];
 }):
@@ -123,7 +123,7 @@ export function planThemeBinaryCommit(args: {
       path: request.path,
       blobDigest: request.digest,
       sizeBytes: read.sizeBytes,
-      mimeType: check.mimeType,
+      mimeType: read.mimeType ?? check.mimeType,
       ...(expectsExisting
         ? {
             expectedFileId: request.expectedFileId,

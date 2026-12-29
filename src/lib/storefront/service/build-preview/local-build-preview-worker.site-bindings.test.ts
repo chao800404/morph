@@ -163,6 +163,10 @@ describe("a local Build Preview of a site with its own bindings", () => {
   });
 
   it("limits locally, at the declared rate", async () => {
+    // Miniflare counts in whole clock minutes, so calls either side of one
+    // are two counts. Start with enough of this minute left for all of them.
+    const left = 60_000 - (Date.now() % 60_000);
+    if (left < 2_000) await new Promise((next) => setTimeout(next, left));
     const results = (await (await get("/limit")).json()) as boolean[];
     expect(results.slice(0, 30).every(Boolean)).toBe(true);
     expect(results.slice(30)).toEqual([false, false]);

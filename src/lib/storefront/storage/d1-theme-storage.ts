@@ -402,7 +402,7 @@ export async function stageThemeBinaryFile(
       (await blobStore.putImmutable({
         digest,
         content: file.bytes,
-        mimeType: pathCheck.mimeType,
+        mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
       })) !== false;
   } else {
     const present = (await blobStore.hasImmutable?.(digest)) === true;
@@ -411,7 +411,7 @@ export async function stageThemeBinaryFile(
       await blobStore.putImmutable({
         digest,
         content: file.bytes,
-        mimeType: pathCheck.mimeType,
+        mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
       });
     }
   }
@@ -419,7 +419,7 @@ export async function stageThemeBinaryFile(
     path: file.path,
     digest,
     sizeBytes: file.bytes.byteLength,
-    mimeType: pathCheck.mimeType,
+    mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
     stored,
   };
 }
@@ -558,7 +558,7 @@ async function resolveThemeBinaryCommit(args: {
 }): Promise<ResolvedThemeBinaryFile[]> {
   const routes = themeBinaryRoutePaths(args.framework, args.sourceFiles);
   if (!routes.ok) throw new Error(routes.message);
-  const verified = new Map<string, { sizeBytes: number }>();
+  const verified = new Map<string, { sizeBytes: number; mimeType?: string }>();
   const byDigest = new Map<string, number[]>();
   args.requests.forEach((request, index) => {
     const named = byDigest.get(request.digest);
@@ -588,7 +588,7 @@ async function resolveThemeBinaryCommit(args: {
         refusal = `THEME_PUBLIC_FILE_REFUSED: ${request.path}: ${bytesCheck.message}`;
         break;
       }
-      verified.set(request.path, { sizeBytes: bytes.byteLength });
+      verified.set(request.path, { sizeBytes: bytes.byteLength, mimeType: bytesCheck.mimeType });
     }
   }
   if (refusal !== undefined) throw new Error(refusal);
@@ -702,7 +702,7 @@ export async function saveThemeBinaryFile(
   await blobStore.putImmutable({
     digest: blobDigest,
     content: file.bytes,
-    mimeType: pathCheck.mimeType,
+    mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
   });
 
   const now = new Date().toISOString();
@@ -714,7 +714,7 @@ export async function saveThemeBinaryFile(
     encoding: "binary",
     blobDigest,
     sizeBytes,
-    mimeType: pathCheck.mimeType,
+    mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
     isEntry: false,
     version: 1,
     createdAt: now,
@@ -740,7 +740,7 @@ export async function saveThemeBinaryFile(
       path: file.path,
       blobDigest,
       sizeBytes,
-      mimeType: pathCheck.mimeType,
+      mimeType: bytesCheck.mimeType ?? pathCheck.mimeType,
       expectedFileId: file.expectedFileId,
       expectedVersion: file.expectedVersion,
       expectMissing: file.expectMissing,
@@ -2026,15 +2026,16 @@ export function createD1ThemeRevisionStore(
         );
       }
       const latestMeta = await latestSourceMetadata(storefrontId, themeId);
+      const setsExternalAssets = Object.prototype.hasOwnProperty.call(
+        createOptions,
+        "externalAssets",
+      );
       const sourceManifest = await persistThemeSourceRevisionBlobs(
         files,
         blobStore,
         {
           knownDigests: latestMeta.knownDigests,
-          externalAssets: Object.prototype.hasOwnProperty.call(
-            createOptions,
-            "externalAssets",
-          )
+          externalAssets: setsExternalAssets
             ? createOptions.externalAssets
             : latestMeta.externalAssets,
         },
@@ -2048,6 +2049,7 @@ export function createD1ThemeRevisionStore(
         ...createOptions,
         sourceManifest,
         sourceIndex,
+        inheritExternalAssets: !setsExternalAssets,
       });
     },
     getRevision: (...args) => storefrontThemeBuildDal.getRevision(...args),

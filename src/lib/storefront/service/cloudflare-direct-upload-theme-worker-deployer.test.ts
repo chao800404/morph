@@ -1947,7 +1947,16 @@ describe("prepare: a version uploaded now and activated later", () => {
       [`${PREFIX}/runtime/server/index.js`]: serverBytes,
       [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
     });
-    const site = { active: "ver-prev", exposed: false, uploadRefused: false };
+    const site = {
+      active: "ver-prev",
+      exposed: false,
+      uploadRefused: false,
+      /** Reads after the activation that still answer from before it. */
+      staleReads: 0,
+      /** Reads of the version just uploaded that answer it is not there. */
+      missingReads: 0,
+      newer: null as string | null,
+    };
     const calls: string[] = [];
     const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
@@ -1956,12 +1965,25 @@ describe("prepare: a version uploaded now and activated later", () => {
       calls.push(`${method} ${url.includes("/domains?") ? "/domains" : route}`);
       if (url.endsWith("/assets-upload-session")) return jsonResponse({ jwt: "jwt-1", buckets: [] });
       if (method === "GET" && url.endsWith("/deployments")) {
+        if (site.active === "ver-cand") site.staleReads -= 1;
         return jsonResponse({
-          deployments: [{ versions: [{ version_id: site.active, percentage: 100 }] }],
+          deployments: [
+            ...(site.newer ? [site.newer] : []),
+            site.staleReads > 0 ? "ver-prev" : site.active,
+          ].map((version_id) => ({ versions: [{ version_id, percentage: 100 }] })),
         });
       }
       if (method === "POST" && url.endsWith("/versions")) {
         return site.uploadRefused ? new Response("{}", { status: 500 }) : jsonResponse({ id: "ver-cand" });
+      }
+      if (method === "GET" && url.includes("/versions/") && site.missingReads-- > 0) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 100146, message: "The requested Worker version could not be found" }],
+          }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
       }
       if (url.endsWith("/versions/ver-cand")) {
         return jsonResponse({
@@ -2015,6 +2037,62 @@ describe("prepare: a version uploaded now and activated later", () => {
     const post = activation.indexOf("POST /deployments");
     expect(activation.slice(0, post).sort()).toEqual(["/domains", "/subdomain"].map((route) => `GET ${route}`));
     expect(activation.slice(post + 1).sort()).toEqual(["GET /deployments", "GET /domains", "GET /subdomain"]);
+  });
+
+  it("reads a version again while Cloudflare does not show the upload yet", async () => {
+    const { site, calls, deployer, request } = world();
+    site.missingReads = 2;
+    expect(await deployer.prepare(request)).toMatchObject({ success: true });
+    expect(
+      calls.filter((call) => /^GET .*\/versions\//.test(call)),
+    ).toHaveLength(3);
+  });
+
+  it("refuses a version Cloudflare never shows, and activates nothing", async () => {
+    vi.useFakeTimers();
+    try {
+      const { site, calls, deployer, request } = world();
+      site.missingReads = Number.POSITIVE_INFINITY;
+      const prepared = deployer.prepare(request);
+      await vi.runAllTimersAsync();
+      expect(await prepared).toMatchObject({
+        success: false,
+        message: expect.stringContaining("not_found"),
+      });
+      expect(calls.some((call) => /^POST .*\/deployments/.test(call))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the deployment list again while it is older than the activation", async () => {
+    const { site, calls, deployer, request } = world();
+    const prepared = await deployer.prepare(request);
+    if (!prepared.success) throw new Error("prepare failed");
+    site.staleReads = 2;
+    const from = calls.length;
+    expect(await prepared.activate()).toMatchObject({
+      success: true,
+      deploymentId: "ver-cand",
+    });
+    expect(
+      calls.slice(from).filter((call) => call === "GET /deployments"),
+    ).toHaveLength(2);
+  });
+
+  it("refuses at once when another deployment is newer than this one", async () => {
+    const { site, calls, deployer, request } = world();
+    const prepared = await deployer.prepare(request);
+    if (!prepared.success) throw new Error("prepare failed");
+    site.newer = "ver-other";
+    const from = calls.length;
+    expect(await prepared.activate()).toMatchObject({
+      success: false,
+      message: expect.stringContaining("version mismatch"),
+    });
+    expect(
+      calls.slice(from).filter((call) => call === "GET /deployments"),
+    ).toHaveLength(1);
   });
 
   it("does not activate a Worker that was exposed after the upload", async () => {

@@ -166,6 +166,11 @@ const run = (
   });
 
 describe("a build whose only change is a public file the last build merely copied", () => {
+  it("uses the newly verified MIME when the copied image changes format", async () => {
+    const result = await run(makeInput({ binaryFiles: [{ ...image(sha("b"),4), mimeType:"image/jpeg" }, logo] }));
+    expect(result?.artifacts[1]?.mimeType).toBe("image/jpeg");
+  });
+
   it("is the last build's artifact with that copy replaced", async () => {
     const result = (await run())!;
     expect(

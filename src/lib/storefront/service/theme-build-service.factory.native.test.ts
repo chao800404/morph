@@ -35,12 +35,21 @@ describe("whether native Start builds are enabled", () => {
     );
   });
 
-  it("is never on in production, whatever is set", () => {
+  it("is on in production only where the deployment says it is staging", () => {
+    const production = { MORPH_NATIVE_START_BUILD: "1", ENVIRONMENT: "production" };
+    expect(nativeStartBuildEnabled(production)).toBe(false);
+    for (const stage of ["", "production", "Staging", "stg", " staging", true]) {
+      expect(
+        nativeStartBuildEnabled({ ...production, MORPH_DEPLOY_STAGE: stage }),
+        String(stage),
+      ).toBe(false);
+    }
     expect(
-      nativeStartBuildEnabled({
-        MORPH_NATIVE_START_BUILD: "1",
-        ENVIRONMENT: "production",
-      }),
+      nativeStartBuildEnabled({ ...production, MORPH_DEPLOY_STAGE: "staging" }),
+    ).toBe(true);
+    // The stage alone turns nothing on.
+    expect(
+      nativeStartBuildEnabled({ ENVIRONMENT: "production", MORPH_DEPLOY_STAGE: "staging" }),
     ).toBe(false);
   });
 });

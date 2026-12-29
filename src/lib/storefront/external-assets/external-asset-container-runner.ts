@@ -143,6 +143,12 @@ export function createBuildContainerExternalAssetAcquirer(options: Readonly<{
   blobStore: ThemeSourceBlobStore;
   runnerCommand?: string;
   timeoutMs?: number;
+  /**
+   * Keeps the container's teardown running after the answer (`waitUntil`).
+   * It is started either way; without this the answer waits for it, which is
+   * about two seconds of a stopping container.
+   */
+  keepAlive?: (work: Promise<unknown>) => void;
 }>): (
   req: BuildContainerExternalAssetRequest,
 ) => Promise<BuildContainerExternalAssetResult> {
@@ -253,7 +259,24 @@ export function createBuildContainerExternalAssetAcquirer(options: Readonly<{
         containerExecMs,
       };
     } finally {
-      await session.destroy?.();
+      // A teardown that fails is asked once more and never decides the
+      // answer. Past that the container's own idle alarm stops it
+      // (container-object.ts).
+      const destroy = async () => session.destroy?.();
+      const teardown = destroy()
+        .catch(destroy)
+        .catch((error: unknown) =>
+          console.error(
+            JSON.stringify({
+              scope: "storefront.external-assets.container",
+              action: "teardown-failed",
+              themeId: req.themeId,
+              reason: error instanceof Error ? error.message : String(error),
+            }),
+          ),
+        );
+      if (options.keepAlive) options.keepAlive(teardown);
+      else await teardown;
     }
   };
 }

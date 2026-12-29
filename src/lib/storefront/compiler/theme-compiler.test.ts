@@ -451,3 +451,11 @@ describe("Theme Compiler Foundation (Phase 4A)", () => {
     });
   });
 });
+
+it("hashes the ordered author steps including aliases through the original manifest", () => {
+  const hash = (build: string, generate = "node gen.js") => computeThemeInputHash({
+    files: [{path:"package.json",content:JSON.stringify({scripts:{build,generate}})}]
+  });
+  expect(hash("vite build && a && b")).not.toEqual(hash("vite build && b && a"));
+  expect(hash("bun generate && vite build")).not.toEqual(hash("bun generate && vite build","node next.js"));
+});

@@ -21,6 +21,7 @@ import {
   MORPH_SELF_RESOURCES_VAR,
   serializeMorphSelfResources,
 } from "./src/lib/storefront/site-bindings/morph-self-resources";
+import { themeWorkerServiceVars } from "./src/lib/storefront/service/theme-worker-services";
 import { browserOnlyServerGuard } from "./src/lib/build/browser-only-server-guard";
 import {
   describeAuthEndpoint,
@@ -334,6 +335,9 @@ const config = defineConfig({
             [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(
               deriveMorphSelfResources({ ...workerConfig, ...e2ePart }),
             ),
+            // Which storefront's Worker each service binding reaches
+            // (service/theme-worker-services.ts).
+            ...themeWorkerServiceVars({ ...workerConfig, ...e2ePart }),
           },
           ...(isDevServerConfig(process.env.NODE_ENV)
             ? {

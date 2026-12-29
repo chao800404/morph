@@ -369,7 +369,11 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
     const framework = resolveThemeFramework(editorContext.theme.framework, {
       astroThemes,
     });
-    const previewEntry = themePreviewEntry(workspace.entry, framework);
+    const previewEntry = themePreviewEntry(
+      workspace.entry,
+      framework,
+      workspace.files,
+    );
     if (!previewEntry.ok) {
       return fail("This theme has no entry file.", {
         error: "THEME_ENTRY_MISSING",

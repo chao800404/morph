@@ -6,8 +6,10 @@ import {
   isReservedPlatformHostname,
   mayServePlatformAssets,
   resolveThemeServiceBindingName,
+  resolveThemeServiceBindingTarget,
   shouldRouteToStorefront,
 } from "./storefront-request-routing";
+import { THEME_WORKER_SERVICES_VAR, themeWorkerServiceVars } from "./theme-worker-services";
 import { isPublicStoreReadPath } from "./storefront-request-routing";
 
 describe("collectPlatformHostnames", () => {
@@ -156,6 +158,52 @@ describe("resolveThemeServiceBindingName", () => {
     expect(
       resolveThemeServiceBindingName({ MORPH_THEME_SERVICE_BINDINGS: "[]" }, "sf_1"),
     ).toBeNull();
+  });
+});
+
+describe("the Theme Workers the deploy config binds", () => {
+  const bound = (services: unknown) => themeWorkerServiceVars({ services });
+  const one = bound([
+    { binding: "THEME_WORKER", service: "morph-theme-sf-1" },
+    { binding: "ASTRO_PARSER_0_6_0", service: "morph-astro-parser-0-6-0" },
+  ]);
+
+  it("serves the one storefront its default binding belongs to, without a map", () => {
+    expect(resolveThemeServiceBindingName(one, "sf-1")).toBe("THEME_WORKER");
+  });
+
+  it("refuses another storefront instead of serving it that Theme", () => {
+    expect(resolveThemeServiceBindingTarget(one, "sf-2")).toEqual({
+      ok: false,
+      unmapped: "ENTRY_MISSING",
+    });
+  });
+
+  it("finds each storefront's own binding by its Worker's name", () => {
+    const env = bound([
+      { binding: "THEME_WORKER", service: "morph-theme-sf-1" },
+      { binding: "THEME_WORKER_B", service: "morph-theme-sf-2" },
+    ]);
+    expect(resolveThemeServiceBindingName(env, "sf-1")).toBe("THEME_WORKER");
+    expect(resolveThemeServiceBindingName(env, "sf-2")).toBe("THEME_WORKER_B");
+  });
+
+  it("lets an explicit map decide", () => {
+    const env = { ...one, MORPH_THEME_SERVICE_BINDINGS: '{"sf-2":"THEME_WORKER"}' };
+    expect(resolveThemeServiceBindingName(env, "sf-2")).toBe("THEME_WORKER");
+    expect(resolveThemeServiceBindingName(env, "sf-1")).toBeNull();
+  });
+
+  it("adds nothing for a config that binds no storefront's Worker by name", () => {
+    expect(bound(undefined)).toEqual({});
+    expect(bound([{ binding: "THEME_WORKER", service: "my-own-worker" }])).toEqual({});
+  });
+
+  it("refuses a list it cannot read", () => {
+    for (const raw of ["{oops", "[]"])
+      expect(
+        resolveThemeServiceBindingName({ [THEME_WORKER_SERVICES_VAR]: raw }, "sf-1"),
+      ).toBeNull();
   });
 });
 

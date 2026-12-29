@@ -20,7 +20,7 @@ import {
  * minor, and the project says which it was written for, in this order:
  *
  * 1. its lockfile: the minor of the `astro` it installs. The
- *    install itself then holds that copy to the toolchain's exact version
+ *    install checks the locked graph against that toolchain's interfaces
  *    (theme-dependency-install.ts);
  * 2. its `package.json`: the minor its `astro` range starts at, then the
  *    major of its `@astrojs/cloudflare` range;
@@ -153,6 +153,23 @@ export function sameAstroMinor(a: string, b: string): boolean {
   return minor !== null && minor === minorOf(b);
 }
 
+/**
+ * Whether these files install an Astro on another minor than `toolchain`'s:
+ * the selection then names the nearest toolchain. Such a site compiles with
+ * its own compiler, and Morph reads its `.astro` with `toolchain`'s in both
+ * places that compare positions, the Live Preview and Core.
+ */
+export function installsAnotherAstroMinor(
+  files: readonly SelectionFile[],
+  toolchain: ThemeToolchain,
+): boolean {
+  const locked = lockedAstroVersion(files);
+  return (
+    locked !== null &&
+    !sameAstroMinor(locked, toolchain.directDependencies.astro ?? "")
+  );
+}
+
 function selectAstroToolchain(
   files: readonly SelectionFile[],
   candidates: readonly ThemeToolchain[],
@@ -172,9 +189,8 @@ function selectAstroToolchain(
     const lockedMinor = minorOf(locked);
     const match = byMinor(lockedMinor);
     if (match) return match;
-    // No toolchain for that minor: the install refuses it, naming the
-    // nearest supported version (the newest for a later Astro, else the
-    // baseline).
+    // Select the nearest registered baseline. The install checks the actual
+    // compiler minor and adapter major before accepting a different minor.
     const newest = [...candidates].sort((a, b) =>
       compareMinor(
         minorOf(b.directDependencies.astro ?? "") ?? "0.0",

@@ -92,6 +92,8 @@ describe("EditorExternalAssetsDialog", () => {
 
     const { onOpenChange, onUpdated } = renderDialog();
     await screen.findByText("images.unsplash.com");
+    // Saved is saved: a slow refresh behind the dialog does not hold it open.
+    mocks.inspect.mockReturnValue(new Promise(() => {}));
     expect(screen.getByText("Image dimensions")).toBeTruthy();
 
     // Plain user-friendly language: no Cloudflare, R2, SHA-256, or inputHash jargon.
@@ -157,6 +159,44 @@ describe("EditorExternalAssetsDialog", () => {
     });
     fireEvent.click(refreshBtn);
     await screen.findByText(/updated elsewhere/i);
+    // The next confirmation is of the list as it is now.
+    await waitFor(() => expect(mocks.inspect).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows a font file host as saved once its files are", async () => {
+    const host = (hostname: string, cachedCount: number) => ({
+      origin: `https://${hostname}`,
+      hostname,
+      purposes: ["web-font"],
+      assetCount: cachedCount,
+      cachedCount,
+      newCount: 0,
+      knownBytes: cachedCount * 1024,
+      estimatedAddedBytes: 0,
+      companion: true,
+      sampleRedactedUrls: [],
+    });
+    mocks.inspect.mockResolvedValue({
+      success: true,
+      data: {
+        sourceGeneration: 7,
+        hasDemand: true,
+        status: "cached",
+        origins: [host("saved.example", 1), host("pending.example", 0)],
+        requiredOrigins: [],
+        cachedCount: 1,
+        newCount: 0,
+        totalCachedBytes: 1024,
+        estimatedAddedBytes: 0,
+        warnings: [],
+        precheckMs: 1,
+      },
+    });
+    renderDialog();
+    const row = async (name: string) =>
+      (await screen.findByText(name)).closest("tr")!.textContent;
+    expect(await row("saved.example")).not.toContain("Needs confirmation");
+    expect(await row("pending.example")).toContain("Needs confirmation");
   });
 
   it("surfaces additional origins discovered in font stylesheets before committing", async () => {

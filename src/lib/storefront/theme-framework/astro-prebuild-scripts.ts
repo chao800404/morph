@@ -1,4 +1,14 @@
-import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-build";
+import {
+  refuseNativeBuild,
+  type NativeBuildRefusal,
+  type NativeBuildWarning,
+} from "./cloudflare-native-build";
+import {
+  AUTHOR_FILE_COMMANDS,
+  type AuthorStep,
+  type AuthorSteps,
+  type NativePrebuildStep,
+} from "./native-prebuild-step";
 
 /**
  * Controlled Astro `prebuild` script recognizer.
@@ -14,8 +24,14 @@ import { refuseNativeBuild, type NativeBuildRefusal } from "./cloudflare-native-
  * Executing the validated list once before `astro build` guarantees zero
  * duplicate execution.
  *
- * Steps that write nothing a build reads (type checks, clearing the build's
- * own output) are skipped rather than refused, and reported to the author.
+ * Besides scripts it reads four fixed forms, kept in the author's order,
+ * because a later step may read what an earlier one wrote or cleared:
+ * - `rm -rf dist` / `.astro` (or `rimraf`): that one directory is removed;
+ * - `astro sync`: run when a later step can read its types, otherwise left
+ *   to `astro build`, which syncs first itself;
+ * - `astro check`, `tsc --noEmit`: the site's own publish gate. A build runs
+ *   them and stops on their errors; a preview does not (`astro dev` runs no
+ *   `prebuild` at all).
  *
  * `scripts.predev` is reported strictly as diagnostic metadata — Morph does
  * NOT auto-run full asset generation scripts inside Live Preview on every
@@ -27,30 +43,180 @@ export const ASTRO_PREBUILD_OFFLINE_PRELOAD_PATH =
 
 const MAX_PREBUILD_STEPS = 8;
 const SAFE_NODE_SCRIPT_STEP_RE = /^node (scripts\/[\w.-]+\.(?:mjs|cjs|js))$/;
+/** Whole-step matches only, so a step that does anything more never fits. */
+const CLEAN_STEP_RE = /^(?:rm -rf|rimraf) (?:\.\/)?(dist|\.astro)\/?$/;
+export type AstroPrebuildStep = NativePrebuildStep;
+
+/** The step in the author's words, for logs and messages. */
+export function astroPrebuildStepLabel(step: AstroPrebuildStep): string {
+  switch (step.kind) {
+    case "script":
+      return `node ${step.path}`;
+    case "clean":
+      return `rm -rf ${step.path}`;
+    case "sync":
+      return "astro sync";
+    case "check":
+      return step.tool === "astro" ? "astro check" : "tsc --noEmit";
+  }
+}
+
+function fixedStep(step: string): AstroPrebuildStep | null {
+  const clean = CLEAN_STEP_RE.exec(step);
+  if (clean) return { kind: "clean", path: clean[1] as "dist" | ".astro" };
+  if (step === "astro sync") return { kind: "sync" };
+  if (step === "astro check") return { kind: "check", tool: "astro" };
+  if (step === "tsc --noEmit") return { kind: "check", tool: "tsc" };
+  return null;
+}
+
+/** Drops each `astro sync` that no later step can read the result of. */
+function withoutTrailingSync(
+  steps: readonly AstroPrebuildStep[],
+): AstroPrebuildStep[] {
+  return steps.filter(
+    (step, index) =>
+      step.kind !== "sync" ||
+      steps
+        .slice(index + 1)
+        .some((later) => later.kind === "script" || later.kind === "check"),
+  );
+}
+
 /**
- * Whole-step matches only, so a step that also writes something never fits.
- * The workspace is fresh, so there is no old output to clear, and `astro
- * build` syncs its own types.
+ * What a preview runs of a plan: enough to generate the files the scripts
+ * write, without the checks that only decide whether a site is published.
  */
-const SKIPPABLE_STEP_RES: readonly RegExp[] = [
-  /^astro (?:check|sync)$/,
-  /^tsc --noEmit$/,
-  /^(?:rm -rf|rimraf) (?:\.\/)?(?:dist|\.astro)\/?$/,
-];
+export function previewPrebuildSteps(
+  steps: readonly AstroPrebuildStep[],
+): AstroPrebuildStep[] {
+  const kept = withoutTrailingSync(
+    steps.filter((step) => step.kind !== "check"),
+  );
+  return kept.some((step) => step.kind === "script") ? kept : [];
+}
+
+/** `NAME=value` before a command, whose value Morph's own build sets anyway. */
+const PLATFORM_ASSIGNMENT_RE = /^(?:NODE_ENV=production|NODE_OPTIONS=\S*)$/;
+
+/**
+ * Resolves `scripts.build` and its aliases to literal argv: what the author
+ * runs before and after the framework's own build, never through a shell.
+ *
+ * A script Morph cannot read whole is not run in part, and does not stop a
+ * site that builds without it: the framework's build runs alone, as it does
+ * for a site with no such script, and the warning names the step that is
+ * missing. A step that does run and fails stops the build.
+ */
+export function planAuthorSteps(
+  files: readonly Readonly<{ path: string; content: string }>[],
+  framework: "astro" | "vite",
+): NativeBuildRefusal | {
+  ok: true;
+  authorSteps?: AuthorSteps;
+  warning?: NativeBuildWarning;
+} {
+  const pkg = files.find(f => f.path === "package.json");
+  if (!pkg) return { ok: true };
+  let scripts: Record<string, unknown>;
+  const notRun = (detail: string) => {
+    // Astro's own prebuild plan runs or refuses `prebuild` by itself.
+    const steps = [framework === "vite" ? scripts.prebuild : undefined, scripts.build, scripts.postbuild]
+      .flatMap((text) => (typeof text === "string" ? text.split("&&") : []))
+      .map((step) => step.trim())
+      .filter((step) => step && step !== `${framework} build`)
+      .map((step) => `\`${step.length > 120 ? `${step.slice(0, 120)}…` : step}\``);
+    return {
+      ok: true as const,
+      warning: {
+        code: "NATIVE_BUILD_STEPS_NOT_RUN",
+        path: "package.json",
+        message: `${detail}. Morph ran only \`${framework} build\`. Not run: ${steps.slice(0, 8).join(", ")}${steps.length > 8 ? `, and ${steps.length - 8} more` : ""}. Files they write or checks they make are missing from this build.`,
+      },
+    };
+  };
+  try {
+    scripts = JSON.parse(pkg.content)?.scripts ?? {};
+  } catch {
+    return refuseNativeBuild("NATIVE_COMMAND", "Cannot read package.json scripts.");
+  }
+  const main = framework + " build";
+  const build = scripts.build === undefined ? main : scripts.build;
+  const pre = framework === "vite" ? scripts.prebuild : undefined;
+  if (build === main && pre === undefined && scripts.postbuild === undefined) return { ok: true };
+  const before: AuthorStep[] = [], after: AuthorStep[] = [];
+  let found = false, budget = 32;
+  const paths = new Set(files.map(f => f.path));
+  function visit(text: unknown, scope: string, extra: string[] = []): void {
+    if (typeof text !== "string" || text.length > 4096 || /[\n\r]/.test(text))
+      throw new Error("Invalid scripts." + scope);
+    const chain = text.split("&&");
+    if (extra.length && chain.length !== 1) throw new Error("Ambiguous alias arguments in " + scope);
+    for (const raw of chain) {
+      const label = raw.trim();
+      if (--budget < 0) throw new Error("Too many steps or recursive script: " + scope);
+      const words = label.split(/[ \t]+/);
+      if (words[0] === "cross-env") words.shift();
+      while (PLATFORM_ASSIGNMENT_RE.test(words[0] ?? "")) words.shift();
+      // A package runner naming an installed tool is that tool: the runner
+      // itself is never started, so nothing can be fetched through it.
+      if (/^(?:np|bun)x$/.test(words[0] ?? "")) words.shift();
+      else if (/^(?:pnpm|yarn|npm)$/.test(words[0] ?? "") && words[1] === "exec")
+        words.splice(0, words[2] === "--" ? 3 : 2);
+      const [name, ...args] = words;
+      args.push(...extra);
+      if (!name || !/^[\w][\w.-]*$/.test(name) || args.some(a =>
+        !/^[\w.-][\w./:-]*$/.test(a) || a.includes("..") || a.includes(":/") || a.includes("//")))
+        throw new Error("Unsupported syntax in scripts." + scope + ": " + label);
+      if (name === framework && args[0] === "build") {
+        if (found || args.length !== 1 || scope === "postbuild" || scope === "prebuild")
+          throw new Error("Expected one literal " + main);
+        found = true;
+        continue;
+      }
+      const alias = ["pnpm","npm","bun","yarn"].includes(name)
+        ? (args[0] === "run" ? args[1] : name !== "npm" ? args[0] : undefined)
+        : undefined;
+      if (alias && Object.hasOwn(scripts, alias)) {
+        visit(scripts[alias], alias, args.slice(args[0] === "run" ? 2 : 1));
+        continue;
+      }
+      if (name === "node" || name === "bun") {
+        if (name === "bun" && args[0] === "run") args.shift();
+        const file = args[0]?.replace(/^\.\//, "");
+        if (!file || file.startsWith("-") || !/\.[cm]?[jt]s$/.test(file) || !paths.has(file))
+          throw new Error("Expected an existing project script: " + label);
+      } else if (/^(?:np|bun|pnpm|yarn)x$/.test(name) || ["npm","pnpm","yarn","sh","bash","curl","wget","wrangler","sudo","eval"].includes(name) ||
+        (AUTHOR_FILE_COMMANDS.has(name) && args.length === 0) ||
+        (name === "astro" && !["check","sync"].includes(args[0] ?? "")) || name === "vite") {
+        throw new Error("Unsupported build step: " + label);
+      }
+      (found ? after : before).push([name,...args]);
+    }
+  }
+  try {
+    if (pre !== undefined) visit(pre,"prebuild");
+    if (found) return notRun("Framework command in prebuild");
+    visit(build,"build");
+    if (!found) return notRun("Missing " + main + " in scripts.build");
+    if (scripts.postbuild !== undefined) visit(scripts.postbuild,"postbuild");
+    return { ok:true, authorSteps:{before,after} };
+  } catch (error) {
+    return notRun(error instanceof Error ? error.message : "Unsupported build steps");
+  }
+}
+
 const FORBIDDEN_SHELL_META_RE = /[|;`"'\n\r<>\\$()]|(?<!&)&(?!&)/;
 
 export type AstroPrebuildPlan =
   | Readonly<{
       kind: "none";
-      /** Steps left out because a build does not need them. */
-      skippedSteps?: readonly string[];
       hasPredev: boolean;
       predevScript?: string;
     }>
   | Readonly<{
-      kind: "scripts";
-      scripts: readonly string[];
-      skippedSteps?: readonly string[];
+      kind: "steps";
+      steps: readonly AstroPrebuildStep[];
       hasPredev: boolean;
       predevScript?: string;
     }>
@@ -162,19 +328,18 @@ export function planAstroPrebuildScripts(
   }
 
   const filePaths = new Set(files.map((file) => file.path));
-  const validated: string[] = [];
-  const skipped: string[] = [];
+  const validated: AstroPrebuildStep[] = [];
   const unsupported: string[] = [];
 
   for (const part of parts) {
-    const step = part.trim();
-    if (SKIPPABLE_STEP_RES.some((pattern) => pattern.test(step))) {
-      skipped.push(step);
+    const fixed = fixedStep(part.trim());
+    if (fixed) {
+      validated.push(fixed);
       continue;
     }
     const check = validateSingleStep(part, filePaths);
     if (check.ok) {
-      validated.push(check.scriptPath);
+      validated.push({ kind: "script", path: check.scriptPath });
     } else {
       unsupported.push(`"${part.trim() || "(empty)"}" (${check.reason})`);
     }
@@ -190,16 +355,10 @@ export function planAstroPrebuildScripts(
     };
   }
 
-  const skippedMeta = skipped.length > 0 ? { skippedSteps: skipped } : {};
-  if (validated.length === 0) {
-    return { kind: "none", ...skippedMeta, ...predevMeta };
-  }
-  return {
-    kind: "scripts",
-    scripts: validated,
-    ...skippedMeta,
-    ...predevMeta,
-  };
+  const steps = withoutTrailingSync(validated);
+  return steps.length === 0
+    ? { kind: "none", ...predevMeta }
+    : { kind: "steps", steps, ...predevMeta };
 }
 
 /**

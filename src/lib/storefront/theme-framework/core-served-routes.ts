@@ -76,3 +76,30 @@ export function coreServedRouteWarnings(
     }`,
   }));
 }
+
+const SERVICE_WORKER_FILE = /\.(?:astro|html|vue|svelte|[cm]?[jt]sx?)$/i;
+const SERVICE_WORKER_USE =
+  /\bserviceWorker\s*(?:\?\.|\.)\s*register\s*\(|\bnew\s+(?:Serwist|Workbox)\s*\(|["'](?:virtual:pwa-register[\w/-]*|vite-plugin-pwa|@vite-pwa\/astro)["']/;
+
+/**
+ * Tells an author that their site's root service worker does not run: Core
+ * answers its address with one that unregisters itself
+ * (`retireRootServiceWorker`), because it could intercept `/__morph`.
+ */
+export function rootServiceWorkerWarnings(
+  files: readonly Readonly<{ path: string; content: string }>[],
+): readonly NativeBuildWarning[] {
+  const file = files.find(
+    ({ path, content }) =>
+      SERVICE_WORKER_FILE.test(path) && SERVICE_WORKER_USE.test(content),
+  );
+  return file
+    ? [
+        {
+          code: "NATIVE_SERVICE_WORKER_NOT_RUN",
+          path: file.path,
+          message: `This site registers a service worker (${file.path}). Morph does not run one at the site's root yet, so offline pages, push messages and its own caching do not work. The rest of the site does.`,
+        },
+      ]
+    : [];
+}

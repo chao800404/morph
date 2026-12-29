@@ -220,6 +220,58 @@ export const THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT =
   "morph:storefront-preview-before-hmr-reload";
 
 /**
+ * Browser source that applies an HMR payload without taking a stylesheet link
+ * away from React.
+ *
+ * For a changed stylesheet Vite's client puts a copy of its `<link>` beside it
+ * and removes the original. A `<link>` a page renders without `precedence` is
+ * React's own node, and React throws `NotFoundError` from `removeChild` when it
+ * later unmounts it, which leaves the page blank. That happens at once for a
+ * stylesheet imported with `?url`: the same change gives its importer a new
+ * address to render. So such a link keeps its node and takes the new address
+ * in place; browsers keep the old rules until the new ones have loaded. Every
+ * other update goes to Vite's own handler.
+ */
+export const REACT_OWNED_STYLESHEET_UPDATE_SOURCE = `async function morphApplyHmrPayload(payload, handleMessage) {
+  if (payload?.type !== "update" || typeof document === "undefined") return handleMessage(payload);
+  const bare = (url) => {
+    const parsed = new URL(url, location.href);
+    return parsed.origin + parsed.pathname;
+  };
+  const kept = [];
+  const updates = payload.updates.filter((update) => {
+    if (update.type !== "css-update") return true;
+    const path = update.path.split(/[?#]/)[0];
+    const link = Array.from(document.querySelectorAll("link")).find(
+      (element) =>
+        element.href &&
+        bare(element.href).endsWith(path) &&
+        Object.keys(element).some((key) => key.startsWith("__reactFiber$")),
+    );
+    if (!link) return true;
+    kept.push(new Promise((resolve) => {
+      // React may put its own new link in place of this one first; a link
+      // that is no longer in the page never loads.
+      const watch = setInterval(() => { if (!link.isConnected) done(); }, 50);
+      const done = () => {
+        clearInterval(watch);
+        link.removeEventListener("load", done);
+        link.removeEventListener("error", done);
+        resolve();
+      };
+      link.addEventListener("load", done);
+      link.addEventListener("error", done);
+      const url = new URL(link.href);
+      url.searchParams.set("t", String(update.timestamp));
+      link.href = url.href;
+    }));
+    return false;
+  });
+  await handleMessage(kept.length === 0 ? payload : { ...payload, updates });
+  await Promise.all(kept);
+}`;
+
+/**
  * Source of the Live Preview's HTTP HMR relay, a Vite plugin object
  * expression for a generated config.
  *
@@ -394,7 +446,8 @@ export function previewHttpHmrPluginSource(): string {
       code: code
         .replace(
           connect,
-          "globalThis.__morphApplyViteHmrPayload = (payload) => handleMessage(payload);",
+          ${JSON.stringify(REACT_OWNED_STYLESHEET_UPDATE_SOURCE)} +
+            "\\nglobalThis.__morphApplyViteHmrPayload = (payload) => morphApplyHmrPayload(payload, handleMessage);",
         )
         .replace(
           reload,

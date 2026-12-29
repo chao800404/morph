@@ -22,7 +22,7 @@ export type DeployTarget = Readonly<{
   /**
    * Present, and only ever `"staging"`, on a target that states it is a
    * staging deployment. The staging-only vars (`MORPH_DEPLOY_STAGE`,
-   * `MORPH_ASTRO_THEMES`) are refused in the config of a target without it
+   * `MORPH_ASTRO_THEMES`, `MORPH_NATIVE_START_BUILD`) are refused in the config of a target without it
    * (`deploy-config-guard`). It names the deployment's stage, not a Wrangler
    * environment: `environment` stays `"production"`.
    */

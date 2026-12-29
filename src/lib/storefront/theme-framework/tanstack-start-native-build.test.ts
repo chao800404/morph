@@ -726,3 +726,18 @@ it("seals only the source's Worker-first routes, never a build override", async 
   expect(accepted.metadata?.runWorkerFirst).toEqual(["/content/*"]);
   await expect(collectNativeStartArtifact(outputs, NONCE, [])).rejects.toThrow("NATIVE_WRANGLER_ASSET_ROUTING");
 });
+
+it("expands a local Bun script and keeps the final check after Vite", () => {
+  const scripts = { build:"bun generate --published && vite build && bun scripts/check/main.ts", generate:"bun src/cli.ts" };
+  expect(planNativeStartBuild(project({ "package.json": JSON.stringify({ scripts }), "src/cli.ts":"export {}", "scripts/check/main.ts":"export {}" }))).toMatchObject({
+    ok:true,authorSteps:{ before:[["bun","src/cli.ts","--published"]],after:[["bun","scripts/check/main.ts"]] }
+  });
+});
+
+it("still builds a site whose build script it cannot read whole, and says so", () => {
+  const scripts = { build: "wrangler types && vite build" };
+  const plan = planNativeStartBuild(project({ "package.json": JSON.stringify({ scripts }) }));
+  if (!plan.ok) throw new Error(plan.message);
+  expect(plan.authorSteps).toBeUndefined();
+  expect(plan.warnings?.map((w) => w.code)).toContain("NATIVE_BUILD_STEPS_NOT_RUN");
+});
