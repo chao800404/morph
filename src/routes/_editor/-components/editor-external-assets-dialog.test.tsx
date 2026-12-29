@@ -159,6 +159,8 @@ describe("EditorExternalAssetsDialog", () => {
     });
     fireEvent.click(refreshBtn);
     await screen.findByText(/updated elsewhere/i);
+    // The next confirmation is of the list as it is now.
+    await waitFor(() => expect(mocks.inspect).toHaveBeenCalledTimes(2));
   });
 
   it("surfaces additional origins discovered in font stylesheets before committing", async () => {

@@ -175,6 +175,10 @@ export function EditorExternalAssetsDialog({
     onSuccess: (res, mode) => {
       if (!res.success || !res.data) {
         setActionError(res.message || "Could not save external assets.");
+        // What was refused may be out of date: show what there is to confirm now.
+        void queryClient.invalidateQueries({
+          queryKey: externalAssetsQueryKey(storefrontId, themeId),
+        });
         return;
       }
       const data = res.data;

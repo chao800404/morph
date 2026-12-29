@@ -259,16 +259,24 @@ export function createBuildContainerExternalAssetAcquirer(options: Readonly<{
         containerExecMs,
       };
     } finally {
-      const teardown = session.destroy?.();
-      if (teardown && options.keepAlive) {
-        options.keepAlive(
-          teardown.catch((error: unknown) =>
-            console.error("External asset container teardown failed", error),
+      // A teardown that fails is asked once more and never decides the
+      // answer. Past that the container's own idle alarm stops it
+      // (container-object.ts).
+      const destroy = async () => session.destroy?.();
+      const teardown = destroy()
+        .catch(destroy)
+        .catch((error: unknown) =>
+          console.error(
+            JSON.stringify({
+              scope: "storefront.external-assets.container",
+              action: "teardown-failed",
+              themeId: req.themeId,
+              reason: error instanceof Error ? error.message : String(error),
+            }),
           ),
         );
-      } else {
-        await teardown;
-      }
+      if (options.keepAlive) options.keepAlive(teardown);
+      else await teardown;
     }
   };
 }
