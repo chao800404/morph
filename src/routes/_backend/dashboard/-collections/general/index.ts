@@ -18,6 +18,7 @@ const StoreEditPendingView = createRouteSurfacePendingView(4);
 const DomainsIndexPendingView = createCollectionIndexPendingView(4);
 const DomainCreatePendingView = createRouteSurfacePendingView(1);
 const SiteResourcesIndexPendingView = createCollectionIndexPendingView(5);
+const UsageIndexPendingView = createCollectionIndexPendingView(3);
 const UsersIndexPendingView = createCollectionIndexPendingView(5);
 const UserInvitePendingView = createRouteSurfacePendingView(2);
 const UserEditPendingView = createRouteSurfacePendingView(6);
@@ -326,6 +327,23 @@ export const General: CollectionGroup = {
           const { storefrontSiteBindingQueries } =
             await import("@queries/storefront-site-binding.queries");
           void queryClient.prefetchQuery(storefrontSiteBindingQueries.list());
+        },
+      },
+    },
+    {
+      title: "Usage & costs",
+      slug: "usage",
+      icon: "ChartColumn",
+      label: "Usage & costs",
+      index: {
+        view: lazyView(() => import("@views/settings/usage")),
+        pendingView: UsageIndexPendingView,
+        prefetch: async ({ queryClient }: CollectionLoadContext) => {
+          const { cloudflareUsageQueries } =
+            await import("@queries/cloudflare-usage.queries");
+          void queryClient.prefetchQuery(
+            cloudflareUsageQueries.period("current"),
+          );
         },
       },
     },
