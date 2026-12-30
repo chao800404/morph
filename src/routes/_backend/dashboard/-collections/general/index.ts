@@ -19,7 +19,6 @@ const DomainsIndexPendingView = createCollectionIndexPendingView(4);
 const DomainCreatePendingView = createRouteSurfacePendingView(1);
 const SiteResourcesIndexPendingView = createCollectionIndexPendingView(5);
 const ExternalHostsIndexPendingView = createCollectionIndexPendingView(2);
-const GoogleIndexPendingView = createCollectionIndexPendingView(2);
 const UsageIndexPendingView = createCollectionIndexPendingView(3);
 const UsersIndexPendingView = createCollectionIndexPendingView(5);
 const UserInvitePendingView = createRouteSurfacePendingView(2);
@@ -344,21 +343,6 @@ export const General: CollectionGroup = {
           const { storefrontSiteBindingQueries } =
             await import("@queries/storefront-site-binding.queries");
           void queryClient.prefetchQuery(storefrontSiteBindingQueries.list());
-        },
-      },
-    },
-    {
-      title: "Google",
-      slug: "google",
-      icon: "ChartLine",
-      label: "Google",
-      index: {
-        view: lazyView(() => import("@views/settings/google")),
-        pendingView: GoogleIndexPendingView,
-        prefetch: async ({ queryClient }: CollectionLoadContext) => {
-          const { googleInsightsQueries } =
-            await import("@queries/google-insights.queries");
-          void queryClient.prefetchQuery(googleInsightsQueries.current());
         },
       },
     },

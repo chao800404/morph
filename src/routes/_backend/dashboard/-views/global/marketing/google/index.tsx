@@ -24,7 +24,7 @@ import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { GoogleSetup } from "./google-setup";
 
-/** Settings > Google: connecting it, and what each product answers. */
+/** Marketing > Google: connecting it, and what each product answers. */
 export default function GoogleView() {
   const client = useQueryClient();
   const query = useQuery(googleInsightsQueries.current());

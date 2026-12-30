@@ -43,7 +43,7 @@ import {
 } from "../public-origin";
 
 /**
- * Settings > Google and the dashboard's traffic card. No answer here holds the
+ * Marketing > Google and the dashboard's traffic card. No answer here holds the
  * client secret or a token.
  */
 

@@ -122,7 +122,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", google);
 });
 
-describe("Settings > Google", () => {
+describe("Marketing > Google", () => {
   it("is for administrators, every part of it", () => {
     expect(spies.middleware).toEqual(Array(5).fill("admin-only"));
   });
