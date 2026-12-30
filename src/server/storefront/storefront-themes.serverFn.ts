@@ -938,6 +938,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                             storefrontId: data.storefrontId,
                             release: { ...target, themeId: data.themeId },
                             headers: trial.headers,
+                            proofPath: trial.proofPath,
                           }),
                         ),
                     }),

@@ -61,6 +61,12 @@ export type ThemeWorkerDeploymentResult =
 export type ThemeWorkerTrial = Readonly<{
   /** Sent on a service binding request, it is answered by the new version. */
   headers: Readonly<Record<string, string>>;
+  /**
+   * A path only this version answers. Until the version has arrived the live
+   * one answers in its place without saying so, and has no such file. Absent
+   * when the build has no file to serve there.
+   */
+  proofPath?: string;
   /** Takes the version off again. Not needed before `activate`. */
   close(): Promise<void>;
 }>;

@@ -194,7 +194,7 @@ describe("the container Build Preview transport", () => {
     expect(commands.at(-1)).toBe(
       `/opt/morph-platform/node_modules/.bin/wrangler dev --config /workspace/build-preview/server/wrangler.json --ip 0.0.0.0 --port ${BUILD_PREVIEW_CONTAINER_PORT} --show-interactive-dev-session=false`,
     );
-    expect(session.setSleepAfter).toHaveBeenCalledWith("10m");
+    expect(session.setSleepAfter).toHaveBeenCalledWith("3m");
   });
 
   it("gives the process nothing of Morph's environment", async () => {
@@ -228,7 +228,7 @@ describe("the container Build Preview transport", () => {
       BUILD_PREVIEW_CONTAINER_PORT,
       { mode: "tcp", timeout: 1_000 },
     );
-    expect(session.setSleepAfter).toHaveBeenCalledWith("10m");
+    expect(session.setSleepAfter).toHaveBeenCalledWith("3m");
   });
 
   it("names the cause from the process's own logs when it fails", async () => {

@@ -505,11 +505,16 @@ function uploadPlacement(
   return { placement: { mode: targeted ? "targeted" : "smart", ...place } };
 }
 
+/** Under it, each version serves one file at its own build's name. */
+const VERSION_PROOF_ROOT = "/__morph_version/";
+
 export function buildDirectUploadWorkerMetadata(
   plan: ThemeWorkerDeploymentPlan,
   options: {
     buildMatch?: WranglerDeployBuildMatch;
     assetsJwt?: string;
+    /** Answered by the asset layer even where the Worker runs first. */
+    versionProofPath?: string;
     secretValues?: ReadonlyMap<string, string> | null;
   } = {},
 ): {
@@ -631,7 +636,11 @@ export function buildDirectUploadWorkerMetadata(
                 : svgIsolationHeadersFile(),
               ...(plan.staticRedirects ? { _redirects: plan.staticRedirects } : {}),
               ...(plan.notFoundHandling ? { not_found_handling: plan.notFoundHandling } : {}),
-              ...(options.buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? { run_worker_first: plan.runWorkerFirst } : {}),
+              ...(options.buildMatch ? { run_worker_first: true } : plan.runWorkerFirst ? {
+                    run_worker_first: options.versionProofPath
+                      ? [...plan.runWorkerFirst, `!${options.versionProofPath}`]
+                      : plan.runWorkerFirst,
+                  } : {}),
             },
           },
         }
@@ -1608,6 +1617,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       initMs = Date.now() - initStart;
 
       let assetsJwt: string | undefined;
+      let versionProofPath: string | undefined;
       if (request.plan.assets.length > 0) {
         const cfManifest: Record<string, { hash: string; size: number }> =
           Object.create(null);
@@ -1682,6 +1692,20 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           if (!prior) {
             byHash.set(hash, { asset, key, sizeBytes, sha256 });
           }
+        }
+
+        // The build's own path for a file it already has, so nothing more is
+        // uploaded. Not HTML, which a site may answer an unknown address with.
+        // The build match module must see every request, so it takes none.
+        const proof = `${VERSION_PROOF_ROOT}${request.themeBuildId}`;
+        const proofFile = buildMatch
+          ? undefined
+          : request.plan.assets.find(
+              (asset) => !/^text\/html\b/i.test(asset.contentType),
+            );
+        if (proofFile && isValidServedAssetPath(proof) && !(proof in cfManifest)) {
+          cfManifest[proof] = cfManifest[proofFile.servedPath]!;
+          versionProofPath = proof;
         }
 
         const sessionStart = Date.now();
@@ -1805,6 +1829,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         {
           buildMatch,
           assetsJwt,
+          versionProofPath,
           secretValues,
         },
       );
@@ -1896,6 +1921,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
             headers: {
               "Cloudflare-Workers-Version-Overrides": `${scriptName}="${versionId}"`,
             },
+            ...(versionProofPath ? { proofPath: versionProofPath } : {}),
             close: async () => {
               try {
                 await deployVersions([live]);

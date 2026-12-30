@@ -545,7 +545,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         `${result.message}${said ? `: ${said.slice(-600)}` : ""}`,
       );
     }
-    await session.setSleepAfter?.(this.options.sleepAfter ?? "10m");
+    await session.setSleepAfter?.(this.options.sleepAfter ?? "3m");
     (this.options.log ?? ((line: string) => console.info(line)))(
       `[build-preview-start] ${JSON.stringify({
         buildId: input.artifact.buildId,

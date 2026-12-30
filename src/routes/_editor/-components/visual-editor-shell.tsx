@@ -2598,6 +2598,8 @@ export function VisualEditorShell({
     (confirmDestructiveSiteMigrations?: string) => Promise<void>
   >(async () => {});
   const publishMutation = useMutation({
+    // An earlier refusal says nothing about what is being published now.
+    onMutate: () => void toast.dismiss("publish-failing-pages"),
     mutationFn: (variables: {
       templateId: string;
       sourceRevisionId?: string;

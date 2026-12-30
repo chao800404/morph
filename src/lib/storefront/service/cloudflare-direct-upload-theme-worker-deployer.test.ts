@@ -1606,6 +1606,57 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     ]);
   });
 
+  it("gives a version a path the live one does not have, even where the Worker runs first", async () => {
+    const serverBytes = toBytes("export default {};");
+    const appBytes = toBytes("console.log('same as before');");
+    const cf = createStatefulMockCloudflare();
+    cf.state.serviceCreated = true;
+    cf.state.deployments = [
+      { versions: [{ version_id: "ver-live", percentage: 100 }] },
+    ];
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+    const prepared = await new CloudflareDirectUploadThemeWorkerDeployer({
+      r2Bucket: bucket,
+      credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+      fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+    }).prepare({
+      plan: { ...makePlan(), runWorkerFirst: ["/*"] },
+      manifest: makeManifest("bld-1", [
+        { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+        { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+      ]),
+      artifactPrefix: PREFIX,
+      storefrontId: "sf-1",
+      releaseId: "rel-1",
+      themeBuildId: "bld-1",
+    });
+    if (!prepared.success) throw new Error(prepared.message);
+
+    const proofPath = "/__morph_version/bld-1";
+    expect((await prepared.openTrial!())!.proofPath).toBe(proofPath);
+    const calls = cf.fetchImpl.mock.calls as unknown as [string, RequestInit][];
+    const session = calls.find(([url]) =>
+      String(url).endsWith("/assets-upload-session"),
+    )!;
+    const { manifest } = JSON.parse(String(session[1].body)) as {
+      manifest: Record<string, unknown>;
+    };
+    expect(manifest[proofPath]).toEqual(manifest["/assets/app.js"]);
+    const upload = calls.find(
+      ([url, init]) => String(url).endsWith("/versions") && init?.method === "POST",
+    )!;
+    const metadata = JSON.parse(
+      String((upload[1].body as FormData).get("metadata")),
+    ) as { assets: { config: { run_worker_first: string[] } } };
+    expect(metadata.assets.config.run_worker_first).toEqual([
+      "/*",
+      `!${proofPath}`,
+    ]);
+  });
+
   it("puts the first deploy's stub, which serves at once, only after the switch begins", async () => {
     const serverBytes = toBytes("export default {};");
     const appBytes = toBytes("console.log('first');");
