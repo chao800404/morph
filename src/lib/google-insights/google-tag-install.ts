@@ -64,7 +64,11 @@ export function readGoogleTagState(
     others,
     policies,
     events: [...events].sort(),
-    unread: unread.filter((path) => RUNS.test(path) && !NOT_SITE.test(path)),
+    unread: unread.filter(
+      (path) =>
+        // What `public/` holds is a library's more often than the site's.
+        RUNS.test(path) && !NOT_SITE.test(path) && !path.startsWith("public/"),
+    ),
   };
 }
 

@@ -62,6 +62,8 @@ export function GoogleTagCard({
   const query = useQuery(googleTagQueries.current());
   const [editing, setEditing] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
+  // Apart from what is shown, so closing does not empty it first.
+  const [reviewing, setReviewing] = useState(false);
   const plan = useMutation({
     mutationFn: (settings: GoogleTagSettings | null) =>
       planGoogleTag({ data: { settings } }),
@@ -69,7 +71,10 @@ export function GoogleTagCard({
       if (!result.success) toast.error(result.message);
       else if (result.data.changes.length === 0)
         toast.info("Nothing to change.");
-      else setReview({ ...result.data, settings });
+      else {
+        setReview({ ...result.data, settings });
+        setReviewing(true);
+      }
     },
     onError: () => toast.error("Could not read the site's code."),
   });
@@ -79,7 +84,7 @@ export function GoogleTagCard({
         data: { settings, themeId, expectedSourceGeneration: sourceGeneration },
       }),
     onSuccess: (result) => {
-      setReview(null);
+      setReviewing(false);
       if (!result.success) {
         toast.error(result.message);
         return;
@@ -181,9 +186,9 @@ export function GoogleTagCard({
         ) : null}
       </CardContent>
       <Dialog
-        open={review !== null}
+        open={reviewing}
         onOpenChange={(open) => {
-          if (!open && !apply.isPending) setReview(null);
+          if (!open && !apply.isPending) setReviewing(false);
         }}
       >
         <DialogContent className="sm:max-w-3xl">
@@ -205,7 +210,7 @@ export function GoogleTagCard({
             <Button
               variant="outline"
               disabled={apply.isPending}
-              onClick={() => setReview(null)}
+              onClick={() => setReviewing(false)}
             >
               Cancel
             </Button>
@@ -268,7 +273,8 @@ function TagForm({
           onChange={(event) => set({ id: event.target.value })}
         />
       </div>
-      <div className="flex items-center gap-2">
+      {/* The switch's hidden checkbox is placed within this. */}
+      <div className="relative flex items-center gap-2">
         <Switch
           id="google-tag-ask"
           checked={draft.askFirst}
