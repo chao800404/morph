@@ -17,6 +17,7 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import {
+  checkKeptWorkerSettings,
   declareNativeWranglerSiteBindings,
   normalizeWranglerEnvironments,
   refuseNativeBuild,
@@ -68,7 +69,11 @@ export type PagesFunctionsMetadata = Readonly<{
   siteBindings: SiteBindingDeclaration;
   protectedRoutes: readonly PagesProtectedRoute[];
   detectedRuntimeSecrets: readonly string[];
+  /** The Worker settings the project decides, as its config writes them. */
+  settings?: Readonly<Record<string, unknown>>;
 }>;
+
+const PROJECT_SETTINGS = ["vars", "observability", "placement"] as const;
 
 export type PagesFunctionsDetection =
   | Readonly<{ kind: "none" }>
@@ -515,6 +520,9 @@ export function detectPagesFunctionsProject(
     }
   }
 
+  const refusedSetting = checkKeptWorkerSettings(normalized, configFile);
+  if (refusedSetting) return { kind: "refused", refusal: refusedSetting };
+
   const site = declareNativeWranglerSiteBindings(normalized, configFile);
   if (!site.ok) {
     return {
@@ -577,6 +585,11 @@ export function detectPagesFunctionsProject(
       siteBindings: site.declaration,
       protectedRoutes: audit.protectedRoutes,
       detectedRuntimeSecrets: audit.detectedRuntimeSecrets,
+      settings: Object.fromEntries(
+        PROJECT_SETTINGS.flatMap((key) =>
+          normalized[key] === undefined ? [] : [[key, normalized[key]]],
+        ),
+      ),
     },
     compileArgs: buildPagesFunctionsCompileArgs(compatibilityDate, compatibilityFlags),
     warnings,
@@ -711,6 +724,7 @@ export async function collectPagesFunctionsArtifact(
   // Emitted Worker config carries NO raw bindings (Morph injects isolated
   // bindings from `siteBindings` at deploy / local preview time).
   const emittedWorkerConfig = {
+    ...metadata.settings,
     main: "entry.mjs",
     compatibility_date: metadata.compatibilityDate,
     compatibility_flags: [...metadata.compatibilityFlags],

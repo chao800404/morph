@@ -199,6 +199,8 @@ export const ASTRO_PREVIEW_DEV_SERVER = {
     // Workspace-relative: the dev server runs in the workspace root.
     CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: ASTRO_PREVIEW_WRANGLER_PATH,
     ASTRO_TELEMETRY_DISABLED: "1",
+    // Not the site's request: it would ask the admin to allow npm's registry.
+    ASTRO_DISABLE_UPDATE_CHECK: "true",
   },
 } as const;
 

@@ -109,7 +109,14 @@ export async function readCloudflareUsage(
     const rows = await ask(`billable-usage${range}`, z.array(usageRowSchema));
     return summarized(rows.filter((row) => row.ChargePeriodStart.slice(0, 10) < to));
   }
-  return summarized(await ask("billable-usage", z.array(usageRowSchema)));
+  // Without dates Cloudflare answers with the period before as well.
+  const rows = await ask("billable-usage", z.array(usageRowSchema));
+  const latest = Math.max(
+    ...rows.map((row) => Date.parse(row.BillingPeriodStart)),
+  );
+  return summarized(
+    rows.filter((row) => Date.parse(row.BillingPeriodStart) === latest),
+  );
 
   async function summarized(rows: z.infer<typeof usageRowSchema>[]) {
     const usage: CloudflareUsage = {

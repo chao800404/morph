@@ -592,6 +592,8 @@ describe("the site's D1 migrations in an Astro Live Preview", () => {
     expect(ASTRO_PREVIEW_DEV_SERVER.env).toEqual({
       CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: ASTRO_PREVIEW_WRANGLER_PATH,
       ASTRO_TELEMETRY_DISABLED: "1",
+      // Its own version lookup would be listed as a host the site asked for.
+      ASTRO_DISABLE_UPDATE_CHECK: "true",
     });
   });
 });

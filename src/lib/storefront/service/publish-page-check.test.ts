@@ -66,6 +66,22 @@ describe("pagesToCheck", () => {
     ).toEqual(["/", "/about"]);
   });
 
+  it("asks for prerendered pages too when the site's code runs before them", () => {
+    const files = [
+      "runtime/client/index.html",
+      "runtime/client/about.html",
+      "runtime/client/blog/index.html",
+      "runtime/client/404.html",
+      "runtime/client/app.js",
+    ];
+    expect(
+      pagesToCheck({
+        manifest: manifest(files, { runWorkerFirst: ["/*"] }),
+      }),
+    ).toEqual(["/", "/about", "/blog"]);
+    expect(pagesToCheck({ manifest: manifest(files) })).toEqual(["/"]);
+  });
+
   it("samples a large site", () => {
     const many = Array.from({ length: 50 }, (_, i) => ({ path: `/p${i}` }));
     expect(

@@ -56,7 +56,13 @@ export function pagesToCheck(build: BuildFacts): string[] {
     registered.ok ? registered.pages.map((page) => page.path) : [],
   );
   const guarded = manifest.runtime?.protectedRoutes ?? [];
-  return [...new Set(["/", ...fixedPages(build.routeManifestJson)])]
+  return [
+    ...new Set([
+      "/",
+      ...fixedPages(build.routeManifestJson),
+      ...prerenderedPages(manifest),
+    ]),
+  ]
     .filter(
       (path) =>
         !ERROR_PAGES.has(path) &&
@@ -65,6 +71,26 @@ export function pagesToCheck(build: BuildFacts): string[] {
         !(build.staffPaths?.length && protectedPath(path, build.staffPaths)),
     )
     .slice(0, PUBLISH_CHECKED_PAGES_MAX);
+}
+
+/**
+ * The HTML files of a build whose Worker answers before its files do (Pages
+ * Functions): the site's own code runs on those pages too.
+ */
+function prerenderedPages(manifest: CanonicalThemeBuildManifest): string[] {
+  const directory = manifest.runtime?.clientAssetsDirectory;
+  if (!directory || !manifest.runtime?.runWorkerFirst) return [];
+  const root = `${directory}/`;
+  return manifest.files.flatMap(({ path }) =>
+    path.startsWith(root) && path.endsWith(".html")
+      ? [
+          `/${path.slice(root.length, -".html".length)}`.replace(
+            /\/index$/,
+            "",
+          ) || "/",
+        ]
+      : [],
+  );
 }
 
 function fixedPages(routeManifestJson: string | null | undefined): string[] {
