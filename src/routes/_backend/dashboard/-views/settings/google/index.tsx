@@ -196,7 +196,7 @@ const SetupSteps = () => (
             params={{ slug: "secrets" }}
             className="underline underline-offset-4"
           >
-            Secrets
+            Saved secrets
           </Link>
           , add the whole content of the file as <code>{GOOGLE_KEY_NAME}</code>,
           used by Morph.

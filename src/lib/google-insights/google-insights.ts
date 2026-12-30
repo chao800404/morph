@@ -5,7 +5,7 @@ import { z } from "zod";
  * Console), read with a service account the merchant creates. Client-safe.
  */
 
-/** The name the service account's JSON key is kept under in Settings > Secrets. */
+/** The name the service account's JSON key is kept under in Settings > Saved secrets. */
 export const GOOGLE_KEY_NAME = "GOOGLE_SERVICE_ACCOUNT_KEY";
 
 /** Days a report covers, and the days before them it is compared with. */

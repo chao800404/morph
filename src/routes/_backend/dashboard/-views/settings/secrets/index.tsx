@@ -123,8 +123,8 @@ export default function Secrets() {
       {/* The live site still runs older values of secrets it declares. */}
       <SiteSecretRedeployNotice />
       <DataTableCard
-        label="Secrets"
-        description="API keys and other secret values are stored encrypted. They can only be written, replaced or cleared, and only the last 4 characters are shown. Previews never receive any secret."
+        label="Saved secrets"
+        description="Keys of other services that Morph or the site connects to, such as Google or Cloudflare, stored encrypted. They can only be written, replaced or cleared, and only the last 4 characters are shown. Previews never receive any secret."
         headerActions={<CollectionCreateButton slug="secrets" scope="settings" />}
         columns={columns}
         rows={rows}

@@ -6,7 +6,7 @@ import { z } from "zod";
  * a fixed price are not in it. Client-safe.
  */
 
-/** The name the account's billing token is kept under in Settings > Secrets. */
+/** The name the account's billing token is kept under in Settings > Saved secrets. */
 export const CLOUDFLARE_BILLING_TOKEN_NAME = "CLOUDFLARE_BILLING_API_TOKEN";
 
 export const USAGE_PERIODS = ["current", "previous"] as const;

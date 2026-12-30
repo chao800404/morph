@@ -223,10 +223,10 @@ export const General: CollectionGroup = {
   title: "General",
   collections: [
     {
-      title: "Secret API keys",
+      title: "Admin API keys",
       slug: "secret-api-keys",
       icon: "KeyRound",
-      label: "Secret API keys",
+      label: "Admin API keys",
       index: {
         view: lazyView(() => import("@views/settings/secret-api-keys")),
         pendingView: SecretApiKeysIndexPendingView,
@@ -297,10 +297,10 @@ export const General: CollectionGroup = {
       },
     },
     {
-      title: "Secrets",
+      title: "Saved secrets",
       slug: "secrets",
       icon: "LockKeyhole",
-      label: "Secrets",
+      label: "Saved secrets",
       index: {
         view: lazyView(() => import("@views/settings/secrets")),
         pendingView: SecretsIndexPendingView,

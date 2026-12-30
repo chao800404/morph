@@ -14,15 +14,15 @@ export const listSecretApiKeys = createServerFn({ method: "GET" })
   .middleware([commerceAdminMiddleware])
   .handler(async ({ context }) => {
     try {
-      return ok("Secret API keys fetched", {
+      return ok("Admin API keys fetched", {
         keys: await apiKeyDal.listSecret(context.user.id),
       });
     } catch (error) {
       return failure(
-        "List secret API keys error",
+        "List Admin API keys error",
         error,
         "LIST_FAILED",
-        "Failed to fetch secret API keys",
+        "Failed to fetch Admin API keys",
       );
     }
   });
@@ -40,7 +40,7 @@ export const createSecretApiKeyAction = createServerFn({ method: "POST" })
       });
       if (!result.success) return result;
       return ok(
-        "Secret API key created. Copy it now; it cannot be shown again.",
+        "Admin API key created. Copy it now; it cannot be shown again.",
         {
           id: result.data.id,
           token: result.data.token,
@@ -49,10 +49,10 @@ export const createSecretApiKeyAction = createServerFn({ method: "POST" })
       );
     } catch (error) {
       return failure(
-        "Create secret API key error",
+        "Create Admin API key error",
         error,
         "CREATE_FAILED",
-        "Failed to create secret API key",
+        "Failed to create Admin API key",
       );
     }
   });
@@ -72,16 +72,16 @@ export const updateSecretApiKeyTitle = createServerFn({ method: "POST" })
         expectedType: "secret",
       });
       return result.success
-        ? ok("Secret API key updated", { id: input.data.id })
-        : fail("Secret API key not found", {
+        ? ok("Admin API key updated", { id: input.data.id })
+        : fail("Admin API key not found", {
             error: result.error ?? "NOT_FOUND",
           });
     } catch (error) {
       return failure(
-        "Update secret API key error",
+        "Update Admin API key error",
         error,
         "UPDATE_FAILED",
-        "Failed to update secret API key",
+        "Failed to update Admin API key",
       );
     }
   });
@@ -98,16 +98,16 @@ export const revokeSecretApiKey = createServerFn({ method: "POST" })
         expectedType: "secret",
       });
       return result.success
-        ? ok("Secret API key revoked", { id: input.data.id })
-        : fail("Secret API key not found or already revoked", {
+        ? ok("Admin API key revoked", { id: input.data.id })
+        : fail("Admin API key not found or already revoked", {
             error: result.error ?? "NOT_FOUND",
           });
     } catch (error) {
       return failure(
-        "Revoke secret API key error",
+        "Revoke Admin API key error",
         error,
         "REVOKE_FAILED",
-        "Failed to revoke secret API key",
+        "Failed to revoke Admin API key",
       );
     }
   });
@@ -124,16 +124,16 @@ export const deleteRevokedSecretApiKey = createServerFn({ method: "POST" })
         expectedType: "secret",
       });
       return result.success
-        ? ok("Revoked secret API key deleted", { id: input.data.id })
-        : fail("Only revoked secret API keys can be deleted", {
+        ? ok("Revoked Admin API key deleted", { id: input.data.id })
+        : fail("Only revoked Admin API keys can be deleted", {
             error: result.error ?? "NOT_FOUND_OR_ACTIVE",
           });
     } catch (error) {
       return failure(
-        "Delete secret API key error",
+        "Delete Admin API key error",
         error,
         "DELETE_FAILED",
-        "Failed to delete secret API key",
+        "Failed to delete Admin API key",
       );
     }
   });
