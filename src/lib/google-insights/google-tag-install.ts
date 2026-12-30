@@ -39,7 +39,10 @@ export function readGoogleTagState(
   const events = new Set<string>();
   for (const { path, content } of files) {
     if (NOT_SITE.test(path) || path === GOOGLE_TAG_PATH) continue;
-    if (/content-security-policy/i.test(content) && !path.endsWith(".md")) {
+    if (
+      /content-security-policy/i.test(content) && // An answer to a program is not a page.
+      !/\.md$|(?:^|\/)api\//.test(path)
+    ) {
       policies.push(path);
     }
     if (!RUNS.test(path)) continue;

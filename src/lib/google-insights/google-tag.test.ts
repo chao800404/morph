@@ -200,6 +200,14 @@ startGoogleTag();
     ).toBe(false);
   });
 
+  it("names the files with a policy for pages", () => {
+    const content = `"Content-Security-Policy": "default-src 'self'"`;
+    const paths = ["public/_headers", "src/pages/api/file.ts", "README.md"];
+    expect(
+      readGoogleTagState(paths.map((path) => ({ path, content }))).policies,
+    ).toEqual(["public/_headers"]);
+  });
+
   it("is not removed while a config gives it another name", () => {
     const files = [
       { path: GOOGLE_TAG_PATH, content: googleTagSource(settings) },

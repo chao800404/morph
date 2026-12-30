@@ -136,7 +136,7 @@ export function GoogleTagCard({
         ) : null}
         {state?.policies.length ? (
           <p className="text-muted-foreground">
-            {`${state.policies.join(", ")} sets a Content-Security-Policy. It must allow https://www.googletagmanager.com and https://*.google-analytics.com, or browsers block the tag.`}
+            {`${state.policies.join(", ")} sets a Content-Security-Policy. If it is for pages, it must allow https://www.googletagmanager.com and https://*.google-analytics.com, or browsers block the tag.`}
           </p>
         ) : null}
         {state?.unread.length ? (
