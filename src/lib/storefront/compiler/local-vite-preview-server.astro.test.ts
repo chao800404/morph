@@ -305,6 +305,19 @@ describe.skipIf(!available)(
       );
     });
 
+    it("sends a page asked for by its file's name to its address, as the published site does", async () => {
+      const ask = (path: string) =>
+        fetch(`${origin}${path}`, {
+          redirect: "manual",
+          headers: { accept: "text/html" },
+        });
+      const moved = await ask("/about.html?from=menu");
+      expect(moved.status).toBe(307);
+      expect(moved.headers.get("location")).toBe("./about?from=menu");
+      const home = await ask("/index.html");
+      expect(home.headers.get("location")).toBe("./");
+    });
+
     it("keeps a visitor's Astro session, in a store of the preview's own", async () => {
       const set = await fetch(`${origin}/session?step=address`);
       expect(await set.text()).toContain("step=address");

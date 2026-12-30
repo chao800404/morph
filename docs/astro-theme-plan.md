@@ -1078,10 +1078,15 @@ fail-fast 與建置後檢查**各自**要被證明有效：每一個失敗情境
 - Astro 的路由登錄 `astroRouteRegistry`：從 `src/pages/` 的檔名產生，路徑是 URL 形式（中文經百分比編碼，與
   `Astro.url.pathname` 相同）；`_` 開頭不是路由。
 
-**決定：`build.format` 只支援預設的 `"directory"`。** 實測在 `"file"` 下，預先渲染頁讀取時送出的是 `/about.html`，
-而 Core 對同一頁的鍵是 `/about`。要對上就得在 Core 的正規化之外另加一條去掉 `.html` 的規則，這違反上面「同一個
-正規化函式」的要求，也會讓 `about.astro` 與 `about.html.astro` 兩條路由對應到同一個鍵。所以 `"file"` 與
-`"preserve"` 在 `astro:config:done` 以 `ASTRO_BUILD_FORMAT_UNSUPPORTED` 拒絕，訊息說明可改用預設值。
+**`build.format` 三種設定都支援（2026-12-30，取代先前只支援 `"directory"` 的決定）。** `"file"` 與 `"preserve"` 下，
+Astro 為每個寫成單一檔案的頁面在位址後固定加一次 `.html`（`core/build/common.js` 的 `getUrlForPath`），端點不加。
+所以照 Astro 的規則去掉一次就是頁面自己的位址：`about.astro` 是 `/about.html` 對 `/about`，`about.html.astro` 是
+`/about.html.html` 對 `/about.html`，兩者不會混在一起。Core 的正規化函式沒有改變，也沒有第二套鍵。
+
+- 平台的 Astro middleware（`theme-morph-sdk.ts`）依路由樣式與參數算出目前頁面的位址，`@morph/sdk/astro` 只在讀取
+  「目前這一頁」時使用；建置、執行期與 Live Preview 同一條規則。`Astro.url` 維持 Astro 給的值。
+- 不經 SDK 直接讀取的頁面，由建置的包裝標明「讀的是自己這一頁」，內容伺服器再換成頁面位址。
+- Live Preview 中以檔名開啟頁面（`/about.html`）會轉到 `/about`，與 Cloudflare 對已發布網站的做法相同。
 `trailingSlash` 三種設定都支援：讀取的 `/about/` 與 `/about` 經 Core 的函式是同一個鍵。
 
 **測試**（`astro-native-prerender*.test.ts`，以 `sandbox/toolchains/astro-7.3` 的 lockfile 安裝的工具鏈實際執行
@@ -1096,7 +1101,7 @@ fail-fast 與建置後檢查**各自**要被證明有效：每一個失敗情境
 - 紀錄：同一份紀錄以別的 nonce 讀取、工作區殘留別次建置的 stamp、少一個 stamp、多一個 stamp、沒有頁清單，
   都不通過。
 - 路徑：`trailingSlash` 為 `"ignore"`、`"always"`、`"never"` 時，首頁、`/about`、中文路徑都拿到 A；
-  `build.format` 為 `"file"`、`"preserve"` 時被拒；讀內容的動態路由（`getStaticPaths`）以
+  `build.format` 為 `"file"`、`"preserve"` 時各頁同樣拿到 A，`/about` 與 `/about.html` 分開；讀內容的動態路由（`getStaticPaths`）以
   `NATIVE_PRERENDER_PATH_NOT_SEALED` 失敗（已知缺口）。「兩個不同的路徑不會對應到同一個鍵」以單元測試涵蓋。
 - 另外試過 Theme 的 `wrangler.jsonc` 沒有 `nodejs_compat`：建置與紀錄判定都通過（包裝使用 `node:async_hooks`）。
   這是一次性的檢查，沒有寫成測試。

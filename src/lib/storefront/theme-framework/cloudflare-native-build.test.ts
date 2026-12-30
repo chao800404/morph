@@ -1061,4 +1061,13 @@ it("ignores deployment-only environments with a notice, never their resources", 
   for (const extra of [{vars:{A:"1"}},{kv_namespaces:[{binding:"A"}]},{main:"other.ts"},{account_id:"x"}]) {
     expect(plan(withEnv(extra))).toMatchObject({ok:false,code:"NATIVE_WRANGLER_ENVIRONMENTS"});
   }
+  // Said by the project's own deploy script, it is no longer a guess.
+  const named = {
+    ...withEnv({ vars: { A: "1" } }),
+    "package.json": JSON.stringify({ scripts: { deploy: "wrangler deploy --env production" } }),
+  };
+  expect(plan(named)).toMatchObject({ ok: true, notices: expect.arrayContaining([
+    expect.objectContaining({ code: "NATIVE_WRANGLER_ENVIRONMENT" }),
+  ]) });
+  expect(copyOf(named).vars).toEqual({ A: "1" });
 });

@@ -51,7 +51,7 @@
 仍有的缺口，依處理順序：
 
 1. 預覽與建置只能連到管理員核准的外部網站。核准畫面、三條連線與密鑰的佔位做法見 [`docs/approved-external-hosts.md`](docs/approved-external-hosts.md)，尚未在真實 Cloudflare 驗證。
-2. Astro 的 `build.format` 不是 `directory` 時拒絕建置；Wrangler 的 `env` 區塊只接受部署目標。
+2. Wrangler 的 `env` 區塊：Pages 專案使用 `env.production`，Workers 專案使用自己的 `build` 或 `deploy` 指令選的環境。兩者都沒說明、設定又不同時仍會拒絕，不替作者猜。Astro 的 `build.format` 三種設定都已支援。尚未在真實 Cloudflare 驗證。
 3. 編輯器還不能定位套件提供的元件，以及經程式改寫後才顯示的文字。
 4. 排程（cron）、佇列、log 目的地與 CPU 上限：會增加費用，先估價再決定。
 5. Durable Objects：有真實網站需要時才做。

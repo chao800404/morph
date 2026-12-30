@@ -27,6 +27,10 @@ import {
   type ThemeBuildOutputFile,
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
+import {
+  DEPLOY_ENV_IDENTITY_KEYS,
+  selectWranglerEnvironment,
+} from "./wrangler-environment";
 
 /**
  * The parts of a native build that belong to the Cloudflare deployment
@@ -213,8 +217,6 @@ function startWorkerDefaults(
     compatibility_flags: ["nodejs_compat"],
   });
 }
-
-const DEPLOY_ENV_IDENTITY_KEYS = new Set(["name", "workers_dev", "routes", "route"]);
 
 function canonicalReducedBindings(
   config: Readonly<Record<string, unknown>>,
@@ -411,6 +413,13 @@ export function planNativeWranglerConfig(
       `${wranglerConfigs[0]} could not be read (${error instanceof Error ? error.message : "invalid"}).`,
     );
   }
+  const environment = selectWranglerEnvironment(wrangler, {
+    file,
+    packageJson: byPath.get("package.json"),
+  });
+  if (!environment.ok) return environment;
+  wrangler = environment.config;
+  const environmentNotices = environment.notice ? [environment.notice] : [];
   if (options.contract === "start-ssr") {
     // Only deployment identities can vary. Never pick an environment or
     // silently discard bindings, code, variables or runtime options.
@@ -432,6 +441,7 @@ export function planNativeWranglerConfig(
     const notices: NativeBuildWarning[] = site.ok
       ? site.notices.map((notice) => ({ ...notice, path: file }))
       : [];
+    notices.push(...environmentNotices);
     if (deploymentOnly)
       notices.push({
         code: "NATIVE_IGNORED_DEPLOY_ENV",
@@ -488,7 +498,9 @@ export function planNativeWranglerConfig(
       path: NATIVE_WRANGLER_CONFIG_PATH,
       content: `${JSON.stringify(wrangler, null, 2)}\n`,
     },
-    ...(resources ? { notices: resources.notices } : {}),
+    ...(resources || environmentNotices.length
+      ? { notices: [...environmentNotices, ...(resources?.notices ?? [])] }
+      : {}),
   };
 }
 
@@ -614,8 +626,8 @@ const DEPLOY_TARGET = refuse(
 );
 const ENVIRONMENTS = refuse(
   "NATIVE_WRANGLER_ENVIRONMENTS",
-  "Morph deploys one Theme Worker and has no way to tell which Wrangler environment is production",
-  'Move the settings to the top level and remove "{key}"',
+  "Morph deploys one Theme Worker, and neither the build nor the deploy script says which Wrangler environment is production",
+  'Name it in package.json, as in "deploy": "wrangler deploy --env production", or move the settings to the top level and remove "{key}"',
 );
 const SECRETS = refuse(
   "NATIVE_SECRET_UNMAPPED",

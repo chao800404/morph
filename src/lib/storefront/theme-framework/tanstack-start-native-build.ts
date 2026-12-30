@@ -64,6 +64,7 @@ import {
   nativeBuildLoaderSource,
   nativeWrapperConfigSource,
 } from "./tanstack-start-native-wrapper";
+import { selectWranglerEnvironment } from "./wrangler-environment";
 
 /**
  * The compiler identity of a native Start build: the pinned Start version.
@@ -511,7 +512,8 @@ export async function collectNativeStartArtifact(
   };
   const runWorkerFirst = (worker as { assets?: { run_worker_first?: string[] } }).assets?.run_worker_first;
   const author = files.find(f => f.path === "wrangler.jsonc" || f.path === "wrangler.json");
-  const declared = author ? (parseJsonc(author.content) as { assets?: { run_worker_first?: unknown } } | null)?.assets?.run_worker_first : undefined;
+  const authored = author ? productionWranglerConfig(files, author) : null;
+  const declared = (authored?.assets as { run_worker_first?: unknown } | undefined)?.run_worker_first;
   if (JSON.stringify(runWorkerFirst) !== JSON.stringify(declared)) {
     throw new Error("NATIVE_WRANGLER_ASSET_ROUTING: emitted assets.run_worker_first differs from the source.");
   }
@@ -526,6 +528,30 @@ export async function collectNativeStartArtifact(
       ...(siteBindings ? { siteBindings } : {}),
     },
   };
+}
+
+/** The author's Wrangler config as the plan read it, environment chosen. */
+function productionWranglerConfig(
+  files: ReadonlyArray<Readonly<{ path: string; content: string }>>,
+  file: Readonly<{ path: string; content: string }>,
+): Record<string, unknown> {
+  let config: unknown;
+  try {
+    config = parseJsonc(file.content);
+  } catch {
+    config = null;
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error(
+      `NATIVE_WRANGLER_CONFIG: ${file.path} could not be read when the artifact was collected.`,
+    );
+  }
+  const selected = selectWranglerEnvironment(config as Record<string, unknown>, {
+    file: file.path,
+    packageJson: files.find((f) => f.path === "package.json")?.content,
+  });
+  if (!selected.ok) throw new Error(selected.message);
+  return selected.config;
 }
 
 /**
@@ -543,19 +569,8 @@ export function nativeStartSiteBindings(
       candidate.path === "wrangler.jsonc" || candidate.path === "wrangler.json",
   );
   if (!file) return null;
-  let config: unknown;
-  try {
-    config = parseJsonc(file.content);
-  } catch {
-    config = null;
-  }
-  if (!config || typeof config !== "object" || Array.isArray(config)) {
-    throw new Error(
-      `NATIVE_WRANGLER_CONFIG: ${file.path} could not be read when the artifact was collected.`,
-    );
-  }
   const site = declareNativeWranglerSiteBindings(
-    config as Record<string, unknown>,
+    productionWranglerConfig(files, file),
     file.path,
   );
   if (!site.ok) throw new Error(site.message);

@@ -719,7 +719,7 @@ describe.skipIf(!HAS_BOTH_SITES)("Pages Functions native Wrangler parity (Cockta
         expect(detected.metadata.siteBindings.bindings).toEqual([
           { name: "PLAYBACK_DB", type: "d1", migrationsDir: null },
         ]);
-        expect(detected.warnings.some((w) => w.code === "NATIVE_IGNORED_DEPLOY_ENV")).toBe(true);
+        expect(detected.warnings.some((w) => w.code === "NATIVE_WRANGLER_ENVIRONMENT")).toBe(true);
 
         // Compile unmodified Atlas functions/ with official Wrangler.
         await mkdir(join(workDir, ".morph"), { recursive: true });

@@ -431,6 +431,7 @@ const ADAPTER_ENTRY = ${JSON.stringify(ASTRO_PRERENDER_ENTRY)};
 const CONTENT_FILE = ${JSON.stringify(THEME_PRERENDER_CONTENT_FILE)};
 const REFUSED_READS = ${JSON.stringify(NATIVE_PRERENDER_REFUSED_READS_PATH)};
 const STAMPS = ${JSON.stringify(NATIVE_PRERENDER_STAMPS_PATH)};
+const ownPage = (req) => req.headers["x-morph-own-page"] === "1";
 const PAGES = ${JSON.stringify(NATIVE_PRERENDER_PAGES_PATH)};
 const FONTS_MANIFEST = ${JSON.stringify(NATIVE_PRERENDER_FONTS_PATH)};
 const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
@@ -480,6 +481,22 @@ const buildPrerenderFontsManifest = (${buildPrerenderFontsManifest.toString()});
 // A page path as a URL path: Astro names prerendered pages decoded ("/關於")
 // and requests them encoded, as Astro.url.pathname is.
 const pageKey = (page) => normalizeRoutePath(new URL(String(page), "http://astro.invalid").pathname);
+// Under build.format "file" or "preserve" Astro renders the page of "/about"
+// at "/about.html": one ".html" added to the address of every page it writes
+// flat (core/build/common.js, getUrlForPath), and to no endpoint. Taking that
+// one off again gives each page its own address, about.html.astro's
+// ("/about.html.html") included.
+let flatPages = false;
+let endpointRoutes = [];
+let astroSiteBase = "/";
+const pageAddress = (page) => {
+  const key = pageKey(page);
+  if (!flatPages || !key.endsWith(".html")) return key;
+  const base = astroSiteBase.replace(/\\/+$/, "");
+  const inside = base && key.startsWith(base + "/") ? key.slice(base.length) : key;
+  if (endpointRoutes.some((route) => route.patternRegex.test(inside) || route.patternRegex.test(decodeURI(inside)))) return key;
+  return inside === "/index.html" ? base || "/" : key.slice(0, -".html".length);
+};
 
 const root = fs.realpathSync(process.cwd());
 // The platform's copy of the Morph SDK (.morph/sdk/), by its exact names.
@@ -623,7 +640,7 @@ function startContentServer() {
         // shared parser; normalised again here exactly as that read is).
         const read = scopedRead === "invalid"
           ? scopedRead
-          : { ...scopedRead, path: normalizeRoutePath(scopedRead.path) };
+          : { ...scopedRead, path: ownPage(req) ? pageAddress(normalizeRoutePath(scopedRead.path)) : normalizeRoutePath(scopedRead.path) };
         const answer = read === "invalid"
           ? { refused: "PRERENDER_CONTENT_READ_INVALID: this content read cannot be answered" }
           : answerSealedScopedRead(sealed, read, "NATIVE_PRERENDER_PATH_NOT_SEALED: no static route of this build has this path");
@@ -637,7 +654,8 @@ function startContentServer() {
         res.end(JSON.stringify(storefrontContentScopedBody(read, answer.content)));
         return;
       }
-      const key = normalizeRoutePath(url.searchParams.get("path") || "/");
+      const asked = normalizeRoutePath(url.searchParams.get("path") || "/");
+      const key = ownPage(req) ? pageAddress(asked) : asked;
       const answer = answerSealedContentRead(sealed, key);
       if ("refused" in answer) {
         record(REFUSED_READS, { path: key, reason: answer.refused });
@@ -668,7 +686,7 @@ function startContentServer() {
           return;
         }
         record(STAMPS, {
-          path: pageKey(stamp.path),
+          path: pageAddress(stamp.path),
           status: stamp.status,
           reads: stamp.reads,
           failures: stamp.failures,
@@ -910,6 +928,7 @@ export function morphAstroBuild(options = {}) {
       },
       "astro:config:done": ({ config }) => {
         astroBase = typeof config.base === "string" && config.base ? config.base : "/";
+        astroSiteBase = astroBase;
         astroBuildAssets =
           config.build && typeof config.build.assets === "string" && config.build.assets
             ? config.build.assets
@@ -921,13 +940,7 @@ export function morphAstroBuild(options = {}) {
             // Keep null when unavailable; configResolved sets it from Vite client env.
           }
         }
-        // Under "file" or "preserve" a prerendered page asks for its content
-        // as "/about.html", a key Core never serves; mapping it would be a
-        // second normalisation beside Core's, so it is refused instead.
-        const format = config.build && config.build.format;
-        if (format && format !== "directory") {
-          throw new Error("ASTRO_BUILD_FORMAT_UNSUPPORTED: build.format " + JSON.stringify(format) + " is not supported yet; remove it from astro.config to use the default, \\"directory\\".");
-        }
+        flatPages = Boolean(config.build && config.build.format && config.build.format !== "directory");
       },
       "astro:route:setup": ({ route }) => {
         // A configured redirect is the Worker's to answer, with its status.
@@ -960,6 +973,7 @@ export function morphAstroBuild(options = {}) {
       },
       "astro:routes:resolved": async (resolved) => {
         endpoints = new Set(resolved.routes.filter((route) => route.type === "endpoint").map((route) => route.pattern));
+        endpointRoutes = resolved.routes.filter((route) => route.type === "endpoint" && route.patternRegex);
         redirects = new Set(resolved.routes.filter((route) => route.type === "redirect").map((route) => route.pattern));
         fallbacks = resolved.routes.flatMap((route) => route.fallbackRoutes ?? []);
         if (adapterlessStatic) {
@@ -1054,7 +1068,7 @@ export function morphAstroBuild(options = {}) {
           if (!redirect && !endpoints.has(pattern)) continue;
           for (const file of files) {
             const name = "/" + file.href.slice(dir.href.length);
-            recordPage(pageKey(redirect ? name.replace(/index\\.html$/, "") : name));
+            recordPage(redirect ? pageAddress(name.replace(/\\/index\\.html$/, "/")) : pageKey(name));
           }
         }
         // Astro names a locale's fallback pages nowhere: they are the pages
@@ -1062,8 +1076,9 @@ export function morphAstroBuild(options = {}) {
         if (fallbacks.length > 0) {
           for (const file of fs.readdirSync(dir, { recursive: true })) {
             const name = "/" + String(file).split(path.sep).join("/");
-            if (!name.endsWith("/index.html")) continue;
-            const written = name.slice(0, -"index.html".length);
+            const flat = flatPages && name.endsWith(".html") && !name.endsWith("/index.html");
+            if (!flat && !name.endsWith("/index.html")) continue;
+            const written = flat ? name.slice(0, -".html".length) + "/" : name.slice(0, -"index.html".length);
             const page = pageKey(written);
             if (recorded.has(page)) continue;
             const addresses = [written, written.slice(0, -1), encodeURI(written), encodeURI(written).slice(0, -1)];
@@ -1165,6 +1180,13 @@ function prerenderWrapperSource(contentOrigin, nodeBuild) {
 // Runs inside the prerender bundle, from the wrapper's own constants.
 function prerenderWrapper(nodeApp, localFonts) {
   const pageScope = new AsyncLocalStorage();
+  // A read of the page being rendered, by the address Astro renders it at.
+  const readingItself = (request, url, scope) => {
+    if (scope.page === null || url.searchParams.get("path") !== scope.page) return request;
+    const headers = new Headers(request.headers);
+    headers.set("x-morph-own-page", "1");
+    return new Request(request, { headers });
+  };
   const realFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async function morphPrerenderFetch(input, init) {
     const scope = pageScope.getStore();
@@ -1278,7 +1300,7 @@ function prerenderWrapper(nodeApp, localFonts) {
     scope.reads.push(read);
     let response;
     try {
-      response = await realFetch(request);
+      response = await realFetch(readingItself(request, url, scope));
     } catch (error) {
       read.outcome = "connect-failed";
       read.error = String((error && error.message) || error);
@@ -1332,7 +1354,7 @@ function prerenderWrapper(nodeApp, localFonts) {
     },
   };
   async function scoped(page, run, requestOrigin) {
-    const scope = { reads: [], blocked: [], requestOrigin };
+    const scope = { page, reads: [], blocked: [], requestOrigin };
     const response = await pageScope.run(scope, run);
     const failed = scope.reads.filter((read) => read.outcome !== "ok" && read.outcome !== "refused");
     const refused = scope.reads.filter((read) => read.outcome === "refused");

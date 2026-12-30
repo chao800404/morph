@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   THEME_MORPH_SDK_ASTRO_MIDDLEWARE,
   THEME_MORPH_SDK_MODULES,
@@ -16,16 +16,26 @@ import {
  * and the middleware are then of two loads. A draft read answered 500 "No
  * content source was configured." on staging (AstroWind, 2026-12-29).
  */
-type Middleware = {
-  onRequest<T>(context: { request: Request }, next: () => Promise<T>): Promise<T>;
+type Context = {
+  request: Request;
+  url: URL;
+  routePattern?: string;
+  params?: Record<string, string | undefined>;
 };
-type Entry = { morphForRequest(): unknown };
+type Middleware = {
+  onRequest<T>(context: Context, next: () => Promise<T>): Promise<T>;
+};
+type Entry = {
+  morphForRequest(): unknown;
+  morph: { pages: { get(path: string): Promise<unknown> } };
+};
 
 let root: string;
 const load = <T>(path: string) => import(/* @vite-ignore */ join(root, path)) as Promise<T>;
 const middleware = () => load<Middleware>(THEME_MORPH_SDK_ASTRO_MIDDLEWARE);
 const entry = () => load<Entry>(THEME_MORPH_SDK_MODULES["@morph/sdk/astro"]!);
-const context = (origin: string) => ({
+const context = (origin: string): Context => ({
+  url: new URL("https://theme.invalid/"),
   request: new Request("https://theme.invalid/", {
     headers: { "x-morph-content-origin": origin },
   }),
@@ -69,5 +79,45 @@ describe("a render whose modules were loaded at two times", () => {
     await middleware();
     const page = await entry();
     expect(() => page.morphForRequest()).toThrow("No content source was configured.");
+  });
+});
+
+describe("a page Astro serves at a file's name (build.format)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each<[string, string, Record<string, string | undefined>, string]>([
+    ["/", "/", {}, "/"],
+    ["/about", "/about", {}, "/about"],
+    ["/about/", "/about", {}, "/about/"],
+    ["/about.html", "/about", {}, "/about"],
+    ["/index.html", "/", {}, "/"],
+    ["/docs/index.html", "/docs", {}, "/docs"],
+    ["/docs/about.html", "/about", {}, "/docs/about"],
+    ["/%E9%97%9C%E6%96%BC.html", "/關於", {}, "/%E9%97%9C%E6%96%BC"],
+    ["/blog/one.html", "/blog/[slug]", { slug: "one" }, "/blog/one"],
+    ["/blog.html", "/blog/[...path]", { path: undefined }, "/blog"],
+    // Addresses of their own that end in ".html".
+    ["/about.html", "/about.html", {}, "/about.html"],
+    ["/about.html.html", "/about.html", {}, "/about.html"],
+    ["/blog/one.html", "/blog/[slug].html", { slug: "one" }, "/blog/one.html"],
+    ["/blog/one.html", "/blog/[slug]", { slug: "one.html" }, "/blog/one.html"],
+  ])("reads %s of the route %s %j as %s", async (path, routePattern, params, expected) => {
+    vi.resetModules();
+    const { onRequest } = await middleware();
+    const { morph } = await entry();
+    const asked: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      asked.push(new URL(String(input instanceof Request ? input.url : input)).searchParams.get("path"));
+      return Response.json({ slots: {}, hiddenSlots: [] });
+    });
+    await onRequest(
+      { ...context("https://draft.example"), url: new URL(path, "https://theme.invalid"), routePattern, params },
+      async () => {
+        await morph.pages.get(path);
+        await morph.pages.get("/other.html");
+      },
+    );
+    // Only the page's own address is translated, never another it names.
+    expect(asked).toEqual([expected, "/other.html"]);
   });
 });
