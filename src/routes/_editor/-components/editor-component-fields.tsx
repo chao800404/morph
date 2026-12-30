@@ -68,18 +68,36 @@ export function componentFieldsHold(
 export function EditorComponentFields({
   value,
   pages,
+  isShown = () => false,
 }: {
   value: EditorComponentFieldsValue;
   /** The Theme's pages, offered for a link. */
   pages: readonly string[];
+  /** A field the element's own already are; it is not offered twice. */
+  isShown?: (field: ComponentField) => boolean;
 }) {
   const [chosen, setChosen] = useState<number | null>(null);
   // First the component that is given the clicked text, else the nearest.
   const clicked = value.levels.findIndex(({ fields }) =>
     fields.some((field) => holds(field, value.origins)),
   );
-  const at = Math.min(chosen ?? Math.max(clicked, 0), value.levels.length - 1);
-  const level = value.levels[at]!;
+  const levels = value.levels
+    .map((level, index) => ({
+      index,
+      level,
+      fields: level.fields.filter((field) => !isShown(field)),
+    }))
+    .filter(
+      ({ level, fields }) =>
+        fields.length === level.fields.length ||
+        fields.some(({ kind }) => kind !== "code"),
+    );
+  const current =
+    levels.find(({ index }) => index === chosen) ??
+    levels.find(({ index }) => index === clicked) ??
+    levels[0];
+  if (!current) return null;
+  const { index: at, level, fields } = current;
   return (
     <div
       data-component-fields={level.name}
@@ -91,31 +109,28 @@ export function EditorComponentFields({
         aria-label="Components"
         className="flex flex-wrap items-center gap-0.5"
       >
-        {value.levels
-          .map((entry, index) => ({ entry, index }))
-          .reverse()
-          .map(({ entry, index }, place) => (
-            <span
-              key={`${entry.path}:${entry.line}:${index}`}
-              className="flex items-center gap-0.5"
+        {[...levels].reverse().map(({ level: entry, index }, place) => (
+          <span
+            key={`${entry.path}:${entry.line}:${index}`}
+            className="flex items-center gap-0.5"
+          >
+            {place > 0 ? (
+              <ChevronRight className="size-3 text-muted-foreground" />
+            ) : null}
+            <Button
+              type="button"
+              variant={index === at ? "secondary" : "ghost"}
+              size="xs"
+              aria-current={index === at ? "true" : undefined}
+              title={`${entry.path}:${entry.line}`}
+              onClick={() => setChosen(index)}
             >
-              {place > 0 ? (
-                <ChevronRight className="size-3 text-muted-foreground" />
-              ) : null}
-              <Button
-                type="button"
-                variant={index === at ? "secondary" : "ghost"}
-                size="xs"
-                aria-current={index === at ? "true" : undefined}
-                title={`${entry.path}:${entry.line}`}
-                onClick={() => setChosen(index)}
-              >
-                {entry.name}
-              </Button>
-            </span>
-          ))}
+              {entry.name}
+            </Button>
+          </span>
+        ))}
       </nav>
-      {level.fields.map((field) => (
+      {fields.map((field) => (
         <Field
           key={`${at}:${field.id}`}
           field={field}

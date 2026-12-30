@@ -152,3 +152,16 @@ it("goes to the component inside, and offers its link the pages", () => {
     [...container.querySelectorAll("option")].map((option) => option.value),
   ).toEqual(["/", "/shop"]);
 });
+
+it("does not offer again what the element's own fields already are", () => {
+  const value = setup();
+  render(
+    <EditorComponentFields
+      value={value}
+      pages={[]}
+      isShown={(field) => field.id === "url"}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "PrimaryCTA" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "title" })).toBeTruthy();
+});

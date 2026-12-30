@@ -245,6 +245,18 @@ export function EditorAstroElementFields({
           key={`components:${value.resetKey}`}
           value={components}
           pages={linkPages ?? []}
+          isShown={(field) =>
+            "text" in field &&
+            field.text.origin?.path === value.filePath &&
+            attributes.some(([name]) => {
+              const attribute = element!.attributes[name];
+              return (
+                attribute.state === "literal" &&
+                field.text.origin!.start >= attribute.nameStart &&
+                field.text.origin!.end <= attribute.end
+              );
+            })
+          }
         />
       ) : null}
     </section>

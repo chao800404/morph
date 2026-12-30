@@ -230,6 +230,21 @@ export const copy = (lang) => tables[lang];`,
   });
 });
 
+it("leaves out what only holds the page, and a use said twice", () => {
+  const source = `import { ThemeProvider } from "themes";
+import { Hero } from "../ui/Hero";
+export default () => <ThemeProvider defaultTheme="dark"><Hero title="Hi" /></ThemeProvider>;
+`;
+  const hero = `${PAGE}:${at(source, "<Hero")}@0`;
+  expect(
+    componentLevels({
+      read: (path) => (path === PAGE ? source : undefined),
+      renderPath: [hero, hero, `${PAGE}:${at(source, "<ThemeProvider")}@0`],
+      origins: [],
+    }).map(({ name }) => name),
+  ).toEqual(["Hero"]);
+});
+
 describe("the rows of a list in the source", () => {
   const listOf = (source: string) => {
     const [level] = componentLevels({

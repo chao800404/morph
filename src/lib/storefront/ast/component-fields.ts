@@ -99,6 +99,9 @@ const TECHNICAL =
 const LINK = /(?:^|[a-z_-])(?:href|url|link)$|^to$/i;
 const ADDRESS = /^(?:https?:\/\/|\/(?!\/)|#|mailto:|tel:)\S*$/i;
 
+/** Holds what is inside it, and shows nothing of its own. */
+const SHOWS_NOTHING = /(?:Provider|Context|Boundary|Suspense)$/;
+
 /** `primaryBtn` as a label: "Primary btn". */
 export function fieldLabel(name: string): string {
   const words = name
@@ -411,11 +414,17 @@ export function componentLevels(input: {
   const resolver = new Resolver(read);
   const reader = new FieldReader(resolver, read, branchesOf(origins));
   const levels: ComponentLevel[] = [];
+  const seen = new Set<string>();
   for (const [index, entry] of renderPath.entries()) {
     if (levels.length >= MAX_LEVELS) break;
-    const at = resolver.elementAt(splitEntry(entry)[0]);
+    const [location] = splitEntry(entry);
+    // A package's component inside another is said to be where that one is.
+    if (seen.has(location)) continue;
+    seen.add(location);
+    const at = resolver.elementAt(location);
     const opening = at?.element.openingElement as Node | undefined;
     if (!at || !opening || !/^[A-Z]|\./.test(tagOf(opening.name))) continue;
+    if (SHOWS_NOTHING.test(tagOf(opening.name))) continue;
     const { module } = at;
     const attributes = opening.attributes as Node[];
     // A spread may give any prop another value.
@@ -496,7 +505,7 @@ export function astroComponentLevels(input: {
 
   const levels: ComponentLevel[] = [];
   const add = (at: UseAt, fields: readonly ComponentField[]) => {
-    if (!fields.some(isEditable)) return;
+    if (!fields.some(isEditable) || SHOWS_NOTHING.test(at.use.tag)) return;
     levels.push({
       name: at.use.tag,
       path: at.path,
