@@ -47,6 +47,8 @@ export function googleSignInUrl(args: {
     state: args.state,
     // A refresh token is given with offline access, and again only on consent.
     access_type: "offline",
+    // Asking for more keeps what was allowed before.
+    include_granted_scopes: "true",
     prompt: "consent select_account",
   }).toString();
   return url.href;

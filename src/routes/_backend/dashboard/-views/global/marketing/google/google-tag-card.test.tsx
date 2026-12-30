@@ -35,6 +35,7 @@ const state = (over: object = {}) =>
     others: [],
     policies: [],
     events: [],
+    unread: [],
     ...over,
   });
 const allow = vi.fn();
@@ -60,7 +61,11 @@ it("shows what would change, and saves only after a yes", async () => {
       sourceGeneration: 3,
       changes: [
         { path: "src/google-tag.ts", before: null, after: "x\n" },
-        { path: "src/root.tsx", before: "a\n", after: "a\nstart();\n" },
+        {
+          path: "src/root.tsx",
+          before: "a\n".repeat(3000),
+          after: `${"a\n".repeat(1500)}start();\n${"a\n".repeat(1500)}`,
+        },
       ],
     }),
   );
@@ -113,7 +118,9 @@ it("asks for more permission only to create a property", async () => {
   unmount();
 
   fns.getGoogleStreams.mockResolvedValue(ok({ ...streams, canEdit: true }));
-  fns.createGoogleStream.mockResolvedValue(ok({ id: "G-NEW12345" }));
+  fns.createGoogleStream.mockResolvedValue(
+    ok({ id: "G-NEW12345", pages: true }),
+  );
   open(true);
   fireEvent.click(
     await screen.findByRole("button", { name: "Create a property" }),

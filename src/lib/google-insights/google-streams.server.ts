@@ -123,20 +123,24 @@ export async function readGoogleStreams(
   return read(await googleAsk(access, deps));
 }
 
-/**
- * A property and its web stream for the site. One of the same name without a
- * stream is an earlier attempt that stopped half way, and is finished.
- */
+export type CreatedStream =
+  /** `pages`: whether pages a router opens without loading are counted. */
+  | { id: string; pages: boolean }
+  /** The property is there and its stream is not: to be passed again. */
+  | { id: null; property: string };
+
+/** A property and its web stream for the site. */
 export async function createGoogleStream(
   args: Access & {
     account: string;
+    property: string | null;
     name: string;
     url: string;
     timeZone: string;
     currency: string;
   },
   deps: Deps = {},
-): Promise<{ id: string }> {
+): Promise<CreatedStream> {
   const ask = await googleAsk(args, deps);
   const { accounts, streams, unfinished } = await read(ask);
   if (!accounts.some(({ id }) => id === args.account)) {
@@ -152,10 +156,19 @@ export async function createGoogleStream(
       `${same.name} already has a stream for this site. Use ${same.id}.`,
     );
   }
+  if (
+    args.property &&
+    !unfinished.some(
+      ({ property, account }) =>
+        property === args.property && account === args.account,
+    )
+  ) {
+    throw new GoogleAccessError(
+      "The property begun before is not there any more. Try again.",
+    );
+  }
   const property =
-    unfinished.find(
-      ({ name, account }) => name === args.name && account === args.account,
-    )?.property ??
+    args.property ??
     (
       await ask(PRODUCT, `${ANALYTICS_ADMIN}/properties`, propertySchema, {
         parent: args.account,
@@ -164,31 +177,35 @@ export async function createGoogleStream(
         currencyCode: args.currency,
       })
     ).name;
-  const stream = await ask(
-    PRODUCT,
-    `${ANALYTICS_ADMIN}/${property}/dataStreams`,
-    streamSchema,
-    {
-      type: "WEB_DATA_STREAM",
-      displayName: args.name,
-      webStreamData: { defaultUri: args.url },
-    },
-  );
+  let stream: z.infer<typeof streamSchema>;
+  try {
+    stream = await ask(
+      PRODUCT,
+      `${ANALYTICS_ADMIN}/${property}/dataStreams`,
+      streamSchema,
+      {
+        type: "WEB_DATA_STREAM",
+        displayName: args.name,
+        webStreamData: { defaultUri: args.url },
+      },
+    );
+  } catch {
+    return { id: null, property };
+  }
   const id = stream.webStreamData?.measurementId;
   if (!id) throw new Error("answered without a measurement ID");
   try {
-    // Pages a router opens without loading are counted by this setting.
     await ask(
       PRODUCT,
-      `${ADMIN_ALPHA}/${stream.name}/enhancedMeasurementSettings?updateMask=streamEnabled,pageChangesEnabled`,
+      `${ADMIN_ALPHA}/${stream.name}/enhancedMeasurementSettings?updateMask=stream_enabled,page_changes_enabled`,
       z.unknown(),
       { streamEnabled: true, pageChangesEnabled: true },
       "PATCH",
     );
+    return { id, pages: true };
   } catch {
-    // The stream works without it; it can be turned on in Google Analytics.
+    return { id, pages: false };
   }
-  return { id };
 }
 
 const hostOf = (url: string) => {

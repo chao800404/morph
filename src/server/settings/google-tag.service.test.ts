@@ -27,7 +27,12 @@ const root = {
 };
 
 function site(files = [root]) {
-  const source = { framework: "tanstack-start", sourceGeneration: 3, files };
+  const source = {
+    framework: "tanstack-start",
+    sourceGeneration: 3,
+    files,
+    unread: [],
+  };
   const save = vi.fn(async (..._args: unknown[]) => ({}));
   const deps: GoogleTagDeps = {
     target: async () => ({ storefrontId: "s", themeId: "t" }),
@@ -151,6 +156,7 @@ describe("Google Analytics properties", () => {
   const wanted = {
     ...access,
     account: "accounts/1",
+    property: null,
     name: "My site",
     url: "https://shop.test",
     timeZone: "Asia/Taipei",
@@ -167,9 +173,10 @@ describe("Google Analytics properties", () => {
       "POST properties": { name: "properties/9" },
       "POST properties/9/dataStreams": stream,
     });
-    // The last call is refused here, and the stream still counts.
+    // Its settings are refused here, which is said.
     expect(await createGoogleStream(wanted, deps)).toEqual({
       id: "G-NEW12345",
+      pages: false,
     });
     expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST properties",
@@ -184,17 +191,27 @@ describe("Google Analytics properties", () => {
     });
   });
 
-  it("finishes a property left without a stream, and makes no second", async () => {
-    const half = google({
+  it("finishes only the property it made itself, and makes no second", async () => {
+    const answers = {
       "GET accountSummaries": summaries("properties/9"),
       "GET properties/9/dataStreams": {},
+      "POST properties": { name: "properties/10" },
       "POST properties/9/dataStreams": stream,
+    };
+    // One of the same name is somebody's; its own stream fails here.
+    const first = google(answers);
+    expect(await createGoogleStream(wanted, first.deps)).toEqual({
+      id: null,
+      property: "properties/10",
     });
-    // An empty answer object is one without streams.
-    expect(await createGoogleStream(wanted, half.deps)).toEqual({
-      id: "G-NEW12345",
-    });
-    expect(half.calls[0]!.path).toBe("properties/9/dataStreams");
+    const again = google(answers);
+    expect(
+      await createGoogleStream(
+        { ...wanted, property: "properties/9" },
+        again.deps,
+      ),
+    ).toMatchObject({ id: "G-NEW12345" });
+    expect(again.calls[0]!.path).toBe("properties/9/dataStreams");
 
     const done = google({
       "GET accountSummaries": summaries("properties/9"),

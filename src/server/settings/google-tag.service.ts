@@ -42,6 +42,8 @@ export type GoogleTagDeps = Readonly<{
       version: number;
       content: string;
     }>[];
+    /** Paths whose text is not among `files`. */
+    unread: readonly string[];
   }> | null>;
   save(
     storefrontId: string,
@@ -69,7 +71,8 @@ async function read(deps: Reading) {
 export async function readGoogleTagCore(
   deps: Reading,
 ): Promise<GoogleTagState> {
-  return readGoogleTagState((await read(deps)).source.files);
+  const { files, unread } = (await read(deps)).source;
+  return readGoogleTagState(files, unread);
 }
 
 async function plan(deps: Reading, settings: GoogleTagSettings | null) {

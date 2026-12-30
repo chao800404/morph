@@ -134,6 +134,11 @@ export function GoogleTagCard({
             {`${state.policies.join(", ")} sets a Content-Security-Policy. It must allow https://www.googletagmanager.com and https://*.google-analytics.com, or browsers block the tag.`}
           </p>
         ) : null}
+        {state?.unread.length ? (
+          <p className="text-muted-foreground">
+            {`Too large to check for a tag of its own: ${state.unread.join(", ")}.`}
+          </p>
+        ) : null}
         {installed && !editing ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
@@ -344,22 +349,41 @@ function Streams({
   const query = useQuery(googleTagQueries.streams());
   const [account, setAccount] = useState("");
   const [currency, setCurrency] = useState("USD");
+  const [begun, setBegun] = useState<{
+    account: string;
+    property: string;
+  } | null>(null);
   const create = useMutation({
     mutationFn: (from: string) =>
       createGoogleStream({
         data: {
           account: from,
+          property: begun?.account === from ? begun.property : null,
           currency,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         },
       }),
-    onSuccess: (result) => {
+    onSuccess: (result, from) => {
       if (!result.success) {
+        setBegun(null);
         toast.error(result.message);
         return;
       }
+      if (result.data.id === null) {
+        setBegun({ account: from, property: result.data.property });
+        toast.error(
+          "Google made the property but not its web stream. Create again to finish it.",
+        );
+        return;
+      }
+      setBegun(null);
       onChoose(result.data.id);
-      toast.success("Property created");
+      if (result.data.pages) toast.success("Property created");
+      else {
+        toast.warning(
+          "Property created. Turn on Enhanced measurement for its stream in Google Analytics, so every page is counted.",
+        );
+      }
       return client.invalidateQueries({
         queryKey: googleTagQueries.streams().queryKey,
       });
@@ -552,9 +576,25 @@ function near(rows: readonly LineDiffRow[]): (LineDiffRow | null)[] {
   return shown;
 }
 
+/** Compared without the lines both begin and end with, however long. */
+function changedLines(before: string, after: string): LineDiffRow[] | null {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  const most = Math.min(a.length, b.length);
+  let head = 0;
+  while (head < most && a[head] === b[head]) head += 1;
+  let tail = 0;
+  while (tail < most - head && a.at(-1 - tail) === b.at(-1 - tail)) tail += 1;
+  head = Math.max(0, head - CONTEXT - 1);
+  tail = Math.max(0, tail - CONTEXT - 1);
+  const part = (lines: string[]) =>
+    lines.slice(head, lines.length - tail).join("\n");
+  return diffLines(part(a), part(b));
+}
+
 function Change({ change }: { change: GoogleTagChange }) {
   const { path, before, after } = change;
-  const rows = diffLines(before ?? "", after ?? "");
+  const rows = changedLines(before ?? "", after ?? "");
   const what =
     before === null ? "new file" : after === null ? "removed" : "changed";
   return (

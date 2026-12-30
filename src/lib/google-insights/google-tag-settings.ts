@@ -55,6 +55,8 @@ export type GoogleTagState = Readonly<{
   policies: readonly string[];
   /** The events the source names, by click or by code. */
   events: readonly string[];
+  /** Code too large to be read here, which could hold a tag of its own. */
+  unread: readonly string[];
 }>;
 
 /** Null settings take the tag out. */
@@ -104,6 +106,11 @@ export type GoogleStreamsAnswer = Pick<
 
 export const createGoogleStreamInputSchema = z.object({
   account: z.string().regex(/^accounts\/\d+$/),
+  /** The one an attempt that stopped half way made. */
+  property: z
+    .string()
+    .regex(/^properties\/\d+$/)
+    .nullable(),
   timeZone: z.string().min(1).max(64),
   currency: z
     .string()

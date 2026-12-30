@@ -160,6 +160,60 @@ startGoogleTag();
     expect(readGoogleTagState(files).events).toEqual(["purchase"]);
   });
 
+  it.each([
+    ["start", "src/routes/__root.tsx", ROOT],
+    ["astro", "src/layouts/Base.astro", LAYOUT],
+  ])("leaves a %s file with CRLF as it was", (framework, path, content) => {
+    const files = [
+      { path, content: content.replaceAll("\n", "\r\n") },
+      { path: "src/a.tsx", content: `<a href="/google-tag">x</a>` },
+    ];
+    const installed = applied(
+      files,
+      planGoogleTag({ framework, files, settings }),
+    );
+    expect(installed[0]!.content).not.toMatch(/[^\r]\n/);
+    expect(installed[0]!.content).toContain("startGoogleTag();");
+    expect(
+      applied(installed, planGoogleTagRemoval({ framework, files: installed })),
+    ).toEqual(files);
+  });
+
+  it("writes only where code can stand", () => {
+    const root = {
+      path: "src/routes/__root.tsx",
+      content: `import { createRootRoute } from "r"; export const Route = createRootRoute({\n});\n`,
+    };
+    const after = applied(
+      [root],
+      planGoogleTag({ framework: null, files: [root], settings }),
+    )[0]!.content;
+    expect(after).toContain(
+      `startGoogleTag();\n export const Route = createRootRoute({\n});`,
+    );
+    const script = {
+      path: "src/components/Sample.astro",
+      content: `<script>const sample = '<html><body>x</body></html>'</script>`,
+    };
+    expect(
+      planGoogleTag({ framework: "astro", files: [script], settings }).ok,
+    ).toBe(false);
+  });
+
+  it("is not removed while a config gives it another name", () => {
+    const files = [
+      { path: GOOGLE_TAG_PATH, content: googleTagSource(settings) },
+      {
+        path: "tsconfig.json",
+        content: `{"compilerOptions":{"paths":{"@analytics":["./src/google-tag.ts"]}}}`,
+      },
+    ];
+    expect(planGoogleTagRemoval({ framework: null, files })).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("tsconfig.json"),
+    });
+  });
+
   it("keeps any text of the question as text", () => {
     const odd = { ...settings, message: 'A "quote"; </script>\nconst x = `1`' };
     expect(readGoogleTagSettings(googleTagSource(odd))).toEqual(odd);
@@ -176,25 +230,31 @@ it("writes an event's name as Google takes it", () => {
 });
 
 describe("the tag on a page", () => {
+  // A page takes its listeners with it; the next test is another page.
+  const listening: (() => void)[] = [];
+  let reload = vi.fn();
   const load = async (
     over: Partial<typeof settings> = {},
     host = "shop.test",
+    dev = false,
   ) => {
     const code = ts.transpile(googleTagSource({ ...settings, ...over }), {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
     });
+    reload = vi.fn();
     const module = {
       exports: {} as Record<string, (...args: unknown[]) => void>,
     };
-    new Function("module", "exports", "location", code)(
-      module,
-      module.exports,
-      {
-        hostname: host,
-        reload: vi.fn(),
-      },
-    );
+    new Function(
+      "module",
+      "exports",
+      "location",
+      code.replace("import.meta.env.DEV", String(dev)),
+    )(module, module.exports, {
+      hostname: host,
+      reload,
+    });
     module.exports.startGoogleTag!();
     await vi.advanceTimersByTimeAsync(1);
     return module.exports;
@@ -209,13 +269,26 @@ describe("the tag on a page", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    for (const target of [document, window] as EventTarget[]) {
+      const add = target.addEventListener.bind(target);
+      target.addEventListener = (type, listener) => {
+        add(type, listener);
+        listening.push(() => target.removeEventListener(type, listener));
+      };
+      listening.push(() => {
+        target.addEventListener = add;
+      });
+    }
     localStorage.clear();
     document.head.innerHTML = "";
     document.body.innerHTML = `<a data-ga-event="sign_up">Join</a>`;
     delete (window as unknown as Record<string, unknown>).__googleTagStarted;
     delete (window as unknown as Record<string, unknown>).dataLayer;
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    for (const stop of listening.splice(0)) stop();
+    vi.useRealTimers();
+  });
 
   it("asks Google for nothing until the visitor agrees", async () => {
     const { trackEvent } = await load();
@@ -230,7 +303,36 @@ describe("the tag on a page", () => {
     ]);
     expect(document.querySelector("#google-tag-consent")).toBeNull();
     document.querySelector("a")!.click();
-    expect(sent().at(-1)).toEqual(["event", "sign_up", { link_text: "Join" }]);
+    expect(sent().at(-1)).toEqual(["event", "sign_up", {}]);
+  });
+
+  it("stops when the yes is taken back, also in another tab", async () => {
+    const answer = (label: string) =>
+      [...document.querySelectorAll("button")]
+        .find(({ textContent }) => textContent === label)!
+        .click();
+    document.body.innerHTML = `<a data-consent-settings>Cookies</a>`;
+    await load();
+    answer("Accept");
+    // Whether or not the browser kept the answer.
+    localStorage.clear();
+    document.querySelector("a")!.click();
+    answer("Decline");
+    expect(reload).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "google-tag-consent:G-ABCD1234",
+        newValue: "denied",
+      }),
+    );
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again for another ID", async () => {
+    localStorage.setItem("google-tag-consent:G-ABCD1234", "granted");
+    await load({ id: "GTM-ABC123" });
+    expect(scripts()).toEqual([]);
+    expect(document.querySelector("#google-tag-consent")).not.toBeNull();
   });
 
   it("does not ask again after a no", async () => {
@@ -251,6 +353,7 @@ describe("the tag on a page", () => {
     ]) {
       await load({ askFirst: false }, host);
     }
+    await load({ askFirst: false }, "192.168.1.20", true);
     expect(scripts()).toEqual([]);
     await load({ askFirst: false, id: "GTM-ABC123" });
     expect(scripts()).toEqual([

@@ -31,6 +31,7 @@ const TAG_ID = /\b(?:GTM-[A-Z0-9]{4,12}|G-[A-Z0-9]{8,12})\b/;
 
 export function readGoogleTagState(
   files: readonly SourceFile[],
+  unread: readonly string[] = [],
 ): GoogleTagState {
   const own = files.find(({ path }) => path === GOOGLE_TAG_PATH);
   const others: { path: string; line: number; id: string | null }[] = [];
@@ -63,6 +64,7 @@ export function readGoogleTagState(
     others,
     policies,
     events: [...events].sort(),
+    unread: unread.filter((path) => RUNS.test(path) && !NOT_SITE.test(path)),
   };
 }
 
@@ -76,25 +78,36 @@ const importPath = (from: string): string => {
   return `${up === 0 ? "./" : "../".repeat(up)}${there.slice(common).join("/")}`;
 };
 
-const ASTRO_MOUNT = (from: string, indent: string) =>
-  `${indent}<script>\n${indent}  import { startGoogleTag } from "${importPath(from)}";\n${indent}  startGoogleTag();\n${indent}</script>\n`;
+/** The line ending a file uses. */
+const eolOf = (content: string) => (content.includes("\r\n") ? "\r\n" : "\n");
+
+const astroMount = (from: string, indent: string, eol: string) =>
+  [
+    `${indent}<script>`,
+    `${indent}  import { startGoogleTag } from "${importPath(from)}";`,
+    `${indent}  startGoogleTag();`,
+    `${indent}</script>`,
+    "",
+  ].join(eol);
 
 /** Every document of an Astro site, with the tag before its `</body>`. */
 function mountAstro(files: readonly SourceFile[]): GoogleTagChange[] {
   return files.flatMap(({ path, content }) => {
     if (!path.endsWith(".astro") || NOT_SITE.test(path)) return [];
     const frontmatter = /^\s*---\r?\n[\s\S]*?\r?\n---/.exec(content)?.[0] ?? "";
-    // Comments are blanked, so that one naming a body is not it.
+    // Comments and scripts are blanked: a body named there is not the page's.
     const markup =
       " ".repeat(frontmatter.length) +
       content
         .slice(frontmatter.length)
-        .replace(/<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}/g, (text) =>
-          " ".repeat(text.length),
+        .replace(
+          /<!--[\s\S]*?-->|\{\/\*[\s\S]*?\*\/\}|<(script|style)\b[\s\S]*?<\/\1\s*>/g,
+          (text) => " ".repeat(text.length),
         );
     const ends = [...markup.matchAll(/<\/body\s*>/g)];
     if (!/<html[\s>]/.test(markup) || ends.length !== 1) return [];
     const end = ends[0]!.index;
+    const eol = eolOf(content);
     const line = content.lastIndexOf("\n", end - 1) + 1;
     const indent = /^[ \t]*$/.test(content.slice(line, end))
       ? content.slice(line, end)
@@ -102,8 +115,8 @@ function mountAstro(files: readonly SourceFile[]): GoogleTagChange[] {
     const at = indent === null ? end : line;
     const mount =
       indent === null
-        ? `\n${ASTRO_MOUNT(path, "")}`
-        : ASTRO_MOUNT(path, `${indent}  `);
+        ? `${eol}${astroMount(path, "", eol)}`
+        : astroMount(path, `${indent}  `, eol);
     return [
       {
         path,
@@ -134,13 +147,23 @@ function mountStart(files: readonly SourceFile[]): GoogleTagChange[] {
   }
   const last = body.filter(({ type }) => type === "ImportDeclaration").at(-1);
   if (!last || /\bstartGoogleTag\b/.test(content)) return [];
-  const end = content.indexOf("\n", last.end!);
-  const at = end === -1 ? content.length : end + 1;
+  const eol = eolOf(content);
+  const lineEnd = content.indexOf("\n", last.end!);
+  const rest = content.slice(last.end!, lineEnd === -1 ? undefined : lineEnd);
+  // Code can follow the import on its own line.
+  const ownLine = lineEnd !== -1 && /^\s*(?:\/\/.*)?$/.test(rest);
+  const at = ownLine ? lineEnd + 1 : last.end!;
+  const call = [
+    `import { startGoogleTag } from "${importPath(path)}";`,
+    "",
+    "startGoogleTag();",
+    "",
+  ].join(eol);
   return [
     {
       path,
       before: content,
-      after: `${content.slice(0, at)}import { startGoogleTag } from "${importPath(path)}";\n\nstartGoogleTag();\n${content.slice(at)}`,
+      after: `${content.slice(0, at)}${ownLine ? "" : eol}${call}${content.slice(at)}`,
     },
   ];
 }
@@ -155,7 +178,9 @@ const usersOf = (files: readonly SourceFile[]) =>
       path !== GOOGLE_TAG_PATH &&
       RUNS.test(path) &&
       !NOT_SITE.test(path) &&
-      /["'][^"'\n]*\/google-tag(?:\.[jt]s)?["']/.test(content),
+      /(?:\bfrom|\bimport|\bimport\s*\()\s*["'][^"'\n]*\/google-tag(?:\.[jt]s)?["']/.test(
+        content,
+      ),
   );
 
 export function planGoogleTag(input: {
@@ -217,6 +242,18 @@ export function planGoogleTagRemoval(input: {
   const { framework, files } = input;
   const own = files.find(({ path }) => path === GOOGLE_TAG_PATH);
   if (!own) return { ok: true, changes: [] };
+  const alias = files.find(
+    ({ path, content }) =>
+      /(?:^|\/)(?:[jt]sconfig[^/]*\.json|package\.json|[^/]+\.config\.[cm]?[jt]s)$/.test(
+        path,
+      ) && content.includes("google-tag"),
+  );
+  if (alias) {
+    return {
+      ok: false,
+      reason: `${alias.path} gives the tag another name, so what uses it is not certain. Take that out first.`,
+    };
+  }
   const changes: GoogleTagChange[] = [];
   for (const { path, content } of usersOf(files)) {
     const after = unmounted(framework, path, content);
@@ -247,17 +284,17 @@ function unmounted(
     framework === "astro"
       ? content.replace(
           new RegExp(
-            `\\n?[ \\t]*<script>\\s*import \\{ startGoogleTag \\} from "${name}";\\s*startGoogleTag\\(\\);\\s*</script>[ \\t]*\\n`,
+            `(\\r?\\n)?[ \\t]*<script>\\s*import \\{ startGoogleTag \\} from "${name}";\\s*startGoogleTag\\(\\);\\s*</script>[ \\t]*\\r?\\n`,
           ),
-          (found) =>
-            found.startsWith("\n") && /^\n[ \t]/.test(found) ? "\n" : "",
+          (found, eol?: string) =>
+            eol && /^\s+?[ \t]/.test(found.slice(eol.length - 1)) ? eol : "",
         )
       : content
           .replace(
             new RegExp(`import \\{ startGoogleTag \\} from "${name}";\\r?\\n`),
             "",
           )
-          .replace(/\n?startGoogleTag\(\);\r?\n/, "");
+          .replace(/(?:\r?\n)?startGoogleTag\(\);\r?\n/, "");
   return without === content || /google-tag["']|startGoogleTag/.test(without)
     ? null
     : without;

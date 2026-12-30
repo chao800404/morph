@@ -46,12 +46,14 @@ export function googleTagSource(settings: GoogleTagSettings): string {
 // @ts-nocheck
 const settings = ${written};
 
-const CHOICE = "google-tag-consent";
+// An answer is for this ID alone: another one asks again.
+const CHOICE = "google-tag-consent:" + settings.id;
 const isManager = settings.id.startsWith("GTM-");
 let running = false;
 
 // Morph's own preview addresses, and a development server.
 const isPreview = () =>
+  import.meta.env.DEV ||
   /^(?:pv-[0-9a-f]{32}|bp-[0-9a-f]{40}|5173-[0-9a-f]{32}-[a-z0-9_]+)\\./.test(
     location.hostname,
   ) || /^(?:localhost|127\\.0\\.0\\.1|\\[::1\\])$/.test(location.hostname);
@@ -142,11 +144,10 @@ function ask() {
       cursor: "pointer",
     });
     element.addEventListener("click", () => {
-      const before = readChoice();
       keepChoice(choice);
       banner.remove();
       if (choice === "granted") run();
-      else if (before === "granted") stop();
+      else if (running) stop();
     });
     return element;
   };
@@ -206,10 +207,13 @@ export function startGoogleTag() {
     }
     const tracked = target?.closest("[${CLICK_EVENT_ATTRIBUTE}]");
     const name = tracked?.getAttribute("${CLICK_EVENT_ATTRIBUTE}");
-    if (name) {
-      trackEvent(name, {
-        link_text: (tracked.textContent || "").trim().slice(0, 100),
-      });
+    // Its text is not sent: it can name the visitor.
+    if (name) trackEvent(name);
+  });
+  // Withdrawn in another tab.
+  addEventListener("storage", (event) => {
+    if (event.key === CHOICE && event.newValue !== "granted") {
+      if (running && settings.askFirst) stop();
     }
   });
 }

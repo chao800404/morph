@@ -39,8 +39,23 @@ const deps: GoogleTagDeps = {
       ? { storefrontId: site.id, themeId: site.activeThemeId }
       : null;
   },
-  readSource: (storefrontId, themeId) =>
-    themeSourceStore.getSourceSnapshot(storefrontId, themeId),
+  readSource: async (storefrontId, themeId) => {
+    const [source, workspace] = await Promise.all([
+      themeSourceStore.getSourceSnapshot(storefrontId, themeId),
+      themeSourceStore.getWorkspaceSnapshotWithGeneration(
+        storefrontId,
+        themeId,
+      ),
+    ]);
+    if (!source || !workspace) return null;
+    const read = new Set(source.files.map(({ path }) => path));
+    return {
+      ...source,
+      unread: workspace.entries.flatMap(({ path }) =>
+        read.has(path) ? [] : [path],
+      ),
+    };
+  },
   save: (storefrontId, themeId, files, options) =>
     themeSourceStore.saveFilesBatch(storefrontId, themeId, files, options),
 };
