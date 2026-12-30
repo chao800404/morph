@@ -1,3 +1,4 @@
+import { selectWranglerEnvironment } from "./wrangler-environment";
 import { parseWranglerConfigFile } from "./wrangler-toml";
 import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
@@ -1224,7 +1225,12 @@ export function astroWranglerSiteBindings(
     throw new Error(`NATIVE_WRANGLER_CONFIG: Cannot read ${file.path}.`);
   }
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`NATIVE_WRANGLER_CONFIG: Invalid ${file.path}.`);
-  const result = checkedWranglerResources(config as Record<string, unknown>, file.path);
+  const selected = selectWranglerEnvironment(config as Record<string, unknown>, {
+    file: file.path,
+    packageJson: stringFiles.find((f) => f.path === "package.json")?.content,
+  });
+  if (!selected.ok) throw new Error(selected.message);
+  const result = checkedWranglerResources(selected.config, file.path);
   if (result && !result.ok) throw new Error(result.message);
   return result?.declaration ?? null;
 }

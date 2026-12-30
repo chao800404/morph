@@ -82,7 +82,7 @@ dataset = "cg_mcp_log"
     expect(detected.compileArgs).toContain("build");
   });
 
-  it("allows env.preview/env.production when bindings differ only in resource IDs, and refuses divergent bindings", () => {
+  it("builds env.production, as Cloudflare Pages deploys it", () => {
     const baseFiles = [
       { path: "functions/api/plays.ts", content: "export const onRequestPost = () => new Response('ok');" },
     ];
@@ -127,10 +127,10 @@ dataset = "cg_mcp_log"
         }),
       },
     ]);
-    expect(divergent).toMatchObject({
-      kind: "refused",
-      refusal: { code: "NATIVE_WRANGLER_ENVIRONMENTS" },
-    });
+    expect(
+      divergent.kind === "pages-functions" &&
+        divergent.metadata.siteBindings?.bindings.map((binding) => binding.name),
+    ).toEqual(["OTHER_DB"]);
 
     const withEnvVars = detectPagesFunctionsProject([
       ...baseFiles,
@@ -144,10 +144,7 @@ dataset = "cg_mcp_log"
         }),
       },
     ]);
-    expect(withEnvVars).toMatchObject({
-      kind: "refused",
-      refusal: { code: "NATIVE_WRANGLER_ENVIRONMENTS" },
-    });
+    expect(withEnvVars.kind).toBe("pages-functions");
   });
 
   it("recognizes explicit Access JWT verification as authenticated and honors src/morph.access.json", () => {

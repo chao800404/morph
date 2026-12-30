@@ -30,6 +30,7 @@ import {
   parseStaticHeadersFile,
   splitWorkerStaticRedirects,
 } from "./pages-routing-config";
+import { selectWranglerEnvironment } from "./wrangler-environment";
 import { parseWranglerConfigFile } from "./wrangler-toml";
 
 /**
@@ -469,7 +470,13 @@ export function detectPagesFunctionsProject(
   const compatibilityFlags = rawFlags ? [...rawFlags] : [];
 
   // Normalize env.* blocks (allows resource-ID-only differences across preview/production).
-  const envResult = normalizeWranglerEnvironments(rawConfig, configFile);
+  // A Pages project's production deployment is env.production, when it has one.
+  const production = selectWranglerEnvironment(rawConfig, {
+    file: configFile,
+    pages: true,
+  });
+  if (!production.ok) return { kind: "refused", refusal: production };
+  const envResult = normalizeWranglerEnvironments(production.config, configFile);
   if (!envResult.ok) {
     return { kind: "refused", refusal: envResult };
   }
@@ -535,7 +542,7 @@ export function detectPagesFunctionsProject(
   );
 
   const warnings: NativeBuildWarning[] = [
-    ...envResult.notices,
+    ...(production.notice ? [production.notice] : []), ...envResult.notices,
     ...site.notices.map((notice) => ({ ...notice, path: configFile })),
     ...audit.warnings,
   ];

@@ -76,6 +76,23 @@ export function useMorphRenders(source: MorphRenders): void {
   shared[RENDERS] = source;
 }
 
+/**
+ * Where the platform's middleware leaves a page's own address when Astro
+ * renders it at another one: "/about.html" for the page of "/about", under
+ * `build.format` "file" or "preserve". Morph keys content by the page.
+ */
+const ADDRESSES = Symbol.for("morph.sdk.addresses");
+const addresses = globalThis as {
+  [ADDRESSES]?: WeakMap<Request, Readonly<{ from: string; to: string }>>;
+};
+
+/** The address a read of the page being rendered is kept under. */
+function pageAddress(path: string): string {
+  const request = shared[RENDERS]?.getStore();
+  const own = request && addresses[ADDRESSES]?.get(request);
+  return own && own.from === path ? own.to : path;
+}
+
 /** The content origin a request may read: the platform's header only. */
 export function contentOriginFor(request: Request): string {
   const forwarded = request.headers.get(MORPH_CONTENT_ORIGIN_HEADER);
@@ -121,8 +138,8 @@ export const morph: Morph = {
       // Forwarded only when given, so a legacy call reaches the core exactly
       // as it did before the option existed.
       return options === undefined
-        ? morphForRequest().pages.get(path)
-        : morphForRequest().pages.get(path, options);
+        ? morphForRequest().pages.get(pageAddress(path))
+        : morphForRequest().pages.get(pageAddress(path), options);
     },
     isHidden(page: MorphPage, slotId: string): boolean {
       return page._hidden.includes(slotId);
@@ -133,7 +150,12 @@ export const morph: Morph = {
       name: MorphLayoutName,
       options: MorphLayoutReadOptions,
     ): Promise<MorphLayout> {
-      return morphForRequest().layouts.get(name, options);
+      return morphForRequest().layouts.get(
+        name,
+        typeof options?.path === "string"
+          ? { ...options, path: pageAddress(options.path) }
+          : options,
+      );
     },
     isHidden(layout: MorphLayout, slotId: string): boolean {
       return layout._hidden.includes(slotId);

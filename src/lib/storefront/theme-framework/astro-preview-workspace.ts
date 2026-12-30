@@ -1107,6 +1107,35 @@ ${options.images.length ? `
       });
     },
   };
+  // A page asked for by its file's name moves to its address, as Cloudflare
+  // sends a visitor of the published site ("/about.html" to "/about"), so a
+  // link written that way opens the page the editor knows. A page whose own
+  // address ends in ".html", and a file of public/, are answered as they are.
+  let pageRoutes = [];
+  const pageFilePlugin = {
+    name: "morph:astro-preview-page-file",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const [pathname, query] = (req.url || "/").split(/\\?(.*)/s);
+        if ((req.method !== "GET" && req.method !== "HEAD") || !pathname.endsWith(".html") ||
+            !String(req.headers.accept || "").includes("text/html")) return next();
+        let asked;
+        try {
+          asked = decodeURI(pathname);
+        } catch {
+          return next();
+        }
+        if (pageRoutes.some((route) => route.patternRegex.test(asked) &&
+              (!route.params.length || !route.isPrerendered || route.pattern.includes(".html"))) ||
+            fs.existsSync(path.join(workspaceRoot, "public", path.posix.normalize(asked)))) return next();
+        const name = pathname.slice(pathname.lastIndexOf("/") + 1, -".html".length);
+        res.writeHead(307, {
+          location: (name === "index" ? "./" : "./" + name) + (query ? "?" + query : ""),
+          "cache-control": "no-store",
+        }).end();
+      });
+    },
+  };
   const routeManifestHooks = {
     ${astroRouteManifestHookSource("workspaceRoot")},
   };
@@ -1134,7 +1163,8 @@ ${options.images.length ? `
               previewHttpHmrPlugin,
               installedComponentPlugin,
               ...(options.nativeStatic ? [] : [i18nPrebundlePlugin]),
-              nodeProbePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
+              nodeProbePlugin,
+              pageFilePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
             server: {
@@ -1155,6 +1185,7 @@ ${options.images.length ? `
         });
       },
       "astro:routes:resolved": async (resolved) => {
+        pageRoutes = resolved.routes.filter((route) => route.patternRegex && route.origin !== "internal");
         if (nodePrerender) {
           const dynamicRoute = resolved.routes.find(
             (route) => !route.isPrerendered && route.origin !== "internal",

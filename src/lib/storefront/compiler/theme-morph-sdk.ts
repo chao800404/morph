@@ -54,7 +54,8 @@ export const THEME_MORPH_SDK_MODULES: Readonly<Record<string, string>> = {
  * (scripts/sdk-package-check.mjs). On Workers the official
  * `@astrojs/cloudflare` adapter adds `nodejs_als` when no ALS-capable flag
  * is set. It reads no content and changes neither the request nor the
- * response; the author never writes or imports it.
+ * response; the author never writes or imports it. For a page Astro serves at
+ * a file's name (`build.format`), it also leaves the page's own address.
  *
  * Not in the build identity (`withThemeMorphSdkIdentity`), like the rest of
  * the platform's Astro wrapper code: change it only with the SDK entry it
@@ -72,10 +73,47 @@ const shared = globalThis as { [key]?: AsyncLocalStorage<Request> };
 const renders = (shared[key] ??= new AsyncLocalStorage<Request>());
 useMorphRenders(renders);
 
+// Each page's own address, where Astro serves it at a file's name
+// (build.format "file" or "preserve"): Morph keys content by the page.
+const addressesKey = Symbol.for("morph.sdk.addresses");
+const kept = globalThis as {
+  [addressesKey]?: WeakMap<Request, { from: string; to: string }>;
+};
+const addresses = (kept[addressesKey] ??= new WeakMap());
+
+type Context = {
+  request: Request;
+  url: URL;
+  routePattern?: string;
+  params?: Record<string, string | undefined>;
+};
+
+function pageAddress({ url, routePattern, params }: Context): string {
+  const path = url.pathname;
+  if (!path.endsWith(".html") || !routePattern) return path;
+  // The address the route itself names: one that ends in ".html" is the
+  // page's own, not a file's.
+  const named = routePattern.replace(
+    /\\[(?:\\.\\.\\.)?([^\\]]+)\\]/g,
+    (_part, name) => params?.[name] ?? "",
+  );
+  let decoded = path;
+  try {
+    decoded = decodeURI(path);
+  } catch {
+    // Not an address Astro would have matched.
+  }
+  if (named.endsWith(".html") && decoded.endsWith(named)) return path;
+  return path.replace(/(?:(\\/)index)?\\.html$/, "$1").replace(/(.)\\/$/, "$1");
+}
+
 export function onRequest(
-  context: { request: Request },
+  context: Context,
   next: () => Promise<Response>,
 ): Promise<Response> {
+  const from = context.url.pathname;
+  const to = pageAddress(context);
+  if (to !== from) addresses.set(context.request, { from, to });
   return renders.run(context.request, next);
 }
 `;

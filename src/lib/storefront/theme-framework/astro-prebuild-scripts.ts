@@ -97,7 +97,7 @@ export function previewPrebuildSteps(
 }
 
 /** `NAME=value` before a command, whose value Morph's own build sets anyway. */
-const PLATFORM_ASSIGNMENT_RE = /^(?:NODE_ENV=production|NODE_OPTIONS=\S*)$/;
+const PLATFORM_ASSIGNMENT_RE = /^(?:NODE_ENV=production|NODE_OPTIONS=\S*|CLOUDFLARE_ENV=[\w-]+)$/;
 
 /**
  * Resolves `scripts.build` and its aliases to literal argv: what the author

@@ -104,21 +104,101 @@ describe.skipIf(!astroToolchainInstalled)(
 
     for (const format of ["file", "preserve"]) {
       it(
-        `refuses build.format "${format}", whose pages read a key Core never serves`,
+        `gives every page its sealed content with build.format "${format}", whose pages Astro renders at "<page>.html"`,
         BUILD,
         async () => {
-          // A prerendered page there reads "/about.html"; Core keys the same
-          // page "/about". Refused rather than mapped by a second rule.
           const run = await build(
             astroThemeFiles({
               config: astroConfig(`build: { format: "${format}" },`),
+              pages: ALL_PAGES,
+              extra: [
+                // Both ways a page reads: its own fetch, and the SDK's.
+                {
+                  path: "src/pages/sdk.astro",
+                  content: `---
+import { morph } from "@morph/sdk/astro";
+export const prerender = true;
+const page = await morph.pages.get(Astro.url.pathname);
+---
+<html><body><p id="read">{JSON.stringify(page)}</p><i id="url">{Astro.url.pathname}</i></body></html>
+`,
+                },
+                {
+                  path: "src/pages/team/index.astro",
+                  content: `---
+import { morph } from "@morph/sdk/astro";
+export const prerender = true;
+const page = await morph.pages.get(Astro.url.pathname);
+---
+<html><body><p id="read">{JSON.stringify(page)}</p></body></html>
+`,
+                },
+                // An endpoint is written under its own name, nothing added.
+                {
+                  path: "src/pages/note.html.ts",
+                  content: `export const prerender = true;
+export const GET = () => new Response("NOTE-ENDPOINT", { headers: { "content-type": "text/html" } });
+`,
+                },
+              ],
             }),
           );
-          expect(run.exitCode).not.toBe(0);
-          expect(run.output).toContain("ASTRO_BUILD_FORMAT_UNSUPPORTED");
+          expect(run.exitCode, run.output).toBe(0);
+          expect(run.failure).toBeNull();
+          const team = format === "file" ? "team.html" : "team/index.html";
+          for (const file of ["index.html", "about.html", "關於.html", "sdk.html", team]) {
+            const html = text(run.outputs.get(`dist/client/${file}`));
+            expect(html, file).toContain(VALUE_SEALED);
+            expect(html, file).not.toContain(VALUE_DEFAULT);
+          }
+          // Astro's own address is left as Astro gives it.
+          expect(text(run.outputs.get("dist/client/sdk.html"))).toContain(
+            '<i id="url">/sdk.html</i>',
+          );
+          expect(text(run.outputs.get("dist/client/note.html"))).toContain("NOTE-ENDPOINT");
+          const stamped = (text(run.outputs.get(".morph/prerender-stamped.ndjson")) ?? "")
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => (JSON.parse(line) as { path: string }).path)
+            .sort();
+          expect(stamped).toEqual(
+            ["/", `/${CHINESE}`, "/about", "/note.html", "/sdk", "/team"].sort(),
+          );
         },
       );
     }
+
+    it(
+      "keeps /about and /about.html apart with build.format \"file\"",
+      BUILD,
+      async () => {
+        const page = `---
+import { morph } from "@morph/sdk/astro";
+export const prerender = true;
+const page = await morph.pages.get(Astro.url.pathname);
+---
+<html><body>{JSON.stringify(page)}</body></html>
+`;
+        const run = await build(
+          astroThemeFiles({
+            config: astroConfig('build: { format: "file" },'),
+            extra: [
+              { path: "src/pages/about.astro", content: page },
+              { path: "src/pages/about.html.astro", content: page },
+            ],
+          }),
+        );
+        expect(run.exitCode, run.output).toBe(0);
+        expect(run.failure).toBeNull();
+        const reads = (text(run.outputs.get(".morph/prerender-stamped.ndjson")) ?? "")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => (JSON.parse(line) as { path: string }).path);
+        expect(reads).toEqual(expect.arrayContaining(["/about", "/about.html"]));
+        expect(run.outputs.has("dist/client/about.html")).toBe(true);
+        expect(run.outputs.has("dist/client/about.html.html")).toBe(true);
+      },
+    );
 
     it(
       "prerenders a dynamic page whose paths come from imported JSON and which reads no content",
