@@ -15,6 +15,7 @@ import {
   type EditCardField,
 } from "@/routes/_backend/dashboard/-components/edit-card/edit-card";
 import { PageSplitLayout } from "@/routes/_backend/dashboard/-components/layout/page-split-layout";
+import { ThemeCaptureImage } from "@/routes/_backend/dashboard/-components/theme-capture-image";
 import { ResourceLinkCard } from "@/routes/_backend/dashboard/-components/resource-link-card";
 import { findCollection } from "@/lib/config/navigation";
 import { viewPreloader } from "@/lib/config/lazy-view";
@@ -66,46 +67,15 @@ const PreviewHeader = ({ compact = false }: { compact?: boolean }) => (
 );
 
 /**
- * The captured picture of what is live, or a drawn stand-in.
- *
- * A release is captured after publishing, but a deployment may have no
- * screenshot credentials and a fresh capture is still queued for a few seconds
- * — so "no image yet" is an ordinary state, not an error.
- *
  * The stand-in is a wireframe rather than a photograph. The photograph it
  * replaces showed a ceramics shop that was never the user's, and at a glance it
  * read as their storefront. A flat drawing cannot be mistaken for a capture.
  */
-const ThemeCaptureImage = ({
-  releaseId,
-  capturedAt,
-  viewport,
-  placeholder,
-}: {
-  releaseId?: string;
-  capturedAt?: string;
-  viewport: "desktop" | "mobile";
-  placeholder: ReactNode;
-}) => {
-  const [failedCapture, setFailedCapture] = useState<string>();
-
-  if (!releaseId || !capturedAt || failedCapture === capturedAt) {
-    return (
-      <div className="absolute inset-0 flex items-center justify-center bg-muted/40">
-        {placeholder}
-      </div>
-    );
-  }
-
-  return (
-    <img
-      src={`/release-preview/${releaseId}/${viewport}?v=${encodeURIComponent(capturedAt)}`}
-      alt=""
-      className="absolute inset-0 size-full object-cover object-top"
-      onError={() => setFailedCapture(capturedAt)}
-    />
-  );
-};
+const CapturePlaceholder = ({ children }: { children: ReactNode }) => (
+  <div className="absolute inset-0 flex items-center justify-center bg-muted/40">
+    {children}
+  </div>
+);
 
 const RECAPTURE_POLL_MS = 5_000;
 /** The queue's delay, an ordinary session and a WebGL one, at their longest. */
@@ -132,7 +102,9 @@ const StorefrontPreview = ({
             capturedAt={capturedAt}
             viewport="desktop"
             placeholder={
-              <ThemePreviewPlaceholderDesktop className="size-full" />
+              <CapturePlaceholder>
+                <ThemePreviewPlaceholderDesktop className="size-full" />
+              </CapturePlaceholder>
             }
           />
         </div>
@@ -146,7 +118,9 @@ const StorefrontPreview = ({
             capturedAt={capturedAt}
             viewport="mobile"
             placeholder={
-              <ThemePreviewPlaceholderMobile className="size-full" />
+              <CapturePlaceholder>
+                <ThemePreviewPlaceholderMobile className="size-full" />
+              </CapturePlaceholder>
             }
           />
         </div>
