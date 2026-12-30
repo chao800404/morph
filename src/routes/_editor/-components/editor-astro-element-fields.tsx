@@ -9,6 +9,7 @@ import type {
   AstroElementAttributeName,
   AstroElementEdit,
 } from "@/lib/storefront/ast/astro-element-source";
+import type { ComputedText } from "@/lib/storefront/ast/text-origin";
 import type { AppliedStyleSource } from "@/lib/storefront/ast/applied-style-source";
 import type { AppliedStyleRule } from "@/lib/storefront/editor/preview-style-rules";
 import type { ParsedComponentMeta } from "@/lib/storefront/ast/theme-ast-transformer";
@@ -42,6 +43,10 @@ export type EditorAstroElement = Readonly<{
   appliedStyles: readonly AppliedStyleSource[];
   onRemoveStyle: (rule: AppliedStyleRule, property: string) => void;
   onEdit: (edit: AstroElementEdit) => void;
+  /** Its texts that code says, each with the place it was written. */
+  computed: readonly ComputedText[];
+  onEditComputed: (text: ComputedText, value: string) => void;
+  onOpenComputed: (text: ComputedText) => void;
   onPreviewStyle: (
     styles: Record<string, string>,
     targetElement: string,
@@ -63,6 +68,9 @@ export type EditorElementFieldsValue = Pick<
   | "element"
   | "unavailable"
   | "onEdit"
+  | "computed"
+  | "onEditComputed"
+  | "onOpenComputed"
   | "onOpenInCode"
 >;
 
@@ -95,6 +103,8 @@ export function EditorAstroElementFields({
     ? (ATTRIBUTE_FIELDS[element.renders ?? element.tag] ?? [])
     : [];
   const texts = element?.texts ?? [];
+  const computed = element ? value.computed : [];
+  const count = texts.length + computed.length;
   return (
     <section
       data-astro-element={value.selection.sourceLocation ?? ""}
@@ -160,12 +170,25 @@ export function EditorAstroElementFields({
               <LiteralField
                 key={`text-${index}`}
                 name={`text-${index}`}
-                label={texts.length > 1 ? `Text ${index + 1}` : "Text"}
+                label={count > 1 ? `Text ${index + 1}` : "Text"}
                 value={text.value}
                 multiline={text.value.length > 40}
                 onCommit={(next) =>
                   value.onEdit({ type: "text", index, value: next })
                 }
+              />
+            ))}
+            {computed.map((text, index) => (
+              <ComputedTextField
+                key={`computed-${index}`}
+                name={`computed-${index}`}
+                label={
+                  count > 1 ? `Text ${texts.length + index + 1}` : "Text"
+                }
+                text={text}
+                filePath={value.filePath}
+                onCommit={(next) => value.onEditComputed(text, next)}
+                onOpen={() => value.onOpenComputed(text)}
               />
             ))}
             {attributes.map(([name, label]) => {
@@ -190,7 +213,7 @@ export function EditorAstroElementFields({
                 />
               );
             })}
-            {texts.length === 0 && attributes.length === 0 ? (
+            {count === 0 && attributes.length === 0 ? (
               <p className="text-xs text-muted-foreground">
                 No text of its own. Select an element inside it, or use Styles.
               </p>
@@ -225,6 +248,57 @@ function ElementAction({
     >
       {children}
     </Button>
+  );
+}
+
+/**
+ * A text the source computes. Written in one place, it is edited there, and
+ * the place is said; otherwise its line is.
+ */
+function ComputedTextField({
+  name,
+  label,
+  text,
+  filePath,
+  onCommit,
+  onOpen,
+}: {
+  name: string;
+  label: string;
+  text: ComputedText;
+  filePath: string;
+  onCommit: (value: string) => void;
+  onOpen: () => void;
+}) {
+  const { origin } = text;
+  const path = origin?.path ?? filePath;
+  const place = `${path.slice(path.lastIndexOf("/") + 1)}:${origin?.line ?? text.line}`;
+  return (
+    <div className="space-y-1">
+      {origin ? (
+        <LiteralField
+          name={name}
+          label={label}
+          value={origin.value}
+          multiline={origin.value.length > 40}
+          onCommit={onCommit}
+        />
+      ) : null}
+      <div className="flex items-center justify-between gap-2">
+        <p
+          data-astro-element-computed={name}
+          className="min-w-0 truncate text-xs text-muted-foreground"
+          title={`${text.expression} · ${path}`}
+        >
+          {origin
+            ? `Written in ${place}`
+            : `${label}: Controlled in code, ${place}`}
+        </p>
+        <ElementAction label={`Open ${place} in Code`} onClick={onOpen}>
+          <Code2 />
+        </ElementAction>
+      </div>
+    </div>
   );
 }
 

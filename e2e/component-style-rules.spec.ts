@@ -53,7 +53,7 @@ const SHEET = "src/styles/global.css";
 const TEXT = "Plain CSS heading";
 const RULE = ".plain-band-heading";
 
-const ROUTE_SOURCE = `import { createFileRoute } from "@tanstack/react-router";
+const ROUTE_SOURCE = `import { Link, createFileRoute } from "@tanstack/react-router";
 import { content } from "../morph/content";
 import PlainBand from "../components/PlainBand";
 
@@ -61,11 +61,16 @@ export const Route = createFileRoute("${ROUTE_PATH}")({
   component: PlainCssRoute,
 });
 
+const home = "Go home";
+const words = [{ text: "First word" }, { text: "Second word" }];
+
 function PlainCssRoute() {
   return (
     <main>
       <PlainBand {...content("band")} />
       <p data-own="">Text of the page</p>
+      <Link to="/">{home}</Link>
+      <ul>{words.map((word) => <li key={word.text}>{word.text}</li>)}</ul>
     </main>
   );
 }
@@ -88,6 +93,10 @@ const SHEET_SOURCE = `body {
 
 h1 {
   text-align: left;
+}
+
+main > a {
+  display: block;
 }
 `;
 
@@ -302,5 +311,58 @@ test.describe("styles of a component on a site without Tailwind", () => {
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await stored(page, ROUTE, edited, "the element is back in the file");
     await expect(own).toHaveText("Edited in Design", { timeout: 90_000 });
+  });
+
+  test("work on a package's component, and a computed text is edited where it is written", async ({
+    page,
+  }) => {
+    test.setTimeout(6 * 60_000);
+    // Neither carries anything of Morph's or a mark of its own.
+    const link = previewFrame(page).locator("main > a");
+    const second = previewFrame(page).locator("main > ul > li").nth(1);
+    const text = page.getByRole("textbox", { name: "Text", exact: true });
+    const contentTab = page.getByRole("button", { name: /^Content$/ });
+    await openRoute(page);
+    let source = (await readThemeFile(page, scope!, ROUTE))!;
+    const change = (from: string, to: string) => {
+      expect(source).toContain(from);
+      return (source = source.replace(from, to));
+    };
+
+    await select(page, link);
+    await contentTab.click();
+    await expect(text).toHaveValue("Go home");
+    await text.fill("Back home");
+    await text.press("Enter");
+    await stored(
+      page,
+      ROUTE,
+      change('home = "Go home"', 'home = "Back home"'),
+      "the constant has the link's new text",
+    );
+    await expect(link).toHaveText("Back home", { timeout: 90_000 });
+
+    await select(page, second);
+    await contentTab.click();
+    await expect(text).toHaveValue("Second word");
+    await text.fill("Another word");
+    await text.press("Enter");
+    await stored(
+      page,
+      ROUTE,
+      change('text: "Second word"', 'text: "Another word"'),
+      "the list's second row has the new text",
+    );
+    await expect(second).toHaveText("Another word", { timeout: 90_000 });
+
+    await select(page, link);
+    await page.getByRole("button", { name: "Align right" }).first().click();
+    await stored(
+      page,
+      ROUTE,
+      change('<Link to="/">', '<Link to="/" className="plain-css-link">'),
+      "the link's use has the rule's class",
+    );
+    await drawn(page, "right", link);
   });
 });

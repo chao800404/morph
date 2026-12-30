@@ -4,7 +4,7 @@
  *
  * An Astro Theme's own markup is what most of its pages are made of, and only
  * the parser Worker can read it. `readAstroElements` turns the projection of a
- * confirmed parse into a small serialisable view: for every plain element its
+ * confirmed parse into a small serialisable view: for every element its
  * position (`line:column`, as the preview's `data-morph-loc` has it), and the
  * exact ranges an edit may replace. The editor holds that view beside the
  * source it was read from, and `editAstroElement` replaces one range at a
@@ -24,6 +24,7 @@ import {
   astroPositionAt,
   type AstroProjection,
 } from "../source-language/astro-source-language";
+import type { TextExpression } from "./text-origin";
 import type {
   ComponentElementMeta,
   ParsedComponentMeta,
@@ -81,6 +82,8 @@ export type AstroElement = Readonly<{
     Record<AstroElementAttributeName, AstroElementAttribute>
   >;
   texts: readonly AstroElementText[];
+  /** Its texts that code says, and where from (`text-origin.ts`). */
+  expressions?: readonly TextExpression[];
   /** Written once and rendered for every item of a list. */
   repeated: boolean;
   /** Rendered only when an expression of the source says so. */
@@ -164,7 +167,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 
 /** Null when an entity is one this module cannot write back faithfully. */
-function readEntities(text: string): string | null {
+export function readAstroEntities(text: string): string | null {
   let known = true;
   const value = text.replace(
     /&(?:#(\d+)|#[xX]([\da-fA-F]+)|([A-Za-z][A-Za-z\d]*));/g,
@@ -185,7 +188,7 @@ function readEntities(text: string): string | null {
   return known ? value : null;
 }
 
-const escapeText = (value: string) =>
+export const escapeAstroText = (value: string) =>
   value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -195,7 +198,7 @@ const escapeText = (value: string) =>
     .replace(/\}/g, "&#125;")
     .replace(/\u00a0/g, "&nbsp;");
 
-const escapeAttribute = (value: string) =>
+export const escapeAstroAttribute = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
 /** HTML's white space, without the no-break space an author typed. */
@@ -296,7 +299,7 @@ function readAttributes(
     const end = value.end!;
     const written = source.slice(start, end);
     const quoted = /^(["'])[\s\S]*\1$/.test(written);
-    const text = readEntities(quoted ? written.slice(1, -1) : written);
+    const text = readAstroEntities(quoted ? written.slice(1, -1) : written);
     read[known] =
       text === null
         ? DYNAMIC
@@ -327,7 +330,7 @@ function readTexts(
     if (written.trim() === "") return;
     const first = preformatted ? from : from + leadingSpace(written);
     const last = preformatted ? to : to - trailingSpace(written);
-    const value = readEntities(source.slice(first, last));
+    const value = readAstroEntities(source.slice(first, last));
     if (value === null) return;
     texts.push({
       start: first,
@@ -346,14 +349,14 @@ function readTexts(
   return texts;
 }
 
-/** Every plain element of the template, in source order. */
+/** Every element of the template, in source order. */
 export function readAstroElements(projection: AstroProjection): AstroElement[] {
   return readElements(projection.source, projection.template);
 }
 
 /**
- * Every element `root` holds, in source order. `jsx` is a component's source:
- * its components are elements too, for the preview says where they stand.
+ * Every element `root` holds, in source order; `jsx` is a component's source.
+ * Components are elements too: the preview says where they stand.
  */
 export function readElements(
   source: string,
@@ -395,7 +398,7 @@ export function readElements(
     const tag = jsxName(opening.name);
     const children = node.children as Node[];
     const plain = isPlainTag(tag);
-    const drawn = jsx ? !/^$|(?:^|\.)Fragment$/.test(tag) : plain;
+    const drawn = !/^$|(?:^|\.)Fragment$/.test(tag);
     if (drawn && typeof node.start === "number") {
       const kind = jsx ? ({ tag, jsx } as const) : { tag };
       const { attributes, contentReplaced } = readAttributes(
@@ -567,6 +570,24 @@ function carriedOver(
           ? text
           : { ...text, start: at(text.start), end: at(text.end) },
       ),
+      ...(element.expressions
+        ? {
+            expressions: element.expressions.map((expression) => ({
+              start: at(expression.start),
+              end: at(expression.end),
+              references:
+                expression.references?.map((reference) =>
+                  reference.from === "literal"
+                    ? {
+                        ...reference,
+                        start: at(reference.start),
+                        end: at(reference.end),
+                      }
+                    : reference,
+                ) ?? null,
+            })),
+          }
+        : {}),
       before: range(element.before),
       after: range(element.after),
     };
@@ -612,7 +633,7 @@ function editAttribute(
     if (current.state === "literal" && current.value === value) {
       return { ok: true, source, elements, key: element.key };
     }
-    const written = `"${escapeAttribute(value)}"`;
+    const written = `"${escapeAstroAttribute(value)}"`;
     const says = writtenName(element, name);
     const nameStart =
       current.state === "literal" ? current.nameStart : element.nameEnd + 1;
@@ -661,7 +682,7 @@ function editText(
     : value.replace(SPACE, " ").replace(/^ | $/g, "");
   if (kept === text.value)
     return { ok: true, source, elements, key: element.key };
-  const change = { start: text.start, end: text.end, text: escapeText(kept) };
+  const change = { start: text.start, end: text.end, text: escapeAstroText(kept) };
   const next = replaced(source, change);
   // Emptied or first text: what surrounds it decides what the element holds.
   if (kept === "" || text.start === text.end) {
@@ -877,7 +898,9 @@ export function importGraph(
     for (const match of content.matchAll(
       /(?:\bfrom\s*|\bimport\s*\(?\s*|@import\s+(?:url\(\s*)?)(["'])([^"'\n]+)\1/g,
     )) {
-      const target = resolveImport(from, match[2]!, byPath);
+      const target = resolveThemeImport(from, match[2]!, (path) =>
+        byPath.has(path),
+      );
       if (target) found.push(target);
     }
     imports.set(from, found);
@@ -892,10 +915,11 @@ export function importGraph(
   return { byPath, importsOf, closure };
 }
 
-function resolveImport(
+/** The Theme's own file an import names, of those `has` knows. */
+export function resolveThemeImport(
   from: string,
   specifier: string,
-  files: ReadonlyMap<string, string>,
+  has: (path: string) => boolean,
 ): string | null {
   let base: string;
   if (specifier.startsWith(".")) {
@@ -916,9 +940,22 @@ function resolveImport(
   }
   const path = parts.join("/");
   return (
-    ["", ".astro", ".ts", ".tsx", ".js", ".jsx", ".css", "/index.astro"]
+    [
+      "",
+      ".astro",
+      ".ts",
+      ".tsx",
+      ".js",
+      ".jsx",
+      ".css",
+      "/index.astro",
+      "/index.ts",
+      "/index.tsx",
+      "/index.js",
+      "/index.jsx",
+    ]
       .map((suffix) => path + suffix)
-      .find((candidate) => files.has(candidate)) ?? null
+      .find(has) ?? null
   );
 }
 
