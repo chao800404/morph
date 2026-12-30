@@ -16611,6 +16611,7 @@ export function VisualEditorShell({
     storefrontId: context.storefront.id,
     themeId: context.theme.id,
     files: effectiveThemeFiles,
+    pagePath: activeThemeRoute?.sourcePath ?? null,
     readSource: (path) =>
       useThemeWorkspaceStore
         .getState()

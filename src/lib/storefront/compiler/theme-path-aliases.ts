@@ -481,7 +481,7 @@ function extensionCandidates(path: string): string[] {
   return [path, ...extensions.map((extension) => `${path}${extension}`), ...extensions.map((extension) => `${path}/index${extension}`)];
 }
 
-function replaceAliasPattern(
+export function replaceAliasPattern(
   specifier: string,
   alias: ThemePathAlias,
 ): string | null {

@@ -26,18 +26,27 @@ export function useComputedTextEditing(input: {
 }) {
   const inputRef = useRef(input);
   inputRef.current = input;
-  // Until the canvas shows an edit, the text it reported is the one before.
+  // Until the canvas shows an edit, the text it reported is the one before;
+  // and the one after, until it shows the edit undone.
   const [edited, setEdited] = useState<Readonly<{
     location: string | null;
     before: string;
     after: string;
+    path: string;
+    sources: readonly [before: string, after: string];
   }> | null>(null);
   const location = input.selection?.sourceLocation ?? null;
   const reported = input.selection?.ownText ?? null;
+  const source =
+    edited && edited.location === location
+      ? input.readSource(edited.path)
+      : undefined;
   const shown =
-    edited && edited.location === location && edited.before === reported
+    edited && source === edited.sources[1] && reported === edited.before
       ? edited.after
-      : reported;
+      : edited && source === edited.sources[0] && reported === edited.after
+        ? edited.before
+        : reported;
   const shownRef = useRef({ shown, reported, location });
   shownRef.current = { shown, reported, location };
 
@@ -62,6 +71,8 @@ export function useComputedTextEditing(input: {
         location: held.location,
         before: held.reported,
         after: held.shown.replace(origin.value, () => value),
+        path: origin.path,
+        sources: [before, after],
       });
     }
     inputRef.current.commit({

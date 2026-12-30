@@ -252,7 +252,10 @@ export const readThemeAstroElements = createServerFn({ method: "POST" })
             : "ASTRO_ELEMENTS_UNAVAILABLE",
         });
       }
-      return ok("Astro elements read", { elements: result.elements });
+      return ok("Astro elements read", {
+        elements: result.elements,
+        uses: result.uses,
+      });
     } catch (error) {
       return failure(
         "Read Astro elements error",

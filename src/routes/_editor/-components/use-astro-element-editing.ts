@@ -1,4 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -6,6 +11,7 @@ import {
   astroElementsAsComponentMeta,
   editAstroElement,
   findAstroElement,
+  importGraph,
   tailwindStylesReach,
   type AstroElement,
   type AstroElementEdit,
@@ -19,7 +25,12 @@ import {
   appliedStyleSources,
   removeAppliedDeclaration,
 } from "@/lib/storefront/ast/applied-style-source";
-import { astroComputedTexts } from "@/lib/storefront/ast/text-origin";
+import {
+  astroComputedTexts,
+  readsComponentProps,
+  type AstroComponentUse,
+  type ComputedText,
+} from "@/lib/storefront/ast/text-origin";
 import type {
   AppliedStyleReport,
   AppliedStyleRule,
@@ -79,6 +90,24 @@ const descriptorOf = (
   ownText: message.ownText ?? null,
 });
 
+/** Files of one page read for what they give a component. */
+const MAX_USERS = 40;
+
+type UsesRead = Readonly<{ path: string; uses: AstroComponentUse[] }>;
+
+/** Every file's answer, or none: a missing one could hold the same text. */
+function readUses(
+  results: UseQueryResult<UsesRead>[],
+): Map<string, AstroComponentUse[]> | "pending" | "failed" {
+  if (results.some(({ isError }) => isError)) return "failed";
+  const read = new Map<string, AstroComponentUse[]>();
+  for (const { data } of results) {
+    if (!data) return "pending";
+    read.set(data.path, data.uses);
+  }
+  return read;
+}
+
 /**
  * Editing an element of an Astro Theme's own `.astro` source from the canvas.
  *
@@ -92,6 +121,8 @@ export function useAstroElementEditing(input: {
   storefrontId: string;
   themeId: string;
   files: readonly SourceFile[];
+  /** The source of the page the canvas shows. */
+  pagePath: string | null;
   /** The newest source of a file, ahead of a render. */
   readSource: (path: string) => string | undefined;
   /** The width the canvas shows, which a style is written for. */
@@ -529,16 +560,54 @@ export function useAstroElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const selectedPath = selected?.filePath;
+  // A text given as a prop is written where the page's files use the
+  // component: those between the page and this one.
+  const { pagePath } = input;
+  const fromProps = element !== null && readsComponentProps(element);
+  const users = useMemo(() => {
+    if (!fromProps || !pagePath || !selectedPath) return [];
+    const graph = importGraph(files);
+    return [...graph.closure(pagePath)]
+      .filter(
+        (path) =>
+          path !== selectedPath &&
+          path.endsWith(".astro") &&
+          graph.closure(path).has(selectedPath),
+      )
+      .slice(0, MAX_USERS)
+      .map((path) => ({ path, source: graph.byPath.get(path)! }));
+  }, [files, fromProps, pagePath, selectedPath]);
+  const uses = useQueries({
+    queries: users.map(({ path, source: text }) =>
+      storefrontThemeQueries.astroUses(storefrontId, themeId, path, text),
+    ),
+    combine: readUses,
+  });
+  const lastComputedRef = useRef<{
+    element: string;
+    computed: ComputedText[];
+  } | null>(null);
+  const elementId = selected ? `${selected.filePath}:${selected.key}` : "";
   const computed = useMemo(() => {
     if (!selectedPath || !element?.expressions) return [];
+    // An edit changed a file: what was read of it stays until it is read
+    // again. A write checks its place in the source itself.
+    if (uses === "pending" && lastComputedRef.current?.element === elementId) {
+      return lastComputedRef.current.computed;
+    }
     const contents = new Map(files.map((file) => [file.path, file.content]));
-    return astroComputedTexts({
+    const found = astroComputedTexts({
       path: selectedPath,
       expressions: element.expressions,
       read: (from) => contents.get(from),
+      uses: uses instanceof Map ? uses : undefined,
       shown,
     });
-  }, [element, files, selectedPath, shown]);
+    if (uses !== "pending") {
+      lastComputedRef.current = { element: elementId, computed: found };
+    }
+    return found;
+  }, [element, elementId, files, selectedPath, shown, uses]);
   const inspector = useMemo<EditorAstroElement | null>(
     () =>
       selected

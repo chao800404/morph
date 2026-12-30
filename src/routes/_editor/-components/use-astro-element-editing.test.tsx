@@ -17,6 +17,9 @@ vi.mock("@/server/storefront/storefront-themes.serverFn", () => ({
 }));
 
 const { useAstroElementEditing } = await import("./use-astro-element-editing");
+const { storefrontThemeQueries } = await import(
+  "../-queries/storefront-theme.queries"
+);
 
 const PATH = "src/pages/index.astro";
 const absent = { state: "absent" } as const;
@@ -74,6 +77,7 @@ function setup(source: string, element: AstroElement, css = "") {
       useAstroElementEditing({
         storefrontId: "s",
         themeId: "t",
+        pagePath: PATH,
         files,
         readSource: (path) => files.find((file) => file.path === path)?.content,
         viewport,
@@ -259,4 +263,121 @@ describe("styling an element of an Astro page", () => {
     act(() => void expect(run.click("<p>Hi</p>")).toBe(true));
     act(() => void expect(run.click("<p>Other</p>")).toBe(false));
   });
+});
+
+it("edits a prop's text in the page that gives it", async () => {
+  const CARD = "src/components/Card.astro";
+  const card = "<p>{Astro.props.title}</p>";
+  let files = [
+    {
+      path: PATH,
+      content: `---\nimport Card from "../components/Card.astro";\n---\n<Card title="Old" />`,
+    },
+    { path: CARD, content: card },
+  ];
+  readElements.mockImplementation(
+    async ({ data }: { data: { path: string; source: string } }) => {
+      const start = data.source.indexOf('"', data.source.indexOf("title="));
+      const end = data.source.indexOf('"', start + 1) + 1;
+      return {
+        success: true,
+        message: "",
+        data:
+          data.path === CARD
+            ? {
+                uses: [],
+                elements: [
+                  {
+                    ...paragraph(),
+                    end: card.length,
+                    texts: [],
+                    expressions: [
+                      {
+                        start: 4,
+                        end: 21,
+                        references: [{ from: "prop", steps: ["title"] }],
+                      },
+                    ],
+                  },
+                ],
+              }
+            : {
+                elements: [],
+                uses: [
+                  {
+                    specifier: "../components/Card.astro",
+                    name: "default",
+                    spread: false,
+                    props: {
+                      title: [
+                        {
+                          from: "literal",
+                          kind: "attribute",
+                          start,
+                          end,
+                          value: data.source.slice(start + 1, end - 1),
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+      };
+    },
+  );
+  const client = new QueryClient();
+  const seen: (string | undefined)[] = [];
+  const view = renderHook(
+    () => {
+      const editing = useAstroElementEditing({
+        storefrontId: "s",
+        themeId: "t",
+        pagePath: PATH,
+        files,
+        readSource: (path) => files.find((file) => file.path === path)?.content,
+        viewport: "desktop",
+        commit: ({ path, after }) => {
+          files = files.map((file) =>
+            file.path === path ? { ...file, content: after } : file,
+          );
+        },
+        postStyle: vi.fn(),
+        resetStyle: vi.fn(),
+        onOpenInCode: vi.fn(),
+        onDeselected: vi.fn(),
+      });
+      seen.push(editing.inspector?.computed?.[0]?.origin?.value);
+      return editing;
+    },
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  await client.fetchQuery(
+    storefrontThemeQueries.astroElements("s", "t", CARD, card),
+  );
+  act(() => {
+    view.result.current.select({
+      sourceFilePath: CARD,
+      sourceLocation: `${CARD}:1:1`,
+      sourceVersion: astroPreviewSourceHash(card),
+      tagName: "p",
+      ownText: "Old",
+    } as unknown as PreviewSelectionReport);
+  });
+  const value = () =>
+    view.result.current.inspector?.computed?.[0]?.origin?.value;
+  await waitFor(() => expect(value()).toBe("Old"));
+  const from = seen.length;
+  act(() => {
+    const { inspector } = view.result.current;
+    inspector!.onEditComputed!(inspector!.computed![0]!, "New");
+  });
+  view.rerender();
+  await waitFor(() => expect(value()).toBe("New"));
+  expect(files[0]!.content).toContain('<Card title="New" />');
+  // The field stays while the page is read again.
+  expect(seen.slice(from)).not.toContain(undefined);
 });

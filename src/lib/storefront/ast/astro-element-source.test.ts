@@ -17,7 +17,12 @@ import {
   type AstroElement,
   type AstroElementEdit,
 } from "./astro-element-source";
-import { astroComputedTexts, withTextExpressions } from "./text-origin";
+import {
+  astroComputedTexts,
+  readComponentUses,
+  readsComponentProps,
+  withTextExpressions,
+} from "./text-origin";
 
 let parser: CoreAstroParser;
 
@@ -441,5 +446,118 @@ const { given } = Astro.props;
     expect(edited.elements).toEqual(
       withTextExpressions(readAstroElements(again), again),
     );
+  });
+});
+
+describe("a text the uses of an .astro component give it", () => {
+  const files: Record<string, string> = {
+    "tsconfig.json": `{
+  // The site's own names for its folders.
+  "compilerOptions": { "baseUrl": ".", "paths": { "@ui/*": ["src/ui/*"], "kit": ["src/ui/index.ts"] } }
+}`,
+    "src/ui/index.ts": `export { default as Hero } from "./Hero.astro";`,
+    "src/pages/index.astro": `---
+import { Hero } from "kit";
+import List from "@ui/List.astro";
+import { lead } from "../data/site";
+const rows = [{ name: "One" }, { name: "Two" }];
+const { slug } = Astro.params;
+---
+<Hero title="Tools &amp; parts" lead={lead} action="Start here" {...slug} />
+<List rows={rows} heading={slug} />
+<List rows={[{ name: "Three" }]} />
+`,
+    "src/data/site.ts": `export const lead = "For every project";`,
+    "src/ui/Hero.astro": `---
+import Button from "@ui/Button.astro";
+const { title, lead, action, note = "No fee" } = Astro.props as Props;
+---
+<h1>{title}</h1>
+<p>{lead}</p>
+<small>{note}</small>
+{action && <Button label={action} size="s" />}
+`,
+    "src/ui/Button.astro": `---
+const { label } = Astro.props;
+---
+<a href="/">{label}</a>
+`,
+    "src/ui/List.astro": `---
+const { rows, heading = "Rows" } = Astro.props;
+---
+<h2>{heading}</h2>
+<ul>{rows.map((row) => <li>{row.name}</li>)}</ul>
+`,
+  };
+  const computed = async (path: string, tag: string, shown: string) => {
+    const uses = new Map(
+      await Promise.all(
+        ["src/pages/index.astro", "src/ui/Hero.astro"].map(
+          async (file) =>
+            [file, readComponentUses(await project(files[file]!))] as const,
+        ),
+      ),
+    );
+    const projection = await project(files[path]!);
+    const element = byTag(
+      withTextExpressions(readAstroElements(projection), projection),
+      tag,
+    );
+    expect(readsComponentProps(element)).toBe(true);
+    return astroComputedTexts({
+      path,
+      // As the server's answer arrives.
+      expressions: JSON.parse(JSON.stringify(element.expressions)),
+      read: (file) => files[file],
+      uses,
+      shown,
+    });
+  };
+  const written = ({ origin }: { origin: { path: string; start: number; end: number } | null }) =>
+    origin && [origin.path, files[origin.path]!.slice(origin.start, origin.end)];
+
+  it("is found at the use, through the site's own import names", async () => {
+    const hero = "src/ui/Hero.astro";
+    const page = "src/pages/index.astro";
+    expect(written((await computed(hero, "h1", "Tools & parts"))[0]!)).toEqual([
+      page,
+      '"Tools &amp; parts"',
+    ]);
+    expect(
+      written((await computed(hero, "p", "For every project"))[0]!),
+    ).toEqual(["src/data/site.ts", '"For every project"']);
+    expect(written((await computed(hero, "small", "No fee"))[0]!)).toEqual([
+      hero,
+      '"No fee"',
+    ]);
+  });
+
+  it("is followed through a component inside a component", async () => {
+    const page = "src/pages/index.astro";
+    expect(
+      written((await computed("src/ui/Button.astro", "a", "Start here"))[0]!),
+    ).toEqual([page, '"Start here"']);
+    // The use itself, for what a component drew: the prop it shows, alone.
+    const given = await computed("src/ui/Hero.astro", "Button", "Start here");
+    expect(given.map(written)).toEqual([[page, '"Start here"']]);
+  });
+
+  it("is found in a list the page gives, by the row shown", async () => {
+    const list = "src/ui/List.astro";
+    for (const name of ["Two", "Three"]) {
+      expect(written((await computed(list, "li", name))[0]!)).toEqual([
+        "src/pages/index.astro",
+        `"${name}"`,
+      ]);
+    }
+  });
+
+  it("stays in code where a use gives what cannot be read", async () => {
+    const list = "src/ui/List.astro";
+    expect((await computed(list, "h2", "my-page"))[0]!.origin).toBeNull();
+    expect(written((await computed(list, "h2", "Rows"))[0]!)).toEqual([
+      list,
+      '"Rows"',
+    ]);
   });
 });
