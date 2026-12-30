@@ -8,10 +8,12 @@
  *
  * Only what the source proves is followed: constants, their literal members,
  * lists and their rows, imports of the Theme's own files, and props as the
- * element's own use gives them. A call, a sum of several values, a spread or a
- * name that can change ends the search, and the text stays read-only with its
- * line named. Where several literals remain (a condition, a list), the one the
- * page shows is taken, and none when two are the same.
+ * element's own use gives them. A call of the Theme's own function is what the
+ * function returns, and a value read by a key that varies is any of them (a copy
+ * table by language). A sum of several values, a spread or a name that can change
+ * ends the search, and the text stays read-only with its line named. Where
+ * several literals remain (a condition, a list, languages), the one the page
+ * shows is taken, and none when two are the same.
  *
  * An `.astro` file is parsed only on the server, so what its own source says
  * travels as `TextReference`s beside its elements; the files it imports are
@@ -39,9 +41,13 @@ export type TextLiteral = Readonly<{
   kind: "string" | "template" | "json" | "jsx" | "attribute";
 }>;
 
-/** A step into a value: a property, a place in a list, or each of its rows. */
+/**
+ * A step into a value: a property, a place in a list, each of what it holds,
+ * or what it answers when called.
+ */
 type Step = string | number;
 const EACH = "*";
+const CALLED = "()";
 
 /** One value an expression can have, as far as one file says. */
 export type TextReference =
@@ -124,7 +130,7 @@ type Values = readonly Value[] | null;
 type ComponentUses = ReadonlyMap<string, readonly AstroComponentUse[]>;
 
 const MAX_DEPTH = 40;
-const MAX_VALUES = 500;
+const MAX_VALUES = 2000;
 /** How deep an object or a list given to a component is described. */
 const MAX_NESTED = 4;
 const MAX_REFERENCES = 4000;
@@ -253,9 +259,9 @@ class Resolver {
             ? node.property.type === "StringLiteral" ||
               node.property.type === "NumericLiteral"
               ? node.property.value
-              : null
+              : EACH
             : node.property.name;
-          if (step === null || step === undefined) return null;
+          if (step === undefined) return null;
           if (
             !this.read &&
             step === "props" &&
@@ -291,7 +297,7 @@ class Resolver {
           ) {
             return this.evaluate(callee.object, module, above);
           }
-          return null;
+          return this.step(this.evaluate(callee, module, above), CALLED);
         }
         default:
           return [{ kind: "node", node, module, above }];
@@ -346,13 +352,27 @@ class Resolver {
     if (value.kind === "import" || value.kind === "prop") {
       return [{ ...value, steps: [...value.steps, step] }];
     }
-    if (value.kind === "use") return this.prop(value, String(step));
+    if (value.kind === "use") {
+      return step === CALLED || step === EACH
+        ? null
+        : this.prop(value, String(step));
+    }
     if (value.kind !== "node") return null;
     const { node, module, above } = value;
+    if (step === CALLED) {
+      return isFunction(node) ? this.returned(node, module) : null;
+    }
     if (node.type === "ObjectExpression") {
       const properties = node.properties as Node[];
       if (properties.some((property) => property.type !== "ObjectProperty")) {
         return null;
+      }
+      if (step === EACH) {
+        return properties.reduce<Values>(
+          (all, property) =>
+            this.either(all, this.evaluate(property.value, module, above)),
+          [],
+        );
       }
       const named = properties.filter(
         (property) => keyOf(property) === String(step),
@@ -376,6 +396,32 @@ class Resolver {
       );
     }
     return null;
+  }
+
+  /** What a function of the Theme answers; what it is given is not followed. */
+  private returned(fn: Node, module: Module): Values {
+    if (fn.async || fn.generator) return null;
+    if (fn.body.type !== "BlockStatement") {
+      return this.evaluate(fn.body, module, []);
+    }
+    const answers: Node[] = [];
+    for (const node of module.parents.keys()) {
+      if (
+        node.type === "ReturnStatement" &&
+        owningFunction(node, module) === fn
+      ) {
+        answers.push(node);
+      }
+    }
+    return answers.length === 0
+      ? null
+      : answers.reduce<Values>(
+          (all, { argument }) =>
+            argument
+              ? this.either(all, this.evaluate(argument, module, []))
+              : all,
+          [],
+        );
   }
 
   /** What the use of a component gives it. */
@@ -529,6 +575,9 @@ class Resolver {
       statement.type === "ExportNamedDeclaration"
         ? (statement.declaration as Node)
         : statement;
+    if (declaration.type === "FunctionDeclaration") {
+      return [{ kind: "node", node: declaration, module, above: [] }];
+    }
     if (declaration.type !== "VariableDeclaration") return null;
     if (declaration.kind !== "const") return null;
     const declarator = (declaration.declarations as Node[]).find((entry) =>
@@ -831,7 +880,10 @@ class Resolver {
         const [first, ...rest] = value.steps;
         const whole =
           value.name === "*"
-            ? typeof first === "string" && first !== EACH && this.read
+            ? typeof first === "string" &&
+              first !== EACH &&
+              first !== CALLED &&
+              this.read
               ? this.imported(value.specifier, first, value.module)
               : null
             : this.imported(value.specifier, value.name, value.module);
@@ -866,17 +918,23 @@ class Resolver {
     depth: number,
   ): (TextLiteral & { path: string })[] | null {
     const [name, ...rest] = steps;
-    if (typeof name !== "string" || name === EACH || depth > 12) return null;
+    if (
+      typeof name !== "string" ||
+      name === EACH ||
+      name === CALLED ||
+      depth > 12
+    ) {
+      return null;
+    }
     const found: (TextLiteral & { path: string })[] = [];
     let used = false;
     for (const [file, uses] of this.uses) {
       for (const use of uses) {
         if (this.componentAt(file, use.specifier, use.name) !== path) continue;
         used = true;
-        if (!Object.hasOwn(use.props, name)) {
-          if (use.spread) this.partial = true;
-          continue;
-        }
+        // A spread may give the prop, or another value for it.
+        if (use.spread) this.partial = true;
+        if (!Object.hasOwn(use.props, name)) continue;
         const given = this.referenced(file, use.props[name]!, rest, depth);
         if (given) found.push(...given);
         else this.partial = true;
@@ -916,6 +974,15 @@ class Resolver {
           [...reference.steps, ...steps],
           depth + 1,
         );
+      } else if (step === CALLED) {
+        return null;
+      } else if (reference.from === "fields" && step === EACH) {
+        given = [];
+        for (const field of Object.values(reference.fields)) {
+          const of = this.referenced(file, field, rest, depth);
+          if (of) given.push(...of);
+          else this.partial = true;
+        }
       } else if (reference.from === "fields" && step !== undefined) {
         if (!Object.hasOwn(reference.fields, step)) continue;
         given = this.referenced(file, reference.fields[step]!, rest, depth);

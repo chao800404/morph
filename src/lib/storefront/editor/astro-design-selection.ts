@@ -88,6 +88,11 @@ export type AstroDesignHint = Readonly<{
   reason: string;
   message: string;
   action: "retry" | "reload-preview" | "open-code";
+  /**
+   * Core knows no such place on the page: older source, or a component that
+   * is used in another file than the page's, where a reload changes nothing.
+   */
+  offPage?: true;
 }>;
 
 /** Class A reasons a second ask can clear; the rest need a reload. */
@@ -343,10 +348,15 @@ export function resolveAstroDesignSelection(
     }
     return {
       status: "refused",
-      hint: astroDesignHint(
-        "temporarily-unconfirmable",
-        "preview-identity-mismatch",
-      ),
+      hint: {
+        ...astroDesignHint(
+          "temporarily-unconfirmable",
+          "preview-identity-mismatch",
+        ),
+        ...(!instance && clickedFile !== view.routeFile
+          ? { offPage: true as const }
+          : {}),
+      },
     };
   }
   return astroInstanceDesignSelection(instance, request.marker);

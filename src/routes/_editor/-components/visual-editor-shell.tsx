@@ -18650,7 +18650,11 @@ export function VisualEditorShell({
           astroSelection.status === "refused" &&
           astroSelection.hint.reason !== "outside-section" &&
           (!elementSelected ||
-            astroSelection.hint.class === "temporarily-unconfirmable")
+            (astroSelection.hint.class === "temporarily-unconfirmable" &&
+              // The element's own source was just matched to the workspace's:
+              // it stands in a component of a component, which no reload turns
+              // into a section of the page.
+              !astroSelection.hint.offPage))
         ) {
           toast.info(astroSelection.hint.message, {
             id: "astro-design-status",
