@@ -1,5 +1,13 @@
 import { z } from "zod";
 import {
+  answerKey,
+  fingerprint,
+  keep,
+  readKept,
+  workerAnswerCache,
+  type AnswerCache,
+} from "../kept-answers.server";
+import {
   previousBillingPeriod,
   summarizeUsage,
   usageRowSchema,
@@ -35,11 +43,9 @@ export class CloudflareUsageError extends Error {
   }
 }
 
-type KeptAnswers = Pick<Cache, "match" | "put">;
-
 export type CloudflareUsageDeps = {
   fetch?: typeof fetch;
-  cache?: KeptAnswers | null;
+  cache?: AnswerCache | null;
   now?: () => Date;
 };
 
@@ -63,17 +69,16 @@ export async function readCloudflareUsage(
   deps: CloudflareUsageDeps = {},
 ): Promise<CloudflareUsage> {
   const now = deps.now ?? (() => new Date());
-  const cache =
-    deps.cache === undefined
-      ? (caches as unknown as { default: KeptAnswers }).default
-      : deps.cache;
-  // Never sent anywhere: the cache is keyed by URL. A replaced token has
-  // answers of its own, so a wrong one shows as soon as it is saved.
-  const key = `https://cloudflare-usage.morph.internal/${args.accountId}/${args.period}/${await fingerprint(args.token)}`;
-  const kept = await cache
-    ?.match(key)
-    .then((response) => response?.json() as Promise<CloudflareUsage> | undefined)
-    .catch(() => undefined);
+  const cache = deps.cache === undefined ? workerAnswerCache() : deps.cache;
+  // A replaced token has answers of its own, so a wrong one shows as soon as
+  // it is saved.
+  const key = answerKey(
+    "cloudflare-usage",
+    args.accountId,
+    args.period,
+    await fingerprint(args.token),
+  );
+  const kept = await readKept<CloudflareUsage>(cache, key);
   if (
     kept &&
     (!args.refresh ||
@@ -102,39 +107,19 @@ export async function readCloudflareUsage(
     );
     range = `?from=${from}&to=${to}`;
     const rows = await ask(`billable-usage${range}`, z.array(usageRowSchema));
-    return keep(rows.filter((row) => row.ChargePeriodStart.slice(0, 10) < to));
+    return summarized(rows.filter((row) => row.ChargePeriodStart.slice(0, 10) < to));
   }
-  return keep(await ask("billable-usage", z.array(usageRowSchema)));
+  return summarized(await ask("billable-usage", z.array(usageRowSchema)));
 
-  async function keep(rows: z.infer<typeof usageRowSchema>[]) {
+  async function summarized(rows: z.infer<typeof usageRowSchema>[]) {
     const usage: CloudflareUsage = {
       ...summarizeUsage(rows),
       period: args.period,
       fetchedAt: now().toISOString(),
     };
-    await cache
-      ?.put(
-        key,
-        new Response(JSON.stringify(usage), {
-          headers: {
-            "content-type": "application/json",
-            "cache-control": `max-age=${KEPT_SECONDS}`,
-          },
-        }),
-      )
-      .catch(() => undefined);
+    await keep(cache, key, usage, KEPT_SECONDS);
     return usage;
   }
-}
-
-async function fingerprint(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(token),
-  );
-  return [...new Uint8Array(digest).slice(0, 12)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 async function request<T>(
