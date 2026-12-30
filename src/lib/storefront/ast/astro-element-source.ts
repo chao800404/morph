@@ -41,6 +41,8 @@ export const ASTRO_ELEMENT_ATTRIBUTES = [
   "href",
   "src",
   "alt",
+  // The event a click on it is counted as, by the Google tag.
+  "data-ga-event",
 ] as const;
 
 export type AstroElementAttributeName =
@@ -254,17 +256,23 @@ const writtenName = (
 const ABSENT: AstroElementAttribute = { state: "absent" };
 const DYNAMIC: AstroElementAttribute = { state: "dynamic" };
 
+/** What an element with no attribute has. */
+export const NO_ASTRO_ATTRIBUTES: AstroElement["attributes"] = {
+  class: ABSENT,
+  style: ABSENT,
+  href: ABSENT,
+  src: ABSENT,
+  alt: ABSENT,
+  "data-ga-event": ABSENT,
+};
+
 function readAttributes(
   source: string,
   opening: Node,
   element: Pick<AstroElement, "jsx" | "tag">,
 ): { attributes: AstroElement["attributes"]; contentReplaced: boolean } {
   const read: Record<AstroElementAttributeName, AstroElementAttribute> = {
-    class: ABSENT,
-    style: ABSENT,
-    href: ABSENT,
-    src: ABSENT,
-    alt: ABSENT,
+    ...NO_ASTRO_ATTRIBUTES,
   };
   let spread = false;
   let contentReplaced = false;

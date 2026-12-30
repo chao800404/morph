@@ -9,6 +9,10 @@ import type {
   AstroElementAttributeName,
   AstroElementEdit,
 } from "@/lib/storefront/ast/astro-element-source";
+import {
+  asEventName,
+  CLICK_EVENT_ATTRIBUTE,
+} from "@/lib/google-insights/google-tag-settings";
 import type { ComputedText } from "@/lib/storefront/ast/text-origin";
 import type { AppliedStyleSource } from "@/lib/storefront/ast/applied-style-source";
 import type { AppliedStyleRule } from "@/lib/storefront/editor/preview-style-rules";
@@ -95,11 +99,17 @@ const ATTRIBUTE_FIELDS: Readonly<
   iframe: [["src", "Address"]],
 };
 
+const CLICK_EVENT: readonly [AstroElementAttributeName, string] = [
+  CLICK_EVENT_ATTRIBUTE,
+  "Track click as",
+];
+
 export function EditorAstroElementFields({
   value,
   pagePath = null,
   linkPages,
   showComponents = true,
+  tracksClicks = false,
   className,
 }: {
   value: EditorElementFieldsValue;
@@ -109,13 +119,19 @@ export function EditorAstroElementFields({
   linkPages?: readonly string[];
   /** False beside a section whose fields already say the same. */
   showComponents?: boolean;
+  /** Whether the site has the Google tag, which counts named clicks. */
+  tracksClicks?: boolean;
   className?: string;
 }) {
   const { element } = value;
   const shared = pagePath !== null && value.filePath !== pagePath;
-  const attributes = element
-    ? (ATTRIBUTE_FIELDS[element.renders ?? element.tag] ?? [])
-    : [];
+  const tag = element ? (element.renders ?? element.tag) : "";
+  const attributes = [
+    ...(ATTRIBUTE_FIELDS[tag] ?? []),
+    ...(tracksClicks && (tag === "a" || tag === "button")
+      ? [CLICK_EVENT]
+      : []),
+  ];
   const texts = element?.texts ?? [];
   const components = showComponents ? value.components : null;
   const computed = element
@@ -227,7 +243,14 @@ export function EditorAstroElementFields({
                   label={label}
                   value={attribute.state === "literal" ? attribute.value : ""}
                   onCommit={(next) =>
-                    value.onEdit({ type: "attribute", name, value: next })
+                    value.onEdit({
+                      type: "attribute",
+                      name,
+                      value:
+                        name === CLICK_EVENT_ATTRIBUTE
+                          ? asEventName(next) || null
+                          : next,
+                    })
                   }
                 />
               );

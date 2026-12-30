@@ -11,6 +11,9 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const LIMIT_MS = 15_000;
 
+/** Lets Morph create a property and mark key events; asked for only then. */
+const EDIT_SCOPE = "https://www.googleapis.com/auth/analytics.edit";
+
 /** Reading only; `email` names the account that is connected. */
 const SCOPES = [
   "openid",
@@ -33,16 +36,19 @@ export function googleSignInUrl(args: {
   clientId: string;
   redirectUri: string;
   state: string;
+  edit?: boolean;
 }): string {
   const url = new URL(SIGN_IN_URL);
   url.search = new URLSearchParams({
     client_id: args.clientId,
     redirect_uri: args.redirectUri,
     response_type: "code",
-    scope: SCOPES.join(" "),
+    scope: [...SCOPES, ...(args.edit ? [EDIT_SCOPE] : [])].join(" "),
     state: args.state,
     // A refresh token is given with offline access, and again only on consent.
     access_type: "offline",
+    // Asking for more keeps what was allowed before.
+    include_granted_scopes: "true",
     prompt: "consent select_account",
   }).toString();
   return url.href;
@@ -52,6 +58,7 @@ const tokenSchema = z.object({
   access_token: z.string().min(1),
   refresh_token: z.string().min(1).optional(),
   id_token: z.string().optional(),
+  scope: z.string().optional(),
 });
 const refusalSchema = z.object({ error: z.string() });
 
@@ -90,7 +97,7 @@ async function askForTokens(
 export async function finishGoogleSignIn(
   args: { client: GoogleClient; code: string; redirectUri: string },
   deps: { fetch: typeof fetch },
-): Promise<{ email: string; refreshToken: string }> {
+): Promise<{ email: string; refreshToken: string; canEdit: boolean }> {
   const tokens = await askForTokens(
     args.client,
     {
@@ -107,7 +114,12 @@ export async function finishGoogleSignIn(
       "Google did not give lasting access. Connect again and allow what Morph asks for.",
     );
   }
-  return { email, refreshToken: tokens.refresh_token };
+  return {
+    email,
+    refreshToken: tokens.refresh_token,
+    // What was allowed, which can be less than what was asked.
+    canEdit: (tokens.scope ?? "").split(" ").includes(EDIT_SCOPE),
+  };
 }
 
 /** The token came from Google itself over TLS, so its claims need no check. */

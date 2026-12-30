@@ -22,6 +22,8 @@ const route = vi.hoisted(() => ({
   navigate: vi.fn(async () => {}),
 }));
 vi.mock("@/server/settings/google-insights.serverFn", () => fns);
+// Has its own tests.
+vi.mock("./google-tag-card", () => ({ GoogleTagCard: () => null }));
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
   useNavigate: () => route.navigate,

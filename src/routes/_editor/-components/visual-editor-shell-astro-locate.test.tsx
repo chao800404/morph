@@ -273,6 +273,7 @@ function elementsOf(source: string): AstroElement[] {
         href: absent,
         src: absent,
         alt: absent,
+        "data-ga-event": absent,
       },
       texts: inner.includes("{")
         ? []

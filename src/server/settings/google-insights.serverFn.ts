@@ -7,6 +7,7 @@ import {
   GOOGLE_CALLBACK_PATH,
   googleClientInputSchema,
   googleInsightsInputSchema,
+  startGoogleConnectInputSchema,
   type GoogleInsights,
   type GoogleInsightsAnswer,
 } from "@/lib/google-insights/google-insights";
@@ -168,8 +169,12 @@ export const saveGoogleClient = createServerFn({ method: "POST" })
 
 /** Answers with Google's sign-in page for the browser to go to. */
 export const startGoogleConnect = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(startGoogleConnectInputSchema, data ?? {}),
+  )
   .middleware([secretsAdminMiddleware])
-  .handler(async () => {
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
     try {
       const active = await storefrontPageDal.activeStorefront();
       const connection = active && (await readGoogleConnection(active.id));
@@ -189,6 +194,7 @@ export const startGoogleConnect = createServerFn({ method: "POST" })
           clientId: connection.clientId,
           redirectUri: redirectUri(),
           state,
+          edit: input.data.edit,
         }),
       });
     } catch (error) {

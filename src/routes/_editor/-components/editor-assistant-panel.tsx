@@ -11,6 +11,7 @@ import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-foc
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
 import { EditorAppliedStyles } from "./editor-applied-styles";
 import type { ComponentCssRules } from "./use-component-css-rules";
+import { GOOGLE_TAG_PATH } from "@/lib/google-insights/google-tag-settings";
 import {
   EditorAstroElementFields,
   type EditorAstroElement,
@@ -641,6 +642,10 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         : [],
     [context.theme.framework, offersLinks, themeFiles],
   );
+  const tracksClicks = useMemo(
+    () => themeFiles?.some(({ path }) => path === GOOGLE_TAG_PATH) ?? false,
+    [themeFiles],
+  );
   const astroElementSectionId = astroElement?.selection.sectionId ?? null;
   const astroElementSection = useMemo(
     () =>
@@ -713,6 +718,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             value={astroElement}
             pagePath={routeSourcePath}
             linkPages={linkPages}
+            tracksClicks={tracksClicks}
             showComponents={!astroContent}
           />
         ) : null}
@@ -721,6 +727,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             value={pageElement}
             pagePath={routeSourcePath}
             linkPages={linkPages}
+            tracksClicks={tracksClicks}
           />
         ) : null}
         {tab === "styles" && astroElement && astroElementSection ? (

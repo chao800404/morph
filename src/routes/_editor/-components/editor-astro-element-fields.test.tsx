@@ -96,4 +96,39 @@ describe("EditorAstroElementFields", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Text 2" })).toBeNull();
   });
+
+  it("names the event of a click only on a site with the Google tag", () => {
+    const onEdit = vi.fn();
+    const button = (tracksClicks: boolean) => (
+      <EditorAstroElementFields
+        tracksClicks={tracksClicks}
+        value={
+          {
+            resetKey: "1",
+            filePath: "src/pages/index.astro",
+            selection: { tagName: "button" },
+            element: {
+              ...element,
+              tag: "button",
+              attributes: { "data-ga-event": { state: "absent" } },
+            },
+            unavailable: null,
+            onEdit,
+            computed: [],
+          } as unknown as EditorAstroElement
+        }
+      />
+    );
+    const { rerender } = render(button(false));
+    expect(screen.queryByLabelText("Track click as")).toBeNull();
+    rerender(button(true));
+    const field = screen.getByRole("textbox", { name: "Track click as" });
+    fireEvent.change(field, { target: { value: "Sign up" } });
+    fireEvent.blur(field);
+    expect(onEdit).toHaveBeenCalledWith({
+      type: "attribute",
+      name: "data-ga-event",
+      value: "Sign_up",
+    });
+  });
 });

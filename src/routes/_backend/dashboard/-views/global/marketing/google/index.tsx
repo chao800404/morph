@@ -23,6 +23,7 @@ import { RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { GoogleSetup } from "./google-setup";
+import { GoogleTagCard } from "./google-tag-card";
 
 /** Marketing > Google: connecting it, and what each product answers. */
 export default function GoogleView() {
@@ -36,7 +37,7 @@ export default function GoogleView() {
     onError: () => toast.error("Could not reach Google. Try again later."),
   });
   const connect = useMutation({
-    mutationFn: () => startGoogleConnect(),
+    mutationFn: (edit: boolean) => startGoogleConnect({ data: { edit } }),
     onSuccess: (result) => {
       if (result.success) window.location.assign(result.data.url);
       else toast.error(result.message);
@@ -67,7 +68,7 @@ export default function GoogleView() {
     <Button
       variant={primary ? "default" : "outline"}
       disabled={connect.isPending || connect.isSuccess}
-      onClick={() => connect.mutate()}
+      onClick={() => connect.mutate(false)}
     >
       {label}
     </Button>
@@ -80,7 +81,7 @@ export default function GoogleView() {
           <CardTitle>Google</CardTitle>
           <CardDescription className="col-span-2">
             Visitors from Google Analytics and searches from Search Console, on
-            the dashboard&apos;s home page. Morph can only read them.
+            the dashboard&apos;s home page.
           </CardDescription>
           {answer?.email ? (
             <CardAction className="row-span-1">
@@ -142,6 +143,12 @@ export default function GoogleView() {
         <GoogleSetup
           redirectUri={answer.redirectUri}
           clientId={answer.clientId}
+        />
+      ) : null}
+      {answer ? (
+        <GoogleTagCard
+          connected={answer.email !== null}
+          onAllowEditing={() => connect.mutate(true)}
         />
       ) : null}
     </div>

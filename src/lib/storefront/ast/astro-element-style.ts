@@ -28,6 +28,7 @@ import {
   editAstroElement,
   findAstroElement,
   mergeInlineStyle,
+  NO_ASTRO_ATTRIBUTES,
   readInlineStyle,
   replaceInAstroSource,
   type AstroElement,
@@ -655,7 +656,6 @@ function withStyleBlock(
   const last = outer.at(-1);
   const previous =
     last && kept.slice(last.end).trim() === "" && last.removable ? last : null;
-  const absent = { state: "absent" } as const;
   const added: AstroElement = {
     key: `${lines.length}:${lines.at(-1)!.length + 1}`,
     tag: "style",
@@ -664,13 +664,7 @@ function withStyleBlock(
     openingEnd,
     end,
     selfClosing: false,
-    attributes: {
-      class: absent,
-      style: absent,
-      href: absent,
-      src: absent,
-      alt: absent,
-    },
+    attributes: NO_ASTRO_ATTRIBUTES,
     texts: [],
     repeated: false,
     conditional: false,
