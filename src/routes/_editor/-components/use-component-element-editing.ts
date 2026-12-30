@@ -8,11 +8,14 @@ import {
 } from "@/lib/storefront/ast/astro-element-source";
 import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
 import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
-import {
-  componentComputedTexts,
-} from "@/lib/storefront/ast/text-origin";
+import { componentLevels } from "@/lib/storefront/ast/component-fields";
+import { componentComputedTexts } from "@/lib/storefront/ast/text-origin";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import type { EditorElementFieldsValue } from "./editor-astro-element-fields";
+import {
+  originsOf,
+  useComponentFieldEditing,
+} from "./use-component-field-editing";
 import { useComputedTextEditing } from "./use-computed-text-editing";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
@@ -37,6 +40,8 @@ export function useComponentElementEditing(input: {
     shown: boolean;
   }) => unknown;
   onOpenInCode: (path: string, line: number, column: number) => void;
+  /** The Theme's own pictures, which an import can name. */
+  pictures: readonly string[];
   /** The element is gone, or somewhere else in the file. */
   onDeselected: () => void;
 }): EditorElementFieldsValue | null {
@@ -75,9 +80,12 @@ export function useComponentElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const renderPath = selection?.renderPath;
+  const contents = useMemo(
+    () => new Map(files.map((file) => [file.path, file.content])),
+    [files],
+  );
   const computed = useMemo(() => {
     if (!path || !key || source === undefined) return [];
-    const contents = new Map(files.map((file) => [file.path, file.content]));
     return componentComputedTexts({
       path,
       key,
@@ -85,7 +93,45 @@ export function useComponentElementEditing(input: {
       renderPath: renderPath ?? [],
       shown,
     });
-  }, [files, key, path, renderPath, shown, source]);
+  }, [contents, key, path, renderPath, shown, source]);
+  const levels = useMemo(
+    () =>
+      path
+        ? componentLevels({
+            read: (from) => contents.get(from),
+            renderPath: renderPath ?? [],
+            origins: originsOf(computed),
+          })
+        : [],
+    [computed, contents, path, renderPath],
+  );
+  const { readSource } = input;
+  const components = useComponentFieldEditing({
+    levels,
+    computed,
+    readLevels: async () =>
+      path && key
+        ? componentLevels({
+            read: readSource,
+            renderPath: renderPath ?? [],
+            origins: originsOf(
+              componentComputedTexts({
+                path,
+                key,
+                read: readSource,
+                renderPath: renderPath ?? [],
+                shown,
+              }),
+            ),
+          })
+        : null,
+    drawn: (from) => contents.get(from),
+    readSource,
+    commit: input.commit,
+    onEditComputed,
+    onOpenInCode: input.onOpenInCode,
+    pictures: input.pictures,
+  });
 
   const onEdit = useCallback(
     (edit: AstroElementEdit) => {
@@ -148,9 +194,11 @@ export function useComponentElementEditing(input: {
       computed,
       onEditComputed,
       onOpenComputed,
+      components,
       onOpenInCode,
     };
   }, [
+    components,
     computed,
     elements,
     key,

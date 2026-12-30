@@ -25,6 +25,7 @@ import {
   appliedStyleSources,
   removeAppliedDeclaration,
 } from "@/lib/storefront/ast/applied-style-source";
+import { astroComponentLevels } from "@/lib/storefront/ast/component-fields";
 import {
   astroComputedTexts,
   readsComponentProps,
@@ -40,6 +41,10 @@ import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-p
 
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 import type { EditorAstroElement } from "./editor-astro-element-fields";
+import {
+  originsOf,
+  useComponentFieldEditing,
+} from "./use-component-field-editing";
 import { useComputedTextEditing } from "./use-computed-text-editing";
 import type { PreviewSelectionReport } from "./use-preview-selection";
 
@@ -93,6 +98,17 @@ const descriptorOf = (
 /** Files of one page read for what they give a component. */
 const MAX_USERS = 40;
 
+/** Where `line:column` is in a source. */
+const offsetOf = (source: string, key: string): number => {
+  const [line, column] = key.split(":").map(Number);
+  let offset = 0;
+  for (let passed = 1; passed < line!; passed += 1) {
+    offset = source.indexOf("\n", offset) + 1;
+    if (offset === 0) return -1;
+  }
+  return offset + column! - 1;
+};
+
 type UsesRead = Readonly<{ path: string; uses: AstroComponentUse[] }>;
 
 /** Every file's answer, or none: a missing one could hold the same text. */
@@ -136,6 +152,8 @@ export function useAstroElementEditing(input: {
   /** The frame stops showing what `postStyle` sent. */
   resetStyle: () => void;
   onOpenInCode: (path: string, line: number, column: number) => void;
+  /** The Theme's own pictures, which an import can name. */
+  pictures: readonly string[];
   /** The element left the page's source: the frame's selection goes too. */
   onDeselected: () => void;
 }) {
@@ -560,29 +578,37 @@ export function useAstroElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const selectedPath = selected?.filePath;
+  const selectedKey = selected?.key;
   // A text given as a prop is written where the page's files use the
   // component: those between the page and this one.
   const { pagePath } = input;
   const fromProps = element !== null && readsComponentProps(element);
+  // What the components around it are given is written there too; and for a
+  // component's own use, in the file it is selected in.
+  const isUse = element !== null && /^[A-Z]|\./.test(element.tag);
+  const reads = element !== null;
   const users = useMemo(() => {
-    if (!fromProps || !pagePath || !selectedPath) return [];
+    if (!reads || !pagePath || !selectedPath) return [];
     const graph = importGraph(files);
-    return [...graph.closure(pagePath)]
+    const between = [...graph.closure(pagePath)]
       .filter(
         (path) =>
           path !== selectedPath &&
           path.endsWith(".astro") &&
           graph.closure(path).has(selectedPath),
       )
-      .slice(0, MAX_USERS)
-      .map((path) => ({ path, source: graph.byPath.get(path)! }));
-  }, [files, fromProps, pagePath, selectedPath]);
-  const uses = useQueries({
-    queries: users.map(({ path, source: text }) =>
+      .concat(isUse ? [selectedPath] : []);
+    // With one of them left out, a place could look like the only one.
+    if (between.length > MAX_USERS) return null;
+    return between.map((path) => ({ path, source: graph.byPath.get(path)! }));
+  }, [files, isUse, pagePath, reads, selectedPath]);
+  const readUsed = useQueries({
+    queries: (users ?? []).map(({ path, source: text }) =>
       storefrontThemeQueries.astroUses(storefrontId, themeId, path, text),
     ),
     combine: readUses,
   });
+  const uses = users ? readUsed : ("failed" as const);
   const lastComputedRef = useRef<{
     element: string;
     computed: ComputedText[];
@@ -592,7 +618,11 @@ export function useAstroElementEditing(input: {
     if (!selectedPath || !element?.expressions) return [];
     // An edit changed a file: what was read of it stays until it is read
     // again. A write checks its place in the source itself.
-    if (uses === "pending" && lastComputedRef.current?.element === elementId) {
+    if (
+      fromProps &&
+      uses === "pending" &&
+      lastComputedRef.current?.element === elementId
+    ) {
       return lastComputedRef.current.computed;
     }
     const contents = new Map(files.map((file) => [file.path, file.content]));
@@ -607,7 +637,89 @@ export function useAstroElementEditing(input: {
       lastComputedRef.current = { element: elementId, computed: found };
     }
     return found;
-  }, [element, elementId, files, selectedPath, shown, uses]);
+  }, [element, elementId, files, fromProps, selectedPath, shown, uses]);
+  const lastLevelsRef = useRef<{
+    element: string;
+    levels: ReturnType<typeof astroComponentLevels>;
+    contents: ReadonlyMap<string, string>;
+  } | null>(null);
+  const levels = useMemo(() => {
+    if (!selectedPath || !selectedKey) return [];
+    // The same while an edited file is read again.
+    if (!element || uses === "pending") {
+      return lastLevelsRef.current?.element === elementId
+        ? lastLevelsRef.current.levels
+        : [];
+    }
+    const contents = new Map(files.map((file) => [file.path, file.content]));
+    const found =
+      uses instanceof Map
+        ? astroComponentLevels({
+            path: selectedPath,
+            start: offsetOf(contents.get(selectedPath) ?? "", selectedKey),
+            read: (from) => contents.get(from),
+            uses,
+            origins: originsOf(computed),
+          })
+        : [];
+    lastLevelsRef.current = { element: elementId, levels: found, contents };
+    return found;
+  }, [computed, element, elementId, files, selectedKey, selectedPath, uses]);
+  const { readSource } = input;
+  const components = useComponentFieldEditing({
+    levels,
+    computed,
+    readLevels: async () => {
+      if (!selectedPath || !selectedKey || !users) return null;
+      // Read for the source as it is now, and again if it changed meanwhile.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const paths = [selectedPath, ...users.map(({ path }) => path)];
+        const sources = paths.map((path) => readSource(path));
+        if (sources.some((text) => text === undefined)) return null;
+        const [own, ...read] = await Promise.all([
+          queryClient.fetchQuery(queryFor(selectedPath, sources[0]!)),
+          ...users.map(({ path }, index) =>
+            queryClient.fetchQuery(
+              storefrontThemeQueries.astroUses(
+                storefrontId,
+                themeId,
+                path,
+                sources[index + 1]!,
+              ),
+            ),
+          ),
+        ]);
+        if (paths.some((path, index) => readSource(path) !== sources[index])) {
+          continue;
+        }
+        const target = findAstroElement(own.elements ?? [], selectedKey);
+        if (!target) return null;
+        const used = new Map(read.map((file) => [file.path, file.uses]));
+        return astroComponentLevels({
+          path: selectedPath,
+          start: offsetOf(sources[0]!, selectedKey),
+          read: readSource,
+          uses: used,
+          origins: originsOf(
+            astroComputedTexts({
+              path: selectedPath,
+              expressions: target.expressions ?? [],
+              read: readSource,
+              uses: used,
+              shown,
+            }),
+          ),
+        });
+      }
+      return null;
+    },
+    drawn: (path) => lastLevelsRef.current?.contents.get(path),
+    readSource,
+    commit: input.commit,
+    onEditComputed,
+    onOpenInCode: input.onOpenInCode,
+    pictures: input.pictures,
+  });
   const inspector = useMemo<EditorAstroElement | null>(
     () =>
       selected
@@ -626,6 +738,7 @@ export function useAstroElementEditing(input: {
             computed,
             onEditComputed,
             onOpenComputed,
+            components,
             onPreviewStyle: previewStyle,
             onUpdateStyle: updateStyle,
             onOpenInCode: openInCode,
@@ -634,6 +747,7 @@ export function useAstroElementEditing(input: {
     [
       appliedStyles,
       apply,
+      components,
       computed,
       onEditComputed,
       onOpenComputed,

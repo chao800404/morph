@@ -56,7 +56,7 @@ function setup(source: string, element: AstroElement, css = "") {
   readElements.mockResolvedValue({
     success: true,
     message: "",
-    data: { elements: [element] },
+    data: { elements: [element], uses: [] },
   });
   let files = [
     { path: PATH, content: source },
@@ -85,6 +85,7 @@ function setup(source: string, element: AstroElement, css = "") {
         postStyle,
         resetStyle,
         onOpenInCode: vi.fn(),
+        pictures: [],
         onDeselected: vi.fn(),
       }),
     {
@@ -307,6 +308,9 @@ it("edits a prop's text in the page that gives it", async () => {
                   {
                     specifier: "../components/Card.astro",
                     name: "default",
+                    tag: "Card",
+                    start: data.source.indexOf("<Card"),
+                    places: { title: data.source.indexOf("title=") },
                     spread: false,
                     props: {
                       title: [
@@ -344,6 +348,7 @@ it("edits a prop's text in the page that gives it", async () => {
         postStyle: vi.fn(),
         resetStyle: vi.fn(),
         onOpenInCode: vi.fn(),
+        pictures: [],
         onDeselected: vi.fn(),
       });
       seen.push(editing.inspector?.computed?.[0]?.origin?.value);
@@ -380,4 +385,15 @@ it("edits a prop's text in the page that gives it", async () => {
   expect(files[0]!.content).toContain('<Card title="New" />');
   // The field stays while the page is read again.
   expect(seen.slice(from)).not.toContain(undefined);
+
+  // The same value among what the component is given, and written there too.
+  const components = () => view.result.current.inspector!.components!;
+  expect(components().levels.map(({ name }) => name)).toEqual(["Card"]);
+  await act(async () => {
+    components().onEdit(0, "title", { type: "value", value: "Longer title" });
+    await new Promise((done) => setTimeout(done, 20));
+  });
+  view.rerender();
+  expect(files[0]!.content).toContain('<Card title="Longer title" />');
+  await waitFor(() => expect(value()).toBe("Longer title"));
 });

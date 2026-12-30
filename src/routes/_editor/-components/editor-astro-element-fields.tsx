@@ -16,6 +16,11 @@ import type { ParsedComponentMeta } from "@/lib/storefront/ast/theme-ast-transfo
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import { cn } from "@/lib/utils";
 import {
+  componentFieldsHold,
+  EditorComponentFields,
+} from "./editor-component-fields";
+import type { EditorComponentFieldsValue } from "./use-component-field-editing";
+import {
   InspectorCodeDefaultContext,
   InspectorField,
 } from "./editor-style-inspector";
@@ -47,6 +52,8 @@ export type EditorAstroElement = Readonly<{
   computed: readonly ComputedText[];
   onEditComputed: (text: ComputedText, value: string) => void;
   onOpenComputed: (text: ComputedText) => void;
+  /** What the components around it are given; null when nothing is. */
+  components: EditorComponentFieldsValue | null;
   onPreviewStyle: (
     styles: Record<string, string>,
     targetElement: string,
@@ -71,6 +78,7 @@ export type EditorElementFieldsValue = Pick<
   | "computed"
   | "onEditComputed"
   | "onOpenComputed"
+  | "components"
   | "onOpenInCode"
 >;
 
@@ -90,11 +98,17 @@ const ATTRIBUTE_FIELDS: Readonly<
 export function EditorAstroElementFields({
   value,
   pagePath = null,
+  linkPages,
+  showComponents = true,
   className,
 }: {
   value: EditorElementFieldsValue;
   /** The page's own file. An element of any other one is a shared part. */
   pagePath?: string | null;
+  /** The Theme's pages, offered for a link. */
+  linkPages?: readonly string[];
+  /** False beside a section whose fields already say the same. */
+  showComponents?: boolean;
   className?: string;
 }) {
   const { element } = value;
@@ -103,7 +117,12 @@ export function EditorAstroElementFields({
     ? (ATTRIBUTE_FIELDS[element.renders ?? element.tag] ?? [])
     : [];
   const texts = element?.texts ?? [];
-  const computed = element ? value.computed : [];
+  const components = showComponents ? value.components : null;
+  const computed = element
+    ? value.computed.filter(
+        ({ origin }) => !componentFieldsHold(components, origin),
+      )
+    : [];
   const count = texts.length + computed.length;
   return (
     <section
@@ -213,13 +232,32 @@ export function EditorAstroElementFields({
                 />
               );
             })}
-            {count === 0 && attributes.length === 0 ? (
+            {count === 0 && attributes.length === 0 && !components ? (
               <p className="text-xs text-muted-foreground">
                 No text of its own. Select an element inside it, or use Styles.
               </p>
             ) : null}
           </div>
         </InspectorCodeDefaultContext.Provider>
+      ) : null}
+      {components ? (
+        <EditorComponentFields
+          key={`components:${value.resetKey}`}
+          value={components}
+          pages={linkPages ?? []}
+          isShown={(field) =>
+            "text" in field &&
+            field.text.origin?.path === value.filePath &&
+            attributes.some(([name]) => {
+              const attribute = element!.attributes[name];
+              return (
+                attribute.state === "literal" &&
+                field.text.origin!.start >= attribute.nameStart &&
+                field.text.origin!.end <= attribute.end
+              );
+            })
+          }
+        />
       ) : null}
     </section>
   );

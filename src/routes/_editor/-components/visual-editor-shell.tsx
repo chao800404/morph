@@ -422,6 +422,7 @@ import {
   getComponentFilePath,
   patchElementClassNameResult,
 } from "@/lib/storefront/ast/theme-ast-transformer";
+import { namesPicture } from "@/lib/storefront/ast/text-origin";
 import {
   applyDesignElementOperation,
   DESIGN_ELEMENT_UNSAVED_MESSAGE,
@@ -16602,6 +16603,15 @@ export function VisualEditorShell({
       workspaceScope,
     ],
   );
+  /** The pictures a component can import, for choosing another one. */
+  const themePictures = useMemo(
+    () =>
+      (themeFilesQuery.data?.binaryFiles ?? [])
+        .map(({ path }) => path)
+        .filter((path) => path.startsWith("src/") && namesPicture(path))
+        .sort(),
+    [themeFilesQuery.data?.binaryFiles],
+  );
   /**
    * Design's editing of an Astro Theme's own markup. Its element selection
    * stands beside the section Core confirmed (`astroDesignFocus`): a click may
@@ -16633,6 +16643,7 @@ export function VisualEditorShell({
     },
     onOpenInCode: (path, line, column) =>
       handleJumpToCodeRef.current(path, line, column),
+    pictures: themePictures,
     onDeselected: previewSelection.forget,
   });
   const astroElementEditingRef = useRef(astroElementEditing);
@@ -16673,6 +16684,7 @@ export function VisualEditorShell({
     commit: commitThemeSourceEdit,
     onOpenInCode: (path, line, column) =>
       handleJumpToCodeRef.current(path, line, column),
+    pictures: themePictures,
     onDeselected: () => {
       previewSelection.forget();
       setActiveSelection(null);
