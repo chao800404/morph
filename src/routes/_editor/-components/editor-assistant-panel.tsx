@@ -23,6 +23,7 @@ import {
 import {
   EditorStyleInspector,
   InspectorCodeDefaultContext,
+  resolveInternalLinkPages,
   type InspectorHistoryAnswered,
   type InspectorInlineTextCommit,
   type InspectorListReset,
@@ -628,6 +629,18 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
     setTab("content");
   }, [astroContentKey]);
   // Only what the Style panel reads of a section: where its source is.
+  const offersLinks = Boolean(
+    astroElement?.components ?? pageElement?.components,
+  );
+  const linkPages = useMemo(
+    () =>
+      offersLinks
+        ? resolveInternalLinkPages(themeFiles, context.theme.framework).map(
+            ({ path }) => path,
+          )
+        : [],
+    [context.theme.framework, offersLinks, themeFiles],
+  );
   const astroElementSectionId = astroElement?.selection.sectionId ?? null;
   const astroElementSection = useMemo(
     () =>
@@ -699,12 +712,15 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
           <EditorAstroElementFields
             value={astroElement}
             pagePath={routeSourcePath}
+            linkPages={linkPages}
+            showComponents={!astroContent}
           />
         ) : null}
         {tab === "content" && pageElement ? (
           <EditorAstroElementFields
             value={pageElement}
             pagePath={routeSourcePath}
+            linkPages={linkPages}
           />
         ) : null}
         {tab === "styles" && astroElement && astroElementSection ? (

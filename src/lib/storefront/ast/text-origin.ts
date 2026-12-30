@@ -57,6 +57,8 @@ export type TextReference =
       specifier: string;
       name: string;
       steps: readonly Step[];
+      /** The import's own literal, for a picture it names. */
+      at?: readonly [start: number, end: number];
     }>
   /** Read of `Astro.props`: what each use of the component gives. */
   | Readonly<{ from: "prop"; steps: readonly Step[] }>
@@ -67,12 +69,20 @@ export type TextReference =
   | Readonly<{
       from: "rows";
       rows: readonly (readonly TextReference[] | null)[];
+      /** The list and its rows in the source. */
+      start: number;
+      end: number;
+      spans: readonly (readonly [start: number, end: number])[];
     }>;
 
 /** One use of an imported component in an `.astro` file. */
 export type AstroComponentUse = Readonly<{
   specifier: string;
   name: string;
+  /** Its name in the file, where it stands, and where each prop is given. */
+  tag: string;
+  start: number;
+  places: Readonly<Record<string, number>>;
   /** Props may also come from a spread, which is not read. */
   spread: boolean;
   /** Null for a value the file does not prove. */
@@ -94,12 +104,22 @@ export type ComputedText = Readonly<{
   line: number;
   column: number;
   expression: string;
-  origin: (TextLiteral & Readonly<{ path: string; line: number }>) | null;
+  origin: (PlacedLiteral & Readonly<{ line: number }>) | null;
 }>;
 
-type Node = { type: string; start: number; end: number } & Record<string, any>;
+export type PlacedLiteral = TextLiteral &
+  Readonly<{
+    path: string;
+    /** Which entry of a table read by a varying key it was found under. */
+    branches?: readonly string[];
+  }>;
 
-type Module = Readonly<{
+export type Node = { type: string; start: number; end: number } & Record<
+  string,
+  any
+>;
+
+export type Module = Readonly<{
   path: string;
   source: string;
   program: Node;
@@ -107,9 +127,11 @@ type Module = Readonly<{
 }>;
 
 /** The uses and rows above an element, inside out: `src/a.tsx:3:5@0`. */
-type RenderPath = readonly string[];
+export type RenderPath = readonly string[];
 
-type Value =
+export type Value = Readonly<{ branches?: readonly string[] }> & Known;
+
+type Known =
   | Readonly<{ kind: "node"; node: Node; module: Module; above: RenderPath }>
   | Readonly<{ kind: "prop"; steps: readonly Step[]; module: Module }>
   | Readonly<{ kind: "literal"; literal: TextLiteral; module: Module }>
@@ -120,14 +142,21 @@ type Value =
       name: string;
       steps: readonly Step[];
       module: Module;
+      at?: readonly [start: number, end: number];
+    }>
+  /** An object or a list, as the server described it. */
+  | Readonly<{
+      kind: "given";
+      reference: Extract<TextReference, { from: "fields" | "rows" }>;
+      module: Module;
     }>
   | Readonly<{ kind: "absent" }>;
 
 /** Null: not proven. Never an empty list. */
-type Values = readonly Value[] | null;
+export type Values = readonly Value[] | null;
 
 /** What the uses of `.astro` components say, by the file they stand in. */
-type ComponentUses = ReadonlyMap<string, readonly AstroComponentUse[]>;
+export type ComponentUses = ReadonlyMap<string, readonly AstroComponentUse[]>;
 
 const MAX_DEPTH = 40;
 const MAX_VALUES = 2000;
@@ -140,7 +169,7 @@ const isNode = (value: unknown): value is Node =>
   value !== null &&
   typeof (value as { type?: unknown }).type === "string";
 
-const isFunction = (node: Node | undefined): boolean =>
+export const isFunction = (node: Node | undefined): boolean =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression" ||
   node?.type === "FunctionDeclaration";
@@ -184,7 +213,7 @@ function unwrapped(node: Node): Node {
   return inner;
 }
 
-const keyOf = (property: Node): string | null =>
+export const keyOf = (property: Node): string | null =>
   property.computed
     ? null
     : (property.key?.name ??
@@ -200,7 +229,11 @@ const SAME_ROWS = new Set([
   "toReversed",
 ]);
 
-class Resolver {
+const PICTURE = /\.(?:avif|gif|jpe?g|png|svg|webp)(?:\?[^/]*)?$/i;
+/** Whether an import or an address names a picture. */
+export const namesPicture = (address: string) => PICTURE.test(address);
+
+export class Resolver {
   private readonly modules = new Map<string, Module | null>();
   private depth = 0;
 
@@ -307,7 +340,7 @@ class Resolver {
     }
   }
 
-  private either(first: Values, second: Values): Values {
+  either(first: Values, second: Values): Values {
     if (!first || !second) return null;
     const all = [...first, ...second];
     return all.length > MAX_VALUES ? null : all;
@@ -336,13 +369,21 @@ class Resolver {
   }
 
   /** What each value has at `step`. */
-  private step(values: Values, step: Step): Values {
+  step(values: Values, step: Step): Values {
     if (!values) return null;
     const found: Value[] = [];
     for (const value of values) {
       const next = this.stepOne(value, step);
       if (!next) return null;
-      found.push(...next);
+      const { branches } = value;
+      found.push(
+        ...(branches
+          ? next.map((inner) => ({
+              ...inner,
+              branches: [...branches, ...(inner.branches ?? [])],
+            }))
+          : next),
+      );
       if (found.length > MAX_VALUES) return null;
     }
     return found.length > 0 ? found : null;
@@ -357,6 +398,22 @@ class Resolver {
         ? null
         : this.prop(value, String(step));
     }
+    if (value.kind === "given") {
+      const { reference, module } = value;
+      if (step === CALLED) return null;
+      if (reference.from === "fields") {
+        if (step === EACH) return null;
+        return Object.hasOwn(reference.fields, step)
+          ? this.fromReferences(reference.fields[step]!, module)
+          : [{ kind: "absent" }];
+      }
+      return step === EACH
+        ? reference.rows.reduce<Values>(
+            (all, row) => this.either(all, this.fromReferences(row, module)),
+            [],
+          )
+        : this.fromReferences(reference.rows[Number(step)] ?? null, module);
+    }
     if (value.kind !== "node") return null;
     const { node, module, above } = value;
     if (step === CALLED) {
@@ -368,11 +425,18 @@ class Resolver {
         return null;
       }
       if (step === EACH) {
-        return properties.reduce<Values>(
-          (all, property) =>
-            this.either(all, this.evaluate(property.value, module, above)),
-          [],
-        );
+        return properties.reduce<Values>((all, property) => {
+          const found = this.evaluate(property.value, module, above);
+          const branch = `${module.path}:${node.start}=${keyOf(property)}`;
+          return this.either(
+            all,
+            found &&
+              found.map((entry) => ({
+                ...entry,
+                branches: [branch, ...(entry.branches ?? [])],
+              })),
+          );
+        }, []);
       }
       const named = properties.filter(
         (property) => keyOf(property) === String(step),
@@ -396,6 +460,28 @@ class Resolver {
       );
     }
     return null;
+  }
+
+  /** What the server described, to go on from here. */
+  fromReferences(
+    references: readonly TextReference[] | null,
+    module: Module,
+  ): Values {
+    return (
+      references &&
+      references.map((reference): Value => {
+        switch (reference.from) {
+          case "import":
+            return { kind: "import", module, ...reference };
+          case "prop":
+            return { kind: "prop", module, steps: reference.steps };
+          case "literal":
+            return { kind: "literal", module, literal: reference };
+          default:
+            return { kind: "given", module, reference };
+        }
+      })
+    );
   }
 
   /** What a function of the Theme answers; what it is given is not followed. */
@@ -569,7 +655,10 @@ class Resolver {
           : specifier.type === "ImportNamespaceSpecifier"
             ? "*"
             : (specifier.imported.name ?? specifier.imported.value);
-      return this.imported(statement.source.value, imported, module);
+      return this.imported(statement.source.value, imported, module, 0, [
+        statement.source.start,
+        statement.source.end,
+      ]);
     }
     const declaration =
       statement.type === "ExportNamedDeclaration"
@@ -699,7 +788,7 @@ class Resolver {
   }
 
   /** The use of the component `fn` that drew the element. */
-  private usedAt(
+  usedAt(
     fn: Node,
     above: RenderPath,
   ): Extract<Value, { kind: "use" }> | null {
@@ -720,7 +809,7 @@ class Resolver {
   }
 
   /** The function a tag's name stands for, if the Theme's source has it. */
-  private component(name: Node, module: Module): Node | null {
+  component(name: Node, module: Module): Node | null {
     return name.type === "JSXIdentifier"
       ? this.componentNamed(name.name, name, module)
       : null;
@@ -824,12 +913,27 @@ class Resolver {
   }
 
   /** The values of what a file of the Theme exports. */
-  imported(specifier: string, name: string, from: Module, hops = 0): Values {
+  imported(
+    specifier: string,
+    name: string,
+    from: Module,
+    hops = 0,
+    at?: readonly [start: number, end: number],
+  ): Values {
     // A package's own values are not the Theme's to change.
     // Which names those are, only who can read the Theme's config knows.
     if (hops > 8) return null;
-    if (!this.read) {
-      return [{ kind: "import", specifier, name, steps: [], module: from }];
+    if (!this.read || (name === "default" && namesPicture(specifier))) {
+      return [
+        {
+          kind: "import",
+          specifier,
+          name,
+          steps: [],
+          module: from,
+          ...(at ? { at } : {}),
+        },
+      ];
     }
     const module = this.imports(from, specifier);
     if (!module) return null;
@@ -855,7 +959,7 @@ class Resolver {
       : this.evaluate(found.node, module, []);
   }
 
-  private elementAt(
+  elementAt(
     location: string,
   ): Readonly<{ element: Node; module: Module }> | null {
     const match = /^(.+):(\d+):(\d+)$/.exec(location);
@@ -867,30 +971,19 @@ class Resolver {
   }
 
   /** Follows what one file could only name, and says which literals remain. */
-  literals(values: Values): (TextLiteral & { path: string })[] | null {
+  literals(values: Values): PlacedLiteral[] | null {
     if (!values) return null;
-    const found: (TextLiteral & { path: string })[] = [];
+    const found: PlacedLiteral[] = [];
     for (const value of values) {
+      const under = value.branches ? { branches: value.branches } : {};
       if (value.kind === "absent") continue;
       if (value.kind === "literal") {
-        found.push({ ...value.literal, path: value.module.path });
+        found.push({ ...value.literal, path: value.module.path, ...under });
         continue;
       }
+      if (value.kind === "given") return null;
       if (value.kind === "import") {
-        const [first, ...rest] = value.steps;
-        const whole =
-          value.name === "*"
-            ? typeof first === "string" &&
-              first !== EACH &&
-              first !== CALLED &&
-              this.read
-              ? this.imported(value.specifier, first, value.module)
-              : null
-            : this.imported(value.specifier, value.name, value.module);
-        const steps = value.name === "*" ? rest : value.steps;
-        const inner = this.literals(
-          steps.reduce<Values>((all, step) => this.step(all, step), whole),
-        );
+        const inner = this.literals(this.follow(value));
         if (!inner) return null;
         found.push(...inner);
         continue;
@@ -906,9 +999,26 @@ class Resolver {
       // An empty or a boolean branch shows nothing.
       if (/^(?:Null|Boolean)Literal$/.test(value.node.type)) continue;
       if (!literal) return null;
-      found.push({ ...literal, path: value.module.path });
+      found.push({ ...literal, path: value.module.path, ...under });
     }
     return found;
+  }
+
+  /** What an import of a file of the Theme is; null for a picture. */
+  follow(value: Extract<Value, { kind: "import" }>): Values {
+    if (value.name === "default" && namesPicture(value.specifier)) return null;
+    const [first, ...rest] = value.steps;
+    const whole =
+      value.name === "*"
+        ? typeof first === "string" &&
+          first !== EACH &&
+          first !== CALLED &&
+          this.read
+          ? this.imported(value.specifier, first, value.module)
+          : null
+        : this.imported(value.specifier, value.name, value.module);
+    const steps = value.name === "*" ? rest : value.steps;
+    return steps.reduce<Values>((all, step) => this.step(all, step), whole);
   }
 
   /** What the uses of the component at `path` give at `steps`. */
@@ -916,7 +1026,7 @@ class Resolver {
     path: string,
     steps: readonly Step[],
     depth: number,
-  ): (TextLiteral & { path: string })[] | null {
+  ): PlacedLiteral[] | null {
     const [name, ...rest] = steps;
     if (
       typeof name !== "string" ||
@@ -926,7 +1036,7 @@ class Resolver {
     ) {
       return null;
     }
-    const found: (TextLiteral & { path: string })[] = [];
+    const found: PlacedLiteral[] = [];
     let used = false;
     for (const [file, uses] of this.uses) {
       for (const use of uses) {
@@ -948,12 +1058,12 @@ class Resolver {
     references: readonly TextReference[] | null,
     steps: readonly Step[],
     depth: number,
-  ): (TextLiteral & { path: string })[] | null {
+  ): PlacedLiteral[] | null {
     if (!references) return null;
-    const found: (TextLiteral & { path: string })[] = [];
+    const found: PlacedLiteral[] = [];
     const [step, ...rest] = steps;
     for (const reference of references) {
-      let given: (TextLiteral & { path: string })[] | null = null;
+      let given: PlacedLiteral[] | null = null;
       if (reference.from === "literal") {
         if (step !== undefined) return null;
         const { from: _, ...literal } = reference;
@@ -1004,7 +1114,7 @@ class Resolver {
   }
 
   /** The `.astro` file an import names, through a file that exports it on. */
-  private componentAt(
+  componentAt(
     from: string,
     specifier: string,
     name: string,
@@ -1069,13 +1179,25 @@ class Resolver {
           if (rows.some((row) => !row || row.type === "SpreadElement")) {
             return null;
           }
-          found.push({ from: "rows", rows: rows.map((row) => read(row!)) });
+          found.push({
+            from: "rows",
+            rows: rows.map((row) => read(row!)),
+            start: node.start,
+            end: node.end,
+            spans: rows.map((row) => [row!.start, row!.end]),
+          });
           continue;
         }
       }
       if (value.kind === "import") {
-        const { specifier, name, steps } = value;
-        found.push({ from: "import", specifier, name, steps });
+        const { specifier, name, steps, at } = value;
+        found.push({
+          from: "import",
+          specifier,
+          name,
+          steps,
+          ...(at && namesPicture(specifier) ? { at } : {}),
+        });
         continue;
       }
       const literals = this.literals([value]);
@@ -1088,12 +1210,12 @@ class Resolver {
   }
 }
 
-const tagOf = (name: Node): string =>
+export const tagOf = (name: Node): string =>
   name.type === "JSXMemberExpression"
     ? `${tagOf(name.object)}.${name.property.name}`
     : String(name.name ?? "");
 
-const splitEntry = (entry: string): readonly [string, number] => {
+export const splitEntry = (entry: string): readonly [string, number] => {
   const at = entry.lastIndexOf("@");
   return [entry.slice(0, at), Number(entry.slice(at + 1))];
 };
@@ -1209,7 +1331,7 @@ function exportOf(
   return null;
 }
 
-function literalOf(node: Node, module: Module): TextLiteral | null {
+export function literalOf(node: Node, module: Module): TextLiteral | null {
   if (node.type === "StringLiteral") {
     return {
       start: node.start,
@@ -1228,12 +1350,12 @@ function literalOf(node: Node, module: Module): TextLiteral | null {
 }
 
 /** A file of which only the path is needed. */
-const unparsed = (path: string): Module =>
+export const unparsed = (path: string): Module =>
   moduleOf(path, "", { type: "Program", start: 0, end: 0, body: [] });
 
 // --------------------------------------------------------------- expressions
 
-const holdsMarkup = (node: unknown): boolean =>
+export const holdsMarkup = (node: unknown): boolean =>
   isNode(node) &&
   (/^JSX(?:Element|Fragment)$/.test(node.type) ||
     Object.entries(node).some(
@@ -1272,7 +1394,7 @@ const givenTexts = (element: Node): Node[] => {
 };
 
 /** The part of an attribute that says its value. */
-const givenValue = ({ value }: Node): Node =>
+export const givenValue = ({ value }: Node): Node =>
   value.type === "JSXExpressionContainer" ? value.expression : value;
 
 /**
@@ -1367,6 +1489,13 @@ export function readComponentUses(
     uses.push({
       specifier: from[0],
       name: from[1],
+      tag: tagOf(node.openingElement.name),
+      start: node.start,
+      places: Object.fromEntries(
+        attributes
+          .filter(({ type, name }) => type === "JSXAttribute" && name?.name)
+          .map(({ name, start }) => [String(name.name), start]),
+      ),
       spread: attributes.some(({ type }) => type !== "JSXAttribute"),
       props: Object.fromEntries(
         attributes
@@ -1407,11 +1536,11 @@ export function withTextExpressions(
 
 const plain = (text: string) => text.replace(/[ \t\r\n\f]+/g, " ").trim();
 
-const lineAt = (source: string, offset: number) =>
+export const lineAt = (source: string, offset: number) =>
   source.slice(0, offset).split("\n").length;
 
 /** The one literal the page shows, or null. */
-function shownLiteral<Literal extends TextLiteral & { path: string }>(
+function shownLiteral<Literal extends PlacedLiteral>(
   literals: readonly Literal[] | null,
   shown: string | null,
   /** Not every value is known: only the very text is taken. */
@@ -1438,7 +1567,7 @@ function shownLiteral<Literal extends TextLiteral & { path: string }>(
 const described = (
   source: string,
   expression: Readonly<{ start: number; end: number }>,
-  origin: (TextLiteral & { path: string }) | null,
+  origin: PlacedLiteral | null,
   read: (path: string) => string | undefined,
 ): ComputedText => {
   const lineStart = source.lastIndexOf("\n", expression.start - 1) + 1;
@@ -1522,20 +1651,9 @@ export function astroComputedTexts(input: {
   if (source === undefined) return [];
   return expressions.flatMap((expression) => {
     const resolver = new Resolver(read, uses);
-    const module = unparsed(path);
-    const literals =
-      expression.references &&
-      resolver.literals(
-        expression.references.flatMap((reference): Value[] =>
-          reference.from === "import"
-            ? [{ kind: "import", module, ...reference }]
-            : reference.from === "prop"
-              ? [{ kind: "prop", module, steps: reference.steps }]
-              : reference.from === "literal"
-                ? [{ kind: "literal", module, literal: reference }]
-                : [],
-        ),
-      );
+    const literals = resolver.literals(
+      resolver.fromReferences(expression.references, unparsed(path)),
+    );
     const origin = shownLiteral(literals, shown, resolver.partial);
     return expression.given && !isShownProp(origin, shown)
       ? []
