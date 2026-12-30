@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+import { DEFAULT_GOOGLE_TAG_TEXTS } from "@/lib/google-insights/google-tag-settings";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const fns = vi.hoisted(() => ({
+  getGoogleTag: vi.fn(),
+  getGoogleStreams: vi.fn(),
+  getKeyEvents: vi.fn(),
+  planGoogleTag: vi.fn(),
+  applyGoogleTag: vi.fn(),
+  createGoogleStream: vi.fn(),
+  markKeyEvent: vi.fn(),
+}));
+vi.mock("@/server/settings/google-tag.serverFn", () => fns);
+const { GoogleTagCard } = await import("./google-tag-card");
+
+const ok = (data: unknown) => ({ success: true, message: "", data });
+const settings = {
+  id: "G-ABCD1234",
+  askFirst: true,
+  ...DEFAULT_GOOGLE_TAG_TEXTS,
+};
+const state = (over: object = {}) =>
+  ok({
+    installed: null,
+    edited: false,
+    others: [],
+    policies: [],
+    events: [],
+    ...over,
+  });
+const allow = vi.fn();
+const open = (connected = false) =>
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <GoogleTagCard connected={connected} onAllowEditing={allow} />
+    </QueryClientProvider>,
+  );
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(cleanup);
+
+it("shows what would change, and saves only after a yes", async () => {
+  fns.getGoogleTag.mockResolvedValue(state());
+  fns.planGoogleTag.mockResolvedValue(
+    ok({
+      themeId: "t",
+      sourceGeneration: 3,
+      changes: [
+        { path: "src/google-tag.ts", before: null, after: "x\n" },
+        { path: "src/root.tsx", before: "a\n", after: "a\nstart();\n" },
+      ],
+    }),
+  );
+  fns.applyGoogleTag.mockResolvedValue(ok({}));
+  open();
+  const id = await screen.findByLabelText("Measurement or container ID");
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("G-…");
+  expect(fns.planGoogleTag).not.toHaveBeenCalled();
+
+  fireEvent.change(id, { target: { value: "g-abcd1234" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  expect((await screen.findByText("+ start();")).className).toContain(
+    "emerald",
+  );
+  expect(fns.applyGoogleTag).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Save to draft" }));
+  await waitFor(() =>
+    expect(fns.applyGoogleTag).toHaveBeenCalledWith({
+      data: { settings, themeId: "t", expectedSourceGeneration: 3 },
+    }),
+  );
+  expect(fns.getGoogleStreams).not.toHaveBeenCalled();
+});
+
+it("installs nothing beside a tag that is there", async () => {
+  fns.getGoogleTag.mockResolvedValue(
+    state({ others: [{ path: "src/a.tsx", line: 4, id: "GTM-ABC123" }] }),
+  );
+  open();
+  expect(await screen.findByText("src/a.tsx:4")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+});
+
+it("asks for more permission only to create a property", async () => {
+  fns.getGoogleTag.mockResolvedValue(state());
+  const streams = {
+    accounts: [{ id: "accounts/1", name: "Shop" }],
+    streams: [],
+    more: false,
+    canEdit: false,
+    url: "https://shop.test",
+  };
+  fns.getGoogleStreams.mockResolvedValue(ok(streams));
+  const { unmount } = open(true);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Allow creating a property" }),
+  );
+  expect(allow).toHaveBeenCalledTimes(1);
+  unmount();
+
+  fns.getGoogleStreams.mockResolvedValue(ok({ ...streams, canEdit: true }));
+  fns.createGoogleStream.mockResolvedValue(ok({ id: "G-NEW12345" }));
+  open(true);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Create a property" }),
+  );
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Measurement or container ID") as HTMLInputElement)
+        .value,
+    ).toBe("G-NEW12345"),
+  );
+});
+
+it("lists the site's events and marks a key event", async () => {
+  fns.getGoogleTag.mockResolvedValue(
+    state({ installed: settings, events: ["purchase", "sign_up"] }),
+  );
+  fns.getKeyEvents.mockResolvedValue(ok(["purchase"]));
+  fns.markKeyEvent.mockResolvedValue(ok(["purchase", "sign_up"]));
+  open(true);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Mark sign_up as a key event" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "sign_up is a key event" }),
+  ).toBeTruthy();
+});

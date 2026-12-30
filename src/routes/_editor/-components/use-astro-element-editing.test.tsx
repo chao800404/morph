@@ -42,6 +42,7 @@ const paragraph = (
     href: absent,
     src: absent,
     alt: absent,
+    "data-ga-event": absent,
     ...attributes,
   },
   texts: [{ start: opening, end: opening + 2, value: "Hi" }],

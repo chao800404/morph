@@ -13,7 +13,12 @@ import { GOOGLE_CONNECTION_NAME } from "./google-insights";
  */
 const connectionSchema = z.object({
   account: z
-    .object({ refreshToken: z.string().min(1), email: z.string() })
+    .object({
+      refreshToken: z.string().min(1),
+      email: z.string(),
+      /** Whether it may create properties and key events. */
+      canEdit: z.boolean().optional(),
+    })
     .nullable(),
   clientSecret: z.string().min(1),
   // Last, so the four characters the vault shows are of nothing secret.

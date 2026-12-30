@@ -35,6 +35,11 @@ export const googleClientInputSchema = z.object({
     .regex(/^\S+$/, "A client secret has no spaces"),
 });
 
+export const startGoogleConnectInputSchema = z.object({
+  /** Also asks to create properties and mark key events. */
+  edit: z.boolean().default(false),
+});
+
 export const finishGoogleConnectInputSchema = z.object({
   code: z.string().min(1).max(4096),
   state: z.string().min(1).max(200),

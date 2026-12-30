@@ -57,7 +57,7 @@ describe("signing in with Google", () => {
     });
     expect(
       await finishGoogleSignIn({ client, code: "c", redirectUri }, deps),
-    ).toEqual({ email: "owner@example.com", refreshToken: "r" });
+    ).toEqual({ email: "owner@example.com", refreshToken: "r", canEdit: false });
     expect(calls).toEqual([
       {
         url: "https://oauth2.googleapis.com/token",
@@ -70,6 +70,28 @@ describe("signing in with Google", () => {
         },
       },
     ]);
+  });
+
+  it("asks to change Analytics only when told, and says what was allowed", async () => {
+    const edit = "https://www.googleapis.com/auth/analytics.edit";
+    const url = new URL(
+      googleSignInUrl({
+        clientId: client.clientId,
+        redirectUri,
+        state: "s1",
+        edit: true,
+      }),
+    );
+    expect(url.searchParams.get("scope")!.split(" ")).toContain(edit);
+    const { deps } = google({
+      access_token: "a",
+      refresh_token: "r",
+      id_token: idToken({ email: "owner@example.com" }),
+      scope: `openid ${edit}`,
+    });
+    expect(
+      await finishGoogleSignIn({ client, code: "c", redirectUri }, deps),
+    ).toMatchObject({ canEdit: true });
   });
 
   it.each([

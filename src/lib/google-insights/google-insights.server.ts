@@ -28,7 +28,7 @@ import {
  * still answers. Nothing is asked while nobody opens the page.
  */
 
-const ANALYTICS_ADMIN = "https://analyticsadmin.googleapis.com/v1beta";
+export const ANALYTICS_ADMIN = "https://analyticsadmin.googleapis.com/v1beta";
 const ANALYTICS_DATA = "https://analyticsdata.googleapis.com/v1beta";
 const SEARCH_CONSOLE = "https://www.googleapis.com/webmasters/v3";
 
@@ -50,12 +50,28 @@ export type GoogleInsightsDeps = {
   now?: () => Date;
 };
 
-type Ask = <T>(
+export type GoogleAsk = <T>(
   product: string,
   url: string,
   schema: z.ZodType<T>,
   body?: unknown,
+  method?: "PATCH",
 ) => Promise<T>;
+
+/** Asks Google's APIs as the connected account, all within one time limit. */
+export async function googleAsk(
+  args: { client: GoogleClient; refreshToken: string },
+  deps: { fetch?: typeof fetch } = {},
+): Promise<GoogleAsk> {
+  const fetcher: typeof fetch = deps.fetch ?? ((...call) => fetch(...call));
+  const signal = AbortSignal.timeout(LIMIT_MS);
+  const token = await googleAccessToken(args.client, args.refreshToken, {
+    fetch: fetcher,
+    signal,
+  });
+  return (product, url, schema, body, method) =>
+    askGoogle({ fetcher, token, signal, product, url, schema, body, method });
+}
 
 export async function readGoogleInsights(
   args: {
@@ -68,7 +84,6 @@ export async function readGoogleInsights(
 ): Promise<GoogleInsights> {
   const now = (deps.now ?? (() => new Date()))();
   const cache = deps.cache === undefined ? workerAnswerCache() : deps.cache;
-  const fetcher: typeof fetch = deps.fetch ?? ((...call) => fetch(...call));
   const cacheKey = answerKey(
     "google-insights",
     args.domain ?? "",
@@ -84,13 +99,7 @@ export async function readGoogleInsights(
     return kept;
   }
 
-  const signal = AbortSignal.timeout(LIMIT_MS);
-  const token = await googleAccessToken(args.client, args.refreshToken, {
-    fetch: fetcher,
-    signal,
-  });
-  const ask: Ask = (product, url, schema, body) =>
-    askGoogle({ fetcher, token, signal, product, url, schema, body });
+  const ask = await googleAsk(args, deps);
 
   const [analytics, search] = await Promise.all([
     source("Google Analytics", () => readAnalytics(ask, args.domain, now)),
@@ -151,9 +160,10 @@ async function askGoogle<T>(args: {
   url: string;
   schema: z.ZodType<T>;
   body?: unknown;
+  method?: "PATCH";
 }): Promise<T> {
   const response = await args.fetcher(args.url, {
-    method: args.body === undefined ? "GET" : "POST",
+    method: args.method ?? (args.body === undefined ? "GET" : "POST"),
     headers: {
       authorization: `Bearer ${args.token}`,
       ...(args.body === undefined
@@ -196,7 +206,7 @@ async function askGoogle<T>(args: {
 }
 
 const apiName = (url: string) =>
-  url.startsWith(ANALYTICS_ADMIN)
+  url.startsWith("https://analyticsadmin.")
     ? "Google Analytics Admin API"
     : url.startsWith(ANALYTICS_DATA)
       ? "Google Analytics Data API"
@@ -240,7 +250,7 @@ const reportSchema = z.object({
 const batchSchema = z.object({ reports: z.array(reportSchema).length(3) });
 
 async function readAnalytics(
-  ask: Ask,
+  ask: GoogleAsk,
   domain: string | null,
   now: Date,
 ): Promise<AnalyticsInsight> {
@@ -401,7 +411,7 @@ const searchSchema = z.object({
 });
 
 async function readSearch(
-  ask: Ask,
+  ask: GoogleAsk,
   domain: string | null,
   now: Date,
 ): Promise<SearchInsight> {
