@@ -56,6 +56,7 @@ import {
   readAstroElements,
   type AstroElement,
 } from "@/lib/storefront/ast/astro-element-source";
+import { withTextExpressions } from "@/lib/storefront/ast/text-origin";
 import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
 import { THEME_TOOLCHAIN_HINT_PATHS } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 import { THEME_LOCKFILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
@@ -2655,7 +2656,8 @@ export const storefrontThemeDal = {
         temporary: false,
       };
     }
-    return { status: "read", elements: readAstroElements(projection) };
+    return { status: "read", elements: withTextExpressions(readAstroElements(projection), projection),
+    };
   },
 
   /**

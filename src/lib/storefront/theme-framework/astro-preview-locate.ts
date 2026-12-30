@@ -30,6 +30,13 @@
  *   a credential and a boundary is never a confirmed binding. Core verifies
  *   every identity itself (astro-instance-identity.ts).
  *
+ * - comments around each use of a package's component, in any file,
+ *   `morph:u <location> <data-morph-loc-v> <data-morph-loc-s>`: what such a
+ *   component draws is no element of the Theme's, so the bridge puts the
+ *   location of its use on the elements between the two
+ *   (`editor/component-uses.ts`). Only where an element could stand and where
+ *   the comments change nothing: not in a `<head>`, not for a named slot.
+ *
  * The comments are emitted through the runtime `Fragment`, because
  * compiler-rs drops plain comments inside a component's slot content (Q5
  * experiment O4). The runtime `Fragment` is imported under a reserved alias,
@@ -318,6 +325,38 @@ export function astroPreviewMarkerNonce(buildId: string): string {
  * unannotated: if it cannot be loaded the preview fails with
  * `ASTRO_PREVIEW_LOCATE_NO_SOURCE_MAP`, never runs without a map.
  */
+/**
+ * The names a frontmatter imports from packages, Astro's own modules
+ * included. A path of the project's own says so; an alias this cannot tell
+ * from a package's name is taken for one, which changes nothing: the elements
+ * of a project's component have positions of their own. Self-contained: it
+ * travels as source.
+ */
+export function astroPackageBindingNames(
+  body: readonly unknown[],
+): ReadonlySet<string> {
+  type Import = {
+    type?: string;
+    source?: { value?: unknown };
+    specifiers?: { local?: { name?: string } }[];
+  };
+  const names = new Set<string>();
+  for (const statement of body as Import[]) {
+    const from = statement?.source?.value;
+    if (
+      statement?.type !== "ImportDeclaration" ||
+      typeof from !== "string" ||
+      /^(?:[./#]|[@~]\/|src\/|astro:transitions)/.test(from)
+    ) {
+      continue;
+    }
+    for (const specifier of statement.specifiers ?? []) {
+      if (specifier.local?.name) names.add(specifier.local.name);
+    }
+  }
+  return names;
+}
+
 export function astroPreviewLocatePluginSource(
   nonce: string,
   options: Readonly<{
@@ -357,6 +396,7 @@ export function astroPreviewLocatePluginSource(
   const SKIPPED_ELEMENTS = new Set(["script", "style", "slot", "head"]);
   const fnv32 = ${astroPreviewSourceHash.toString()};
   const topLevelBindingNames = ${astroTopLevelBindingNames.toString()};
+  const packageBindingNames = ${astroPackageBindingNames.toString()};
   const boundaryCandidates = ${astroBoundaryCandidates.toString()};
   const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
   const lineStarts = (source) => {
@@ -480,8 +520,12 @@ export function astroPreviewLocatePluginSource(
     // located like a host element, as before.
     const isComponent = (name) =>
       name === "member" || (name !== null && /^[A-Z]/.test(name) && (name !== "Fragment" || fragmentBound));
+    const packaged = packageBindingNames(
+      (ast.frontmatter && ast.frontmatter.program && ast.frontmatter.program.body) || [],
+    );
     const edits = [];
     const components = [];
+    const uses = [];
     const visit = (node, inChildren, insideHead) => {
       if (Array.isArray(node)) {
         for (const child of node) visit(child, inChildren, insideHead);
@@ -501,6 +545,11 @@ export function astroPreviewLocatePluginSource(
             slotted: Boolean(attributeNamed(node, "slot")),
             inChildren,
           });
+          let owner = tagNode;
+          while (owner.type === "JSXMemberExpression") owner = owner.object;
+          if (packaged.has(owner.name) && !insideHead && !attributeNamed(node, "slot")) {
+            uses.push({ start: node.start, end: node.end, inChildren });
+          }
         } else if (name && name !== "member" && !SKIPPED_ELEMENTS.has(name) && !insideHead) {
           for (const attribute of node.openingElement.attributes || []) {
             if (attribute.type === "JSXAttribute" && attribute.name && RESERVED_ATTRIBUTES.has(attribute.name.name)) {
@@ -543,7 +592,21 @@ export function astroPreviewLocatePluginSource(
         ids.set(component.start + ":" + component.end, id);
       }
     }
-    const lines = ids.size > 0 ? [ALIAS_IMPORT] : [];
+    // Inside the boundary a use may have, so that one stays around it.
+    const usePlace = uses.length > 0 && !source.includes(ALIAS) ? place || frontmatterPlace(ast, source) : null;
+    if (usePlace) {
+      for (const use of uses) {
+        const { line, column } = lineColumn(starts, use.start);
+        const at = relativePath + ":" + line + ":" + column;
+        const comment = (text) => "<" + ALIAS + " set:html={" + JSON.stringify("<!--" + text + "-->") + "} />";
+        const nested = use.inChildren || ids.has(use.start + ":" + use.end);
+        const open = comment("morph:u " + at + " " + sourceHash + " " + sourceDigest);
+        const close = comment("/morph:u " + at);
+        edits.push({ at: use.start, end: use.start, order: 2, text: nested ? open : "<>" + open });
+        edits.push({ at: use.end, end: use.end, order: -1, text: nested ? close : close + "</>" });
+      }
+    }
+    const lines = ids.size > 0 || usePlace ? [ALIAS_IMPORT] : [];
     // Where the gate's lines go: a page's frontmatter, or, for a component
     // the plan does not cover, its own (a new one when it has none).
     const gatePlace = hide || uncovered ? place || frontmatterPlace(ast, source) : null;
@@ -610,7 +673,7 @@ export function astroPreviewLocatePluginSource(
     }
     ${options.staticSite ? `// Astro 6 hoists late imports with incorrect offsets after some statements.
     // Insert only generated imports first. Keep executable Hide checks in order.
-    if (lines.length && !(place || gatePlace).open) {
+    if (lines.length && !(place || gatePlace || usePlace).open) {
       const opening = /^(?:\\uFEFF)?---[ \\t]*\\r?\\n/.exec(source);
       if (!opening) throw hideFailure(relativePath + " has no opening frontmatter fence");
       const imports = [];
@@ -618,7 +681,7 @@ export function astroPreviewLocatePluginSource(
       const at = opening[0].length;
       if (imports.length) edits.push({ at, end: at, order: -2, text: imports.join("\\n") + "\\n" });
     }` : ""}
-    if (lines.length > 0) edits.push(frontmatterEdit(place || gatePlace, lines));
+    if (lines.length > 0) edits.push(frontmatterEdit(place || gatePlace || usePlace, lines));
     // Every edit is on the unmodified source's offsets, applied through one
     // MagicString so its map follows each of them. Removals first; then, at
     // one offset, insertions in ascending order, each appended after the

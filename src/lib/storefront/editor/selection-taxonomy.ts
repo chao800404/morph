@@ -185,6 +185,10 @@ export type EditorSelectionDescriptor = {
   inspectorOverride: InspectorOverride;
   /** The page's CSS rules for the element, when the preview says them. */
   styleRules?: AppliedStyleReport | null;
+  /** What drew the element, inside out, as the preview says it. */
+  renderPath?: readonly string[];
+  /** The element's own text as the page shows it; null when not said. */
+  ownText?: string | null;
 };
 
 const TEXT_KINDS = new Set<SelectionKind>([

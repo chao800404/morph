@@ -66,6 +66,7 @@ const MODULES = [
   "preview-sizing-css",
   "preview-height-reporter",
   "preview-viewport-frame",
+  "component-uses",
   "preview-dom",
   "preview-empty-text-layout",
   "selection-overlay-geometry",
@@ -189,6 +190,12 @@ export {
   selectionMetadata,
   selectionStyleSnapshot,
 } from "./preview-dom";
+export {
+  elementOwnText,
+  elementRenderPath,
+  markComponentUses,
+  markComponentUsesAround,
+} from "./component-uses";
 export { appliedStyleRules } from "./preview-style-rules";
 export { startPreviewHeightReporter } from "./preview-height-reporter";
 export { startViewportFrame } from "./preview-viewport-frame";

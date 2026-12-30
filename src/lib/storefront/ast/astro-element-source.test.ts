@@ -17,6 +17,7 @@ import {
   type AstroElement,
   type AstroElementEdit,
 } from "./astro-element-source";
+import { astroComputedTexts, withTextExpressions } from "./text-origin";
 
 let parser: CoreAstroParser;
 
@@ -28,13 +29,16 @@ afterAll(async () => {
   await parser?.dispose();
 });
 
-async function read(source: string): Promise<AstroElement[]> {
+async function project(source: string) {
   const parsed = await parseAstroTemplate(parser.bound, source);
   if (parsed.status !== "confirmed") throw new Error(JSON.stringify(parsed));
   const projection = projectAstroTemplate(source, parsed.result);
   if (!projection.ok) throw new Error(projection.detail);
-  return readAstroElements(projection);
+  return projection;
 }
+
+const read = async (source: string): Promise<AstroElement[]> =>
+  readAstroElements(await project(source));
 
 const byTag = (elements: readonly AstroElement[], tag: string, index = 0) =>
   elements.filter((element) => element.tag === tag)[index]!;
@@ -85,7 +89,7 @@ const title = "Hi";
 `;
 
 describe("reading the elements of an .astro source", () => {
-  it("finds each plain element at the position the preview reports", async () => {
+  it("finds each element at the position the preview reports", async () => {
     const elements = await read(PAGE);
     const lines = PAGE.split("\n");
     for (const element of elements) {
@@ -95,7 +99,9 @@ describe("reading the elements of an .astro source", () => {
       );
     }
     expect(elements.map((element) => element.tag)).toEqual(
-      "main h1 p br b a img li span em aside div div section".split(" "),
+      "main h1 p br b a img Card li span em aside div div section".split(
+        " ",
+      ),
     );
   });
 
@@ -373,5 +379,67 @@ describe("the Style panel's view", () => {
     expect(
       rules.locationMap[byTag(elements, "div").key]!.classNameOffsets,
     ).toMatchObject({ isExpression: true });
+  });
+});
+
+describe("a text an .astro element's own source computes", () => {
+  const source = `---
+import { site } from "../data/site";
+const title = "Hello";
+const items = [{ name: "One" }, { name: "Two" }];
+const { given } = Astro.props;
+---
+<h1>{title}</h1>
+<h2>{site.name}</h2>
+<ul>{items.map((item) => <li>{item.name}</li>)}</ul>
+<p>{given}</p>
+`;
+  const files: Record<string, string> = {
+    "src/pages/index.astro": source,
+    "src/data/site.ts": `export const site = { name: "Shop" };`,
+  };
+  const computed = async (tag: string, shown: string) => {
+    const projection = await project(source);
+    const element = byTag(
+      withTextExpressions(readAstroElements(projection), projection),
+      tag,
+    );
+    return astroComputedTexts({
+      path: "src/pages/index.astro",
+      expressions: element.expressions ?? [],
+      read: (path) => files[path],
+      shown,
+    })[0];
+  };
+
+  it("is found in the file, its lists and what it imports", async () => {
+    expect((await computed("h1", "Hello"))!.origin).toMatchObject({
+      path: "src/pages/index.astro",
+      value: "Hello",
+      line: 3,
+    });
+    expect((await computed("h2", "Shop"))!.origin).toMatchObject({
+      path: "src/data/site.ts",
+      value: "Shop",
+    });
+    const row = (await computed("li", "Two"))!.origin!;
+    expect(source.slice(row.start, row.end)).toBe('"Two"');
+    expect(await computed("p", "x")).toMatchObject({ line: 10, origin: null });
+    expect(await computed("ul", "")).toBeUndefined();
+  });
+
+  it("keeps its place through an edit of the same file", async () => {
+    const projection = await project(source);
+    const held = withTextExpressions(readAstroElements(projection), projection);
+    const edited = editAstroElement(source, held, byTag(held, "h1").key, {
+      type: "attribute",
+      name: "class",
+      value: "big",
+    });
+    if (!edited.ok) throw new Error(edited.reason);
+    const again = await project(edited.source);
+    expect(edited.elements).toEqual(
+      withTextExpressions(readAstroElements(again), again),
+    );
   });
 });

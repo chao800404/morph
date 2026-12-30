@@ -22,6 +22,7 @@ import {
   type LoaderSlotPage,
 } from "./theme-content-binding";
 import { MORPH_SOURCE_LOCATION_ATTRIBUTE } from "@/lib/storefront/compiler/theme-source-location-plugin";
+import { COMPONENT_USE_REGISTRY } from "@/lib/storefront/editor/component-uses";
 import {
   hideGuardImportAnchor,
   hideGuardInsertions,
@@ -131,7 +132,13 @@ type Insertion = {
   }>;
 };
 
-type WrapperKind = "hide" | "row" | "section" | "content" | "evaluation";
+type WrapperKind =
+  | "hide"
+  | "row"
+  | "section"
+  | "content"
+  | "evaluation"
+  | "use";
 
 /**
  * Which wrapper goes outside when two enclose exactly the same element. A row
@@ -148,6 +155,8 @@ const WRAPPER_NESTING: Readonly<Record<WrapperKind, number>> = {
   section: 1,
   content: 2,
   evaluation: 3,
+  // Says only where the element is used, so it is around nothing else.
+  use: 4,
 };
 
 /**
@@ -197,6 +206,33 @@ function isHostElement(name: any): boolean {
   return (
     name?.type === "JSXIdentifier" && /^[a-z][a-z0-9-]*$/.test(name.name ?? "")
   );
+}
+
+/** `<Fragment>` and `<React.Fragment>` draw nothing of their own. */
+function isFragmentName(name: any): boolean {
+  return (
+    (name?.type === "JSXIdentifier" && name.name === "Fragment") ||
+    (name?.type === "JSXMemberExpression" &&
+      name.property?.name === "Fragment")
+  );
+}
+
+/**
+ * The function that notes where an element's component is used. The note is
+ * kept beside the element's props, weakly, and the element is returned as it
+ * is: the component sees no prop, wrapper or key it was not given.
+ */
+function componentUseNoter(name: string): string {
+  return `
+function ${name}(element, at) {
+  const registry = Symbol.for(${JSON.stringify(COMPONENT_USE_REGISTRY)});
+  const uses = (globalThis[registry] ??= new WeakMap());
+  if (element?.props && typeof element.props === "object") {
+    uses.set(element.props, [at, (uses.count = (uses.count ?? 0) + 1)]);
+  }
+  return element;
+}
+`;
 }
 
 /**
@@ -1839,16 +1875,68 @@ export function injectPreviewBindings(
       return name;
     };
     let count = 0;
+    // Notes where a component is used (`component-uses.ts`). A use that takes
+    // Morph's hide guard or section thread is one of the Theme's sections,
+    // which the editor finds by its wrapper already.
+    let noteUse: string | null = null;
+    const noteComponentUse = (node: any, parent: any) => {
+      const name = node.openingElement?.name;
+      const position = node.openingElement?.loc?.start;
+      if (
+        !position ||
+        node.start == null ||
+        node.end == null ||
+        file.path.startsWith("src/morph/") ||
+        parent?.type === "JSXAttribute" ||
+        isHostElement(name) ||
+        isFragmentName(name) ||
+        isAttributeForwardingComponent(name, attributeForwardingComponents) ||
+        insertions.some(
+          ({ wrapper }) =>
+            wrapper?.start === node.start &&
+            wrapper?.end === node.end &&
+            (wrapper?.kind === "hide" || wrapper?.kind === "evaluation"),
+        )
+      ) {
+        return;
+      }
+      if (!noteUse) {
+        noteUse = "__morphUse";
+        for (let suffix = 0; usedIdentifierNames.has(noteUse); suffix += 1) {
+          noteUse = `__morphUse${suffix}`;
+        }
+        usedIdentifierNames.add(noteUse);
+      }
+      // Among JSX children, or as the child of a wrapper put around it here,
+      // the call has to be in braces; elsewhere it is an expression already.
+      const braces =
+        parent?.type === "JSXElement" ||
+        parent?.type === "JSXFragment" ||
+        insertions.some(
+          ({ wrapper }) =>
+            wrapper?.start === node.start && wrapper?.end === node.end,
+        );
+      const at = `${file.path}:${position.line}:${position.column + 1}`;
+      wrap(
+        "use",
+        node.start,
+        node.end,
+        `${braces ? "{" : ""}${noteUse}(`,
+        `, ${JSON.stringify(at)})${braces ? "}" : ""}`,
+      );
+    };
 
     const visit = (
       node: any,
       arrayPath: string | null,
       scope: RowScope,
       insideJsx = false,
+      parent: any = null,
     ) => {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) {
-        for (const child of node) visit(child, arrayPath, scope, insideJsx);
+        for (const child of node)
+          visit(child, arrayPath, scope, insideJsx, parent);
         return;
       }
       if (typeof node.type !== "string") return;
@@ -1936,7 +2024,7 @@ export function injectPreviewBindings(
             : { ...mapCall.scope, index: rowIndex };
         for (const [key, value] of Object.entries(node)) {
           if (key === "loc" || key === "leadingComments") continue;
-          visit(value, mapCall.arrayPath, rowScope, insideJsx);
+          visit(value, mapCall.arrayPath, rowScope, insideJsx, node);
         }
         return;
       }
@@ -2343,11 +2431,18 @@ export function injectPreviewBindings(
             count += 1;
           }
         }
+        noteComponentUse(node, parent);
       }
 
       for (const [key, value] of Object.entries(node)) {
         if (key === "loc" || key === "leadingComments") continue;
-        visit(value, arrayPath, scope, insideJsx || node.type === "JSXElement");
+        visit(
+          value,
+          arrayPath,
+          scope,
+          insideJsx || node.type === "JSXElement",
+          node,
+        );
       }
     };
 
@@ -2382,6 +2477,8 @@ export function injectPreviewBindings(
       copied = insertion.at;
     }
     content += file.content.slice(copied);
+    // Below everything, so no line of the author's moves.
+    if (noteUse) content += componentUseNoter(noteUse);
     annotated[file.path] = count;
     return { path: file.path, content };
   });

@@ -61,6 +61,10 @@ export function themePreviewBridgeEntrySource(): string {
   selectionMetadata,
   selectionStyleSnapshot,
   appliedStyleRules,
+  markComponentUses,
+  markComponentUsesAround,
+  elementRenderPath,
+  elementOwnText,
   startPreviewHeightReporter,
   startViewportFrame,
   createPreviewSelectionOverlays,
@@ -1242,6 +1246,7 @@ function reportStructure() {
   if (!channel) return;
   const epoch = syncFrameNavigationEpoch();
   const routePath = currentRoutePattern();
+  if (typeof markComponentUses === "function") markComponentUses();
   const nodes = collectPreviewEditableNodes(document);
   postPreviewToEditorMessage(
     {
@@ -1563,6 +1568,14 @@ function sendSelectionReport(item) {
       ),
       selectionRevision,
       className: item.element.getAttribute("class") ?? "",
+      // What a text of its own may have come from: hints for the editor,
+      // which reads the source itself.
+      ...(typeof elementRenderPath === "function"
+        ? {
+            renderPath: elementRenderPath(item.element),
+            ownText: elementOwnText(item.element),
+          }
+        : {}),
       isSection: item.element === item.section,
       inspectorOverride: item.element.dataset.morphInspector ?? null,
       computedStyle: styleOf(item.element),
@@ -1725,6 +1738,10 @@ function restoreSelectedTarget(target) {
  * the page (\`resolvePageStandIn\`). The editor decides what that may edit.
  */
 function selectableAt(target) {
+  // What a package's component drew stands where the Theme uses it.
+  if (typeof markComponentUsesAround === "function") {
+    markComponentUsesAround(target);
+  }
   const item = resolveSelectable(target);
   if (item?.sectionId) return item;
   return resolvePageStandIn(target, {

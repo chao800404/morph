@@ -18858,6 +18858,8 @@ export function VisualEditorShell({
         sectionComputed: sectionComputedStyle,
         inspectorOverride,
         styleRules: message.styleRules ?? null,
+        renderPath: message.renderPath,
+        ownText: message.ownText ?? null,
       });
       setActiveComputedStyleRevision(message.styleRevision);
 
