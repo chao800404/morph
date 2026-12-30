@@ -18,6 +18,7 @@ const StoreEditPendingView = createRouteSurfacePendingView(4);
 const DomainsIndexPendingView = createCollectionIndexPendingView(4);
 const DomainCreatePendingView = createRouteSurfacePendingView(1);
 const SiteResourcesIndexPendingView = createCollectionIndexPendingView(5);
+const ExternalHostsIndexPendingView = createCollectionIndexPendingView(2);
 const GoogleIndexPendingView = createCollectionIndexPendingView(2);
 const UsageIndexPendingView = createCollectionIndexPendingView(3);
 const UsersIndexPendingView = createCollectionIndexPendingView(5);
@@ -314,6 +315,21 @@ export const General: CollectionGroup = {
         label: "New secret",
         view: lazyView(() => import("@views/settings/secrets/secret-create")),
         pendingView: SecretCreatePendingView,
+      },
+    },
+    {
+      title: "External hosts",
+      slug: "external-hosts",
+      icon: "Globe",
+      label: "External hosts",
+      index: {
+        view: lazyView(() => import("@views/settings/external-hosts")),
+        pendingView: ExternalHostsIndexPendingView,
+        prefetch: async ({ queryClient }: CollectionLoadContext) => {
+          const { externalHostQueries } =
+            await import("@queries/external-host.queries");
+          void queryClient.prefetchQuery(externalHostQueries.list());
+        },
       },
     },
     {

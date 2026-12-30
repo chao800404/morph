@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { answerBuildPreviewContainer } from "./build-preview-container-egress";
+import { answerContainerExternalHost } from "./external-host-egress";
 import {
   type ContainerEgressProps,
   ContainerObject,
@@ -87,6 +88,16 @@ export class BuildPreviewContainerEgress extends WorkerEntrypoint<BuildPreviewCo
       this.env as unknown as Record<string, unknown>,
       containerId,
       this.env.BuildPreviewContainer,
+      (outside) =>
+        answerContainerExternalHost(outside, {
+          containerId,
+          readSite: () => {
+            const namespace = this.env.BuildPreviewContainer;
+            return namespace.get(namespace.idFromString(containerId)).site();
+          },
+          env: this.env as unknown as Record<string, unknown>,
+          waitUntil: (work) => this.ctx.waitUntil(work),
+        }),
     );
   }
 }

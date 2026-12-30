@@ -105,6 +105,7 @@ export async function buildPreviewSession(
     ) => stub.waitForPort(id, port, options),
   });
   return {
+    setSite: (storefrontId) => stub.setSite(storefrontId),
     exec: (command) => stub.exec(command),
     writeFile: (path, content, options) =>
       stub.writeFile(path, content, options),

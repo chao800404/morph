@@ -1,7 +1,9 @@
 # Approved external hosts
 
-Status: design, 2026-12-30. Approved by the owner in outline; nothing here is
-implemented until a section says so.
+Status, 2026-12-30: approved by the owner in outline. Steps 1 and 2 below are
+implemented (the policy, the list, Settings > External hosts, Live Preview and
+Build Preview on the new containers); the build and secrets are not. Nothing
+has been tried on real Cloudflare yet.
 
 ## Problem
 
@@ -36,8 +38,8 @@ to preview or prerender.
    layer; the exact-origin list is the boundary.
 4. Redirects are not followed by Core. The 3xx goes back to the site, whose
    next request is checked like any other, so a secret never follows one.
-5. Cookies and headers Morph adds are stripped; sizes and time are limited;
-   logs keep scheme, host and decision, never a path, query, header or body.
+5. Headers that speak for Cloudflare or Morph are stripped; a host has 30
+   seconds to begin its answer, which is then streamed; logs keep scheme, host and decision, never a path, query, header or body.
 6. The list is read from D1 and kept a few seconds per isolate, so a page that
    makes many calls does not make many reads.
 
@@ -91,5 +93,6 @@ not cover it as it is.
   (`interceptOutboundHttps(host, ...)`), on the real platform.
 - Whether each framework's dev server passes a placeholder through its own
   env validation; a site that refuses it needs the per-secret switch.
-- The older `Sandbox` classes, still deployed beside the new containers.
+- The older `Sandbox` classes, still deployed beside the new containers, keep
+  refusing every host.
 - WebSocket and non-443 traffic stay refused.

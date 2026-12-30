@@ -457,6 +457,7 @@ async function answerFromInstance(
     try {
       await server.start({
         instanceId: capability.id,
+        storefrontId: capability.storefrontId,
         artifact: artifact.artifact,
         contentOrigin,
         ...(server.kind === "local-sidecar"

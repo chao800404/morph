@@ -27,6 +27,9 @@ const spies = vi.hoisted(() => ({
 
 // Draft collections are read beside the Documents; these tests mock the
 // DAL that read goes through, and are not about collections.
+const { setPreviewSite } = vi.hoisted(() => ({
+  setPreviewSite: vi.fn(async (_storefrontId: string) => undefined),
+}));
 vi.mock("@/lib/storefront/service/storefront-collection-preview", () => ({
   readDraftCollections: vi.fn(async () => null),
 }));
@@ -119,6 +122,9 @@ vi.mock("@/lib/storefront/storage/theme-storage.server", () => ({
 vi.mock("@/lib/storefront/service/theme-build-service.factory", () => ({
   astroThemesEnabled: () => false,
   nativeStartBuildEnabled: () => false,
+}));
+vi.mock("@/lib/storefront/service/preview-session", () => ({
+  previewSession: async () => ({ setSite: setPreviewSite }),
 }));
 vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
   createServerThemePreviewServer: () => ({
@@ -453,6 +459,26 @@ describe("startThemePreviewServer preflight parallelization", () => {
       delete mutableTicketDal.readConsistentContentSnapshot;
       infoSpy.mockRestore();
     }
+  });
+
+  it("says whose site it is before the container starts, and starts it regardless", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const call = startThemePreviewServer as unknown as (args: {
+      data: typeof INPUT;
+    }) => Promise<{ success: boolean }>;
+    setPreviewSite.mockClear();
+    spies.start.mockClear();
+    await call({ data: INPUT });
+    expect(setPreviewSite).toHaveBeenCalledWith(STOREFRONT);
+    expect(setPreviewSite.mock.invocationCallOrder[0]).toBeLessThan(
+      spies.start.mock.invocationCallOrder[0]!,
+    );
+    spies.start.mockClear();
+    setPreviewSite.mockRejectedValueOnce(new Error("no object"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await call({ data: INPUT });
+    expect(spies.start).toHaveBeenCalledTimes(1);
   });
 
   it("defers empty uninitialized Start Starter before touching a container when deferIfStarterUninitialized=true", async () => {

@@ -83,6 +83,8 @@ type BuildPreviewSandboxProcess = Readonly<{
 
 /** The sandbox surface this transport uses. */
 export type BuildPreviewSandboxSession = Readonly<{
+  /** Absent on `BuildPreviewSandbox`, where every other host is refused. */
+  setSite?(storefrontId: string): Promise<void>;
   exec(command: string): Promise<{ success: boolean; stderr?: string }>;
   writeFile(
     path: string,
@@ -305,6 +307,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     };
     const session = await this.session(input.instanceId);
     if (await timed("container", this.running(session))) return;
+    if (input.storefrontId) await session.setSite?.(input.storefrontId);
 
     // Every path is checked before anything is written or read.
     const modules = input.artifact.modules.map((file) => ({

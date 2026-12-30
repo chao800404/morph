@@ -1,5 +1,7 @@
 import type { StorefrontBuildPreviewCapabilityDAL } from "../../dal/storefront-build-preview-capability.dal";
+import type { ExternalHostAnswer } from "../../external-hosts/external-host-policy";
 import {
+  EXTERNAL_HOST_REFUSED,
   PREVIEW_EGRESS_DENIED,
   PREVIEW_EGRESS_HEADER,
 } from "../preview-egress-policy";
@@ -31,7 +33,8 @@ import type { BuildPreviewStaticFile } from "./build-preview-static";
  *   (`build-preview-pull.ts`). The build is the capability's; the request
  *   names only a path, and only one the build serves publicly is answered.
  *
- * Every other request is refused with `PREVIEW_EGRESS_DENIED`.
+ * A host an admin allowed for the site is reached through `external`; every
+ * other request is refused with `PREVIEW_EGRESS_DENIED`.
  *
  * "This very container" is checked, not assumed: the token in the host is
  * verified like any request's, and the container it belongs to
@@ -48,6 +51,8 @@ export type BuildPreviewEgressDeps = Readonly<{
   openFile(buildId: string, path: string): Promise<BuildPreviewStaticFile>;
   /** The container id a capability's instance runs in. */
   containerIdFor(capabilityId: string): string;
+  /** A host that is not Morph's, where this container may reach any. */
+  external?(request: Request): Promise<ExternalHostAnswer>;
   now?: Date;
   /** Where each decision is recorded; `console.info` unless given. */
   log?: (line: string) => void;
@@ -105,11 +110,15 @@ function record(
   );
 }
 
-function refuse(request: Request, reason: string): Response {
+function refuse(
+  request: Request,
+  reason: string,
+  advice = "A Build Preview can read its own content and files and reach nothing else.",
+): Response {
   const destination = destinationOf(request);
   return new Response(
     `Build Preview outbound policy refused ${destination} (${PREVIEW_EGRESS_DENIED}: ${reason}). ` +
-      "A Build Preview can read its own content and files and reach nothing else.\n",
+      `${advice}\n`,
     {
       status: 403,
       headers: {
@@ -127,9 +136,9 @@ export async function answerBuildPreviewEgress(
   deps: BuildPreviewEgressDeps,
 ): Promise<Response> {
   const log = deps.log ?? ((line: string) => console.info(line));
-  const refused = (reason: string) => {
+  const refused = (reason: string, advice?: string) => {
     record(containerId, request, `refused: ${reason}`, log);
-    return refuse(request, reason);
+    return refuse(request, reason, advice);
   };
   let url: URL;
   try {
@@ -138,6 +147,14 @@ export async function answerBuildPreviewEgress(
     return refused("not a URL");
   }
   const token = buildPreviewTokenFromHost(url.host, deps.env);
+  if (!token && deps.external) {
+    const answer = await deps.external(request);
+    if (answer.kind === "answered") {
+      record(containerId, request, "answered: allowed host", log);
+      return answer.response;
+    }
+    return refused(answer.reason, EXTERNAL_HOST_REFUSED[answer.reason]);
+  }
   const isFile = url.pathname === BUILD_PREVIEW_FILE_PATH;
   if (!token || (url.pathname !== "/_morph/content" && !isFile)) {
     return refused("not this preview's content");

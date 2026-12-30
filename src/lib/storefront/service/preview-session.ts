@@ -36,6 +36,11 @@ export type PreviewSession = PreviewServerSession &
   Readonly<{
     closePreviewGrants(grantIds: readonly string[]): Promise<number>;
     getState(): Promise<{ status?: string }>;
+    /**
+     * Whose site the preview runs. Absent on `PreviewSandbox`, where every
+     * other host stays refused.
+     */
+    setSite?(storefrontId: string): Promise<void>;
     /** Starts a stopped preview's container ahead of the start that follows. */
     wake(): Promise<void>;
   }>;
@@ -83,6 +88,7 @@ function containerSession(
   });
   return {
     startWithPackages: (installKey) => stub.startWithPackages(installKey),
+    setSite: (storefrontId) => stub.setSite(storefrontId),
     wake: () => stub.wake(),
     exec: (command: string, options?: object) => stub.exec(command, options),
     mkdir: (path, options) => stub.mkdir(path, options),

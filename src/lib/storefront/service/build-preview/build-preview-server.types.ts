@@ -19,11 +19,13 @@ import type { BuildPreviewArtifact } from "./build-preview-artifact";
 export type BuildPreviewInstanceStart = Readonly<{
   /** The capability's id. */
   instanceId: string;
+  /** Whose build it is: which other hosts it may reach. Absent: none. */
+  storefrontId?: string;
   /** Read from R2 and verified by Core; the executor never reads storage. */
   artifact: BuildPreviewArtifact;
   /**
    * The preview host's origin, where the Theme fetches `/_morph/content`.
-   * The only origin the instance may reach.
+   * Beside it, the instance reaches only hosts an admin allowed.
    */
   contentOrigin: string;
   /**
