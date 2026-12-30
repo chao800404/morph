@@ -75,7 +75,7 @@ const at = (source: string, text: string, nth = 0) => {
 let root: Root | null = null;
 const show = (element: any) => {
   const host = document.createElement("div");
-  document.body.append(host);
+  document.body.appendChild(host);
   act(() => {
     root = createRoot(host);
     root.render(element);
@@ -193,7 +193,7 @@ export default () => <main><Button>Buy</Button></main>;
     expect(html).toContain('<button class="kit"><span>Buy</span></button>');
     const host = document.createElement("div");
     host.innerHTML = html;
-    document.body.append(host);
+    document.body.appendChild(host);
     const errors: unknown[] = [];
     act(() => {
       root = hydrateRoot(host, h(Page), {

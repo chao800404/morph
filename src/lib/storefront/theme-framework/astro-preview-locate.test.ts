@@ -443,7 +443,7 @@ const { on, items } = Astro.props;
 </section>
 `;
     const file = "src/components/Intro.astro";
-    const annotated = await annotate(source, file);
+    const annotated = (await annotate(source, file))!;
     const at = (token: string) => {
       const before = source.slice(0, source.indexOf(token)).split("\n");
       return `${file}:${before.length}:${before.at(-1)!.length + 1}`;
@@ -463,11 +463,11 @@ const { on, items } = Astro.props;
   });
 
   it("stays inside the boundary of a page's section", async () => {
-    const annotated = await annotate(`---
+    const annotated = (await annotate(`---
 import Hero from "some-kit/Hero.astro";
 ---
 <main><Hero title="a" /></main>
-`);
+`))!;
     const order = [...annotated.matchAll(/<!--(\/?morph:(?:s2|u)) /g)].map(
       (match) => match[1],
     );
@@ -475,11 +475,11 @@ import Hero from "some-kit/Hero.astro";
   });
 
   it("is left alone in a head", async () => {
-    const annotated = await annotate(`---
+    const annotated = (await annotate(`---
 import { Seo } from "astro-seo";
 ---
 <html><head><Seo title="a" /></head><body><p>x</p></body></html>
-`);
+`))!;
     expect(uses(annotated)).toEqual([]);
   });
 });
