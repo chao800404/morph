@@ -128,6 +128,25 @@ describe("readCloudflareUsage", () => {
     expect([...kept.keys()].join()).not.toContain("billing-token");
   });
 
+  it("shows the current period only, though Cloudflare answers with the one before too", async () => {
+    answers["billable-usage"] = () =>
+      json([
+        {
+          ...row("2026-12-07", "Containers", 3),
+          BillingPeriodStart: "2026-11-08T00:00:00Z",
+        },
+        {
+          ...row("2026-12-08", "Containers", 2),
+          BillingPeriodStart: "2026-12-08T00:00:00Z",
+        },
+      ]);
+    expect(await read()).toMatchObject({
+      cost: 2,
+      periodStart: "2026-12-08",
+      days: [{ date: "2026-12-08", cost: 2 }],
+    });
+  });
+
   it("asks again on a refresh, but not twice within a minute", async () => {
     await read();
     time += 30_000;
