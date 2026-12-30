@@ -31,6 +31,11 @@ import {
   DEPLOY_ENV_IDENTITY_KEYS,
   selectWranglerEnvironment,
 } from "./wrangler-environment";
+import {
+  refuseNativeBuild,
+  type NativeBuildRefusal,
+  type NativeBuildWarning,
+} from "./native-build-refusal";
 
 /**
  * The parts of a native build that belong to the Cloudflare deployment
@@ -77,6 +82,9 @@ const BINDING_KEYS = [
   "secrets_store_secrets",
 ] as const;
 
+export { refuseNativeBuild };
+export type { NativeBuildRefusal, NativeBuildWarning };
+
 type SourceFile = Readonly<{ path: string; content: string }>;
 
 /** How a native build runs, or why it cannot. */
@@ -99,29 +107,6 @@ export type NativeThemeBuildPlan =
       warnings?: readonly NativeBuildWarning[];
     }>
   | NativeBuildRefusal;
-
-export type NativeBuildRefusal = Readonly<{
-  ok: false;
-  code: string;
-  message: string;
-}>;
-
-/** A notice that does not stop the build (for example, an ignored file). */
-export type NativeBuildWarning = Readonly<{
-  code: string;
-  message: string;
-  /** Workspace-relative path the notice is about, when there is one. */
-  path?: string;
-}>;
-
-export const refuseNativeBuild = (
-  code: string,
-  message: string,
-): NativeBuildRefusal => ({
-  ok: false,
-  code,
-  message: `${code}: ${message}`,
-});
 
 /**
  * The bindings a Wrangler config — the project's, or the one a build wrote —

@@ -2,7 +2,7 @@ import {
   refuseNativeBuild,
   type NativeBuildRefusal,
   type NativeBuildWarning,
-} from "./cloudflare-native-build";
+} from "./native-build-refusal";
 
 /**
  * Which `env.*` block of a project's Wrangler config is its production one,
