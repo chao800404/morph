@@ -20,6 +20,8 @@ export interface StorefrontDTO {
 }
 
 export interface StorefrontDetailDTO extends StorefrontDTO {
+  /** When the live release was photographed; null while there is no picture. */
+  activeReleaseCapturedAt: string | null;
   connectedSalesChannel: {
     id: string;
     name: string;

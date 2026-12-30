@@ -30,10 +30,7 @@ import {
   PUBLISH_SCOPE_CHANGED,
   storefrontThemeDal,
 } from "@/lib/storefront/dal/storefront-theme.dal";
-import {
-  createReleasePreviewQueueMessage,
-  type ThemeBuildQueue,
-} from "@/lib/storefront/service/theme-build-queue";
+import { queueReleasePreviewCapture } from "./queue-release-preview-capture";
 import {
   storefrontDal,
   type StarterUpgradeIncompleteError,
@@ -679,32 +676,6 @@ export const promoteStorefrontThemeText = createServerFn({ method: "POST" })
       );
     }
   });
-
-/**
- * Asks for a picture of a release that has just been published.
- *
- * Fire-and-forget on purpose: a capture reaches an external rendering service,
- * and the release is already durable and deployed by the time this runs. A
- * queue that is unreachable must not turn a publish that succeeded into one
- * that reports failure, so the send is swallowed rather than awaited into the
- * result.
- */
-async function queueReleasePreviewCapture(
-  storefrontId: string,
-  releaseId: string,
-): Promise<void> {
-  try {
-    const queue = (
-      cloudflareEnv as unknown as { THEME_BUILD_QUEUE?: ThemeBuildQueue }
-    ).THEME_BUILD_QUEUE;
-    if (!queue) return;
-    await queue.send(
-      createReleasePreviewQueueMessage({ storefrontId, releaseId }),
-    );
-  } catch (error) {
-    console.error("Failed to queue release preview capture:", error);
-  }
-}
 
 /** Prepare initial or explicitly identified existing drafts through the CAS writer. */
 export const prepareInitialStorefrontThemeTemplateDraft = createServerFn({

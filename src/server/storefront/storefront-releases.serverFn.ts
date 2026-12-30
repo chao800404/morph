@@ -5,7 +5,9 @@ import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.da
 import { activateReleaseWithDeployment } from "@/lib/storefront/service/storefront-release-reconciler";
 import { releaseDeploymentFailureCode } from "@/lib/storefront/service/release-deployment-failure";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
+import { readReleasePreview } from "@/lib/storefront/release-preview";
 import { serverReleaseActivationPorts } from "./release-activation-ports.server";
+import { queueReleasePreviewCapture } from "./queue-release-preview-capture";
 import {
   activateStorefrontReleaseInputSchema,
   storefrontReleaseHistoryInputSchema,
@@ -147,6 +149,11 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
         data.storefrontId,
         result.releaseId,
       );
+      // Rolling back shows the picture taken when that release shipped; only
+      // one that never got a picture is photographed now.
+      if (release && !readReleasePreview(release.metadata)) {
+        await queueReleasePreviewCapture(data.storefrontId, release.id);
+      }
       // The release is live; a deployment record that could not be written
       // is said, not turned into a failure (recordDeploymentOrWarn).
       return ok(

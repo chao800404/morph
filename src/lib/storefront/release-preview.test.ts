@@ -8,8 +8,8 @@ import {
 } from "./release-preview";
 
 const preview = {
-  desktopKey: "storefront-release-previews/r1/desktop.png",
-  mobileKey: "storefront-release-previews/r1/mobile.png",
+  desktopKey: "storefront-release-previews/r1/desktop.webp",
+  mobileKey: "storefront-release-previews/r1/mobile.webp",
   capturedAt: "2026-09-02T10:00:00.000Z",
 };
 
@@ -73,7 +73,7 @@ describe("release preview metadata", () => {
 
   it("keys a capture by release so one can never overwrite another", () => {
     expect(releasePreviewKey("r1", "desktop")).toBe(
-      "storefront-release-previews/r1/desktop.png",
+      "storefront-release-previews/r1/desktop.webp",
     );
     expect(releasePreviewKey("r2", "desktop")).not.toBe(
       releasePreviewKey("r1", "desktop"),
