@@ -19,8 +19,8 @@ import {
 import {
   GoogleAccessError,
   googleAccessToken,
-  parseServiceAccountKey,
-} from "./google-service-account.server";
+  type GoogleClient,
+} from "./google-oauth.server";
 
 /**
  * Asks Google Analytics and Search Console for the site's figures. The two are
@@ -28,10 +28,6 @@ import {
  * still answers. Nothing is asked while nobody opens the page.
  */
 
-const SCOPES = [
-  "https://www.googleapis.com/auth/analytics.readonly",
-  "https://www.googleapis.com/auth/webmasters.readonly",
-] as const;
 const ANALYTICS_ADMIN = "https://analyticsadmin.googleapis.com/v1beta";
 const ANALYTICS_DATA = "https://analyticsdata.googleapis.com/v1beta";
 const SEARCH_CONSOLE = "https://www.googleapis.com/webmasters/v3";
@@ -62,7 +58,12 @@ type Ask = <T>(
 ) => Promise<T>;
 
 export async function readGoogleInsights(
-  args: { key: string; domain: string | null; refresh: boolean },
+  args: {
+    client: GoogleClient;
+    refreshToken: string;
+    domain: string | null;
+    refresh: boolean;
+  },
   deps: GoogleInsightsDeps = {},
 ): Promise<GoogleInsights> {
   const now = (deps.now ?? (() => new Date()))();
@@ -71,7 +72,7 @@ export async function readGoogleInsights(
   const cacheKey = answerKey(
     "google-insights",
     args.domain ?? "",
-    await fingerprint(args.key),
+    await fingerprint(args.refreshToken),
   );
   const kept = await readKept<GoogleInsights>(cache, cacheKey);
   if (
@@ -83,26 +84,19 @@ export async function readGoogleInsights(
     return kept;
   }
 
-  const account = parseServiceAccountKey(args.key);
   const signal = AbortSignal.timeout(LIMIT_MS);
-  const token = await googleAccessToken(account, SCOPES, {
+  const token = await googleAccessToken(args.client, args.refreshToken, {
     fetch: fetcher,
-    now,
     signal,
   });
   const ask: Ask = (product, url, schema, body) =>
     askGoogle({ fetcher, token, signal, product, url, schema, body });
 
   const [analytics, search] = await Promise.all([
-    source("Google Analytics", () =>
-      readAnalytics(ask, args.domain, account.client_email, now),
-    ),
-    source("Search Console", () =>
-      readSearch(ask, args.domain, account.client_email, now),
-    ),
+    source("Google Analytics", () => readAnalytics(ask, args.domain, now)),
+    source("Search Console", () => readSearch(ask, args.domain, now)),
   ]);
   const insights: GoogleInsights = {
-    serviceAccount: account.client_email,
     analytics,
     search,
     fetchedAt: now.toISOString(),
@@ -185,12 +179,12 @@ async function askGoogle<T>(args: {
     reasons.includes("accessNotConfigured")
   ) {
     throw new GoogleAccessError(
-      `The ${apiName(args.url)} is not enabled in the service account's Google Cloud project. Enable it there, then refresh.`,
+      `The ${apiName(args.url)} is not enabled in the Google Cloud project of the saved client. Enable it there, then check again.`,
     );
   }
   if (response.status === 401 || response.status === 403) {
     throw new GoogleAccessError(
-      `${args.product} refused the service account. Check that it still has access to the site's property.`,
+      `${args.product} refused the connected account. Connect again and allow it, with an account that has access to the site's property.`,
     );
   }
   if (response.status === 429) {
@@ -248,7 +242,6 @@ const batchSchema = z.object({ reports: z.array(reportSchema).length(3) });
 async function readAnalytics(
   ask: Ask,
   domain: string | null,
-  serviceAccount: string,
   now: Date,
 ): Promise<AnalyticsInsight> {
   const product = "Google Analytics";
@@ -260,7 +253,7 @@ async function readAnalytics(
   const found = accountSummaries.flatMap((entry) => entry.propertySummaries);
   if (found.length === 0) {
     throw new GoogleAccessError(
-      `The service account has no Google Analytics property. Add ${serviceAccount} to the site's property as a Viewer.`,
+      `This account has no Google Analytics property. Create one for the site, or connect an account that has access to it.`,
     );
   }
   const properties =
@@ -286,7 +279,7 @@ async function readAnalytics(
   const chosen = chooseAnalyticsProperty(properties, domain);
   if (!chosen) {
     throw new GoogleAccessError(
-      `The service account can see ${found.length} Google Analytics properties and none has a web stream for ${domain ?? "this site"}. Give it access to the site's property only.`,
+      `This account has ${found.length} Google Analytics properties and none has a web stream for ${domain ?? "this site"}. Add one to the site's property.`,
     );
   }
 
@@ -410,7 +403,6 @@ const searchSchema = z.object({
 async function readSearch(
   ask: Ask,
   domain: string | null,
-  serviceAccount: string,
   now: Date,
 ): Promise<SearchInsight> {
   const product = "Search Console";
@@ -424,13 +416,13 @@ async function readSearch(
     .map((entry) => entry.siteUrl);
   if (sites.length === 0) {
     throw new GoogleAccessError(
-      `The service account has no Search Console property. Add ${serviceAccount} to the site's property as a Restricted user.`,
+      `This account has no verified Search Console property. Add the site there, or connect an account that has access to it.`,
     );
   }
   const site = chooseSearchSite(sites, domain);
   if (!site) {
     throw new GoogleAccessError(
-      `The service account can see ${sites.length} Search Console properties and none covers ${domain ?? "this site"}. Give it access to the site's property only.`,
+      `This account has ${sites.length} Search Console properties and none covers ${domain ?? "this site"}. Add the site there.`,
     );
   }
   const day = (ago: number) =>

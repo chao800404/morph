@@ -2,17 +2,42 @@ import { z } from "zod";
 
 /**
  * The site's visitors (Google Analytics 4) and Google searches (Search
- * Console), read with a service account the merchant creates. Client-safe.
+ * Console), read with the permission an administrator gives by signing in with Google. Client-safe.
  */
 
-/** The name the service account's JSON key is kept under in Settings > Saved secrets. */
-export const GOOGLE_KEY_NAME = "GOOGLE_SERVICE_ACCOUNT_KEY";
+/** The vault's name for the OAuth client and the connected account. */
+export const GOOGLE_CONNECTION_NAME = "GOOGLE_CONNECTION";
+
+/** Where Google sends the browser after the sign-in. */
+export const GOOGLE_CALLBACK_PATH = "/dashboard/google-callback";
 
 /** Days a report covers, and the days before them it is compared with. */
 export const INSIGHT_DAYS = 28;
 
 export const googleInsightsInputSchema = z.object({
   refresh: z.boolean().default(false),
+});
+
+export const googleClientInputSchema = z.object({
+  clientId: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(
+      /^[\w-]+\.apps\.googleusercontent\.com$/,
+      "A client ID ends with .apps.googleusercontent.com",
+    ),
+  clientSecret: z
+    .string()
+    .trim()
+    .min(1, "Enter the client secret")
+    .max(200)
+    .regex(/^\S+$/, "A client secret has no spaces"),
+});
+
+export const finishGoogleConnectInputSchema = z.object({
+  code: z.string().min(1).max(4096),
+  state: z.string().min(1).max(200),
 });
 
 /** One of the two products: what it says, or why it says nothing. */
@@ -46,15 +71,22 @@ export type SearchInsight = {
 };
 
 export type GoogleInsights = {
-  /** The address to give access to in both products. */
-  serviceAccount: string;
   analytics: InsightSource<AnalyticsInsight>;
   search: InsightSource<SearchInsight>;
   fetchedAt: string;
 };
 
-/** `null` until a key is saved. */
-export type GoogleInsightsAnswer = { insights: GoogleInsights | null };
+export type GoogleInsightsAnswer = {
+  /** What the OAuth client must allow. */
+  redirectUri: string;
+  /** `null` until the OAuth client is saved. */
+  clientId: string | null;
+  /** The connected Google account, or `null`. */
+  email: string | null;
+  insights: GoogleInsights | null;
+  /** Why a connected account gives no figures. */
+  problem: string | null;
+};
 
 const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
 

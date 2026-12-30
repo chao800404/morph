@@ -1,18 +1,12 @@
 // @vitest-environment node
-import { generateKeyPairSync, verify } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chooseAnalyticsProperty, chooseSearchSite } from "./google-insights";
 import { readGoogleInsights } from "./google-insights.server";
 
-const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
-const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
-const EMAIL = "morph@shop.iam.gserviceaccount.com";
-const KEY = JSON.stringify({
-  type: "service_account",
-  client_email: EMAIL,
-  private_key: pem,
-  token_uri: "https://elsewhere.example/token",
-});
+const client = {
+  clientId: "id.apps.googleusercontent.com",
+  clientSecret: "hush",
+};
 const NOW = new Date("2026-12-30T10:00:00Z");
 
 type Answer = { status?: number; body: unknown };
@@ -98,7 +92,13 @@ const read = (
   deps: Parameters<typeof readGoogleInsights>[1] = {},
 ) =>
   readGoogleInsights(
-    { key: KEY, domain: "example.com", refresh: false, ...args },
+    {
+      client,
+      refreshToken: "refresh-token",
+      domain: "example.com",
+      refresh: false,
+      ...args,
+    },
     { fetch: fetcher, cache: null, now: () => NOW, ...deps },
   );
 
@@ -131,7 +131,6 @@ describe("readGoogleInsights", () => {
     expect(days).toHaveLength(28);
     expect(days[1]).toEqual({ date: "2026-12-04", visitors: 0 });
     expect(insights).toEqual({
-      serviceAccount: EMAIL,
       analytics: {
         state: "ready",
         property: "Shop",
@@ -157,41 +156,6 @@ describe("readGoogleInsights", () => {
     });
   });
 
-  it("sends the signed statement to Google only, for reading only", async () => {
-    const { calls, fetcher } = google();
-    await read(fetcher);
-    expect(calls[0]!.url).toBe("https://oauth2.googleapis.com/token");
-    expect(calls.some((call) => call.url.includes("elsewhere"))).toBe(false);
-    const assertion = new URLSearchParams(String(calls[0]!.init.body)).get(
-      "assertion",
-    )!;
-    const [head, claims, signature] = assertion.split(".");
-    expect(
-      verify(
-        "RSA-SHA256",
-        Buffer.from(`${head}.${claims}`),
-        pair.publicKey,
-        Buffer.from(signature!, "base64url"),
-      ),
-    ).toBe(true);
-    const said = JSON.parse(Buffer.from(claims!, "base64url").toString());
-    expect(said).toMatchObject({
-      iss: EMAIL,
-      aud: "https://oauth2.googleapis.com/token",
-      exp: said.iat + 3600,
-    });
-    expect(
-      said.scope
-        .split(" ")
-        .every((scope: string) => scope.endsWith(".readonly")),
-    ).toBe(true);
-    // The private key itself goes nowhere.
-    const line = pem.split("\n")[1]!;
-    expect(calls.some((call) => String(call.init.body).includes(line))).toBe(
-      false,
-    );
-  });
-
   it("still answers with one product when the other is not set up", async () => {
     const { fetcher } = google({
       "/accountSummaries": {
@@ -214,7 +178,7 @@ describe("readGoogleInsights", () => {
     expect(insights.search.state).toBe("ready");
   });
 
-  it("names the address to give access to when it can see nothing", async () => {
+  it("says what the account has none of", async () => {
     const { fetcher } = google({
       "/accountSummaries": { body: {} },
       "/v3/sites": {
@@ -232,7 +196,7 @@ describe("readGoogleInsights", () => {
     for (const source of [analytics, search]) {
       expect(source).toMatchObject({
         state: "problem",
-        message: expect.stringContaining(EMAIL),
+        message: expect.stringMatching(/^This account has no /),
       });
     }
   });
@@ -278,35 +242,14 @@ describe("readGoogleInsights", () => {
     expect(insights.analytics.state).toBe("problem");
   });
 
-  it.each([
-    ["not json", "not a service account"],
-    [JSON.stringify({ type: "authorized_user" }), "not a service account"],
-    [
-      JSON.stringify({
-        type: "service_account",
-        client_email: EMAIL,
-        private_key:
-          "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----",
-      }),
-      "cannot be read",
-    ],
-  ])("refuses a key that is no service account's", async (key, message) => {
-    const { calls, fetcher } = google();
-    const refused = await read(fetcher, { key }).catch((error: Error) => error);
-    expect((refused as Error).name).toBe("GoogleAccessError");
-    expect((refused as Error).message).toContain(message);
-    expect((refused as Error).message).not.toContain("c2VjcmV0");
-    expect(calls).toEqual([]);
-  });
-
-  it("says when Google no longer takes the key", async () => {
+  it("says when the permission has ended", async () => {
     const { fetcher } = google({
       "oauth2.googleapis.com/token": {
         status: 400,
         body: { error: "invalid_grant" },
       },
     });
-    await expect(read(fetcher)).rejects.toThrow("Google refused the saved key");
+    await expect(read(fetcher)).rejects.toThrow("permission has ended");
   });
 
   it("asks once an hour, not again within a minute of a refresh", async () => {
@@ -325,7 +268,7 @@ describe("readGoogleInsights", () => {
     );
     expect(calls).toHaveLength(asked * 2);
     expect(memory.ages[0]).toBe("max-age=3600");
-    expect(memory.names()).not.toContain("PRIVATE");
+    expect(memory.names()).not.toContain("refresh-token");
   });
 
   it("checks again at once while something is missing", async () => {

@@ -8,19 +8,23 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  GOOGLE_KEY_NAME,
-  type GoogleInsights,
+import type {
+  GoogleInsights,
+  GoogleInsightsAnswer,
 } from "@/lib/google-insights/google-insights";
-import { getGoogleInsights } from "@/server/settings/google-insights.serverFn";
+import {
+  disconnectGoogle,
+  getGoogleInsights,
+  startGoogleConnect,
+} from "@/server/settings/google-insights.serverFn";
 import { googleInsightsQueries } from "@queries/google-insights.queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
+import { GoogleSetup } from "./google-setup";
 
-/** Settings > Google: how to connect it, and what each product answers. */
+/** Settings > Google: connecting it, and what each product answers. */
 export default function GoogleView() {
   const client = useQueryClient();
   const query = useQuery(googleInsightsQueries.current());
@@ -31,13 +35,43 @@ export default function GoogleView() {
     },
     onError: () => toast.error("Could not reach Google. Try again later."),
   });
+  const connect = useMutation({
+    mutationFn: () => startGoogleConnect(),
+    onSuccess: (result) => {
+      if (result.success) window.location.assign(result.data.url);
+      else toast.error(result.message);
+    },
+    onError: () => toast.error("Could not start the connection."),
+  });
+  const disconnect = useMutation({
+    mutationFn: () => disconnectGoogle(),
+    onSuccess: (result) => {
+      if (!result.success) toast.error(result.message);
+      return client.invalidateQueries({
+        queryKey: googleInsightsQueries.all(),
+      });
+    },
+    onError: () => toast.error("Could not disconnect. Try again later."),
+  });
+
   const result = query.data;
-  const insights = result?.success ? result.data.insights : null;
+  const answer: GoogleInsightsAnswer | null = result?.success
+    ? result.data
+    : null;
   const problem = query.isError
     ? "Could not read the connection. Try again later."
     : result && !result.success
       ? result.message
-      : null;
+      : (answer?.problem ?? null);
+  const connectButton = (label: string, primary: boolean) => (
+    <Button
+      variant={primary ? "default" : "outline"}
+      disabled={connect.isPending || connect.isSuccess}
+      onClick={() => connect.mutate()}
+    >
+      {label}
+    </Button>
+  );
 
   return (
     <div className="space-y-4">
@@ -48,47 +82,76 @@ export default function GoogleView() {
             Visitors from Google Analytics and searches from Search Console, on
             the dashboard&apos;s home page. Morph can only read them.
           </CardDescription>
-          <CardAction className="row-span-1">
-            <Button
-              size="icon"
-              variant="outline"
-              aria-label="Check again"
-              title="Check again"
-              disabled={refresh.isPending || query.isPending}
-              onClick={() => refresh.mutate()}
-            >
-              <RefreshCw
-                className={refresh.isPending ? "size-4 animate-spin" : "size-4"}
-              />
-            </Button>
-          </CardAction>
+          {answer?.email ? (
+            <CardAction className="row-span-1">
+              <Button
+                size="icon"
+                variant="outline"
+                aria-label="Check again"
+                title="Check again"
+                disabled={refresh.isPending}
+                onClick={() => refresh.mutate()}
+              >
+                <RefreshCw
+                  className={
+                    refresh.isPending ? "size-4 animate-spin" : "size-4"
+                  }
+                />
+              </Button>
+            </CardAction>
+          ) : null}
         </CardHeader>
-        <CardContent className="pt-6">
+        <CardContent className="space-y-6 pt-6">
           {problem ? (
             <p role="alert" className="text-destructive text-sm">
               {problem}
             </p>
-          ) : query.isPending ? (
+          ) : null}
+          {query.isPending ? (
             <p className="text-muted-foreground text-sm">Checking…</p>
-          ) : insights ? (
-            <Connections insights={insights} />
-          ) : (
-            <p className="text-muted-foreground text-sm">Not connected yet.</p>
-          )}
+          ) : null}
+          {answer?.email ? (
+            <>
+              <dl className="space-y-4 text-sm">
+                <Row name="Account">
+                  <span className="break-all">{answer.email}</span>
+                </Row>
+                {answer.insights ? (
+                  <Products insights={answer.insights} />
+                ) : null}
+              </dl>
+              <div className="flex flex-wrap gap-2">
+                {connectButton("Connect again", Boolean(answer.problem))}
+                <Button
+                  variant="outline"
+                  disabled={disconnect.isPending}
+                  onClick={() => disconnect.mutate()}
+                >
+                  Disconnect
+                </Button>
+              </div>
+            </>
+          ) : answer?.clientId ? (
+            connectButton("Connect Google", true)
+          ) : answer ? (
+            <p className="text-muted-foreground text-sm">Not set up yet.</p>
+          ) : null}
         </CardContent>
       </Card>
-      {insights || query.isPending ? null : <SetupSteps />}
+      {answer && !answer.email ? (
+        <GoogleSetup
+          redirectUri={answer.redirectUri}
+          clientId={answer.clientId}
+        />
+      ) : null}
     </div>
   );
 }
 
-function Connections({ insights }: { insights: GoogleInsights }) {
+function Products({ insights }: { insights: GoogleInsights }) {
   const { analytics, search } = insights;
   return (
-    <dl className="space-y-4 text-sm">
-      <Row name="Service account">
-        <span className="break-all">{insights.serviceAccount}</span>
-      </Row>
+    <>
       <Row name="Google Analytics" ready={analytics.state === "ready"}>
         {analytics.state === "ready" ? analytics.property : analytics.message}
       </Row>
@@ -100,7 +163,7 @@ function Connections({ insights }: { insights: GoogleInsights }) {
       <p className="text-muted-foreground">
         Checked {new Date(insights.fetchedAt).toLocaleString()}
       </p>
-    </dl>
+    </>
   );
 }
 
@@ -127,81 +190,3 @@ function Row({
     </div>
   );
 }
-
-const Outside = ({ href, children }: { href: string; children: ReactNode }) => (
-  <a
-    href={href}
-    target="_blank"
-    rel="noreferrer"
-    className="underline underline-offset-4"
-  >
-    {children}
-  </a>
-);
-
-const SetupSteps = () => (
-  <Card>
-    <CardHeader>
-      <CardTitle>Connect Google</CardTitle>
-      <CardDescription>Once, in your own Google Cloud project.</CardDescription>
-    </CardHeader>
-    <CardContent className="pt-6">
-      <ol className="list-decimal space-y-3 pl-5 text-sm">
-        <li>
-          In{" "}
-          <Outside href="https://console.cloud.google.com/projectcreate">
-            Google Cloud
-          </Outside>
-          , create a project and enable three APIs:{" "}
-          <Outside href="https://console.cloud.google.com/apis/library/analyticsadmin.googleapis.com">
-            Google Analytics Admin
-          </Outside>
-          ,{" "}
-          <Outside href="https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com">
-            Google Analytics Data
-          </Outside>{" "}
-          and{" "}
-          <Outside href="https://console.cloud.google.com/apis/library/searchconsole.googleapis.com">
-            Google Search Console
-          </Outside>
-          .
-        </li>
-        <li>
-          Create a{" "}
-          <Outside href="https://console.cloud.google.com/iam-admin/serviceaccounts">
-            service account
-          </Outside>{" "}
-          without any role, then add a JSON key to it. A file is downloaded.
-        </li>
-        <li>
-          In{" "}
-          <Outside href="https://analytics.google.com/">
-            Google Analytics
-          </Outside>
-          , open Admin &gt; Property access management and add the service
-          account&apos;s email as a <strong>Viewer</strong>.
-        </li>
-        <li>
-          In{" "}
-          <Outside href="https://search.google.com/search-console">
-            Search Console
-          </Outside>
-          , open Settings &gt; Users and permissions and add the same email as a{" "}
-          <strong>Restricted</strong> user.
-        </li>
-        <li>
-          In{" "}
-          <Link
-            to="/dashboard/settings/$slug"
-            params={{ slug: "secrets" }}
-            className="underline underline-offset-4"
-          >
-            Saved secrets
-          </Link>
-          , add the whole content of the file as <code>{GOOGLE_KEY_NAME}</code>,
-          used by Morph.
-        </li>
-      </ol>
-    </CardContent>
-  </Card>
-);

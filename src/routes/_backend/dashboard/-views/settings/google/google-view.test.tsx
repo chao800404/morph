@@ -10,19 +10,32 @@ import {
 import type React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const getInsights = vi.hoisted(() => vi.fn());
-vi.mock("@/server/settings/google-insights.serverFn", () => ({
-  getGoogleInsights: getInsights,
+const fns = vi.hoisted(() => ({
+  getGoogleInsights: vi.fn(),
+  saveGoogleClient: vi.fn(),
+  startGoogleConnect: vi.fn(),
+  finishGoogleConnect: vi.fn(),
+  disconnectGoogle: vi.fn(),
 }));
+const route = vi.hoisted(() => ({
+  search: {} as object,
+  navigate: vi.fn(async () => {}),
+}));
+vi.mock("@/server/settings/google-insights.serverFn", () => fns);
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
+  useNavigate: () => route.navigate,
+  createFileRoute: () => (options: object) => ({
+    options,
+    useSearch: () => route.search,
+  }),
 }));
 
 const { default: GoogleView } = await import("./index");
 const { SiteTraffic } = await import("../../home/site-traffic");
+const { Route } = await import("../../../google-callback");
 
 const insights = {
-  serviceAccount: "morph@shop.iam.gserviceaccount.com",
   analytics: {
     state: "ready",
     property: "Shop",
@@ -39,6 +52,22 @@ const insights = {
   search: { state: "problem", message: "No Search Console property." },
   fetchedAt: "2026-12-30T00:00:00.000Z",
 };
+const answer = (over: object = {}) => ({
+  success: true,
+  data: {
+    redirectUri: "https://cms.example/dashboard/google-callback",
+    clientId: null,
+    email: null,
+    insights: null,
+    problem: null,
+    ...over,
+  },
+});
+const connected = answer({
+  clientId: "1-a.apps.googleusercontent.com",
+  email: "owner@example.com",
+  insights,
+});
 const open = (view: React.ReactNode) =>
   render(
     <QueryClientProvider
@@ -50,37 +79,108 @@ const open = (view: React.ReactNode) =>
     </QueryClientProvider>,
   );
 
-beforeEach(() => getInsights.mockReset());
+beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
-it("says how to connect Google until a key is saved", async () => {
-  getInsights.mockResolvedValue({ success: true, data: { insights: null } });
+it("saves the client with the address Google needs in sight", async () => {
+  fns.getGoogleInsights.mockResolvedValue(answer());
+  fns.saveGoogleClient.mockResolvedValue({ success: true });
   open(<GoogleView />);
-  expect(await screen.findByText("Not connected yet.")).toBeTruthy();
-  expect(screen.getByText("GOOGLE_SERVICE_ACCOUNT_KEY")).toBeTruthy();
-});
-
-it("says what is connected and what is missing, and checks again", async () => {
-  getInsights.mockResolvedValue({ success: true, data: { insights } });
-  open(<GoogleView />);
-  expect(await screen.findByText("Connected")).toBeTruthy();
-  expect(screen.getByText("Needs attention")).toBeTruthy();
-  expect(screen.getByText("No Search Console property.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("Not set up yet.")).toBeTruthy();
+  expect(
+    (screen.getByLabelText("Redirect URI") as HTMLInputElement).value,
+  ).toBe("https://cms.example/dashboard/google-callback");
+  expect(screen.queryByRole("button", { name: "Connect Google" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Client ID"), {
+    target: { value: "1-a.apps.googleusercontent.com" },
+  });
+  fireEvent.change(screen.getByLabelText("Client secret"), {
+    target: { value: "hush" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(getInsights).toHaveBeenLastCalledWith({ data: { refresh: true } }),
+    expect(fns.saveGoogleClient).toHaveBeenCalledWith({
+      data: {
+        clientId: "1-a.apps.googleusercontent.com",
+        clientSecret: "hush",
+      },
+    }),
   );
 });
 
-it("keeps the steps in sight when the saved key is refused", async () => {
-  getInsights.mockResolvedValue({ success: false, message: "Key refused." });
+it("starts the sign-in with one button once a client is saved", async () => {
+  fns.getGoogleInsights.mockResolvedValue(
+    answer({ clientId: "1-a.apps.googleusercontent.com" }),
+  );
+  fns.startGoogleConnect.mockResolvedValue({ success: false, message: "No." });
   open(<GoogleView />);
-  expect((await screen.findByRole("alert")).textContent).toBe("Key refused.");
-  expect(screen.getByText("Connect Google")).toBeTruthy();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Connect Google" }),
+  );
+  await waitFor(() => expect(fns.startGoogleConnect).toHaveBeenCalled());
+});
+
+it("says what is connected and what is missing", async () => {
+  fns.getGoogleInsights.mockResolvedValue(connected);
+  fns.disconnectGoogle.mockResolvedValue({ success: true });
+  open(<GoogleView />);
+  expect(await screen.findByText("owner@example.com")).toBeTruthy();
+  expect(screen.getByText("Connected")).toBeTruthy();
+  expect(screen.getByText("Needs attention")).toBeTruthy();
+  expect(screen.getByText("No Search Console property.")).toBeTruthy();
+  expect(screen.queryByLabelText("Client secret")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await waitFor(() =>
+    expect(fns.getGoogleInsights).toHaveBeenLastCalledWith({
+      data: { refresh: true },
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+  await waitFor(() => expect(fns.disconnectGoogle).toHaveBeenCalled());
+});
+
+it("offers to connect again when the permission has ended", async () => {
+  fns.getGoogleInsights.mockResolvedValue(
+    answer({
+      clientId: "1-a.apps.googleusercontent.com",
+      email: "owner@example.com",
+      problem: "Google's permission has ended. Connect again.",
+    }),
+  );
+  open(<GoogleView />);
+  expect((await screen.findByRole("alert")).textContent).toContain("ended");
+  expect(screen.getByRole("button", { name: "Connect again" })).toBeTruthy();
+});
+
+it("finishes the sign-in once and leaves the used code behind", async () => {
+  route.search = { code: "code", state: "state" };
+  fns.finishGoogleConnect.mockResolvedValue({ success: true });
+  const Callback = (Route as unknown as { options: { component: React.FC } })
+    .options.component;
+  open(<Callback />);
+  await waitFor(() => expect(route.navigate).toHaveBeenCalled());
+  expect(fns.finishGoogleConnect).toHaveBeenCalledTimes(1);
+  expect(fns.finishGoogleConnect).toHaveBeenCalledWith({
+    data: { code: "code", state: "state" },
+  });
+  expect(route.navigate).toHaveBeenCalledWith({
+    to: "/dashboard/settings/$slug",
+    params: { slug: "google" },
+    replace: true,
+  });
+});
+
+it("asks for nothing when the sign-in was refused at Google", async () => {
+  route.search = { error: "access_denied", state: "state" };
+  const Callback = (Route as unknown as { options: { component: React.FC } })
+    .options.component;
+  open(<Callback />);
+  await waitFor(() => expect(route.navigate).toHaveBeenCalled());
+  expect(fns.finishGoogleConnect).not.toHaveBeenCalled();
 });
 
 it("shows the traffic on the home page", async () => {
-  getInsights.mockResolvedValue({ success: true, data: { insights } });
+  fns.getGoogleInsights.mockResolvedValue(connected);
   open(<SiteTraffic />);
   expect(await screen.findByText("1,200")).toBeTruthy();
   expect(screen.getByText("+20% vs previous 28 days")).toBeTruthy();
@@ -88,13 +188,13 @@ it("shows the traffic on the home page", async () => {
   expect(screen.getByText("/products")).toBeTruthy();
 });
 
-it.each([
-  { success: true, data: { insights: null } },
-  { success: false, message: "Key refused." },
-])("leaves the home page as it was without figures", async (answer) => {
-  getInsights.mockResolvedValue(answer);
-  const { container } = open(<SiteTraffic />);
-  await waitFor(() => expect(getInsights).toHaveBeenCalled());
-  await Promise.resolve();
-  expect(container.innerHTML).toBe("");
-});
+it.each([answer(), { success: false, message: "Refused." }])(
+  "leaves the home page as it was without figures",
+  async (result) => {
+    fns.getGoogleInsights.mockResolvedValue(result);
+    const { container } = open(<SiteTraffic />);
+    await waitFor(() => expect(fns.getGoogleInsights).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(container.innerHTML).toBe("");
+  },
+);
