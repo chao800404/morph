@@ -8,6 +8,7 @@ import {
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Link } from "@tanstack/react-router";
 import { getIconByName } from "../icon-map";
@@ -46,6 +47,7 @@ const NavMainItem = ({
   activePathname: string;
   activeSearch?: ActiveSearch;
 }) => {
+  const { state, isMobile } = useSidebar();
   const isPathActive = (url: string) =>
     activePathname === url || activePathname.startsWith(`${url}/`);
   // An entry that links with search state is active only under that state:
@@ -57,8 +59,14 @@ const NavMainItem = ({
     );
   const activeSubIndex = item.items?.findIndex(isSubActive) ?? -1;
   const direct = isPathActive(item.url);
-  const isActive = Boolean(item.isActive || direct || activeSubIndex >= 0);
-  const isOpen = direct || activeSubIndex >= 0;
+  const hasActiveSub = activeSubIndex >= 0;
+  const isOpen = direct || hasActiveSub;
+  // Only the current entry is selected. The parent stands in for its sub entry
+  // while the sidebar shows icons only and the sub entries are hidden.
+  const subEntriesHidden = state === "collapsed" && !isMobile;
+  const isActive = hasActiveSub
+    ? subEntriesHidden
+    : Boolean(item.isActive || direct);
   const Icon =
     typeof item.icon === "string" ? getIconByName(item.icon) : item.icon;
 
