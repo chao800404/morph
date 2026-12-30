@@ -52,6 +52,13 @@ export const storefrontSecrets = sqliteTable(
     valueVersion: integer("value_version").notNull(),
     /** Last four characters of a value of at least eight; otherwise null. */
     last4: text("last4"),
+    /**
+     * Whether Live Preview and Build Preview hand the value itself to the
+     * site's code. Off, they hand it a placeholder.
+     */
+    previewReadable: integer("preview_readable", { mode: "boolean" })
+      .notNull()
+      .default(false),
     updatedBy: text("updated_by").notNull(),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
@@ -65,7 +72,12 @@ export const storefrontSecrets = sqliteTable(
   ],
 );
 
-export type StorefrontSecretAuditAction = "set" | "replace" | "clear";
+export type StorefrontSecretAuditAction =
+  | "set"
+  | "replace"
+  | "clear"
+  | "preview-on"
+  | "preview-off";
 
 /**
  * Append-only audit trail of vault writes. It records who changed which

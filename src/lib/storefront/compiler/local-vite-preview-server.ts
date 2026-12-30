@@ -1576,6 +1576,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               frameworkDevServer
                 ? this.port
                 : this.portFor(input.previewId),
+              input.siteEnv,
             );
             if (!frameworkDevServer) {
               this.boundPorts.set(input.previewId, child.port);
@@ -2322,6 +2323,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     servedTiming: string | null = null,
     captureRoutes = false,
     port: number = this.port,
+    siteEnv: Readonly<Record<string, string>> = {},
   ): Promise<{
     port: number;
     handle: PreviewServerHandle;
@@ -2355,6 +2357,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           cwd: root,
           stdio: ["ignore", "pipe", "pipe", "ipc"],
           env: {
+            ...siteEnv,
             PATH: process.env.PATH ?? "",
             NODE_ENV: "development",
             // The Start child (the generated config or the project's own,

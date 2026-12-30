@@ -83,6 +83,8 @@ type BuildPreviewSandboxProcess = Readonly<{
 
 /** The sandbox surface this transport uses. */
 export type BuildPreviewSandboxSession = Readonly<{
+  /** Absent on `BuildPreviewSandbox`, where every other host is refused. */
+  setSite?(storefrontId: string): Promise<void>;
   exec(command: string): Promise<{ success: boolean; stderr?: string }>;
   writeFile(
     path: string,
@@ -305,6 +307,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     };
     const session = await this.session(input.instanceId);
     if (await timed("container", this.running(session))) return;
+    if (input.storefrontId) await session.setSite?.(input.storefrontId);
 
     // Every path is checked before anything is written or read.
     const modules = input.artifact.modules.map((file) => ({
@@ -486,8 +489,13 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       const process = await session.startProcess(
         BUILD_PREVIEW_CONTAINER_COMMAND,
         {
-          // Nothing of Morph's environment: no credential, no binding.
-          env: { WRANGLER_SEND_METRICS: "false", NODE_ENV: "production" },
+          // Nothing of Morph's environment: no credential, no binding. The
+          // site's own secrets are as `siteEnv` gives them.
+          env: {
+            ...input.siteEnv,
+            WRANGLER_SEND_METRICS: "false",
+            NODE_ENV: "production",
+          },
         },
       );
       processId = process.id;

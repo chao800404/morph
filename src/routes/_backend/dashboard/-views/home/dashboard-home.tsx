@@ -38,6 +38,7 @@ import {
   selectDashboardProductCards,
 } from "./dashboard-home.config";
 import { SiteTraffic } from "./site-traffic";
+import { StorefrontHomePreview } from "./storefront-home-preview";
 
 const QUICK_LINKS = [
   {
@@ -83,17 +84,6 @@ const GENERAL_LINKS = [
   },
   { label: "Store settings", scope: "settings" as const, slug: "store" },
 ];
-
-const EmptyStorefrontPreview = () => (
-  <div className="grid flex-1 grid-rows-[1.05fr_1fr] gap-2 bg-card p-2">
-    <div className="rounded-md bg-accent/80" />
-    <div className="grid grid-cols-4 gap-2">
-      {Array.from({ length: 4 }, (_, index) => (
-        <div key={index} className="rounded-md bg-accent/80" />
-      ))}
-    </div>
-  </div>
-);
 
 const EmptyProductPreview = () => (
   <div className="flex size-full items-center justify-center rounded-[inherit] border border-dashed border-muted-foreground/40 bg-card text-muted-foreground shadow-inner">
@@ -189,7 +179,7 @@ export default function DashboardHome() {
                     Storefront preview
                   </div>
                 </div>
-                <EmptyStorefrontPreview />
+                <StorefrontHomePreview />
               </Card>
             </Link>
           </TooltipTrigger>

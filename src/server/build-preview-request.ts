@@ -4,6 +4,7 @@ import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront
 import { buildPreviewCollectionPorts } from "./build-preview-collections";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { handleBuildPreviewRequest } from "@/lib/storefront/service/build-preview/build-preview-request";
+import { siteSecretEnvironment } from "@/lib/storefront/secrets/storefront-secrets.server";
 import { openBuildPreviewStaticFile } from "@/lib/storefront/service/build-preview/build-preview-static";
 import { morphFrameSources } from "@/lib/storefront/service/preview-access/preview-access-app-origin";
 import { framableByMorph } from "@/lib/storefront/service/preview-framing";
@@ -36,6 +37,8 @@ export async function serveBuildPreviewRequest(
     },
     collectionPorts: buildPreviewCollectionPorts,
     server: () => createBuildPreviewServer(bindings),
+    siteSecrets: (storefrontId) =>
+      siteSecretEnvironment(storefrontId, { values: true }),
   });
   // The editor shows this host in a frame, whatever the site says of others.
   return (

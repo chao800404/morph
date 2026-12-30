@@ -4,7 +4,8 @@
  * A preview container runs Theme code, and gets no internet of its own
  * (`enableInternet = false`). Its HTTP and HTTPS requests on ports 80 and 443
  * are handed to this policy, which runs in the Worker, outside the container,
- * where Theme code cannot change it. Every one is refused, with an answer that
+ * where Theme code cannot change it. All but the hosts an admin allowed
+ * (docs/approved-external-hosts.md) are refused, with an answer that
  * names the preview's policy — so a Theme that calls an API sees why, instead
  * of a connection that hangs, and is not led to think TanStack Start itself
  * lacks the feature. Other ports are refused by the network before anything
@@ -13,24 +14,43 @@
  * What this is not: network isolation. DNS still resolves, through
  * Cloudflare's resolvers, so a name looked up can carry a little data out; and
  * none of this separates Theme code from anything else inside its own
- * container. The allow list is empty for now; opening it to named destinations
- * is later work.
+ * container.
  */
+
+import type { ExternalHostRefusal } from "../external-hosts/external-host-policy";
 
 export const PREVIEW_EGRESS_DENIED = "PREVIEW_EGRESS_DENIED";
 export const PREVIEW_EGRESS_HEADER = "x-morph-preview-egress";
 
+/** What the author reads: why, and what would change it. */
+export const EXTERNAL_HOST_REFUSED: Readonly<
+  Record<ExternalHostRefusal, string>
+> = {
+  NOT_APPROVED:
+    "An admin can allow this host in the Morph dashboard, Settings > External hosts.",
+  NOT_HTTPS: "Previews reach other hosts by name, over HTTPS on port 443 only.",
+  OWN_HOST: "This host is Morph's own and cannot be allowed.",
+  NOT_PUBLIC: "This host is allowed, but it has no public address.",
+  UNREACHABLE: "This host is allowed, but it did not answer.",
+  UNAVAILABLE: "Theme server code here cannot reach other hosts.",
+};
+
 export function refusePreviewEgress(
   request: Request,
   containerId: string,
-  log: (line: string) => void = (line) => console.warn(line),
+  options: Readonly<{
+    reason?: ExternalHostRefusal;
+    log?: (line: string) => void;
+  }> = {},
 ): Response {
+  const { reason = "UNAVAILABLE", log = (line: string) => console.warn(line) } =
+    options;
   const method = describeMethod(request.method);
   const destination = describeDestination(request.url);
   recordRefusal(containerId, method, destination, log);
   return new Response(
     `Live Preview outbound policy refused ${method} ${destination} (${PREVIEW_EGRESS_DENIED}). ` +
-      "Theme server code in the Live Preview cannot reach other hosts. " +
+      `${EXTERNAL_HOST_REFUSED[reason]} ` +
       "This is Morph's preview policy, not a limit of TanStack Start.\n",
     {
       status: 403,

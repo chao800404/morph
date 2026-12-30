@@ -1,6 +1,7 @@
 import type { AssetActionResult } from "@/lib/asset/action-result";
 import {
   clearStorefrontSecretFn,
+  setSecretPreviewReadableFn,
   setStorefrontSecretFn,
 } from "@/server/storefront/storefront-secrets.serverFn";
 
@@ -62,6 +63,21 @@ export const clearSecretAction = async ({ data }: { data: FormData }) =>
       data: {
         name: String(data.get("name") ?? ""),
         environment: "publish",
+        expectedValueVersion: Number(data.get("expectedValueVersion") ?? ""),
+      },
+    }),
+  );
+
+export const previewReadableSecretAction = async ({
+  data,
+}: {
+  data: FormData;
+}) =>
+  result(
+    await setSecretPreviewReadableFn({
+      data: {
+        name: String(data.get("name") ?? ""),
+        readable: data.get("readable") === "true",
         expectedValueVersion: Number(data.get("expectedValueVersion") ?? ""),
       },
     }),

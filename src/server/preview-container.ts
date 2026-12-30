@@ -40,6 +40,7 @@ import {
   text,
 } from "./container-object";
 import type { ContainerSource } from "./container-platform";
+import { answerContainerExternalHost } from "./external-host-egress";
 import { PreviewSocketGrants } from "./preview-socket-grants";
 import { PreviewViteCacheSaver } from "./preview-vite-cache-saver";
 
@@ -739,7 +740,8 @@ export class PreviewContainer extends ContainerObject<PreviewContainerBindings> 
 
 /**
  * Where every HTTP and HTTPS request of a `PreviewContainer` ends: a start
- * reading its own files, before any Theme code runs, or a refusal. The
+ * reading its own files, before any Theme code runs, a host an admin allowed
+ * for its site (external-host-egress.ts), or a refusal. The
  * container is named by whoever set the interception, never by the request.
  */
 export class PreviewContainerEgress extends WorkerEntrypoint<PreviewContainerBindings> {
@@ -755,6 +757,15 @@ export class PreviewContainerEgress extends WorkerEntrypoint<PreviewContainerBin
           .resolveFileTransfer(token, first, last),
       get: async (key) => (await bucket?.get(key)) ?? null,
     });
-    return answered ?? refusePreviewEgress(request, containerId);
+    if (answered) return answered;
+    const external = await answerContainerExternalHost(request, {
+      containerId,
+      readSite: () => namespace.get(namespace.idFromString(containerId)).site(),
+      env: this.env as unknown as Record<string, unknown>,
+      waitUntil: (work) => this.ctx.waitUntil(work),
+    });
+    return external.kind === "answered"
+      ? external.response
+      : refusePreviewEgress(request, containerId, { reason: external.reason });
   }
 }

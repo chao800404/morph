@@ -25,6 +25,16 @@ import {
   fakeObjectState,
 } from "./container-fake.test-support";
 
+const { answerContainerExternalHost } = vi.hoisted(() => ({
+  answerContainerExternalHost: vi.fn(
+    async (
+      _request: Request,
+      _input: { containerId: string; readSite(): Promise<string | null> },
+    ): Promise<unknown> => ({ kind: "refused", reason: "UNAVAILABLE" }),
+  ),
+}));
+vi.mock("./external-host-egress", () => ({ answerContainerExternalHost }));
+
 function setUp() {
   const container = new FakeContainer();
   const state = fakeObjectState(container, "BuildPreviewContainerEgress");
@@ -67,6 +77,28 @@ describe("a Build Preview container", () => {
     );
     expect(response.status).toBe(403);
     expect(response.headers.get(PREVIEW_EGRESS_HEADER)).toBeTruthy();
+  });
+
+  it("reaches a host allowed for the site Core named, and no other object's", async () => {
+    answerContainerExternalHost.mockImplementationOnce(
+      async (_request, input) => ({
+        kind: "answered",
+        response: new Response(`for ${await input.readSite()}`),
+      }),
+    );
+    const egress = new BuildPreviewContainerEgress(
+      { props: { containerId: "c" } } as never,
+      {
+        THEME_PREVIEW_HOSTNAME: "preview.example.test",
+        BuildPreviewContainer: {
+          idFromName: () => "id",
+          idFromString: (id: string) => id,
+          get: (id: string) => ({ site: async () => `site-of-${id}` }),
+        },
+      } as never,
+    );
+    const response = await egress.fetch(new Request("https://api.example.com/"));
+    expect(await response.text()).toBe("for site-of-c");
   });
 
   it("hands a request to the build's Worker as it came, redirects included", async () => {

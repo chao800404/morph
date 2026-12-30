@@ -62,6 +62,16 @@ if (step) await Astro.session?.set("step", step);
 <html><head></head><body><p>step={(await Astro.session?.get("step")) ?? "none"}</p></body></html>
 `;
 
+/** The ways a site's code reads a secret it declares. */
+const SECRET_PAGE = `---
+import { getSecret } from "astro:env/server";
+import { env } from "cloudflare:workers";
+export const prerender = false;
+const read = [env.API_KEY, process.env.API_KEY, import.meta.env.API_KEY, getSecret("API_KEY")];
+---
+<html><head></head><body><p>read={read.join(",")}</p></body></html>
+`;
+
 const SDK_PAGE = `---
 import { morph } from "@morph/sdk/astro";
 import Hero from "../components/Hero.astro";
@@ -79,9 +89,18 @@ const files = astroThemeFiles({
     { path: "src/pages/session.astro", content: SESSION_PAGE },
     { path: "src/pages/live.astro", content: PAGE("live-v1") },
     { path: "src/pages/sdk.astro", content: SDK_PAGE },
+    { path: "src/pages/secret.astro", content: SECRET_PAGE },
   ],
 }).map((file) =>
-  // `astro dev` never runs `prebuild`: a form Morph does not run must not
+  file.path === "wrangler.jsonc"
+    ? {
+        ...file,
+        content: JSON.stringify({
+          ...JSON.parse(file.content),
+          secrets: { required: ["API_KEY"] },
+        }),
+      }
+    : // `astro dev` never runs `prebuild`: a form Morph does not run must not
   // keep the preview from opening.
   file.path === "package.json"
     ? {
@@ -160,6 +179,7 @@ beforeAll(async () => {
     framework: "astro",
     astroThemes: true,
     previewContent: previewContent as never,
+    siteEnv: { API_KEY: "morph-secret-API_KEY-end" },
   });
   if (!started.ok) {
     // The dev server's own last lines say which part of it failed.
@@ -276,6 +296,13 @@ describe.skipIf(!available)(
       if (judged?.status !== "ok") return;
       expect(judged.inputDigest).not.toBe(startedRouteManifest.inputDigest);
       expect(judged.pages).toEqual(startedRouteManifest.pages);
+    });
+
+    it("gives the site's code its declared secret as Morph stands in for it", async () => {
+      const html = await (await fetch(`${origin}/secret`)).text();
+      expect(/read=([^<]*)/.exec(html)?.[1]).toBe(
+        Array(4).fill("morph-secret-API_KEY-end").join(","),
+      );
     });
 
     it("keeps a visitor's Astro session, in a store of the preview's own", async () => {

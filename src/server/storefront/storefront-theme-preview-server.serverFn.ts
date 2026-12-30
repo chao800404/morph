@@ -1,3 +1,4 @@
+import { siteSecretEnvironment } from "@/lib/storefront/secrets/storefront-secrets.server";
 import {
   PREVIEW_BRIDGE_SOURCE_HASH,
 } from "@/lib/storefront/compiler/preview-bridge-sources.generated";
@@ -426,6 +427,20 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
             });
           })()
         : undefined;
+    // Awaited before the start: what the site may reach is known before any
+    // of its code runs. Without it every other host is
+    // refused, so a failure is no reason not to start.
+    const siteNamed =
+      selection.kind === "cloudflare-sandbox"
+        ? previewSession(
+            env as unknown as Record<string, unknown>,
+            previewId,
+          )
+            .then((session) => session.setSite?.(storefrontId))
+            .catch(() =>
+              console.warn("[external-hosts] could not name a preview's site"),
+            )
+        : Promise.resolve();
     const server = selection.server;
     // What this start is planned for; every later sync names the identity of
     // the source it was checked against, and is written only into a server
@@ -437,8 +452,18 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
     const externalAssets = "externalAssets" in snapshotResult.snapshot
       ? snapshotResult.snapshot.externalAssets
       : undefined;
+    // Without them the site's code finds no secret, as before; a vault that
+    // cannot be read is no reason to have no preview.
+    const siteEnv = await siteSecretEnvironment(storefrontId, {
+      values: true,
+    }).catch(() => {
+      console.warn("[external-hosts] could not read the site's secrets");
+      return {};
+    });
+    await siteNamed;
     const started = await server.start({
       previewId,
+      ...(Object.keys(siteEnv).length > 0 ? { siteEnv } : {}),
       previewConfig,
       files: workspace.files,
       entry,

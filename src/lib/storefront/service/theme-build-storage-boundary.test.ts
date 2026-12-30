@@ -305,6 +305,16 @@ it("reuses a verified publish across fresh seals only for the same generation an
     compilerId: "astro-native", contentDependency: "independent",
     manifestJson: { compilerId: "astro-native", runtime: { kind: "cloudflare-worker" } },
   });
+  // What another host answered may differ today, whatever Morph's content is.
+  const { manifestJson } = prior;
+  Object.assign(prior, {
+    manifestJson: { ...(manifestJson as object), metadata: { externalHosts: ["https://api.example.com"] } },
+  });
+  expect(await run()).toBe("new");
+  changed = false;
+  expect(await run()).toBe("new");
+  changed = true;
+  Object.assign(prior, { manifestJson });
   dal.readBuildContentSnapshot.mockClear();
   expect(await run()).toBe(prior.id);
   expect(dal.readBuildContentSnapshot).toHaveBeenCalledWith(expect.objectContaining({

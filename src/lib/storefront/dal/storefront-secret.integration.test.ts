@@ -84,6 +84,41 @@ const auditRows = () =>
   );
 
 describe("storefront secret DAL (real D1)", () => {
+  it("lets previews read a site secret until it is cleared, at the version seen", async () => {
+    await add("API_KEY");
+    await add("MORPH_ONLY", { kind: "morph" as never });
+    const set = (name: string, readable: boolean, expectedValueVersion = 1) =>
+      dal.setPreviewReadable({
+        storefrontId,
+        environment: "publish",
+        name,
+        readable,
+        expectedValueVersion,
+        actorId: ACTOR,
+        now: LATER,
+      });
+    const readable = async () =>
+      (await dal.list(storefrontId, "publish"))
+        .filter((secret) => secret.previewReadable)
+        .map((secret) => secret.name);
+    await set("API_KEY", true);
+    expect(await readable()).toEqual(["API_KEY"]);
+    const audited = (await auditRows()).length;
+    // Twice, against a version nobody saw, and for a secret only Morph reads.
+    for (const refused of [
+      () => set("API_KEY", true),
+      () => set("API_KEY", false, 2),
+      () => set("MORPH_ONLY", true),
+    ])
+      await expect(refused()).rejects.toBeInstanceOf(StorefrontSecretConflictError);
+    expect(await auditRows()).toHaveLength(audited);
+    await set("API_KEY", false);
+    expect(await readable()).toEqual([]);
+    expect((await auditRows()).map((row) => row.action)).toEqual(
+      expect.arrayContaining(["preview-on", "preview-off"]),
+    );
+  });
+
   it("adds a secret and lists name, last4, time and actor only", async () => {
     expect(await add("OPENAI_API_KEY")).toEqual({ valueVersion: 1, action: "set" });
     const list = await dal.list(storefrontId, "publish");
@@ -94,6 +129,7 @@ describe("storefront secret DAL (real D1)", () => {
         kind: "site",
         last4: "1234",
         valueVersion: 1,
+        previewReadable: false,
         updatedAt: NOW,
         updatedBy: { id: ACTOR, name: "Admin One" },
       },

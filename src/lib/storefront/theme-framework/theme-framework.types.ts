@@ -19,7 +19,8 @@ export type NativeStaticArtifact = Readonly<{
   staticEntry: string;
   clientAssetsDirectory: "runtime/client";
   workerEntry?: never;
-  metadata?: never;
+  metadata?: NativeThemeArtifact["metadata"];
+  warnings?: NativeThemeArtifact["warnings"];
 }>;
 
 /**
@@ -170,6 +171,8 @@ export type ThemeFrameworkAdapter = Readonly<{
             manifestFile: string;
             blobsDir: string;
           }>;
+          /** Where a prerendered page's requests to other hosts go. */
+          externalGateway?: string;
           /** Probe-only noop image service; NEVER set for real builds. */
           probeImageNoop?: boolean;
           /** Probe-only demand log path; NEVER set for real builds. */

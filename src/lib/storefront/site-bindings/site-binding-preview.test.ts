@@ -138,11 +138,14 @@ describe("buildPreviewWorkerConfig", () => {
     };
     const preview = buildPreviewWorkerConfig(deployConfig, SHOUZHUO_DECLARATION);
     const text = JSON.stringify(preview);
-    for (const resolved of ["770e9aea", "f27b3d13", "morph-site-", "1001", "0123456789abcdef", "ANTHROPIC"]) {
+    for (const resolved of ["770e9aea", "f27b3d13", "morph-site-", "1001", "0123456789abcdef"]) {
       expect(text).not.toContain(resolved);
     }
     expect(preview).not.toHaveProperty("account_id");
-    expect(preview).not.toHaveProperty("secrets");
+    // Names alone: the values, or what stands for them, come from the process.
+    expect(preview.secrets).toEqual({
+      required: SHOUZHUO_DECLARATION.secrets.map(({ name }) => name),
+    });
     expect(preview.name).toBe("morph-theme-sf-1");
     expect(preview.d1_databases).toEqual([
       expect.not.objectContaining({ migrations_dir: expect.anything() }),

@@ -146,6 +146,16 @@ const GUARD = [
   'https * {"containerId":"object-1"}',
 ];
 
+const { answerContainerExternalHost } = vi.hoisted(() => ({
+  answerContainerExternalHost: vi.fn(
+    async (
+      _request: Request,
+      _input: { containerId: string; readSite(): Promise<string | null> },
+    ): Promise<unknown> => ({ kind: "refused", reason: "UNAVAILABLE" }),
+  ),
+}));
+vi.mock("./external-host-egress", () => ({ answerContainerExternalHost }));
+
 describe("starting a Live Preview container", () => {
   it("has every request intercepted before the container starts, and gives it no internet", async () => {
     const { object, container } = setUp();
@@ -1080,6 +1090,36 @@ describe("what the container may reach", () => {
       expect(response.status).toBe(403);
       expect(response.headers.get(PREVIEW_EGRESS_HEADER)).toBeTruthy();
     }
+  });
+});
+
+describe("the site a preview container runs", () => {
+  it("is what Core said, and is kept while the container is stopped", async () => {
+    const { object } = setUp();
+    expect(await object.site()).toBeNull();
+    await object.setSite("sf-1");
+    await object.destroy();
+    expect(await object.site()).toBe("sf-1");
+  });
+
+  it("decides which other hosts its requests reach", async () => {
+    answerContainerExternalHost.mockImplementationOnce(
+      async (_request, input) => ({
+        kind: "answered",
+        response: new Response(`for ${await input.readSite()}`),
+      }),
+    );
+    const egress = new PreviewContainerEgress(
+      { props: { containerId: "object-1" } } as never,
+      {
+        PreviewContainer: {
+          idFromString: (id: string) => id,
+          get: (id: string) => ({ site: async () => `site-of-${id}` }),
+        },
+      } as never,
+    );
+    const response = await egress.fetch(new Request("https://api.example.com/"));
+    expect(await response.text()).toBe("for site-of-object-1");
   });
 });
 

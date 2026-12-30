@@ -1,3 +1,4 @@
+import { siteSecretEnvironment } from "../secrets/storefront-secrets.server";
 import { validateStaticSources } from "../theme-framework/astro-static-source";
 import { astroThemesEnabled } from "./astro-themes-enabled";
 import { env } from "cloudflare:workers";
@@ -73,6 +74,8 @@ export function createServerThemeBuildService(options?: {
         ? Object.keys(configuredDependencies)
         : undefined,
       astroThemes,
+      siteSecrets: (storefrontId) =>
+        siteSecretEnvironment(storefrontId, { values: false }),
       // A Theme's installed packages, kept for the containers after the one
       // that installed them (a Live Preview restores from here).
       dependencyArchiveStore: r2ThemeDependencyArchiveStore(

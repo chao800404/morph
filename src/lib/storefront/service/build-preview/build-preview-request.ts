@@ -70,6 +70,8 @@ export type BuildPreviewRequestDeps = Readonly<{
   contentPorts: ContentRuntimePorts;
   collectionPorts?: BuildPreviewCollectionPorts;
   server(): BuildPreviewServerSelection;
+  /** What the site's own code finds as its secrets (`siteSecretEnvironment`). */
+  siteSecrets?: (storefrontId: string) => Promise<Record<string, string>>;
   now?: Date;
 }>;
 
@@ -457,6 +459,11 @@ async function answerFromInstance(
     try {
       await server.start({
         instanceId: capability.id,
+        storefrontId: capability.storefrontId,
+        siteEnv: await deps.siteSecrets?.(capability.storefrontId).catch(() => {
+          console.warn("[external-hosts] could not read the site's secrets");
+          return undefined;
+        }),
         artifact: artifact.artifact,
         contentOrigin,
         ...(server.kind === "local-sidecar"

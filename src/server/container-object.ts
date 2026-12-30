@@ -72,6 +72,8 @@ export const ONCE_READ = 'read -r _; exec "$@"';
 /** Names one container: a port exposed in the one before is not this one's. */
 const RUNTIME = "morph:container-runtime";
 const SLEEP_AFTER = "morph:container-sleep-after";
+/** The storefront whose code this container runs, said by Core alone. */
+const SITE = "morph:container-site";
 
 /** The platform's admission refusals, passed on as container-start-failure.ts reads them. */
 export const ADMISSION_REFUSED =
@@ -388,6 +390,18 @@ export abstract class ContainerObject<Env> extends DurableObject<Env> {
 
   async getState(): Promise<{ status: "healthy" | "stopped" }> {
     return { status: this.container.running ? "healthy" : "stopped" };
+  }
+
+  /**
+   * Whose site this container runs, said before any of its code does. What
+   * the site may reach is decided by this, never by what a request says.
+   */
+  async setSite(storefrontId: string): Promise<void> {
+    await this.ctx.storage.put(SITE, storefrontId);
+  }
+
+  async site(): Promise<string | null> {
+    return (await this.ctx.storage.get<string>(SITE)) ?? null;
   }
 
   async setSleepAfter(sleepAfter: string | number): Promise<void> {

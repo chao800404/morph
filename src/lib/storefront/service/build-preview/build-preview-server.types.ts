@@ -19,11 +19,19 @@ import type { BuildPreviewArtifact } from "./build-preview-artifact";
 export type BuildPreviewInstanceStart = Readonly<{
   /** The capability's id. */
   instanceId: string;
+  /** Whose build it is: which other hosts it may reach. Absent: none. */
+  storefrontId?: string;
+  /**
+   * The site's secrets as its code finds them in its environment
+   * (`siteSecretEnvironment`): placeholders, but for those an admin made
+   * readable in previews.
+   */
+  siteEnv?: Readonly<Record<string, string>>;
   /** Read from R2 and verified by Core; the executor never reads storage. */
   artifact: BuildPreviewArtifact;
   /**
    * The preview host's origin, where the Theme fetches `/_morph/content`.
-   * The only origin the instance may reach.
+   * Beside it, the instance reaches only hosts an admin allowed.
    */
   contentOrigin: string;
   /**

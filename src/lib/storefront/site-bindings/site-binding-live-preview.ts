@@ -10,9 +10,10 @@ import { splitD1Sql } from "./site-d1-sql-split";
  * (`remoteBindings: false, persistState: false`, astro-preview-workspace.ts)
  * keeps every one of them local and in memory: an empty D1, KV and R2 for
  * each dev server, `send_email` recorded by Miniflare and never delivered,
- * a local rate limiter. A declared secret gets no value: the plugin reads
- * secrets from `.dev.vars` / `.env` files, which the preview leaves out, and
- * from the dev server's environment, which holds nothing of Morph's.
+ * a local rate limiter. The plugin reads a declared secret from `.dev.vars` /
+ * `.env` files, which the preview leaves out, and from the dev server's
+ * environment, where Morph puts a placeholder for each
+ * (`siteSecretEnvironment`) and nothing of its own.
  *
  * What the plugin does not do is apply the site's D1 migrations; `cf dev` and
  * `wrangler dev` do not either. Morph does that here, the way

@@ -1,3 +1,5 @@
+import { SITE_SECRET_PLACEHOLDERS_ENV } from "../theme-framework/astro-native-prerender";
+import { EXTERNAL_HOST_GATEWAY } from "../external-hosts/external-host-gateway";
 import { withAuthorSiteOutput } from "./site-author-output";
 import { runContainerAuthorSteps, runContainerAstroPrebuild } from "./container-astro-prebuild";
 import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
@@ -232,6 +234,11 @@ export interface CloudflareSandboxSession {
     files: readonly ContainerTransferFile[],
   ): Promise<string | null>;
   sealFileTransfers?(): Promise<void>;
+  /**
+   * Whose site the container builds, which decides the hosts it may read
+   * through Morph. A session without it reads none.
+   */
+  setSite?(storefrontId: string): Promise<void>;
 }
 
 /** The container of one job, by its id. */
@@ -242,6 +249,11 @@ export interface CloudflareSandboxProvider {
 export type CloudflareSandboxViteRunnerOptions =
   SandboxViteThemeBuildRunnerOptions & {
     sandboxProvider?: CloudflareSandboxProvider;
+    /**
+     * What stands for the site's secrets in a build's environment
+     * (`siteSecretEnvironment`): placeholders, never a value.
+     */
+    siteSecrets?: (storefrontId: string) => Promise<Record<string, string>>;
     /**
      * Where a Theme's installed packages are kept for later containers
      * (sandbox-toolchain.ts). Without one a build still installs; a Live
@@ -408,6 +420,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   private readonly maxLogLines: number;
   private readonly approvedDependencies: Set<string>;
   private readonly sandboxProvider?: CloudflareSandboxProvider;
+  private readonly siteSecrets: CloudflareSandboxViteRunnerOptions["siteSecrets"];
   private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
   private readonly sourceBlobKey?: (digest: string) => string;
   private readonly frameworks: ThemeFrameworkOptions;
@@ -458,6 +471,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       );
     }
     this.sandboxProvider = options.sandboxProvider;
+    this.siteSecrets = options.siteSecrets;
     this.dependencyArchiveStore = options.dependencyArchiveStore;
     this.sourceBlobKey = options.sourceBlobKey;
     this.frameworks = { astroThemes: options.astroThemes === true };
@@ -867,6 +881,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
 
       const sandboxSession = sandbox;
+      // Said before any of the Theme's code runs. A build that cannot say it
+      // is built as before, with every other host refused while prerendering.
+      const externalHosts = sandboxSession.setSite
+        ? await sandboxSession.setSite(input.storefrontId).then(
+            () => true,
+            () => false,
+          )
+        : false;
       const toolchainStartedAt = Date.now();
       const toolchainReady = await prepareSandboxToolchain(
         sandboxSession,
@@ -997,6 +1019,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         const result = await this.runNativeBuild(input, {
           toolchain,
           dependencyInstall,
+          externalHosts,
           sandbox: sandboxSession,
           dependencyMs,
           binaries,
@@ -1460,6 +1483,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     context: {
       toolchain: ThemeToolchain;
       dependencyInstall: ThemeDependencyInstall | null;
+      externalHosts: boolean;
       sandbox: CloudflareSandboxSession;
       dependencyMs: number;
       binaries: SandboxBuildBinaries;
@@ -1511,6 +1535,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     context: {
       toolchain: ThemeToolchain;
       dependencyInstall: ThemeDependencyInstall | null;
+      externalHosts: boolean;
       sandbox: CloudflareSandboxSession;
       dependencyMs: number;
       binaries: SandboxBuildBinaries;
@@ -1565,6 +1590,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       prerenderContent,
       nonce,
       toolchain: context.toolchain,
+      ...(context.externalHosts
+        ? { externalGateway: EXTERNAL_HOST_GATEWAY }
+        : {}),
       ...(externalAssets.length > 0
         ? {
             externalAssets: {
@@ -1755,12 +1783,24 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         () => this.deadlineOf(startTime).bound(this.maxDurationMs), ranAuthorStep);
       if (!before.ok) return fail("native-prebuild", "NATIVE_COMMAND: " + before.reason);
     }
+    const siteSecrets =
+      (context.externalHosts &&
+        (await this.siteSecrets?.(input.storefrontId).catch(() => {
+          addLog("warn", "The site's secrets could not be read; its pages are built without them.");
+          return null;
+        }))) ||
+      {};
     let built = await sandbox.exec(buildCommand, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
       timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
-      // Zero Morph server secrets: only what the build itself needs.
+      // Zero Morph server secrets: only what the build itself needs, and
+      // what stands for the site's own.
       env: {
+        ...siteSecrets,
+        ...(Object.keys(siteSecrets).length > 0
+          ? { [SITE_SECRET_PLACEHOLDERS_ENV]: JSON.stringify(siteSecrets) }
+          : {}),
         NODE_ENV: "production",
         ...plan.env,
         // The plan's options (its module hook) and this runner's own.

@@ -1178,7 +1178,7 @@ ${options.images.length ? `
 `;
 }
 
-/** Only local resources. No customer ids or secret values. */
+/** Only local resources and secrets' names. No customer ids or secret values. */
 function previewWranglerSource(previewId: string, site: SiteBindingDeclaration | null): string {
   return `${JSON.stringify(
     {
