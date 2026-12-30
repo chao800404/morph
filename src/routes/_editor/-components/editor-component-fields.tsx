@@ -297,9 +297,18 @@ function SourceListField({
           >
             <summary className="flex cursor-pointer items-center justify-between gap-2">
               <span
-                className={`${inspectorFieldHintClassName} min-w-0 truncate`}
+                className={`${inspectorFieldHintClassName} flex min-w-0 items-center gap-2`}
               >
-                {`${index + 1}${summaryOf(row)}`}
+                {pictureIn(row) ? (
+                  <img
+                    src={pictureIn(row)!}
+                    alt=""
+                    className="size-6 shrink-0 rounded object-cover"
+                  />
+                ) : null}
+                <span className="truncate">
+                  {`${index + 1}${summaryOf(row)}`}
+                </span>
               </span>
               <span
                 className="flex shrink-0 items-center"
@@ -344,6 +353,17 @@ function SourceListField({
       </div>
     </InspectorField>
   );
+}
+
+/** The first picture of a row that has an address of its own. */
+function pictureIn(row: ComponentField): string | null {
+  if (row.kind === "image") {
+    const address = row.text.origin!.value;
+    return /^https?:\/\//i.test(address) ? address : null;
+  }
+  return row.kind === "group"
+    ? (row.fields.map(pictureIn).find(Boolean) ?? null)
+    : null;
 }
 
 /** The first text of a row, to tell it from the others. */
@@ -411,6 +431,8 @@ function SourceText({
   const id = useId();
   const [draft, setDraft] = useState(value);
   const [shown, setShown] = useState(value);
+  // Kept while it is edited: a smaller field would move the ones below it.
+  const [multiline] = useState(pages === null && value.length > 40);
   const [committed, setCommitted] = useState<string | null>(null);
   if (shown !== value) {
     setShown(value);
@@ -428,7 +450,7 @@ function SourceText({
   };
   return (
     <InspectorField label={label}>
-      {pages === null && value.length > 40 ? (
+      {multiline ? (
         <Textarea
           {...shared}
           rows={3}
