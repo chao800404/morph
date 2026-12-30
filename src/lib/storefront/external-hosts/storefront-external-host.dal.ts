@@ -99,15 +99,26 @@ async function recordAsked(input: {
   now: string;
 }): Promise<void> {
   const db = await getDb();
-  await db.run(sql`
-    INSERT INTO ${storefrontExternalHosts}
-      (id, storefront_id, origin, status, version, created_at, updated_at)
-    SELECT ${crypto.randomUUID()}, ${input.storefrontId}, ${input.origin},
-      'asked', 1, ${input.now}, ${input.now}
-    WHERE ${underLimit(db, input.storefrontId, "asked")}
-    ON CONFLICT (storefront_id, origin) DO UPDATE
-      SET status = 'asked', version = version + 1, updated_at = ${input.now}
-      WHERE storefront_external_hosts.status = 'removed'`);
+  await db
+    .insert(storefrontExternalHosts)
+    // Every column, in table order.
+    .select(
+      sql`SELECT ${crypto.randomUUID()}, ${input.storefrontId}, ${input.origin},
+        'asked', '[]', 1, ${input.now}, ${input.now}
+      WHERE ${underLimit(db, input.storefrontId, "asked")}`,
+    )
+    .onConflictDoUpdate({
+      target: [
+        storefrontExternalHosts.storefrontId,
+        storefrontExternalHosts.origin,
+      ],
+      set: {
+        status: "asked",
+        version: sql`${storefrontExternalHosts.version} + 1`,
+        updatedAt: input.now,
+      },
+      setWhere: eq(storefrontExternalHosts.status, "removed"),
+    });
 }
 
 /**

@@ -106,11 +106,11 @@ describe("storefront secret DAL (real D1)", () => {
     const audited = (await auditRows()).length;
     // Twice, against a version nobody saw, and for a secret only Morph reads.
     for (const refused of [
-      set("API_KEY", true),
-      set("API_KEY", false, 2),
-      set("MORPH_ONLY", true),
+      () => set("API_KEY", true),
+      () => set("API_KEY", false, 2),
+      () => set("MORPH_ONLY", true),
     ])
-      await expect(refused).rejects.toBeInstanceOf(StorefrontSecretConflictError);
+      await expect(refused()).rejects.toBeInstanceOf(StorefrontSecretConflictError);
     expect(await auditRows()).toHaveLength(audited);
     await set("API_KEY", false);
     expect(await readable()).toEqual([]);
