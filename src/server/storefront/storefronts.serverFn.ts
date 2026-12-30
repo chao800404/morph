@@ -1,9 +1,12 @@
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import { storefrontDal } from "@/lib/storefront/dal/storefront.dal";
 import { salesChannelDal } from "@/lib/sales-channel/dal/sales-channel.dal";
+import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
+import { readReleasePreview } from "@/lib/storefront/release-preview";
 import type { StorefrontDetailDTO } from "@/lib/storefront/dto/storefront.dto";
 import {
   getStorefrontInputSchema,
+  recaptureStorefrontInputSchema,
   updateStorefrontAccessInputSchema,
   updateStorefrontInputSchema,
 } from "@/lib/validations/storefront";
@@ -12,6 +15,8 @@ import {
   commerceAdminMiddleware,
   commerceReadMiddleware,
 } from "../middleware/auth.middleware";
+import { releasePreviewCaptureConfigured } from "../release-preview-capture";
+import { queueReleasePreviewCapture } from "./queue-release-preview-capture";
 
 export const getStorefront = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(getStorefrontInputSchema, data ?? {}))
@@ -27,11 +32,19 @@ export const getStorefront = createServerFn({ method: "POST" })
       const storefront = await storefrontDal.findActive(data.id);
       if (!storefront)
         return fail("Storefront not found", { error: "NOT_FOUND" });
-      const salesChannel = await salesChannelDal.findById(
-        storefront.salesChannelId,
-      );
+      const [salesChannel, activeRelease] = await Promise.all([
+        salesChannelDal.findById(storefront.salesChannelId),
+        storefront.activeReleaseId
+          ? storefrontReleaseDal.getById(
+              storefront.id,
+              storefront.activeReleaseId,
+            )
+          : null,
+      ]);
       const detail: StorefrontDetailDTO = {
         ...storefront,
+        activeReleaseCapturedAt:
+          readReleasePreview(activeRelease?.metadata)?.capturedAt ?? null,
         connectedSalesChannel: salesChannel
           ? {
               id: salesChannel.id,
@@ -47,6 +60,45 @@ export const getStorefront = createServerFn({ method: "POST" })
         error,
         "GET_FAILED",
         "Failed to fetch storefront",
+      );
+    }
+  });
+
+/** Photographs the live homepage again, without publishing. */
+export const recaptureStorefront = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(recaptureStorefrontInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+
+    try {
+      const storefront = await storefrontDal.findActive(input.data.id);
+      if (!storefront)
+        return fail("Storefront not found", { error: "NOT_FOUND" });
+      if (!storefront.domain || !storefront.activeReleaseId)
+        return fail("Publish the theme to a domain before taking a screenshot", {
+          error: "INVALID_STATE",
+        });
+      if (!releasePreviewCaptureConfigured())
+        return fail("Screenshots are not set up for this deployment", {
+          error: "NOT_CONFIGURED",
+        });
+      return (await queueReleasePreviewCapture(
+        storefront.id,
+        storefront.activeReleaseId,
+      ))
+        ? ok("Taking a new screenshot", { id: storefront.id })
+        : fail("The screenshot could not be requested", {
+            error: "QUEUE_FAILED",
+          });
+    } catch (error) {
+      return failure(
+        "Recapture storefront error",
+        error,
+        "UPDATE_FAILED",
+        "Failed to request a screenshot",
       );
     }
   });

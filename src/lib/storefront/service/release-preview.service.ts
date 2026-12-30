@@ -8,14 +8,14 @@ import type { ThemeScreenshotter } from "./theme-screenshot.types";
 
 export type CaptureReleasePreviewOutcome =
   | { status: "captured"; desktopKey: string; mobileKey: string }
-  | { status: "skipped"; reason: "no-screenshotter" | "no-url" }
+  | { status: "skipped"; reason: "no-screenshotter" | "not-live" }
   | { status: "failed"; message: string };
 
 export interface CaptureReleasePreviewPorts {
   /** Absent when the deployment has no Browser Run credentials. */
   screenshotter: ThemeScreenshotter | null;
-  /** Where the release can be reached, or null when it is not servable. */
-  resolvePreviewUrl: (releaseId: string) => Promise<string | null>;
+  /** The address serving this release right now, or null when none does. */
+  resolveLiveUrl: (releaseId: string) => Promise<string | null>;
   putObject: (key: string, bytes: Uint8Array) => Promise<void>;
   /**
    * Records the capture on the release. Writes that one field only
@@ -49,24 +49,31 @@ export async function captureReleasePreview(
     return { status: "skipped", reason: "no-screenshotter" };
   }
 
-  const url = await ports.resolvePreviewUrl(releaseId);
-  if (!url) return { status: "skipped", reason: "no-url" };
+  const url = await ports.resolveLiveUrl(releaseId);
+  if (!url) return { status: "skipped", reason: "not-live" };
 
   try {
     const viewports = Object.keys(
       RELEASE_PREVIEW_VIEWPORTS,
     ) as ReleasePreviewViewport[];
 
+    const shots = await ports.screenshotter.capture({
+      url,
+      viewports: viewports.map((name) => ({
+        name,
+        ...RELEASE_PREVIEW_VIEWPORTS[name],
+      })),
+    });
+    // Another release may have gone live while the page was open, and the
+    // pictures would then be of that one.
+    if ((await ports.resolveLiveUrl(releaseId)) !== url) {
+      return { status: "skipped", reason: "not-live" };
+    }
+
     const captures = await Promise.all(
       viewports.map(async (viewport) => {
-        const size = RELEASE_PREVIEW_VIEWPORTS[viewport];
-        const bytes = await ports.screenshotter!.capture({
-          url,
-          width: size.width,
-          height: size.height,
-        });
         const key = releasePreviewKey(releaseId, viewport);
-        await ports.putObject(key, bytes);
+        await ports.putObject(key, shots[viewport]);
         return [viewport, key] as const;
       }),
     );

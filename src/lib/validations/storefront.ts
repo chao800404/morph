@@ -32,3 +32,7 @@ export const updateStorefrontAccessInputSchema = z.object({
   id: idSchema("storefront"),
   accessMode: z.enum(["private", "public"]),
 });
+
+export const recaptureStorefrontInputSchema = z.object({
+  id: idSchema("storefront"),
+});

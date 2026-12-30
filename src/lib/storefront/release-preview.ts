@@ -87,5 +87,5 @@ export function releasePreviewKey(
   releaseId: string,
   viewport: ReleasePreviewViewport,
 ): string {
-  return `storefront-release-previews/${releaseId}/${viewport}.png`;
+  return `storefront-release-previews/${releaseId}/${viewport}.webp`;
 }

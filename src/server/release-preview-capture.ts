@@ -1,27 +1,34 @@
 import { env } from "cloudflare:workers";
 
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
+import { storefrontDal } from "@/lib/storefront/dal/storefront.dal";
 import { createBrowserRunScreenshotter } from "@/lib/storefront/service/browser-run-screenshot.service";
 import { captureReleasePreview } from "@/lib/storefront/service/release-preview.service";
-import {
-  generatePreviewCapabilityToken,
-  resolveThemePreviewSecret,
-} from "@/lib/storefront/service/theme-build-preview-token";
 
 type CaptureEnv = {
-  R2_BUCKET?: { put: (key: string, bytes: Uint8Array) => Promise<unknown> };
-  PUBLIC_ORIGIN?: unknown;
+  R2_BUCKET?: {
+    put: (
+      key: string,
+      bytes: Uint8Array,
+      options?: { httpMetadata?: { contentType?: string } },
+    ) => Promise<unknown>;
+  };
   CLOUDFLARE_ACCOUNT_ID?: unknown;
   BROWSER_RENDERING_API_TOKEN?: unknown;
 };
 
+/** Whether this deployment can photograph a release at all. */
+export function releasePreviewCaptureConfigured(): boolean {
+  return createBrowserRunScreenshotter(env as unknown as CaptureEnv) !== null;
+}
+
 /**
  * Captures what a published release looks like.
  *
- * The capture targets the release's own build preview URL rather than the
- * storefront's primary domain: publishing creates a release but does not
- * necessarily make it live, so the domain would photograph whatever is
- * currently serving — the previous release — and label it as this one.
+ * The storefront's own domain is photographed, and only while this release is
+ * the one it serves: that is the page visitors get, with its server code, in
+ * every framework. A release that has been replaced meanwhile is left without
+ * a picture, so publishing several times in a row photographs the last one.
  *
  * Every missing piece resolves to "no capture" rather than an error. This runs
  * after a release is already durable, so nothing here may report failure in a
@@ -38,42 +45,17 @@ export async function runReleasePreviewCapture(payload: {
   const result = await captureReleasePreview(payload.releaseId, {
     screenshotter: createBrowserRunScreenshotter(bindings),
 
-    resolvePreviewUrl: async (releaseId) => {
-      const origin = bindings.PUBLIC_ORIGIN;
-      // Browser Run reaches the page over the public internet, so a capture is
-      // only possible once this Worker has an address that is not localhost.
-      if (typeof origin !== "string" || !origin.startsWith("https://")) {
-        return null;
-      }
-
-      const release = await storefrontReleaseDal.getById(
-        payload.storefrontId,
-        releaseId,
-      );
-      if (!release?.themeBuildId) return null;
-
-      let token: string;
-      try {
-        token = await generatePreviewCapabilityToken(
-          {
-            buildId: release.themeBuildId,
-            storefrontId: payload.storefrontId,
-            themeId: release.themeId,
-          },
-          resolveThemePreviewSecret(undefined, bindings),
-        );
-      } catch {
-        // `resolveThemePreviewSecret` fails closed when nothing is configured.
-        return null;
-      }
-
-      return `${origin.replace(/\/$/, "")}/preview-build/${encodeURIComponent(
-        release.themeBuildId,
-      )}/${encodeURIComponent(token)}/`;
+    resolveLiveUrl: async (releaseId) => {
+      const storefront = await storefrontDal.findActive(payload.storefrontId);
+      return storefront?.domain && storefront.activeReleaseId === releaseId
+        ? `https://${storefront.domain}/`
+        : null;
     },
 
     putObject: async (key, bytes) => {
-      await bucket.put(key, bytes);
+      await bucket.put(key, bytes, {
+        httpMetadata: { contentType: "image/webp" },
+      });
     },
 
     setReleasePreview: async (releaseId, preview) => {

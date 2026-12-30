@@ -40,9 +40,9 @@ async function serve(request: Request, releaseId: string, viewport: string) {
 
   return new Response(object.body, {
     headers: {
-      "Content-Type": "image/png",
-      // A release is immutable and so is its capture, but the response is
-      // per-user, so it must not be stored by a shared cache.
+      "Content-Type": "image/webp",
+      // The dashboard names a capture by when it was taken, so one address
+      // never changes; the response is per-user, so no shared cache.
       "Cache-Control": "private, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
     },

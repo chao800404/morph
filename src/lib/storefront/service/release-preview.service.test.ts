@@ -25,9 +25,12 @@ function makePorts(
     stored,
     metadata,
     screenshotter: {
-      capture: vi.fn(async ({ width }) => new Uint8Array([width & 0xff])),
+      capture: vi.fn(async () => ({
+        desktop: new Uint8Array([1]),
+        mobile: new Uint8Array([2]),
+      })),
     },
-    resolvePreviewUrl: async () => "https://shop.example.com/",
+    resolveLiveUrl: async () => "https://shop.example.com/",
     putObject: async (key, bytes) => {
       stored.set(key, bytes);
     },
@@ -48,12 +51,12 @@ describe("captureReleasePreview", () => {
 
     expect(result.status).toBe("captured");
     expect([...ports.stored.keys()].sort()).toEqual([
-      `storefront-release-previews/${RELEASE_ID}/desktop.png`,
-      `storefront-release-previews/${RELEASE_ID}/mobile.png`,
+      `storefront-release-previews/${RELEASE_ID}/desktop.webp`,
+      `storefront-release-previews/${RELEASE_ID}/mobile.webp`,
     ]);
     expect(readReleasePreview(ports.metadata.value)).toEqual({
-      desktopKey: `storefront-release-previews/${RELEASE_ID}/desktop.png`,
-      mobileKey: `storefront-release-previews/${RELEASE_ID}/mobile.png`,
+      desktopKey: `storefront-release-previews/${RELEASE_ID}/desktop.webp`,
+      mobileKey: `storefront-release-previews/${RELEASE_ID}/mobile.webp`,
       capturedAt: "2026-09-02T10:00:00.000Z",
     });
   });
@@ -83,13 +86,30 @@ describe("captureReleasePreview", () => {
   });
 
   it("does nothing when the release is not reachable at a URL", async () => {
-    const ports = makePorts({ resolvePreviewUrl: async () => null });
+    const ports = makePorts({ resolveLiveUrl: async () => null });
 
     expect(await captureReleasePreview(RELEASE_ID, ports)).toEqual({
       status: "skipped",
-      reason: "no-url",
+      reason: "not-live",
     });
     expect(ports.stored.size).toBe(0);
+  });
+
+  it("drops the pictures when another release went live meanwhile", async () => {
+    // They would show the newer release and be stored as this one.
+    const ports = makePorts({
+      resolveLiveUrl: vi
+        .fn()
+        .mockResolvedValueOnce("https://shop.example.com/")
+        .mockResolvedValueOnce(null),
+    });
+
+    expect(await captureReleasePreview(RELEASE_ID, ports)).toEqual({
+      status: "skipped",
+      reason: "not-live",
+    });
+    expect(ports.stored.size).toBe(0);
+    expect(ports.metadata.value).toBeNull();
   });
 
   it("reports a capture failure instead of throwing at the publish path", async () => {
@@ -132,8 +152,8 @@ describe("captureReleasePreview", () => {
     });
     ports.metadata.value = {
       preview: {
-        desktopKey: "old/desktop.png",
-        mobileKey: "old/mobile.png",
+        desktopKey: "old/desktop.webp",
+        mobileKey: "old/mobile.webp",
         capturedAt: "2026-09-01T00:00:00.000Z",
       },
     } as unknown as Metadata;
@@ -141,7 +161,7 @@ describe("captureReleasePreview", () => {
     await captureReleasePreview(RELEASE_ID, ports);
 
     expect(readReleasePreview(ports.metadata.value)?.desktopKey).toBe(
-      "old/desktop.png",
+      "old/desktop.webp",
     );
   });
 });

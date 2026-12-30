@@ -758,6 +758,7 @@ Pass it as `--target <file>` or `MORPH_DEPLOY_TARGET=<file>`.
 | `MORPH_INVENTORY_TOKEN_ALL_ZONES` | the inventory's wildcard capture check (`deploy:verify`, `platform:ensure`, every deploy) | Not a credential: `1` asserts that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone → Read on all zones of the account. Without it, a DNS-only CNAME chain under the preview namespace that leaves the platform zone makes the inventory unavailable. Any value other than `1` or empty is refused. |
 | `MORPH_BOOTSTRAP_API_TOKEN` | `platform:ensure` writes | Workers Scripts edit (Custom Domain attach), Zone → Workers Routes → **Edit** (the preview wildcard Route) and Zone → DNS → **Edit** (the create-only wildcard DNS record) for the platform zone. Used only for that command; never passed to Wrangler. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` **Worker secrets** | the runtime storefront domain provider (Settings) and the Theme Worker deployer | Workers Scripts edit, Workers Routes/DNS edit for the storefront zone. Set with `wrangler secret put`; not the deploy shell's token. |
+| `BROWSER_RENDERING_API_TOKEN` **Worker secret** (optional) | the picture of the live homepage on the Online Store page, taken after each publish through Cloudflare Browser Run | Browser Run edit. Without it publishing works the same and the page shows a drawing. Browser time is billed past the plan's included hours; a page that needs WebGL is photographed a second time in an experimental lab session. |
 
 ### Commands
 

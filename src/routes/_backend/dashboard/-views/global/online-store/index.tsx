@@ -20,11 +20,13 @@ import { findCollection } from "@/lib/config/navigation";
 import { viewPreloader } from "@/lib/config/lazy-view";
 import { salesChannelTypeLabel } from "@/lib/sales-channel/types";
 import { getConfig } from "@/server/get-config";
+import { recaptureStorefront } from "@/server/storefront/storefronts.serverFn";
 import { storefrontQueries } from "@queries/storefront.queries";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
+  Camera,
   CircleCheck,
   ExternalLink,
   LockKeyhole,
@@ -32,7 +34,14 @@ import {
   ShoppingBag,
   Store,
 } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { toast } from "sonner";
 import OnlineStorePendingView from "./online-store-pending";
 
 const PreviewHeader = ({ compact = false }: { compact?: boolean }) => (
@@ -69,16 +78,18 @@ const PreviewHeader = ({ compact = false }: { compact?: boolean }) => (
  */
 const ThemeCaptureImage = ({
   releaseId,
+  capturedAt,
   viewport,
   placeholder,
 }: {
   releaseId?: string;
+  capturedAt?: string;
   viewport: "desktop" | "mobile";
   placeholder: ReactNode;
 }) => {
-  const [captureFailed, setCaptureFailed] = useState(false);
+  const [failedCapture, setFailedCapture] = useState<string>();
 
-  if (!releaseId || captureFailed) {
+  if (!releaseId || !capturedAt || failedCapture === capturedAt) {
     return (
       <div className="absolute inset-0 flex items-center justify-center bg-muted/40">
         {placeholder}
@@ -88,30 +99,37 @@ const ThemeCaptureImage = ({
 
   return (
     <img
-      src={`/release-preview/${releaseId}/${viewport}`}
+      src={`/release-preview/${releaseId}/${viewport}?v=${encodeURIComponent(capturedAt)}`}
       alt=""
       className="absolute inset-0 size-full object-cover object-top"
-      onError={() => setCaptureFailed(true)}
+      onError={() => setFailedCapture(capturedAt)}
     />
   );
 };
+
+const RECAPTURE_POLL_MS = 5_000;
+/** The queue's delay, an ordinary session and a WebGL one, at their longest. */
+const RECAPTURE_LIMIT_MS = 150_000;
 
 const StorefrontPreview = ({
   storefrontId,
   themeId,
   releaseId,
+  capturedAt,
 }: {
   storefrontId?: string;
   themeId?: string;
   releaseId?: string;
+  capturedAt?: string;
 }) => {
   const preview = (
     <div className="relative mx-auto flex min-h-0 w-full max-w-4xl origin-bottom transform-gpu items-end justify-center overflow-hidden px-4 pt-8 transition-transform duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] will-change-transform [backface-visibility:hidden] group-hover:scale-[1.015] group-focus-visible:scale-[1.015] motion-reduce:transition-none motion-reduce:group-hover:scale-100 motion-reduce:group-focus-visible:scale-100 sm:px-10 sm:pt-10">
       <div className="w-full overflow-hidden rounded-t-xl border border-border/80 bg-background shadow-[0_18px_50px_-24px_rgba(0,0,0,0.35)]">
-        <PreviewHeader />
+        {capturedAt ? null : <PreviewHeader />}
         <div className="relative flex aspect-[16/7] min-h-44 items-end overflow-hidden bg-muted sm:min-h-52">
           <ThemeCaptureImage
             releaseId={releaseId}
+            capturedAt={capturedAt}
             viewport="desktop"
             placeholder={
               <ThemePreviewPlaceholderDesktop className="size-full" />
@@ -121,10 +139,11 @@ const StorefrontPreview = ({
       </div>
 
       <div className="absolute bottom-0 right-4 hidden w-[24%] min-w-36 overflow-hidden rounded-t-xl border border-border bg-background shadow-[0_18px_45px_-20px_rgba(0,0,0,0.45)] sm:block lg:right-10">
-        <PreviewHeader compact />
+        {capturedAt ? null : <PreviewHeader compact />}
         <div className="relative flex aspect-[4/5] items-end overflow-hidden bg-muted">
           <ThemeCaptureImage
             releaseId={releaseId}
+            capturedAt={capturedAt}
             viewport="mobile"
             placeholder={
               <ThemePreviewPlaceholderMobile className="size-full" />
@@ -155,8 +174,40 @@ const StorefrontPreview = ({
 export default function OnlineStoreOverview() {
   const navigate = useNavigate();
   const router = useRouter();
-  const query = useQuery(storefrontQueries.detail());
+  // The picture a new one was asked to replace (null: there was none).
+  const [replacing, setReplacing] = useState<string | null>();
+  const query = useQuery({
+    ...storefrontQueries.detail(),
+    refetchInterval: replacing === undefined ? false : RECAPTURE_POLL_MS,
+  });
   const storefront = query.data?.success ? query.data.data : null;
+  const capturedAt = storefront?.activeReleaseCapturedAt ?? null;
+  if (replacing !== undefined && replacing !== capturedAt) {
+    setReplacing(undefined);
+  }
+  // It is taken in the background, so a capture that never arrives is said.
+  useEffect(() => {
+    if (replacing === undefined) return;
+    const timer = setTimeout(() => {
+      setReplacing(undefined);
+      toast.error("The screenshot did not arrive. Try again later.");
+    }, RECAPTURE_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, [replacing]);
+  const recapture = useMutation({
+    mutationFn: async () => {
+      const result = await recaptureStorefront({
+        data: { id: storefront?.id ?? "" },
+      });
+      if (!result.success) throw new Error(result.message);
+      return result;
+    },
+    onSuccess: (result) => {
+      toast.success(result.message);
+      setReplacing(capturedAt);
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const editView = useMemo(
     () =>
       findCollection(getConfig().client.collections.global, "online-store")
@@ -308,6 +359,17 @@ export default function OnlineStoreOverview() {
                   <LockKeyhole className="size-4" />
                   Manage storefront access
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={
+                    recapture.isPending ||
+                    replacing !== undefined ||
+                    !storefront?.activeReleaseId
+                  }
+                  onSelect={() => recapture.mutate()}
+                >
+                  <Camera className="size-4" />
+                  Retake screenshot
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -319,6 +381,7 @@ export default function OnlineStoreOverview() {
             storefrontId={storefront?.id}
             themeId={storefront?.activeThemeId ?? undefined}
             releaseId={storefront?.activeReleaseId ?? undefined}
+            capturedAt={capturedAt ?? undefined}
           />
 
           <div className="flex flex-col gap-3 border-t border-border/70 bg-amber-500/8 px-5 py-3 text-amber-950 dark:text-amber-100 sm:flex-row sm:items-center sm:justify-between">
