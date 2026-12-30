@@ -102,7 +102,7 @@ export default function CloudflareUsageView() {
                 params={{ slug: "secrets" }}
                 className="underline underline-offset-4"
               >
-                Secrets
+                Saved secrets
               </Link>
               , add it as <code>{CLOUDFLARE_BILLING_TOKEN_NAME}</code>, used by
               Morph.

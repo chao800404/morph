@@ -51,11 +51,12 @@ describe("secrets vault exposure", () => {
     ]);
   });
 
-  it("only the vault server functions, the Theme Worker deployer, the secret-staleness check and the usage page use the service", () => {
+  it("only the vault server functions, the Theme Worker deployer, the secret-staleness check and the usage page and the Google connection use the service", () => {
     // site-secret-deployment.server.ts reads value versions only
     // (`readSiteSecretVersions`), never a value: it tells whether the live
     // Worker runs the vault's current values.
     expect(importersOf(importing("storefront-secrets\\.server"))).toEqual([
+      "src/lib/google-insights/google-connection.server.ts",
       "src/lib/storefront/service/site-secret-deployment.server.ts",
       "src/lib/storefront/service/theme-worker-deployer.factory.ts",
       "src/server/settings/cloudflare-usage.serverFn.ts",
@@ -81,8 +82,9 @@ describe("secrets vault exposure", () => {
     ]);
   });
 
-  it("only the usage page reads a platform secret, to ask Cloudflare for the account's usage", () => {
+  it("only the usage page and the Google connection read a platform secret, to ask Cloudflare and Google for figures", () => {
     expect(importersOf(/\breadSecretForPlatform\b/)).toEqual([
+      "src/lib/google-insights/google-connection.server.ts",
       "src/lib/storefront/secrets/storefront-secrets.server.ts",
       "src/server/settings/cloudflare-usage.serverFn.ts",
     ]);

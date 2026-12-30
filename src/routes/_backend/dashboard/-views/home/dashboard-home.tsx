@@ -37,6 +37,7 @@ import {
   DASHBOARD_PRODUCT_CARD_TRANSFORMS,
   selectDashboardProductCards,
 } from "./dashboard-home.config";
+import { SiteTraffic } from "./site-traffic";
 
 const QUICK_LINKS = [
   {
@@ -285,6 +286,8 @@ export default function DashboardHome() {
           </DropdownMenuContent>
         </DropdownMenu>
       </section>
+
+      <SiteTraffic />
 
       <section
         aria-label="Quick links"

@@ -51,7 +51,7 @@ export default function SecretApiKeys() {
       setTitle("");
       invalidate();
     },
-    onError: () => setFormError("Secret API key could not be created"),
+    onError: () => setFormError("Admin API key could not be created"),
   });
   const { setInfoData, setInfoOpen } = useInfoStore(
     useShallow((state) => ({ setInfoData: state.setInfoData, setInfoOpen: state.setOpen })),
@@ -89,7 +89,7 @@ export default function SecretApiKeys() {
           icon: editActionIcon,
           onSelect: () => {
             setInfoData({
-              title: "Edit secret API key",
+              title: "Edit Admin API key",
               description: "Change the label used to identify this key.",
               fields: [
                 {
@@ -135,7 +135,7 @@ export default function SecretApiKeys() {
           destructive: true,
           onSelect: () => {
             setInfoData({
-              title: "Revoke secret API key",
+              title: "Revoke Admin API key",
               description:
                 "This immediately disables the key. Revoking it cannot be undone.",
               fields: [{ type: "hidden", name: "id", value: row.id }],
@@ -162,15 +162,15 @@ export default function SecretApiKeys() {
   return (
     <>
       <DataTableCard
-        label="Secret API keys"
-        description="Create credentials for trusted Admin API integrations. The full key is shown once, when it is created."
+        label="Admin API keys"
+        description="Let other programs connect to Morph through its Admin API. The full key is shown once, when it is created."
         columns={columns}
         rows={rows}
         getRowId={(row) => row.id}
         isPending={isPending}
         errorMessage={result && !result.success ? result.message : null}
         onRetry={invalidate}
-        emptyTitle="No secret API keys yet"
+        emptyTitle="No Admin API keys yet"
         emptyDescription="Create a secret key for a trusted server-side integration."
         headerActions={
           <Button onClick={() => setCreateOpen(true)}>Create key</Button>
@@ -191,7 +191,7 @@ export default function SecretApiKeys() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {createdToken ? "Copy your secret API key" : "Create secret API key"}
+              {createdToken ? "Copy your Admin API key" : "Create Admin API key"}
             </DialogTitle>
             <DialogDescription>
               {createdToken
@@ -231,7 +231,7 @@ export default function SecretApiKeys() {
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(createdToken);
-                      toast.success("Secret API key copied");
+                      toast.success("Admin API key copied");
                     } catch {
                       toast.error("Copy failed. Select and copy the key manually.");
                     }

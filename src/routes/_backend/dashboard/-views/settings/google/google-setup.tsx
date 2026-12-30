@@ -1,0 +1,159 @@
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { saveGoogleClient } from "@/server/settings/google-insights.serverFn";
+import { googleInsightsQueries } from "@queries/google-insights.queries";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Copy } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { toast } from "sonner";
+
+/** One page of Google's that turns all three on, in a project chosen there. */
+const ENABLE_APIS_URL =
+  "https://console.cloud.google.com/flows/enableapi?apiid=analyticsadmin.googleapis.com,analyticsdata.googleapis.com,searchconsole.googleapis.com";
+
+/** What is done once in the merchant's own Google Cloud project. */
+export function GoogleSetup({
+  redirectUri,
+  clientId,
+}: {
+  redirectUri: string;
+  clientId: string | null;
+}) {
+  const client = useQueryClient();
+  const [id, setId] = useState(clientId ?? "");
+  const [secret, setSecret] = useState("");
+  const save = useMutation({
+    mutationFn: () =>
+      saveGoogleClient({ data: { clientId: id, clientSecret: secret } }),
+    onSuccess: (result) => {
+      if (!result.success) {
+        toast.error(result.message);
+        return;
+      }
+      setSecret("");
+      toast.success("Saved. Now connect Google.");
+      return client.invalidateQueries({
+        queryKey: googleInsightsQueries.all(),
+      });
+    },
+    onError: () => toast.error("Could not save the client. Try again later."),
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    save.mutate();
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(redirectUri);
+      toast.success("Address copied");
+    } catch {
+      toast.error("Copy failed. Select and copy the address manually.");
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Set up once</CardTitle>
+        <CardDescription>
+          In your own Google Cloud project. After this, connecting is one
+          button.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6 pt-6">
+        <ol className="list-decimal space-y-3 pl-5 text-sm">
+          <li>
+            <Outside href={ENABLE_APIS_URL}>Enable the three APIs</Outside> in a
+            new or existing project.
+          </li>
+          <li>
+            On the{" "}
+            <Outside href="https://console.cloud.google.com/auth/overview">
+              Google Auth Platform
+            </Outside>
+            , get started with an <strong>External</strong> audience, then{" "}
+            <Outside href="https://console.cloud.google.com/auth/audience">
+              publish the app
+            </Outside>
+            . Left in testing, the connection ends after 7 days.
+          </li>
+          <li>
+            <Outside href="https://console.cloud.google.com/auth/clients/create">
+              Create a client
+            </Outside>{" "}
+            of type <strong>Web application</strong> with this authorized
+            redirect URI:
+            <div className="mt-2 flex items-center gap-2">
+              <Input
+                readOnly
+                aria-label="Redirect URI"
+                value={redirectUri}
+                onFocus={(event) => event.target.select()}
+              />
+              <Button
+                size="icon"
+                variant="outline"
+                aria-label="Copy the redirect URI"
+                title="Copy the redirect URI"
+                onClick={() => void copy()}
+              >
+                <Copy className="size-4" />
+              </Button>
+            </div>
+          </li>
+          <li>Save the client&apos;s ID and secret here.</li>
+        </ol>
+        <form onSubmit={submit} className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="google-client-id">Client ID</Label>
+            <Input
+              id="google-client-id"
+              required
+              autoComplete="off"
+              placeholder="….apps.googleusercontent.com"
+              value={id}
+              onChange={(event) => setId(event.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="google-client-secret">Client secret</Label>
+            <Input
+              id="google-client-secret"
+              type="password"
+              required
+              autoComplete="off"
+              value={secret}
+              onChange={(event) => setSecret(event.target.value)}
+            />
+          </div>
+          <Button
+            type="submit"
+            variant={clientId ? "outline" : "default"}
+            disabled={save.isPending}
+          >
+            {clientId ? "Replace" : "Save"}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+const Outside = ({ href, children }: { href: string; children: ReactNode }) => (
+  <a
+    href={href}
+    target="_blank"
+    rel="noreferrer"
+    className="underline underline-offset-4"
+  >
+    {children}
+  </a>
+);

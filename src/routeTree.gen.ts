@@ -21,6 +21,7 @@ import { Route as BackendAuthSignInRouteImport } from './routes/_backend/_auth/s
 import { Route as BackendAssetsSplatRouteImport } from './routes/_backend/assets/$'
 import { Route as BackendDashboardIndexRouteImport } from './routes/_backend/dashboard/index'
 import { Route as BackendDashboardSlugRouteImport } from './routes/_backend/dashboard/$slug'
+import { Route as BackendDashboardGoogleCallbackRouteImport } from './routes/_backend/dashboard/google-callback'
 import { Route as ReleasePreviewReleaseIdViewportRouteImport } from './routes/release-preview/$releaseId/$viewport'
 import { Route as BackendAuthResetPasswordIndexRouteImport } from './routes/_backend/_auth/reset-password.index'
 import { Route as BackendAuthResetPasswordVerifyRouteImport } from './routes/_backend/_auth/reset-password.verify'
@@ -108,6 +109,12 @@ const BackendDashboardSlugRoute = BackendDashboardSlugRouteImport.update({
   path: '/$slug',
   getParentRoute: () => BackendDashboardRoute,
 } as any)
+const BackendDashboardGoogleCallbackRoute =
+  BackendDashboardGoogleCallbackRouteImport.update({
+    id: '/google-callback',
+    path: '/google-callback',
+    getParentRoute: () => BackendDashboardRoute,
+  } as any)
 const ReleasePreviewReleaseIdViewportRoute =
   ReleasePreviewReleaseIdViewportRouteImport.update({
     id: '/release-preview/$releaseId/$viewport',
@@ -275,6 +282,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof BackendAuthSignInRoute
   '/assets/$': typeof BackendAssetsSplatRoute
   '/dashboard/$slug': typeof BackendDashboardSlugRouteWithChildren
+  '/dashboard/google-callback': typeof BackendDashboardGoogleCallbackRoute
   '/release-preview/$releaseId/$viewport': typeof ReleasePreviewReleaseIdViewportRoute
   '/dashboard/': typeof BackendDashboardIndexRoute
   '/reset-password/verify': typeof BackendAuthResetPasswordVerifyRoute
@@ -311,6 +319,7 @@ export interface FileRoutesByTo {
   '/sign-in': typeof BackendAuthSignInRoute
   '/assets/$': typeof BackendAssetsSplatRoute
   '/dashboard/$slug': typeof BackendDashboardSlugRouteWithChildren
+  '/dashboard/google-callback': typeof BackendDashboardGoogleCallbackRoute
   '/release-preview/$releaseId/$viewport': typeof ReleasePreviewReleaseIdViewportRoute
   '/dashboard': typeof BackendDashboardIndexRoute
   '/reset-password/verify': typeof BackendAuthResetPasswordVerifyRoute
@@ -353,6 +362,7 @@ export interface FileRoutesById {
   '/_backend/_auth/sign-in': typeof BackendAuthSignInRoute
   '/_backend/assets/$': typeof BackendAssetsSplatRoute
   '/_backend/dashboard/$slug': typeof BackendDashboardSlugRouteWithChildren
+  '/_backend/dashboard/google-callback': typeof BackendDashboardGoogleCallbackRoute
   '/release-preview/$releaseId/$viewport': typeof ReleasePreviewReleaseIdViewportRoute
   '/_backend/dashboard/': typeof BackendDashboardIndexRoute
   '/_backend/_auth/reset-password/verify': typeof BackendAuthResetPasswordVerifyRoute
@@ -393,6 +403,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/assets/$'
     | '/dashboard/$slug'
+    | '/dashboard/google-callback'
     | '/release-preview/$releaseId/$viewport'
     | '/dashboard/'
     | '/reset-password/verify'
@@ -429,6 +440,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/assets/$'
     | '/dashboard/$slug'
+    | '/dashboard/google-callback'
     | '/release-preview/$releaseId/$viewport'
     | '/dashboard'
     | '/reset-password/verify'
@@ -470,6 +482,7 @@ export interface FileRouteTypes {
     | '/_backend/_auth/sign-in'
     | '/_backend/assets/$'
     | '/_backend/dashboard/$slug'
+    | '/_backend/dashboard/google-callback'
     | '/release-preview/$releaseId/$viewport'
     | '/_backend/dashboard/'
     | '/_backend/_auth/reset-password/verify'
@@ -593,6 +606,13 @@ declare module '@tanstack/react-router' {
       path: '/$slug'
       fullPath: '/dashboard/$slug'
       preLoaderRoute: typeof BackendDashboardSlugRouteImport
+      parentRoute: typeof BackendDashboardRoute
+    }
+    '/_backend/dashboard/google-callback': {
+      id: '/_backend/dashboard/google-callback'
+      path: '/google-callback'
+      fullPath: '/dashboard/google-callback'
+      preLoaderRoute: typeof BackendDashboardGoogleCallbackRouteImport
       parentRoute: typeof BackendDashboardRoute
     }
     '/release-preview/$releaseId/$viewport': {
@@ -924,6 +944,7 @@ const BackendDashboardSettingsSlugRouteWithChildren =
 
 interface BackendDashboardRouteChildren {
   BackendDashboardSlugRoute: typeof BackendDashboardSlugRouteWithChildren
+  BackendDashboardGoogleCallbackRoute: typeof BackendDashboardGoogleCallbackRoute
   BackendDashboardIndexRoute: typeof BackendDashboardIndexRoute
   BackendDashboardSettingsSlugRoute: typeof BackendDashboardSettingsSlugRouteWithChildren
   BackendDashboardSettingsIndexRoute: typeof BackendDashboardSettingsIndexRoute
@@ -931,6 +952,7 @@ interface BackendDashboardRouteChildren {
 
 const BackendDashboardRouteChildren: BackendDashboardRouteChildren = {
   BackendDashboardSlugRoute: BackendDashboardSlugRouteWithChildren,
+  BackendDashboardGoogleCallbackRoute: BackendDashboardGoogleCallbackRoute,
   BackendDashboardIndexRoute: BackendDashboardIndexRoute,
   BackendDashboardSettingsSlugRoute:
     BackendDashboardSettingsSlugRouteWithChildren,
