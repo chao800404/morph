@@ -485,7 +485,7 @@ export type ReleaseDeploymentOutcome =
  * null when they may go live.
  */
 export type ReleasePageCheck = (
-  trial: Pick<ThemeWorkerTrial, "headers">,
+  trial: Pick<ThemeWorkerTrial, "headers" | "proofPath">,
 ) => Promise<{ message: string; failingPages: readonly FailingPage[] } | null>;
 
 /**

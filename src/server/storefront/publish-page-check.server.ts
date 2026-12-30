@@ -10,6 +10,7 @@ import {
   arrivalProofPath,
   checkPublishPages,
   pagesToCheck,
+  VERSION_ARRIVAL_POLLS,
   type PageAnswer,
 } from "@/lib/storefront/service/publish-page-check";
 import {
@@ -28,7 +29,7 @@ type Refusal = { message: string; failingPages: readonly FailingPage[] };
 
 const PAGE_LIMIT_MS = 8_000;
 /** Publishing waits for this; past it the release goes live unchecked. */
-const CHECK_LIMIT_MS = 20_000;
+const CHECK_LIMIT_MS = 80_000;
 
 /**
  * Opens the pages of a release that is not in the database yet, in the
@@ -44,6 +45,8 @@ export function checkUnreleasedPages(args: {
     contentPublicationId: string | null;
   }>;
   headers: Readonly<Record<string, string>>;
+  /** A path only the new version answers (`ThemeWorkerTrial`). */
+  proofPath?: string;
 }): Promise<Refusal | null> {
   return neverBlocking(async () => {
     const live = await servedHost(args.storefrontId);
@@ -60,10 +63,16 @@ export function checkUnreleasedPages(args: {
       manifest: build.manifestJson as CanonicalThemeBuildManifest,
       routeManifestJson: build.routeManifestJson,
     };
-    return run(next, live, args.headers, {
-      themeId: release.themeId,
-      sourceRevisionId: release.sourceRevisionId,
-    });
+    return run(
+      next,
+      live,
+      args.headers,
+      {
+        themeId: release.themeId,
+        sourceRevisionId: release.sourceRevisionId,
+      },
+      args.proofPath,
+    );
   });
 }
 
@@ -124,6 +133,7 @@ async function run(
   live: ResolvedStorefrontHost | null,
   headers: Readonly<Record<string, string>> = {},
   unreleasedSource?: UnreleasedSource,
+  versionProofPath?: string,
 ): Promise<Refusal | null> {
   const bindings = env as unknown as Record<string, unknown>;
   const runtime = createThemeRuntime(bindings);
@@ -133,7 +143,10 @@ async function run(
 
   const { checked, failing } = await checkPublishPages({
     paths: pagesToCheck(next),
-    proofPath: arrivalProofPath(next.manifest, live?.manifest ?? null),
+    proofPath:
+      versionProofPath ??
+      arrivalProofPath(next.manifest, live?.manifest ?? null),
+    ...(versionProofPath ? { arrivalPolls: VERSION_ARRIVAL_POLLS } : {}),
     ports: {
       candidate: (path) =>
         open(runtime, secret, next, path, headers, unreleasedSource),

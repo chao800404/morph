@@ -31,6 +31,7 @@ const PriceListCreatePendingView = createRouteSurfacePendingView(6);
 const PriceListEditPendingView = createRouteSurfacePendingView(6);
 const PriceListDetailPendingView = CollectionDetailSkeleton;
 const PriceListPriceCreatePendingView = createRouteSurfacePendingView(6);
+const GoogleIndexPendingView = createCollectionIndexPendingView(2);
 const CampaignsIndexPendingView = createCollectionIndexPendingView(5);
 const CampaignCreatePendingView = createRouteSurfacePendingView(7);
 const CampaignEditPendingView = createRouteSurfacePendingView(7);
@@ -491,6 +492,21 @@ const marketingBase: CollectionGroup = {
               await import("@queries/marketing.queries");
             void queryClient.prefetchQuery(promotionQueries.detail(params.id));
           },
+        },
+      },
+    },
+    {
+      title: "Google",
+      slug: "google",
+      icon: "ChartLine",
+      label: "Google",
+      index: {
+        view: lazyView(() => import("@views/global/marketing/google")),
+        pendingView: GoogleIndexPendingView,
+        prefetch: async ({ queryClient }: CollectionLoadContext) => {
+          const { googleInsightsQueries } =
+            await import("@queries/google-insights.queries");
+          void queryClient.prefetchQuery(googleInsightsQueries.current());
         },
       },
     },

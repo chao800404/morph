@@ -32,8 +32,8 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 const { default: GoogleView } = await import("./index");
-const { SiteTraffic } = await import("../../home/site-traffic");
-const { Route } = await import("../../../google-callback");
+const { SiteTraffic } = await import("../../../home/site-traffic");
+const { Route } = await import("../../../../google-callback");
 
 const insights = {
   analytics: {
@@ -164,7 +164,7 @@ it("finishes the sign-in once and leaves the used code behind", async () => {
     data: { code: "code", state: "state" },
   });
   expect(route.navigate).toHaveBeenCalledWith({
-    to: "/dashboard/settings/$slug",
+    to: "/dashboard/$slug",
     params: { slug: "google" },
     replace: true,
   });

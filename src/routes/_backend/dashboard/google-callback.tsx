@@ -44,7 +44,7 @@ function GoogleCallback() {
       await client.invalidateQueries({ queryKey: googleInsightsQueries.all() });
       // Replaced, so going back does not send the used code again.
       await navigate({
-        to: "/dashboard/settings/$slug",
+        to: "/dashboard/$slug",
         params: { slug: "google" },
         replace: true,
       });

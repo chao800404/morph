@@ -3,9 +3,16 @@ import {
   findBreadcrumbsFromCollections,
   findCollection,
 } from "@/lib/config/navigation";
+import { General } from "../general";
 import { Marketing } from "./index";
 
 describe("Marketing navigation hierarchy", () => {
+  it("lists Google right after Promotions, and Settings no longer does", () => {
+    const slugs = Marketing.collections.map(({ slug }) => slug);
+    expect(slugs[slugs.indexOf("promotions") + 1]).toBe("google");
+    expect(findCollection([General], "google")).toBeUndefined();
+  });
+
   it("nests campaigns and gift cards under Promotions without changing their routes", () => {
     const promotions = Marketing.collections.find(
       (collection) => collection.slug === "promotions",

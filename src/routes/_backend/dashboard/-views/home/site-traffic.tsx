@@ -31,7 +31,7 @@ function changeFrom(before: number, now: number): string | null {
 /**
  * Visitors and Google searches on the dashboard's first page. It waits for
  * nothing and holds nothing up: until a Google key is saved, or if the figures
- * cannot be read, there is no card. Settings > Google says why.
+ * cannot be read, there is no card. Marketing > Google says why.
  */
 export function SiteTraffic() {
   const { data } = useQuery(googleInsightsQueries.current());
@@ -55,7 +55,7 @@ export function SiteTrafficCard({ insights }: { insights: GoogleInsights }) {
         <CardDescription className="col-span-2">
           Last {INSIGHT_DAYS} days, from Google.{" "}
           <Link
-            to="/dashboard/settings/$slug"
+            to="/dashboard/$slug"
             params={{ slug: "google" }}
             className="underline underline-offset-4"
           >
