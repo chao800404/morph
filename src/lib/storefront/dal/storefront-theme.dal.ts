@@ -56,7 +56,11 @@ import {
   readAstroElements,
   type AstroElement,
 } from "@/lib/storefront/ast/astro-element-source";
-import { withTextExpressions } from "@/lib/storefront/ast/text-origin";
+import {
+  readComponentUses,
+  withTextExpressions,
+  type AstroComponentUse,
+} from "@/lib/storefront/ast/text-origin";
 import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
 import { THEME_TOOLCHAIN_HINT_PATHS } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 import { THEME_LOCKFILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
@@ -2604,7 +2608,11 @@ export const storefrontThemeDal = {
   }): Promise<
     | Readonly<{ status: "not-found" }>
     | Readonly<{ status: "refused"; reason: string; temporary: boolean }>
-    | Readonly<{ status: "read"; elements: AstroElement[] }>
+    | Readonly<{
+        status: "read";
+        elements: AstroElement[];
+        uses: AstroComponentUse[];
+      }>
   > {
     const owned = await readOwnedTheme(data.storefrontId, data.themeId);
     if (!owned) return { status: "not-found" };
@@ -2656,7 +2664,10 @@ export const storefrontThemeDal = {
         temporary: false,
       };
     }
-    return { status: "read", elements: withTextExpressions(readAstroElements(projection), projection),
+    return {
+      status: "read",
+      elements: withTextExpressions(readAstroElements(projection), projection),
+      uses: readComponentUses(projection),
     };
   },
 

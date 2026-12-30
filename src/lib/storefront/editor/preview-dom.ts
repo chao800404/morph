@@ -1265,7 +1265,10 @@ export const selectionMetadata = (item: SelectableInfo) => {
   const kind = selectionKindOf(item);
   return {
     kind,
+    // An element's own position names its file. What a package's component
+    // drew has no other mark, and the nearest one above is of another file.
     sourceFilePath:
+      /^(src\/.+):\d+:\d+$/.exec(item.element.dataset.morphLoc ?? "")?.[1] ??
       sourceElement?.dataset.morphSourceFile ??
       item.section?.dataset.morphSourceFile ??
       (item.sectionId?.startsWith(PREVIEW_SOURCE_SECTION_PREFIX)

@@ -108,4 +108,32 @@ export const storefrontThemeQueries = {
       gcTime: 60_000,
       retry: 2,
     }),
+  /** The components one `.astro` source uses, and what it gives them. */
+  astroUses: (
+    storefrontId: string,
+    themeId: string,
+    path: string,
+    source: string,
+  ) =>
+    queryOptions({
+      queryKey: [
+        ...storefrontThemeQueries.astroElementsKey(
+          storefrontId,
+          themeId,
+          path,
+          astroPreviewSourceHash(source),
+        ),
+        "uses",
+      ],
+      queryFn: async () => {
+        const result = await readThemeAstroElements({
+          data: { storefrontId, themeId, path, source },
+        });
+        if (!result.success) throw new Error(result.message);
+        return { path, uses: result.data.uses };
+      },
+      staleTime: Infinity,
+      gcTime: 300_000,
+      retry: 1,
+    }),
 };

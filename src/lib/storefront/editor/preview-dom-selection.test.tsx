@@ -7,6 +7,7 @@ import {
   previewSectionIdOf,
   previewSectionSelector,
   resolvePreviewSelectionRestoreElement,
+  selectionMetadata,
   selectionStyleSnapshot,
 } from "./preview-dom";
 
@@ -442,4 +443,16 @@ describe("clicking an unmarked component", () => {
     root.innerHTML = `<section data-morph-section="hero"></section>`;
     expect(root.querySelector(previewSectionSelector("hero"))).toBeTruthy();
   });
+});
+
+it("names the file of the element's own position, not of one around it", () => {
+  document.body.innerHTML = `<form data-morph-source-file="src/form.tsx" data-morph-loc="src/form.tsx:3:5"><button data-morph-loc="src/ui/button.tsx:50:5"></button><i></i></form>`;
+  const fileOf = (selector: string) =>
+    selectionMetadata({
+      element: document.querySelector(selector)!,
+      section: null,
+      sectionId: null,
+    } as unknown as Parameters<typeof selectionMetadata>[0]).sourceFilePath;
+  expect(fileOf("button")).toBe("src/ui/button.tsx");
+  expect(fileOf("i")).toBe("src/form.tsx");
 });

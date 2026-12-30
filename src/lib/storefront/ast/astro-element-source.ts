@@ -20,6 +20,11 @@
  * expression or a component renders is not one of `texts`.
  */
 import {
+  readThemePathAliases,
+  replaceAliasPattern,
+  type ThemePathAliasConfig,
+} from "../compiler/theme-path-aliases";
+import {
   astroLineStarts,
   astroPositionAt,
   type AstroProjection,
@@ -573,6 +578,7 @@ function carriedOver(
       ...(element.expressions
         ? {
             expressions: element.expressions.map((expression) => ({
+              ...expression,
               start: at(expression.start),
               end: at(expression.end),
               references:
@@ -889,6 +895,7 @@ export function importGraph(
   files: readonly Readonly<{ path: string; content: string }>[],
 ) {
   const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const aliases = themeImportAliases((path) => byPath.get(path));
   const imports = new Map<string, string[]>();
   const importsOf = (from: string): string[] => {
     const known = imports.get(from);
@@ -898,8 +905,11 @@ export function importGraph(
     for (const match of content.matchAll(
       /(?:\bfrom\s*|\bimport\s*\(?\s*|@import\s+(?:url\(\s*)?)(["'])([^"'\n]+)\1/g,
     )) {
-      const target = resolveThemeImport(from, match[2]!, (path) =>
-        byPath.has(path),
+      const target = resolveThemeImport(
+        from,
+        match[2]!,
+        (path) => byPath.has(path),
+        aliases,
       );
       if (target) found.push(target);
     }
@@ -915,12 +925,47 @@ export function importGraph(
   return { byPath, importsOf, closure };
 }
 
+/** The names a Theme's `tsconfig.json` gives its own folders. */
+export function themeImportAliases(
+  read: (path: string) => string | undefined,
+): ThemePathAliasConfig {
+  const files = new Map<string, { path: string; content: string }>();
+  const add = (path: string): boolean => {
+    const content = files.has(path) ? undefined : read(path);
+    if (content === undefined) return files.has(path);
+    files.set(path, { path, content });
+    for (const [, extended] of content.matchAll(
+      /"extends"\s*:\s*"(\.[^"\n]+)"/g,
+    )) {
+      const parts = path.split("/").slice(0, -1);
+      for (const part of extended!.split("/")) {
+        if (part === "..") parts.pop();
+        else if (part !== "." && part !== "") parts.push(part);
+      }
+      const base = parts.join("/");
+      if (!add(base)) add(`${base}.json`);
+    }
+    return true;
+  };
+  add("tsconfig.json");
+  add("jsconfig.json");
+  return readThemePathAliases([...files.values()]);
+}
+
 /** The Theme's own file an import names, of those `has` knows. */
 export function resolveThemeImport(
   from: string,
   specifier: string,
   has: (path: string) => boolean,
+  aliases?: ThemePathAliasConfig,
 ): string | null {
+  for (const alias of aliases?.aliases ?? []) {
+    if (specifier.startsWith(".")) break;
+    const named = replaceAliasPattern(specifier, alias);
+    const path =
+      named !== null && existing(`${aliases!.baseUrl}/${named}`, has);
+    if (path) return path;
+  }
   let base: string;
   if (specifier.startsWith(".")) {
     base = from.slice(0, from.lastIndexOf("/") + 1) + specifier;
@@ -933,6 +978,14 @@ export function resolveThemeImport(
   } else {
     return null;
   }
+  return existing(base, has);
+}
+
+/** The file at a path as an import writes it, its extension left out. */
+function existing(
+  base: string,
+  has: (path: string) => boolean,
+): string | null {
   const parts: string[] = [];
   for (const part of base.replace(/[?#].*$/, "").split("/")) {
     if (part === "..") parts.pop();
