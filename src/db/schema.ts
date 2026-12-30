@@ -27,6 +27,7 @@ export * from "./currency.schema";
 export * from "./region.schema";
 export * from "./sales-channel.schema";
 export * from "./storefront.schema";
+export * from "./storefront-external-host.schema";
 export * from "./storefront-secret.schema";
 export * from "./storefront-site-binding.schema";
 export * from "./storefront-site-migration.schema";
