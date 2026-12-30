@@ -855,6 +855,9 @@ OCC）→ 該實例更新、其他實例不變**。
   （R1 報告 §5）。
 - 建置：`.astro` 的標記只存在於預覽工作區，不寫回 Theme 原始碼，所以建置不必移除任何東西。
   TSX 照舊經過 `prepareSourcesForBuild`。
+- 套件的元件畫出的元素沒有 Theme 的來源位置。`.astro` 檔中每個套件元件的前後各放一個註解（`morph:u`），內容是使用處的
+  位置與檔案雜湊；bridge 把這個位置標到兩個註解之間的元素上（`editor/component-uses.ts`）。`<head>` 內與具名 slot 不放。
+  TSX 檔則由注入處記下每個元件使用處，存在元素 props 旁的 WeakMap，元件本身看不到，也不多一個 prop 或外層元素。
 - island 內的 React 元件由現有 TSX 注入處理。Vue 元件第一版沒有實例識別：可以在樹上選取並定位原始碼，
   但不能編輯欄位。
 

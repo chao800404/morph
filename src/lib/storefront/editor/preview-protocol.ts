@@ -578,6 +578,10 @@ export type PreviewSelectionMessage = {
    * (inside an island) and the element around it was selected instead.
    */
   locatedAt?: "enclosing" | null;
+  /** What drew the element, inside out (`elementRenderPath`). A hint. */
+  renderPath?: readonly string[];
+  /** The element's own text as the page shows it (`elementOwnText`). */
+  ownText?: string | null;
   elementKey: string | null;
   fieldKey: string | null;
   field: string | null;
@@ -2194,6 +2198,18 @@ export function parsePreviewToEditorMessage(
           value.locatedAt === null ||
           value.locatedAt === "enclosing"
         ) ||
+        !(
+          value.renderPath === undefined ||
+          (Array.isArray(value.renderPath) &&
+            value.renderPath.length <= 32 &&
+            value.renderPath.every(
+              (entry) => typeof entry === "string" && entry.length <= 420,
+            ))
+        ) ||
+        !(
+          value.ownText === undefined ||
+          isNullableBoundedString(value.ownText, 2000)
+        ) ||
         !isNullableBoundedString(value.elementKey, 200) ||
         !isNullableBoundedString(value.fieldKey, 200) ||
         !isNullableBoundedString(value.field, 200) ||
@@ -2241,6 +2257,12 @@ export function parsePreviewToEditorMessage(
         sourceLocation: value.sourceLocation ?? null,
         sourceVersion: value.sourceVersion ?? null,
         locatedAt: value.locatedAt === "enclosing" ? "enclosing" : null,
+        ...(Array.isArray(value.renderPath)
+          ? { renderPath: value.renderPath as string[] }
+          : {}),
+        ...(typeof value.ownText === "string"
+          ? { ownText: value.ownText }
+          : {}),
         previewBoundary: isRecord(value.previewBoundary)
           ? {
               marker: (value.previewBoundary.marker as string | null) ?? null,

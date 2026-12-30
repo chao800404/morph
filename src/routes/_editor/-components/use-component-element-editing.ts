@@ -8,8 +8,12 @@ import {
 } from "@/lib/storefront/ast/astro-element-source";
 import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
 import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
+import {
+  componentComputedTexts,
+} from "@/lib/storefront/ast/text-origin";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import type { EditorElementFieldsValue } from "./editor-astro-element-fields";
+import { useComputedTextEditing } from "./use-computed-text-editing";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
@@ -63,6 +67,25 @@ export function useComponentElementEditing(input: {
     () => (source === undefined ? null : readComponentElements(source)),
     [source],
   );
+
+  const { shown, onEditComputed, onOpenComputed } = useComputedTextEditing({
+    selection,
+    readSource: input.readSource,
+    commit: input.commit,
+    onOpenInCode: input.onOpenInCode,
+  });
+  const renderPath = selection?.renderPath;
+  const computed = useMemo(() => {
+    if (!path || !key || source === undefined) return [];
+    const contents = new Map(files.map((file) => [file.path, file.content]));
+    return componentComputedTexts({
+      path,
+      key,
+      read: (from) => contents.get(from),
+      renderPath: renderPath ?? [],
+      shown,
+    });
+  }, [files, key, path, renderPath, shown, source]);
 
   const onEdit = useCallback(
     (edit: AstroElementEdit) => {
@@ -122,7 +145,20 @@ export function useComponentElementEditing(input: {
           ? "This element is no longer in the file. Select it again."
           : "This file could not be read for Design. Edit it in Code.",
       onEdit,
+      computed,
+      onEditComputed,
+      onOpenComputed,
       onOpenInCode,
     };
-  }, [elements, key, onEdit, onOpenInCode, path, selection]);
+  }, [
+    computed,
+    elements,
+    key,
+    onEdit,
+    onEditComputed,
+    onOpenComputed,
+    onOpenInCode,
+    path,
+    selection,
+  ]);
 }

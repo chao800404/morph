@@ -525,7 +525,7 @@ export default function Hero({ actionLabel, action }) {
       expect(out).toContain(
         '<span data-storefront-field="actionLabel" style={{ display: "contents" }}>',
       );
-      expect(out).toContain("</ThemeLink></span>");
+      expect(withoutUseNotes(out)).toContain("</ThemeLink></span>");
     });
 
     // A `div` inside a paragraph closes it early, so the preview would break a
@@ -926,6 +926,13 @@ export default function List({ items = [] }) {
  * second element renders inside the first one's wrapper, and the editor credits
  * its fields to the wrong owner.
  */
+/** The preview copy as it is but for the notes of where components are used. */
+const withoutUseNotes = (out: string) =>
+  out
+    .replace(/\{?__morphUse\((?=<)/g, "")
+    .replace(/, "src\/[^"]+:\d+:\d+"\)\}?/g, "")
+    .replace(/\nfunction __morphUse\([\s\S]*$/, "");
+
 describe("wrappers written back to back", () => {
   type Wrapper = { owner: string; inside: string[]; holds: string };
 
@@ -1005,7 +1012,8 @@ describe("wrappers written back to back", () => {
   };
 
   it("closes one section before the next one opens", async () => {
-    const out = runWithoutHideGuard(
+    const out = withoutUseNotes(
+      runWithoutHideGuard(
       `import { content } from "../morph/content";
 import Promo from "../components/Promo";
 export default function Page() {
@@ -1013,7 +1021,7 @@ export default function Page() {
 }
 `,
       "src/routes/index.tsx",
-    );
+    ));
     expect(out).toContain(
       '><div data-storefront-section-id="promo-a" style={{ display: "contents" }}><Promo {...content("promo-a")} /></div>' +
         '<div data-storefront-section-id="promo-b" style={{ display: "contents" }}><Promo {...content("promo-b")} /></div></main>',
@@ -1034,14 +1042,15 @@ export default function Page() {
   });
 
   it("closes one content wrapper before the next one opens", async () => {
-    const out = run(`export const contentFields = {
+    const out = withoutUseNotes(
+      run(`export const contentFields = {
   heading: { type: "text" },
   tagline: { type: "text" },
 } as const;
 export default function Hero({ heading, tagline }) {
   return <p><ThemeLink>{heading}</ThemeLink><ThemeLink>{tagline}</ThemeLink></p>;
 }
-`);
+`));
     expect(out).toContain(
       '><span data-storefront-field="heading" style={{ display: "contents" }}><ThemeLink>{heading}</ThemeLink></span>' +
         '<span data-storefront-field="tagline" style={{ display: "contents" }}><ThemeLink>{tagline}</ThemeLink></span></p>',
@@ -1061,7 +1070,8 @@ export default function Hero({ heading, tagline }) {
   });
 
   it("closes a section before the content wrapper beside it opens", async () => {
-    const out = runWithoutHideGuard(
+    const out = withoutUseNotes(
+      runWithoutHideGuard(
       `import { content } from "../morph/content";
 import Promo from "../components/Promo";
 export const contentFields = { heading: { type: "text" } } as const;
@@ -1070,7 +1080,7 @@ export default function Page({ heading }) {
 }
 `,
       "src/routes/index.tsx",
-    );
+    ));
     expect(out).toContain(
       '<Promo {...content("promo")} /></div><span data-storefront-field="heading"',
     );
@@ -1093,7 +1103,8 @@ export default function Page({ heading }) {
   // twice. The row wrapper is the array child carrying the key, so it is the
   // outer one, and the two close in the reverse of the order they open.
   it("nests a section inside the row wrapper around the same element", async () => {
-    const out = run(
+    const out = withoutUseNotes(
+      run(
       `import { content } from "../morph/content";
 import Promo from "../components/Promo";
 export const contentFields = {
@@ -1104,7 +1115,7 @@ export default function Page({ items = [] }) {
 }
 `,
       "src/routes/index.tsx",
-    );
+    ));
     expect(out).toMatch(
       /<div key=\{item\.id\}[^>]*data-morph-preview-row-wrapper="" style=\{\{ display: "contents" \}\}><div data-storefront-section-id="promo" style=\{\{ display: "contents" \}\}><Promo key=\{item\.id\} \{\.\.\.content\("promo"\)\} \/><\/div><\/div>\)/,
     );
@@ -1127,14 +1138,15 @@ export default function Page({ items = [] }) {
 
 describe("saying which file a reorder would rewrite", () => {
   it("marks the outermost element of a file, and only that one", () => {
-    const out = run(`export default function Hero() {
+    const out = withoutUseNotes(
+      run(`export default function Hero() {
   return (
     <section>
       <div><h1>hi</h1></div>
     </section>
   );
 }
-`);
+`));
     expect(out.match(/data-morph-source-file/g)).toHaveLength(1);
     expect(out).toContain(
       '<section data-morph-source-file="src/components/Hero.tsx"',
@@ -1142,9 +1154,10 @@ describe("saying which file a reorder would rewrite", () => {
   });
 
   it("marks each root when a file returns more than one", () => {
-    const out = run(`export function A() { return <p>a</p>; }
+    const out = withoutUseNotes(
+      run(`export function A() { return <p>a</p>; }
 export function B() { return <p>b</p>; }
-`);
+`));
     expect(out.match(/data-morph-source-file/g)).toHaveLength(2);
   });
 });

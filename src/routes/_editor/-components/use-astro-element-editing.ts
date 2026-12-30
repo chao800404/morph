@@ -19,6 +19,7 @@ import {
   appliedStyleSources,
   removeAppliedDeclaration,
 } from "@/lib/storefront/ast/applied-style-source";
+import { astroComputedTexts } from "@/lib/storefront/ast/text-origin";
 import type {
   AppliedStyleReport,
   AppliedStyleRule,
@@ -28,6 +29,7 @@ import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-p
 
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 import type { EditorAstroElement } from "./editor-astro-element-fields";
+import { useComputedTextEditing } from "./use-computed-text-editing";
 import type { PreviewSelectionReport } from "./use-preview-selection";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
@@ -74,6 +76,7 @@ const descriptorOf = (
   parentComputed: message.parentComputedStyle,
   sectionComputed: message.sectionComputedStyle,
   inspectorOverride: null,
+  ownText: message.ownText ?? null,
 });
 
 /**
@@ -197,9 +200,12 @@ export function useAstroElementEditing(input: {
       const beginning = inputRef.current
         .readSource(path)
         ?.split("\n")
-        [line! - 1]?.slice(column! - 1)
-        .toLowerCase();
-      if (!beginning?.startsWith(`<${message.tagName.toLowerCase()}`)) {
+        [line! - 1]?.slice(column! - 1);
+      if (
+        !beginning?.startsWith(`<${message.tagName.toLowerCase()}`) &&
+        // A package's component: the frame shows what it drew.
+        !/^<(?:[A-Z]|\w+\.)/.test(beginning ?? "")
+      ) {
         return false;
       }
       pendingStylesRef.current = {};
@@ -231,6 +237,7 @@ export function useAstroElementEditing(input: {
               computed: message.computedStyle,
               parentComputed: message.parentComputedStyle,
               sectionComputed: message.sectionComputedStyle,
+              ownText: message.ownText ?? null,
             },
             styleRevision: message.styleRevision,
             styleRules: message.styleRules ?? null,
@@ -515,6 +522,23 @@ export function useAstroElementEditing(input: {
       : elements && !element
         ? "This element is no longer in the file. Select it again."
         : null);
+  const { shown, onEditComputed, onOpenComputed } = useComputedTextEditing({
+    selection: selected?.descriptor ?? null,
+    readSource: input.readSource,
+    commit: input.commit,
+    onOpenInCode: input.onOpenInCode,
+  });
+  const selectedPath = selected?.filePath;
+  const computed = useMemo(() => {
+    if (!selectedPath || !element?.expressions) return [];
+    const contents = new Map(files.map((file) => [file.path, file.content]));
+    return astroComputedTexts({
+      path: selectedPath,
+      expressions: element.expressions,
+      read: (from) => contents.get(from),
+      shown,
+    });
+  }, [element, files, selectedPath, shown]);
   const inspector = useMemo<EditorAstroElement | null>(
     () =>
       selected
@@ -530,6 +554,9 @@ export function useAstroElementEditing(input: {
             appliedStyles,
             onRemoveStyle: removeStyle,
             onEdit: (edit) => void apply(edit),
+            computed,
+            onEditComputed,
+            onOpenComputed,
             onPreviewStyle: previewStyle,
             onUpdateStyle: updateStyle,
             onOpenInCode: openInCode,
@@ -538,6 +565,9 @@ export function useAstroElementEditing(input: {
     [
       appliedStyles,
       apply,
+      computed,
+      onEditComputed,
+      onOpenComputed,
       element,
       meta,
       openInCode,

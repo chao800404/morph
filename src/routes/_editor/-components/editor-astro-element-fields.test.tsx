@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
+import type { ComputedText } from "@/lib/storefront/ast/text-origin";
 import {
   EditorAstroElementFields,
   type EditorAstroElement,
@@ -18,7 +19,12 @@ const element = {
   removable: true,
 } as unknown as AstroElement;
 
-const show = (filePath: string, pagePath: string | null) =>
+const onEditComputed = vi.fn();
+const show = (
+  filePath: string,
+  pagePath: string | null,
+  computed: readonly ComputedText[] = [],
+) =>
   render(
     <EditorAstroElementFields
       pagePath={pagePath}
@@ -30,6 +36,9 @@ const show = (filePath: string, pagePath: string | null) =>
           element,
           unavailable: null,
           onEdit: vi.fn(),
+          computed,
+          onEditComputed,
+          onOpenComputed: vi.fn(),
           onOpenInCode: vi.fn(),
         } as unknown as EditorAstroElement
       }
@@ -52,4 +61,39 @@ describe("EditorAstroElementFields", () => {
       expect(screen.getByRole("textbox", { name: "Text" })).toBeTruthy();
     },
   );
+
+  it("edits a computed text where it was written, and says where", () => {
+    const text: ComputedText = {
+      line: 4,
+      column: 9,
+      expression: "site.name",
+      origin: {
+        path: "src/data/site.ts",
+        line: 2,
+        start: 0,
+        end: 6,
+        value: "Shop",
+        kind: "string",
+      },
+    };
+    show("src/pages/index.astro", null, [text]);
+    const field = screen.getByRole("textbox", { name: "Text 2" });
+    fireEvent.change(field, { target: { value: "Store" } });
+    fireEvent.blur(field);
+    expect(onEditComputed).toHaveBeenCalledWith(text, "Store");
+    expect(screen.getByText("Written in site.ts:2")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open site.ts:2 in Code" }),
+    ).toBeTruthy();
+  });
+
+  it("names the line of a computed text with no one place", () => {
+    show("src/pages/index.astro", null, [
+      { line: 4, column: 9, expression: "a + b", origin: null },
+    ]);
+    expect(
+      screen.getByText("Text 2: Controlled in code, index.astro:4"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Text 2" })).toBeNull();
+  });
 });

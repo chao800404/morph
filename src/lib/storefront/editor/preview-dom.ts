@@ -1438,7 +1438,7 @@ function pageElement(item: SelectableInfo): SelectableInfo | null {
  * what its source says it is, for its styles and its place in Code.
  */
 export function resolvePageStandIn(
-  target: EventTarget | null,
+  clicked: EventTarget | null,
   page: Readonly<{
     routePath: string | null;
     owns?: (node: Node | null) => boolean;
@@ -1446,8 +1446,9 @@ export function resolvePageStandIn(
 ): SelectableInfo | null {
   const routePath = page.routePath;
   if (typeof routePath !== "string" || !routePath.startsWith("/")) return null;
+  const target = clickedElement(clicked);
   if (
-    !(target instanceof HTMLElement) ||
+    !target ||
     !target.isConnected ||
     target.ownerDocument !== document
   ) {
@@ -1492,10 +1493,27 @@ function previewContentBindingState(
   return isContentBindingState(state) ? state : null;
 }
 
+/**
+ * The element a click is on. Inside a drawing it is the drawing: its shapes
+ * are not elements an author styles one by one.
+ */
+function clickedElement(target: EventTarget | null): HTMLElement | null {
+  if (target instanceof HTMLElement) return target;
+  let element = target instanceof Element ? target : null;
+  while (element?.parentElement && !(element.parentElement instanceof HTMLElement)) {
+    element = element.parentElement;
+  }
+  // An `<svg>` answers everything asked of an element here as HTML does.
+  return element?.localName === "svg"
+    ? (element as unknown as HTMLElement)
+    : null;
+}
+
 const resolveSelectableElement = (
-  target: EventTarget | null,
+  clicked: EventTarget | null,
 ): ResolvedElement | null => {
-  if (!(target instanceof HTMLElement)) return null;
+  const target = clickedElement(clicked);
+  if (!target) return null;
   // A section the author hid offers nothing, not even itself: its elements
   // are the component's defaults. Shown again, it is selectable again.
   if (isInHiddenPreviewSection(target)) return null;

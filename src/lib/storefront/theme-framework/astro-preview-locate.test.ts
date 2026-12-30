@@ -417,6 +417,73 @@ describe("the plugin on compiler-rs 0.5.1 (P1, P4, P6)", () => {
   });
 });
 
+describe("a package's component in an .astro file", () => {
+  const uses = (text: string) =>
+    [
+      ...text.matchAll(
+        /<!--(\/?)morph:u (src\/[^ -]+:\d+:\d+)(?: ([0-9a-f]{8}) ([0-9a-f]{64}))?-->/g,
+      ),
+    ].map((match) => `${match[1]}${match[2]}`);
+
+  it("stands between comments naming where it is used, in any file", async () => {
+    const source = `---
+import { Icon } from "astro-icon/components";
+import { Image } from "astro:assets";
+import * as Kit from "some-kit";
+import Card from "@/components/Card.astro";
+import Local from "./Local.astro";
+const { on, items } = Astro.props;
+---
+<section>
+  <Icon name="a" />
+  {on && <Image src="/a.png" alt="" />}
+  {items.map((item) => <Kit.Badge>{item}</Kit.Badge>)}
+  <Card><Icon name="b" /><Icon name="c" slot="end" /></Card>
+  <Local />
+</section>
+`;
+    const file = "src/components/Intro.astro";
+    const annotated = (await annotate(source, file))!;
+    const at = (token: string) => {
+      const before = source.slice(0, source.indexOf(token)).split("\n");
+      return `${file}:${before.length}:${before.at(-1)!.length + 1}`;
+    };
+    expect(uses(annotated)).toEqual(
+      ['<Icon name="a"', "<Image", "<Kit.Badge", '<Icon name="b"'].flatMap(
+        (token) => [at(token), `/${at(token)}`],
+      ),
+    );
+    expect(annotated).toContain(`${astroPreviewSourceHash(source)} ${sha256(source)}-->`);
+    // Still the author's file, and one the compiler takes.
+    const { code } = await compileAstroInNode(annotated);
+    expect(moduleValid(code)).toBe(true);
+    expect(renderCalls(code)).toEqual(
+      expect.arrayContaining(["Icon -> Icon", "Image -> Image"]),
+    );
+  });
+
+  it("stays inside the boundary of a page's section", async () => {
+    const annotated = (await annotate(`---
+import Hero from "some-kit/Hero.astro";
+---
+<main><Hero title="a" /></main>
+`))!;
+    const order = [...annotated.matchAll(/<!--(\/?morph:(?:s2|u)) /g)].map(
+      (match) => match[1],
+    );
+    expect(order).toEqual(["morph:s2", "morph:u", "/morph:u", "/morph:s2"]);
+  });
+
+  it("is left alone in a head", async () => {
+    const annotated = (await annotate(`---
+import { Seo } from "astro-seo";
+---
+<html><head><Seo title="a" /></head><body><p>x</p></body></html>
+`))!;
+    expect(uses(annotated)).toEqual([]);
+  });
+});
+
 describe("Q11: the Fragment preview distortion, before and after", () => {
   /**
    * The v1 injection shape, as main's plugin wrote it: each marker rendered
