@@ -6,6 +6,7 @@ const spies = vi.hoisted(() => ({
   recordAsked: vi.fn(),
   resolve4: vi.fn(),
   resolve6: vi.fn(),
+  readSiteSecretsForHost: vi.fn(),
 }));
 vi.mock("node:dns/promises", () => ({
   default: spies,
@@ -16,6 +17,11 @@ vi.mock("@/lib/storefront/external-hosts/storefront-external-host.dal", () => ({
   storefrontExternalHostDal: spies,
 }));
 
+vi.mock("@/lib/storefront/secrets/storefront-secrets.server", () => ({
+  readSiteSecretsForHost: spies.readSiteSecretsForHost,
+}));
+
+import { siteSecretPlaceholder } from "@/lib/storefront/external-hosts/site-secret-placeholder";
 import {
   answerContainerExternalHost,
   resetExternalHostEgress,
@@ -40,7 +46,7 @@ beforeEach(() => {
   for (const spy of [...Object.values(spies), readSite, outside])
     spy.mockReset();
   readSite.mockResolvedValue("sf-1");
-  spies.approvedOrigins.mockResolvedValue(new Set([API]));
+  spies.approvedOrigins.mockResolvedValue(new Map([[API, ["API_KEY"]]]));
   spies.recordAsked.mockResolvedValue(undefined);
   spies.resolve4.mockResolvedValue(["93.184.215.14"]);
   spies.resolve6.mockRejectedValue(new Error("ENODATA"));
@@ -92,6 +98,32 @@ describe("a preview container's request to another host", () => {
     expect(outside).not.toHaveBeenCalled();
   });
 
+  it("carries only the secrets its host was given", async () => {
+    spies.readSiteSecretsForHost.mockResolvedValue(
+      new Map([["API_KEY", "real-value"]]),
+    );
+    const send = (name: string) =>
+      answerContainerExternalHost(
+        new Request(API, {
+          headers: { authorization: `Bearer ${siteSecretPlaceholder(name)}` },
+        }),
+        { containerId: "c1", readSite, env, waitUntil: () => undefined },
+      );
+    await send("API_KEY");
+    expect(spies.readSiteSecretsForHost).toHaveBeenLastCalledWith("sf-1", [
+      "API_KEY",
+    ]);
+    expect(outside.mock.lastCall![0].headers.get("authorization")).toBe(
+      "Bearer real-value",
+    );
+    spies.readSiteSecretsForHost.mockResolvedValue(new Map());
+    await send("OTHER_KEY");
+    expect(spies.readSiteSecretsForHost).toHaveBeenLastCalledWith("sf-1", []);
+    expect(
+      outside.mock.lastCall![0].headers.get("authorization"),
+    ).not.toContain("real-value");
+  });
+
   it("does not offer a host that could never be allowed", async () => {
     await ask("https://admin.shop.example/api");
     await ask("http://other.example.com/");
@@ -114,7 +146,7 @@ describe("a preview container's request to another host", () => {
     for (let n = 0; n < 10; n++) await ask(`${API}/${n}`);
     expect(spies.approvedOrigins).toHaveBeenCalledTimes(1);
     expect(readSite).toHaveBeenCalledTimes(1);
-    spies.approvedOrigins.mockResolvedValue(new Set());
+    spies.approvedOrigins.mockResolvedValue(new Map());
     vi.advanceTimersByTime(5_001);
     expect(await ask(`${API}/late`)).toEqual({
       kind: "refused",

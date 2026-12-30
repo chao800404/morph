@@ -120,6 +120,7 @@ function walk(
 export async function runAstroPrerenderBuild(options: {
   files: readonly Readonly<{ path: string; content: string }>[];
   prerenderContent?: NativePrerenderContent;
+  externalGateway?: string;
   testFaults?: AstroPrerenderTestFaults;
   /** The nonce the workspace's files are written with. */
   nonce?: string;
@@ -162,6 +163,7 @@ export async function runAstroPrerenderBuild(options: {
         allowStaticAdapterless: options.allowStaticAdapterless,
         themeConfigPath: "astro.config.mjs",
         prerenderContent: options.prerenderContent,
+        externalGateway: options.externalGateway,
         nonce,
         collections: {
           loaders: loaders.collections,

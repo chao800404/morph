@@ -50,7 +50,10 @@ import {
 } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 import { THEME_LOCKFILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
 import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
-import { buildTakesAnyContent } from "@/lib/storefront/theme-framework/build-content-independence";
+import {
+  buildReadExternalHosts,
+  buildTakesAnyContent,
+} from "@/lib/storefront/theme-framework/build-content-independence";
 import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import {
   buildFromPublicFiles,
@@ -394,7 +397,7 @@ export class ThemeBuildService {
             compilerVersion: computed.compilerVersion,
           });
 
-          if (existingSuccess && (!retry || (
+          if (existingSuccess && !buildReadExternalHosts(existingSuccess) && (!retry || (
             existingSuccess.id === candidateId &&
             await (options.artifactStore ?? this.defaultArtifactStore)?.verifyBuild?.(existingSuccess)
           ))) {

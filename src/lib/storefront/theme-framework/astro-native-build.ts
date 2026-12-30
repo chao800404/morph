@@ -252,6 +252,7 @@ export function planNativeAstroBuild(
      */
     toolchain?: Pick<ThemeToolchain, "directDependencies">;
     /** Cached build-time external assets materialized into the workspace. */
+    externalGateway?: string;
     externalAssets?: Readonly<{
       manifestFile: string;
       blobsDir: string;
@@ -451,6 +452,7 @@ export function planNativeAstroBuild(
         declarationSource: byPath.get(COLLECTIONS_DECLARATION_PATH) ?? null,
       },
       externalAssets: options.externalAssets,
+      externalGateway: options.externalGateway,
       probeImageNoop: options.probeImageNoop,
       probeDemandsFile: options.probeDemandsFile,
     }),

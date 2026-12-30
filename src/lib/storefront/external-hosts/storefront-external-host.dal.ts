@@ -19,6 +19,7 @@ export const EXTERNAL_HOSTS_PER_STATUS = 50;
 export type StorefrontExternalHost = Readonly<{
   origin: string;
   status: Exclude<StorefrontExternalHostStatus, "removed">;
+  secretNames: readonly string[];
   version: number;
 }>;
 
@@ -54,6 +55,7 @@ async function list(storefrontId: string): Promise<StorefrontExternalHost[]> {
     .select({
       origin: storefrontExternalHosts.origin,
       status: storefrontExternalHosts.status,
+      secretNames: storefrontExternalHosts.secretNames,
       version: storefrontExternalHosts.version,
     })
     .from(storefrontExternalHosts)
@@ -67,10 +69,16 @@ async function list(storefrontId: string): Promise<StorefrontExternalHost[]> {
   return rows as StorefrontExternalHost[];
 }
 
-async function approvedOrigins(storefrontId: string): Promise<Set<string>> {
+/** Each allowed origin, with the secrets its requests may carry. */
+async function approvedOrigins(
+  storefrontId: string,
+): Promise<Map<string, readonly string[]>> {
   const db = await getDb();
   const rows = await db
-    .select({ origin: storefrontExternalHosts.origin })
+    .select({
+      origin: storefrontExternalHosts.origin,
+      secretNames: storefrontExternalHosts.secretNames,
+    })
     .from(storefrontExternalHosts)
     .where(
       and(
@@ -78,7 +86,7 @@ async function approvedOrigins(storefrontId: string): Promise<Set<string>> {
         eq(storefrontExternalHosts.status, "approved"),
       ),
     );
-  return new Set(rows.map((row) => row.origin));
+  return new Map(rows.map((row) => [row.origin, row.secretNames]));
 }
 
 /**
@@ -103,13 +111,16 @@ async function recordAsked(input: {
 }
 
 /**
- * Allows a host or takes the approval back. `expectedVersion` is the version
+ * Allows a host, takes the approval back, or (approved, with `secretNames`)
+ * sets the secrets an allowed host receives. `expectedVersion` is the version
  * the admin saw; null allows a host they typed, which must not be allowed yet.
+ * Allowing or removing a host leaves it with no secret.
  */
 async function setStatus(input: {
   storefrontId: string;
   origin: string;
   status: "approved" | "removed";
+  secretNames?: readonly string[];
   expectedVersion: number | null;
   actorId: string;
   now: string;
@@ -128,12 +139,15 @@ async function setStatus(input: {
   );
   const stale =
     input.expectedVersion === null
-      ? input.status === "removed" || current?.status === "approved"
+      ? input.status === "removed" ||
+        input.secretNames !== undefined ||
+        current?.status === "approved"
       : current?.version !== input.expectedVersion ||
-        current.status === input.status;
+        (current.status === input.status) !== Boolean(input.secretNames);
   if (stale) throw new ExternalHostConflictError();
 
-  const approving = input.status === "approved";
+  const secretNames = [...(input.secretNames ?? [])];
+  const approving = input.status === "approved" && !input.secretNames;
   if (
     approving &&
     (await approvedOrigins(input.storefrontId)).size >=
@@ -165,7 +179,12 @@ async function setStatus(input: {
       current
         ? db
             .update(storefrontExternalHosts)
-            .set({ status: input.status, version, updatedAt: input.now })
+            .set({
+              status: input.status,
+              secretNames,
+              version,
+              updatedAt: input.now,
+            })
             .where(scope)
         : db.insert(storefrontExternalHosts).values({
             id: crypto.randomUUID(),
@@ -180,7 +199,12 @@ async function setStatus(input: {
         id: crypto.randomUUID(),
         storefrontId: input.storefrontId,
         origin: input.origin,
-        action: approving ? "approve" : "remove",
+        action: input.secretNames
+          ? "secrets"
+          : approving
+            ? "approve"
+            : "remove",
+        secretNames,
         version,
         actorId: input.actorId,
         createdAt: input.now,

@@ -83,6 +83,7 @@ async function list(
       environment: storefrontSecrets.environment,
       kind: storefrontSecrets.kind,
       last4: storefrontSecrets.last4,
+      previewReadable: storefrontSecrets.previewReadable,
       valueVersion: storefrontSecrets.valueVersion,
       updatedAt: storefrontSecrets.updatedAt,
       updatedBy: storefrontSecrets.updatedBy,
@@ -209,6 +210,8 @@ async function writeValue(input: {
   const hasValue = current !== null && current.ciphertext !== null;
   const sealedColumns = {
     kind: input.kind,
+    // A key Morph uses itself is never the site's to read.
+    ...(input.kind === "site" ? {} : { previewReadable: false }),
     ciphertext: input.sealed.ciphertext,
     iv: input.sealed.iv,
     keyVersion: input.sealed.keyVersion,
@@ -379,6 +382,7 @@ async function clearValue(input: {
           iv: null,
           keyVersion: null,
           last4: null,
+          previewReadable: false,
           valueVersion,
           updatedBy: input.actorId,
           updatedAt: input.now,
@@ -391,10 +395,60 @@ async function clearValue(input: {
   return { valueVersion };
 }
 
+/**
+ * Sets whether previews may hand a `site` value to the site's code. The value
+ * and its version stay: a deployed Worker is not out of date because of it.
+ */
+async function setPreviewReadable(input: {
+  storefrontId: string;
+  environment: StorefrontSecretEnvironment;
+  name: string;
+  readable: boolean;
+  expectedValueVersion: number;
+  actorId: string;
+  now: string;
+}): Promise<void> {
+  const db = await getDb();
+  const unchanged = and(
+    scopeOf(input.storefrontId, input.environment, input.name),
+    eq(storefrontSecrets.kind, "site"),
+    eq(storefrontSecrets.valueVersion, input.expectedValueVersion),
+    eq(storefrontSecrets.previewReadable, !input.readable),
+    isNotNull(storefrontSecrets.ciphertext),
+  );
+  await runGuardedBatch(
+    db,
+    [
+      batchGuard(
+        db,
+        sql`EXISTS ${db
+          .select({ one: sql`1` })
+          .from(storefrontSecrets)
+          .where(unchanged)}`,
+      ),
+      db
+        .update(storefrontSecrets)
+        .set({
+          previewReadable: input.readable,
+          updatedBy: input.actorId,
+          updatedAt: input.now,
+        })
+        .where(unchanged),
+      auditInsert(db, {
+        ...input,
+        action: input.readable ? "preview-on" : "preview-off",
+        valueVersion: input.expectedValueVersion,
+      }),
+    ],
+    conflictOnRefusal,
+  );
+}
+
 export const storefrontSecretDal = {
   list,
   readSealed,
   readValueVersions,
   writeValue,
   clearValue,
+  setPreviewReadable,
 };

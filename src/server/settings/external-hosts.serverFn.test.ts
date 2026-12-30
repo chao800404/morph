@@ -6,6 +6,7 @@ const spies = vi.hoisted(() => ({
   activeStorefront: vi.fn(),
   list: vi.fn(),
   setStatus: vi.fn(),
+  listStorefrontSecrets: vi.fn(),
 }));
 vi.mock("cloudflare:workers", () => ({
   env: { PUBLIC_URL: "https://admin.shop.example" },
@@ -36,6 +37,10 @@ vi.mock("@/lib/storefront/dal/storefront-page.dal", () => ({
 }));
 vi.mock("@/lib/storefront/external-hosts/storefront-external-host.dal", () => ({
   storefrontExternalHostDal: spies,
+}));
+
+vi.mock("@/lib/storefront/secrets/storefront-secrets.server", () => ({
+  listStorefrontSecrets: spies.listStorefrontSecrets,
 }));
 
 import { ExternalHostConflictError } from "@/lib/storefront/external-hosts/external-host-errors";
@@ -104,6 +109,32 @@ describe("Settings > External hosts", () => {
     spies.setStatus.mockRejectedValue(new Error("SQL near 'secret'"));
     const answer = await change({ host: "api.example.com" });
     expect(JSON.stringify(answer)).not.toContain("SQL");
+  });
+
+  it("sets the secrets an allowed host receives", async () => {
+    await change({
+      host: "api.example.com",
+      action: "secrets",
+      secretNames: ["API_KEY"],
+      expectedVersion: 2,
+    });
+    expect(spies.setStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "approved",
+        secretNames: ["API_KEY"],
+        expectedVersion: 2,
+      }),
+    );
+  });
+
+  it("offers the names of the site's own secrets", async () => {
+    spies.listStorefrontSecrets.mockResolvedValue([
+      { name: "API_KEY", kind: "site" },
+      { name: "CLOUDFLARE_BILLING_API_TOKEN", kind: "morph" },
+    ]);
+    expect(
+      await (listExternalHosts as unknown as () => Promise<Answer>)(),
+    ).toMatchObject({ data: { hosts: [], secretNames: ["API_KEY"] } });
   });
 
   it("answers without a site", async () => {

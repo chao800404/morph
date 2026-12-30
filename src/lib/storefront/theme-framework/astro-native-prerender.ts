@@ -6,6 +6,10 @@ import {
   type AstroStaticWorkerPlan,
 } from "./astro-static-worker";
 import {
+  fetchPrerenderExternal,
+  fetchWithSiteSecrets,
+} from "./prerender-external-fetch";
+import {
   THEME_MORPH_SDK_ASTRO_MIDDLEWARE,
   themeMorphSdkAliasesSource,
   themeMorphSdkAstroMiddlewareFile,
@@ -104,6 +108,14 @@ export const NATIVE_PRERENDER_STAMPS_PATH = ".morph/prerender-stamped.ndjson";
 export const NATIVE_PRERENDER_PAGES_PATH = ".morph/prerender-pages.ndjson";
 /** Build-generated font manifest emitted by astro:fonts, bound to NONCE. */
 export const NATIVE_PRERENDER_FONTS_PATH = ".morph/prerender-fonts.json";
+/**
+ * The build's environment entry naming the site's secrets with what stands
+ * for each, as JSON: a prerender Worker has no other way to see them, and a
+ * Wrangler config that declared them would write them beside the output.
+ */
+export const SITE_SECRET_PLACEHOLDERS_ENV = "MORPH_SITE_SECRETS";
+/** One line per request a prerendered page made to another host. */
+export const NATIVE_PRERENDER_EXTERNAL_PATH = ".morph/prerender-external.ndjson";
 /** Written only when an adapterless static candidate resolved zero on-demand routes. */
 export const NATIVE_STATIC_ADAPTERLESS_PATH = ".morph/static-adapterless.json";
 /** In the wrapper's source, so a leak into the deployable Worker is found. */
@@ -122,6 +134,7 @@ export const ASTRO_BUILD_VITE_CACHE_PREFIX = "morph-astro-build-vite-";
 export const ASTRO_PRERENDER_ENTRY = "@astrojs/cloudflare/entrypoints/server";
 
 const STAMP_PATH = "/_morph/prerender-stamp";
+const EXTERNAL_PATH = "/_morph/prerender-external";
 const MAX_STAMP_BYTES = 256 * 1024;
 
 /**
@@ -172,6 +185,11 @@ export function astroPrerenderWorkspaceFiles(options: {
     manifestFile: string;
     blobsDir: string;
   }>;
+  /**
+   * Where requests to other hosts are answered (external-host-gateway.ts).
+   * Absent, a page that makes one while it is prerendered is refused.
+   */
+  externalGateway?: string;
   /** Probe-only noop image service; NEVER set for real builds. */
   probeImageNoop?: boolean;
   /** Probe-only demand log path; NEVER set for real builds. */
@@ -208,6 +226,7 @@ export function astroPrerenderWorkspaceFiles(options: {
         expectedCollections: options.collections?.loaders ?? [],
         expectedLoaderCalls: options.collections?.loaderCalls,
         externalAssets: options.externalAssets,
+        externalGateway: options.externalGateway,
         probeDemandsFile: options.probeDemandsFile,
         testFaults: options.testFaults ?? {},
       }),
@@ -331,7 +350,7 @@ export default {
 `;
 }
 
-/** The integration's source; reads nothing from this process at build time. */
+/** The integration's source. */
 export function astroBuildIntegrationSource(options: {
   nonce: string;
   allowedPackages?: readonly string[];
@@ -339,6 +358,7 @@ export function astroBuildIntegrationSource(options: {
   expectedCollections?: readonly string[];
   /** How many morphLoader calls the content config was proven to make, by name. */
   expectedLoaderCalls?: Readonly<Record<string, number>>;
+  externalGateway?: string;
   externalAssets?: Readonly<{
     manifestFile: string;
     blobsDir: string;
@@ -398,6 +418,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
+import { pipeline } from "node:stream";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -415,6 +436,10 @@ const FONTS_MANIFEST = ${JSON.stringify(NATIVE_PRERENDER_FONTS_PATH)};
 const STATIC_ADAPTERLESS = ${JSON.stringify(NATIVE_STATIC_ADAPTERLESS_PATH)};
 const AUTHOR_SITE_OUTPUT = ${JSON.stringify(AUTHOR_SITE_OUTPUT_PATH)};
 const EXTERNAL_ASSETS_CFG = ${JSON.stringify(options.externalAssets ?? null)};
+const EXTERNAL_GATEWAY = ${JSON.stringify(options.externalGateway ?? null)};
+const EXTERNAL_PATH = ${JSON.stringify(EXTERNAL_PATH)};
+const EXTERNAL_READS = ${JSON.stringify(NATIVE_PRERENDER_EXTERNAL_PATH)};
+const SITE_SECRETS = JSON.parse(process.env[${JSON.stringify(SITE_SECRET_PLACEHOLDERS_ENV)}] || "{}");
 const PROBE_DEMANDS_FILE = ${JSON.stringify(options.probeDemandsFile ?? null)};
 const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
 const VITE_CACHE_PREFIX = ${JSON.stringify(ASTRO_BUILD_VITE_CACHE_PREFIX)};
@@ -432,6 +457,7 @@ const EXPECTED_LOADER_CALLS = ${JSON.stringify(
 // Where @morph/sdk/astro's morphLoader finds its source (MORPH_COLLECTIONS_SOURCE).
 const COLLECTIONS_SOURCE = Symbol.for("morph.sdk.collectionsSource");
 const VIRTUAL_ENTRY = "\\0morph-astro-prerender-entry";
+const VIRTUAL_SECRETS = "\\0morph-astro-prerender-secrets";
 const FONTS_RESOLVER_VIRTUAL_ID = "\\0virtual:astro:assets/fonts/runtime/font-file-url-resolver";
 
 // Core's own key for a content path, and the one answer every content
@@ -493,6 +519,20 @@ const record = (file, entry) => {
   fs.appendFileSync(target, JSON.stringify({ nonce: NONCE, ...entry }) + "\\n");
 };
 
+// A content loader runs in this process, outside any page.
+const fetchPrerenderExternal = (${fetchPrerenderExternal.toString()});
+if (EXTERNAL_GATEWAY && Object.keys(SITE_SECRETS).length > 0) {
+  globalThis.fetch = (${fetchWithSiteSecrets.toString()})({
+    fetch: globalThis.fetch,
+    forwardUrl: EXTERNAL_GATEWAY,
+    forward: fetchPrerenderExternal,
+    read(origin, method, response) {
+      const refused = response.headers.get("x-morph-external-refused");
+      record(EXTERNAL_READS, { origin, method, status: refused ? null : response.status, refused });
+    },
+  });
+}
+
 // The workspace's node_modules is a link to the shared, pinned toolchain, so
 // Vite's default cache (node_modules/.vite) is the toolchain's: every build on
 // the machine would commit its dependency optimization (\`astro build\` runs one,
@@ -519,10 +559,43 @@ function readSealed() {
   }
 }
 
+// A page's request to another host, passed on as it is. Whether the host is
+// allowed is decided outside the container; what is kept here is only which
+// hosts the build read, so that build is not taken for one that would come
+// out the same again.
+function passToExternalHost(req, res) {
+  let origin = null;
+  try {
+    origin = new URL(String(req.headers["x-morph-external-url"])).origin;
+  } catch {}
+  const note = (status, refused) =>
+    record(EXTERNAL_READS, { origin, method: req.method, status, refused });
+  const headers = { ...req.headers, host: new URL(EXTERNAL_GATEWAY).host };
+  delete headers.connection;
+  const passed = http.request(EXTERNAL_GATEWAY, { method: req.method, headers }, (answer) => {
+    const refused = answer.headers["x-morph-external-refused"] ?? null;
+    note(refused ? null : answer.statusCode, refused);
+    const sent = { ...answer.headers };
+    for (const name of ["connection", "keep-alive", "transfer-encoding"]) delete sent[name];
+    res.writeHead(answer.statusCode, sent);
+    pipeline(answer, res, () => {});
+  });
+  passed.once("error", () => {
+    if (res.headersSent) return res.destroy();
+    note(null, "UNREACHABLE");
+    res.writeHead(502, { "x-morph-external-refused": "UNREACHABLE" }).end();
+  });
+  pipeline(req, passed, () => {});
+}
+
 function startContentServer() {
   const sealed = readSealed();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (EXTERNAL_GATEWAY && url.pathname === EXTERNAL_PATH) {
+      passToExternalHost(req, res);
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/_morph/content") {
       if (CONTENT_SERVER_FAULT === "http-500") {
         res.writeHead(500, { "content-type": "text/plain" }).end("content server fault");
@@ -737,11 +810,13 @@ export function morphAstroBuild(options = {}) {
       return environment.name === "prerender";
     },
     resolveId(id, importer) {
+      if (id === VIRTUAL_SECRETS) return id;
       if (importer === VIRTUAL_ENTRY || id !== entry) return null;
       entryHits += 1;
       return VIRTUAL_ENTRY;
     },
     load(id) {
+      if (id === VIRTUAL_SECRETS) return siteSecretsSource();
       if (id !== VIRTUAL_ENTRY) return null;
       if (!origin) this.error("ASTRO_PRERENDER_CONTENT_SERVER_UNAVAILABLE: the sealed content server has no address.");
       return prerenderWrapperSource(origin, prerenderEveryRoute);
@@ -1025,9 +1100,23 @@ export function morphAstroBuild(options = {}) {
   };
 }
 
+// The prerender Worker's environment, before any of the site's modules.
+function siteSecretsSource() {
+  return [
+    'import { env } from "cloudflare:workers";',
+    "for (const [name, value] of Object.entries(" + JSON.stringify(SITE_SECRETS) + ")) {",
+    "  env[name] ??= value;",
+    "  process.env[name] ??= value;",
+    "}",
+  ].join("\\n");
+}
+
 function prerenderWrapperSource(contentOrigin, nodeBuild) {
   const needsExternalReplay = Boolean(nodeBuild && (EXTERNAL_ASSETS_CFG || PROBE_DEMANDS_FILE));
   return [
+    ...(!nodeBuild && Object.keys(SITE_SECRETS).length > 0
+      ? ["import " + JSON.stringify(VIRTUAL_SECRETS) + ";"]
+      : []),
     'import { AsyncLocalStorage } from "node:async_hooks";',
     ...(nodeBuild
       ? [
@@ -1042,6 +1131,8 @@ function prerenderWrapperSource(contentOrigin, nodeBuild) {
     "const CONTENT_ORIGIN = " + JSON.stringify(contentOrigin) + ";",
     "const FAIL_FAST = " + JSON.stringify(FAIL_FAST) + ";",
     "const STAMP_PATH = " + JSON.stringify(STAMP_PATH) + ";",
+    "const EXTERNAL_FORWARD = " + JSON.stringify(EXTERNAL_GATEWAY ? contentOrigin + EXTERNAL_PATH : null) + ";",
+    "const fetchPrerenderExternal = (" + ${JSON.stringify(fetchPrerenderExternal.toString())} + ");",
     ...(nodeBuild
       ? [
           "const WORKSPACE_ROOT = " + JSON.stringify(root) + ";",
@@ -1162,9 +1253,16 @@ function prerenderWrapper(nodeApp, localFonts) {
             crypto: localFonts.crypto,
           });
         } catch (error) {
-          scope.blocked.push(url.origin);
-          throw error;
+          // A saved file is used first; what is not saved may be allowed.
+          const notSaved = String(error && error.message).startsWith("EXTERNAL_ASSET_NOT_CACHED");
+          if (!EXTERNAL_FORWARD || !notSaved) {
+            scope.blocked.push(url.origin);
+            throw error;
+          }
         }
+      }
+      if (EXTERNAL_FORWARD && url.protocol === "https:") {
+        return fetchPrerenderExternal({ request, forwardUrl: EXTERNAL_FORWARD, send: realFetch });
       }
       // Only so the error says what happened; isolating the build is the
       // container's job (docs/astro-theme-plan.md 7.1).
@@ -1278,6 +1376,34 @@ function prerenderWrapper(nodeApp, localFonts) {
   }
 }
 `;
+}
+
+/** The other hosts a build's prerendered pages read, and were refused. */
+export async function astroExternalHosts(
+  input: ThemeBuildOutputsInput,
+  nonce: string | undefined,
+): Promise<Readonly<{ read: string[]; refused: string[] }>> {
+  const found =
+    nonce === undefined
+      ? null
+      : await readRecords(
+          asThemeBuildOutputs(input),
+          NATIVE_PRERENDER_EXTERNAL_PATH,
+          nonce,
+        );
+  if (found && found.invalid > 0) {
+    throw new Error(
+      `NATIVE_PRERENDER_RECORD_INVALID: ${found.invalid} record(s) of other hosts are torn or belong to another build.`,
+    );
+  }
+  const origins = (refused: boolean) => [
+    ...new Set(
+      (found?.records ?? [])
+        .filter((entry) => Boolean(entry.refused) === refused)
+        .map((entry) => String(entry.origin)),
+    ),
+  ].sort();
+  return { read: origins(false), refused: origins(true) };
 }
 
 /** A failed Astro prerender, by the records alone. */

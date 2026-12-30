@@ -3,6 +3,7 @@ import {
   answerExternalHost,
   type ExternalHostAnswer,
 } from "@/lib/storefront/external-hosts/external-host-policy";
+import { readSiteSecretsForHost } from "@/lib/storefront/secrets/storefront-secrets.server";
 import { storefrontExternalHostDal } from "@/lib/storefront/external-hosts/storefront-external-host.dal";
 import { isReservedPlatformHostname } from "@/lib/storefront/service/platform-hostnames";
 
@@ -40,7 +41,7 @@ class Kept<T> {
   }
 }
 
-const approvals = new Kept<ReadonlySet<string>>();
+const approvals = new Kept<ReadonlyMap<string, readonly string[]>>();
 const addresses = new Kept<readonly string[]>();
 const asked = new Kept<true>();
 /** A container's site is set before its first process and never changes. */
@@ -100,16 +101,23 @@ export async function answerContainerExternalHost(
   if (!site) return { kind: "refused", reason: "UNAVAILABLE" };
   const storefrontId = sites.set(input.containerId, site, ADDRESSES_MS);
 
+  const approved = async () =>
+    approvals.get(storefrontId) ??
+    approvals.set(
+      storefrontId,
+      await storefrontExternalHostDal.approvedOrigins(storefrontId),
+      APPROVALS_MS,
+    );
   const answer = await answerExternalHost(request, {
-    isApproved: async (origin) =>
-      (
-        approvals.get(storefrontId) ??
-        approvals.set(
-          storefrontId,
-          await storefrontExternalHostDal.approvedOrigins(storefrontId),
-          APPROVALS_MS,
-        )
-      ).has(origin),
+    isApproved: async (origin) => (await approved()).has(origin),
+    // Read for this one request, and kept nowhere.
+    secretsFor: async (origin, names) => {
+      const attached = (await approved()).get(origin) ?? [];
+      return readSiteSecretsForHost(
+        storefrontId,
+        names.filter((name) => attached.includes(name)),
+      );
+    },
     isOwnHost: (hostname) => isReservedPlatformHostname(hostname, input.env),
     resolve: addressesOf,
     fetch: fetchWithin,

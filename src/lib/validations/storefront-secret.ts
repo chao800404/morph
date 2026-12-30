@@ -58,6 +58,16 @@ export const setStorefrontSecretInputSchema = z.object({
   expectedValueVersion: z.number().int().positive().nullable(),
 });
 
+/** The switch keeps the value, so it names the value the admin was shown. */
+export const setSecretPreviewReadableInputSchema = z.object({
+  name: storefrontSecretNameSchema,
+  readable: z.boolean(),
+  expectedValueVersion: z.number().int().positive(),
+});
+export type SetSecretPreviewReadableInput = z.infer<
+  typeof setSecretPreviewReadableInputSchema
+>;
+
 export const clearStorefrontSecretInputSchema = z.object({
   name: storefrontSecretNameSchema,
   environment: storefrontSecretEnvironmentSchema.default("publish"),

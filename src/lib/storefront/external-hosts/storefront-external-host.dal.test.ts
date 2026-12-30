@@ -49,7 +49,9 @@ const change = (
   });
 const asked = (origin = API) =>
   dal.recordAsked({ storefrontId, origin, now: NOW });
-const approved = async () => [...(await dal.approvedOrigins(storefrontId))];
+const approved = async () => [
+  ...(await dal.approvedOrigins(storefrontId)).keys(),
+];
 const conflict = { code: "EXTERNAL_HOST_VERSION_CONFLICT" };
 
 describe("a site's external hosts", () => {
@@ -57,7 +59,7 @@ describe("a site's external hosts", () => {
     await asked();
     await asked();
     expect(await dal.list(storefrontId)).toEqual([
-      { origin: API, status: "asked", version: 1 },
+      { origin: API, status: "asked", secretNames: [], version: 1 },
     ]);
     expect(await approved()).toEqual([]);
   });
@@ -73,7 +75,7 @@ describe("a site's external hosts", () => {
     expect(await dal.list(storefrontId)).toEqual([]);
     await asked();
     expect(await dal.list(storefrontId)).toEqual([
-      { origin: API, status: "asked", version: 4 },
+      { origin: API, status: "asked", secretNames: [], version: 4 },
     ]);
   });
 
@@ -124,6 +126,41 @@ describe("a site's external hosts", () => {
     await expect(change("approved", null)).rejects.toMatchObject({
       code: "EXTERNAL_HOST_LIMIT_REACHED",
     });
+  });
+
+  it("sends an allowed host its secrets until the host is removed", async () => {
+    const attach = (secretNames: string[], expectedVersion: number | null) =>
+      dal.setStatus({
+        storefrontId,
+        origin: API,
+        status: "approved",
+        secretNames,
+        expectedVersion,
+        actorId: "admin-1",
+        now: NOW,
+      });
+    const attached = async () =>
+      (await dal.approvedOrigins(storefrontId)).get(API);
+    // Attaching never allows a host by itself.
+    await expect(attach(["API_KEY"], null)).rejects.toMatchObject(conflict);
+    await asked();
+    await expect(attach(["API_KEY"], 1)).rejects.toMatchObject(conflict);
+    await change("approved", 1);
+    expect(await attached()).toEqual([]);
+    expect(await attach(["API_KEY"], 2)).toEqual({ version: 3 });
+    expect(await attached()).toEqual(["API_KEY"]);
+    await expect(attach([], 2)).rejects.toMatchObject(conflict);
+    await change("removed", 3);
+    await change("approved", 4);
+    expect(await attached()).toEqual([]);
+    const { results } = await harness.d1
+      .prepare(
+        `SELECT action, secret_names FROM storefront_external_host_audit_events
+         WHERE storefront_id = ?1 AND version = 3`,
+      )
+      .bind(storefrontId)
+      .all();
+    expect(results).toEqual([{ action: "secrets", secret_names: '["API_KEY"]' }]);
   });
 
   it("records who allowed and removed a host", async () => {

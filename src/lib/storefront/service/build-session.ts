@@ -79,6 +79,7 @@ export async function buildSession(
     createSession: async () => undefined,
     openFileTransfer: (files) => stub.openFileTransfer(files),
     sealFileTransfers: () => stub.sealFileTransfers(),
+    setSite: (storefrontId) => stub.setSite(storefrontId),
     destroy: () => stub.destroy(),
   };
 }

@@ -205,10 +205,15 @@ describe("a request on a Build Preview host", () => {
         }),
       },
     });
-    const response = await handleBuildPreviewRequest(request("/"), deps);
+    const siteSecrets = vi.fn(async () => ({ API_KEY: "placeholder" }));
+    const response = await handleBuildPreviewRequest(request("/"), {
+      ...deps,
+      siteSecrets,
+    });
     expect(await response?.text()).toBe("started");
     expect(server.start).toHaveBeenCalledWith(
       expect.objectContaining({
+        siteEnv: { API_KEY: "placeholder" },
         instanceId: "cap-1",
         contentOrigin: `https://${HOST}`,
         contentUpstream: "https://localhost:443",

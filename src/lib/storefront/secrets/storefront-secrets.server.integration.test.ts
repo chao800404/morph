@@ -13,7 +13,10 @@ import {
   listStorefrontSecrets,
   readSecretForPlatform,
   readSiteSecretsForDeploy,
+  readSiteSecretsForHost,
   readSiteSecretVersions,
+  setSiteSecretPreviewReadable,
+  siteSecretEnvironment,
   setStorefrontSecretValue,
 } from "./storefront-secrets.server";
 
@@ -207,5 +210,52 @@ describe("storefront secrets service (real D1)", () => {
         storefrontId,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the site's secrets outside its published Worker", () => {
+  const save = (name: string, kind: "site" | "platform") =>
+    setStorefrontSecretValue(
+      {
+        storefrontId,
+        actorId: "admin-1",
+        input: {
+          name,
+          kind,
+          value: VALUE,
+          environment: "publish",
+          expectedValueVersion: null,
+        },
+      },
+      deps,
+    );
+
+  it("are placeholders, and the value only in a preview an admin let read it", async () => {
+    await save("API_KEY", "site");
+    await save("NODE_OPTIONS", "site");
+    const environment = (values: boolean) =>
+      siteSecretEnvironment(storefrontId, { values }, deps);
+    const placeholder = { API_KEY: "morph-secret-API_KEY-end" };
+    expect(await environment(true)).toEqual(placeholder);
+    await setSiteSecretPreviewReadable(
+      {
+        storefrontId,
+        actorId: "admin-1",
+        input: { name: "API_KEY", readable: true, expectedValueVersion: 1 },
+      },
+      deps,
+    );
+    expect(await environment(true)).toEqual({ API_KEY: VALUE });
+    // A build's output is stored and published: never a value there.
+    expect(await environment(false)).toEqual(placeholder);
+  });
+
+  it("are read for one host's request by name", async () => {
+    await save("API_KEY", "site");
+    await save("OTHER_KEY", "site");
+    expect([
+      ...(await readSiteSecretsForHost(storefrontId, ["API_KEY"], deps)),
+    ]).toEqual([["API_KEY", VALUE]]);
+    expect((await readSiteSecretsForHost(storefrontId, [], deps)).size).toBe(0);
   });
 });

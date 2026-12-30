@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "45ceae18-f46e-4beb-add9-2fcb17602bf7",
+  "id": "d7b5c37c-1650-47a9-991b-9cb8a41455e2",
   "prevId": "92223bb6-ccd0-42ba-870f-03892447b599",
   "tables": {
     "asset_folders": {
@@ -6282,6 +6282,14 @@
           "notNull": true,
           "autoincrement": false
         },
+        "secret_names": {
+          "name": "secret_names",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
+        },
         "version": {
           "name": "version",
           "type": "integer",
@@ -6349,6 +6357,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "secret_names": {
+          "name": "secret_names",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
         },
         "version": {
           "name": "version",
@@ -6549,6 +6565,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "preview_readable": {
+          "name": "preview_readable",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
         },
         "updated_by": {
           "name": "updated_by",

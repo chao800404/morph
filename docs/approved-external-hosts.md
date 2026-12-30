@@ -1,9 +1,9 @@
 # Approved external hosts
 
-Status, 2026-12-30: approved by the owner in outline. Steps 1 and 2 below are
-implemented (the policy, the list, Settings > External hosts, Live Preview and
-Build Preview on the new containers); the build and secrets are not. Nothing
-has been tried on real Cloudflare yet.
+Status, 2026-12-30: approved by the owner and implemented for the Live
+Preview, the Build Preview and Astro builds, secrets included. Proven with
+unit tests, real `astro build` and `astro dev` runs, and a server standing in
+for the Worker. Nothing has been tried on real Cloudflare yet.
 
 ## Problem
 
@@ -32,8 +32,9 @@ to preview or prerender.
    Core when it starts, before any Theme code runs. It is never read from the
    request. No record: every host is refused.
 3. Never reachable, approved or not: Morph's own hosts and preview hosts, and
-   names that resolve to a non-public address (checked with `ipaddr.js`, which
-   also replaces the hand-written range list in `external-asset-acquire.ts`).
+   names that resolve to a non-public address (checked with `ipaddr.js`;
+   `external-asset-acquire.ts` keeps its own list, because it is built into the
+   preview image and changing it makes every preview snapshot a new one).
    A Worker cannot pin `fetch` to the address it checked, so this check is one
    layer; the exact-origin list is the boundary.
 4. Redirects are not followed by Core. The 3xx goes back to the site, whose
@@ -47,52 +48,57 @@ to preview or prerender.
 
 The site keeps its own code: it reads `env.API_KEY` as it does in production.
 
-- In a preview or build that variable holds a **placeholder**, random per
-  container, not the value.
-- Core replaces the placeholder with the value in request headers only, on the
-  way to a host that secret is attached to. Anywhere else the placeholder
-  travels as it is and is worthless.
-- A response that contains the value back (an echo endpoint) has it replaced
-  before it reaches the site. Streams and compressed bodies need care here;
-  until a test proves it, attaching a secret to a host says that the host can
-  reveal it.
+- In a preview or build that variable holds a **placeholder**,
+  `morph-secret-<NAME>-end`, not the value. It is no secret: what a request may
+  carry is decided by the site Core recorded for the container.
+- Core replaces the placeholder with the value in request headers only (Basic
+  credentials included), on the way to a host that secret is attached to. The
+  value is read for that request and never kept. Anywhere else, and in an
+  address or a body, the placeholder travels as it is and is worthless.
+- An answer is passed on as it came. A host that repeats the key it was sent
+  reveals it to the site, and Settings says so where a secret is attached.
 - Some sites need the value itself: signing a request, or an SDK that checks
-  the key's format. That is a separate switch per secret, off by default,
-  which says that the site's code and its packages can then read it.
+  the key's format. "Let previews read it" is a separate switch per secret,
+  off by default and off again when the secret is cleared; the site's code and
+  its packages can then read it in previews. A build never gets a value.
+- As in the published Worker, a Worker sees the secrets its config declares
+  (`secrets.required`, or `cloudflare.config.ts`).
 
 ## The build
 
-The build container has internet for package installs, and the refusal is in
-the prerender hook inside the container, so the two previews' mechanism does
-not cover it as it is.
+The build container has internet for package installs, and nothing about its
+network or certificates changes. What Morph answers is asked for by name:
 
-- For an approved host, the build container's HTTPS is intercepted for that
-  host alone and answered by the same Core policy; the prerender hook lets
-  only those origins through. Package installs are untouched.
-- What was read is recorded with the build: origin, method, a digest of the
-  request and of the answer, status and size, never a secret. A release keeps
-  its prerendered pages, so a rollback restores what was published without
-  reading the API again.
-- A failed read fails the build and names the host; a page is never published
-  with half its data.
-- A build that read a host is not reused from cache for a later publish,
-  because its content may have changed.
+- A page's `fetch` while Astro prerenders it goes to the build's own local
+  server, then over HTTP to `external.morph.internal`, which the container's
+  Durable Object intercepts and answers by the same policy as a preview.
+- A content loader runs in the build's Node process and reaches public hosts
+  directly, as before. A request of its that carries a placeholder goes
+  through the same gateway.
+- `fetch` keeps its meaning: a status is the host's own, and only a host that
+  is refused or unreachable throws. A page that does not catch that fails the
+  build, which names the host. A page that catches it is published with the
+  author's own fallback, and the build carries a warning.
+- The origins that were read are recorded with the build. Such a build is not
+  reused for a later publish, because its content may have changed. A release
+  keeps its prerendered pages, so a rollback reads nothing again.
+- The placeholders are given to the prerender Worker by Morph's own entry, not
+  by declaring them in the build's Wrangler config, which would write them in a
+  `.dev.vars` beside the output.
 
-## Order of work, one pull request
+## Limits
 
-1. Table, service, server functions, policy with tests.
-2. Live Preview and Build Preview, then the refusal message and Settings page.
-3. Build: Astro prerender. Trace TanStack Start's prerender, which has not
-   been checked yet, and cover it the same way.
-4. Placeholders and the per-secret switch.
-5. ROADMAP refresh and removal of superseded documents.
+- TanStack Start prerenders in the build container's own Worker runtime, which
+  has always reached any public host directly. Its reads are not recorded, and
+  a placeholder it sends is not replaced.
+- A client that is not `fetch` (Node's `http`, `axios` in a content loader)
+  sends the placeholder as it is.
+- The older `Sandbox` classes, still deployed beside the new containers,
+  refuse every host.
+- WebSocket and non-443 traffic is refused.
 
-## Open points, to settle by test
+## To prove on staging
 
-- Interception of a single HTTPS host while the container keeps its internet
-  (`interceptOutboundHttps(host, ...)`), on the real platform.
-- Whether each framework's dev server passes a placeholder through its own
-  env validation; a site that refuses it needs the per-secret switch.
-- The older `Sandbox` classes, still deployed beside the new containers, keep
-  refusing every host.
-- WebSocket and non-443 traffic stay refused.
+- A page's read in the Live Preview and Build Preview, certificates included.
+- The internal gateway from a real build container.
+- A secret arriving at an attached host, and only there.

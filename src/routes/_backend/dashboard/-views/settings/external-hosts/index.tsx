@@ -6,20 +6,33 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { changeExternalHost } from "@/server/settings/external-hosts.serverFn";
 import { externalHostQueries } from "@queries/external-host.queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Plus, Trash2 } from "lucide-react";
+import { Check, KeyRound, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
 type Change = {
   host: string;
-  action: "allow" | "remove";
+  action: "allow" | "remove" | "secrets";
+  secretNames?: string[];
   expectedVersion: number | null;
 };
-type Host = { origin: string; status: string; version: number };
+type Host = {
+  origin: string;
+  status: string;
+  version: number;
+  secretNames: readonly string[];
+};
 
 const nameOf = (origin: string) => origin.replace("https://", "");
 
@@ -40,6 +53,7 @@ export default function ExternalHostsView() {
 
   const result = query.data;
   const hosts: Host[] = result?.success ? result.data.hosts : [];
+  const secretNames: string[] = result?.success ? result.data.secretNames : [];
   const asked = hosts.filter((host) => host.status === "asked");
   const allowed = hosts.filter((host) => host.status === "approved");
   const problem = query.isError
@@ -74,10 +88,13 @@ export default function ExternalHostsView() {
           <CardTitle>Allowed hosts</CardTitle>
           <CardDescription>
             Your site&apos;s code can read from these hosts, and send data to
-            them, in Live Preview and Build Preview. Allow only hosts you trust.
+            them, in Live Preview, Build Preview and when pages are built. Allow
+            only hosts you trust. A secret you send to a host is added by Morph
+            on the way; your code sees a placeholder, but the host could reveal
+            it.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-6">
           <form
             className="flex gap-2"
             onSubmit={(event) => {
@@ -124,6 +141,7 @@ export default function ExternalHostsView() {
             <HostList
               hosts={allowed}
               action="remove"
+              secretNames={secretNames}
               disabled={change.isPending}
               onChange={change.mutate}
             />
@@ -137,11 +155,14 @@ export default function ExternalHostsView() {
 function HostList({
   hosts,
   action,
+  secretNames = [],
   disabled,
   onChange,
 }: {
   hosts: Host[];
-  action: Change["action"];
+  action: "allow" | "remove";
+  /** The site's secrets, for a list whose hosts may receive them. */
+  secretNames?: string[];
   disabled: boolean;
   onChange(change: Change): void;
 }) {
@@ -154,7 +175,53 @@ function HostList({
           key={host.origin}
           className="flex items-center justify-between gap-4 py-2"
         >
-          <span className="min-w-0 break-all">{nameOf(host.origin)}</span>
+          <span className="min-w-0 flex-1 break-all">
+            {nameOf(host.origin)}
+            {host.secretNames.length > 0 ? (
+              <span className="text-muted-foreground flex flex-wrap gap-x-3 font-mono text-xs">
+                {host.secretNames.map((name) => (
+                  <span key={name}>{name}</span>
+                ))}
+              </span>
+            ) : null}
+          </span>
+          {secretNames.length > 0 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={`Secrets for ${nameOf(host.origin)}`}
+                  title="Secrets sent to this host"
+                  disabled={disabled}
+                >
+                  <KeyRound className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuLabel>Secrets sent to this host</DropdownMenuLabel>
+                {secretNames.map((name) => (
+                  <DropdownMenuCheckboxItem
+                    key={name}
+                    className="font-mono"
+                    checked={host.secretNames.includes(name)}
+                    onCheckedChange={(checked) =>
+                      onChange({
+                        host: host.origin,
+                        action: "secrets",
+                        secretNames: checked
+                          ? [...host.secretNames, name]
+                          : host.secretNames.filter((one) => one !== name),
+                        expectedVersion: host.version,
+                      })
+                    }
+                  >
+                    {name}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
           <Button
             size="icon"
             variant="ghost"

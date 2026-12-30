@@ -2,6 +2,19 @@ import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader"
 import { startBuildNeedsSeal } from "./native-start-ssg";
 
 /**
+ * Whether a build's pages hold what another host answered. That may have
+ * changed since, so such a build never stands for a new one.
+ */
+export function buildReadExternalHosts(
+  build: Readonly<{ manifestJson?: unknown }>,
+): boolean {
+  const manifest = build.manifestJson as {
+    metadata?: { externalHosts?: unknown };
+  } | null;
+  return manifest?.metadata?.externalHosts !== undefined;
+}
+
+/**
  * Whether a build may be published with any content, not only the content it
  * was sealed with: it proved that its artifact holds none (its prerendering
  * succeeded without being given any), and it is not a site whose pages are
@@ -20,6 +33,7 @@ export function buildTakesAnyContent(
   }>,
 ): boolean {
   if (build.contentDependency !== "independent") return false;
+  if (buildReadExternalHosts(build)) return false;
   const manifest = build.manifestJson as Parameters<
     typeof readRegisteredStaticPages
   >[0] & { runtime?: { kind?: string } | null };

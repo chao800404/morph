@@ -27,7 +27,12 @@ export const storefrontExternalHosts = sqliteTable(
     /** `https://<hostname>`, exactly as requests are compared. */
     origin: text("origin").notNull(),
     status: text("status").$type<StorefrontExternalHostStatus>().notNull(),
-    /** OCC counter, bumped by every change of status. */
+    /** The site secrets put into requests to it (site-secret-placeholder.ts). */
+    secretNames: text("secret_names", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    /** OCC counter, bumped by every change. */
     version: integer("version").notNull(),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
@@ -40,9 +45,12 @@ export const storefrontExternalHosts = sqliteTable(
   ],
 );
 
-export type StorefrontExternalHostAuditAction = "approve" | "remove";
+export type StorefrontExternalHostAuditAction =
+  | "approve"
+  | "remove"
+  | "secrets";
 
-/** Append-only: who allowed or removed which host. */
+/** Append-only: who allowed or removed which host, and with which secrets. */
 export const storefrontExternalHostAuditEvents = sqliteTable(
   "storefront_external_host_audit_events",
   {
@@ -50,6 +58,10 @@ export const storefrontExternalHostAuditEvents = sqliteTable(
     storefrontId: text("storefront_id").notNull(),
     origin: text("origin").notNull(),
     action: text("action").$type<StorefrontExternalHostAuditAction>().notNull(),
+    secretNames: text("secret_names", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     version: integer("version").notNull(),
     actorId: text("actor_id").notNull(),
     createdAt: text("created_at").notNull(),

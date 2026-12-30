@@ -411,6 +411,12 @@ export type StartPreviewServerInput = Readonly<{
    * Build it with `pickPlatformHostnameEnv`, never by passing the env.
    */
   platformHostEnv: PlatformHostnameEnv | undefined;
+  /**
+   * The site's secrets as its code finds them in its environment
+   * (`siteSecretEnvironment`): placeholders, but for those an admin made
+   * readable in previews.
+   */
+  siteEnv?: Readonly<Record<string, string>>;
   /** Authenticated draft content reduced to render-only values. */
   previewContent?: ThemePreviewContentSnapshot;
   /**
@@ -4372,7 +4378,11 @@ export class CloudflareSandboxVitePreviewServer {
             {
               binRoot: packagesRoot,
               configPath: launchedDevServer.configPath,
-              env: { NODE_ENV: "development", ...launchedDevServer.env },
+              env: {
+                ...input.siteEnv,
+                NODE_ENV: "development",
+                ...launchedDevServer.env,
+              },
             },
             () => end - Date.now(),
           );
@@ -4443,9 +4453,11 @@ export class CloudflareSandboxVitePreviewServer {
         launchCommand,
         {
           // Nothing from Morph's own environment. The preview holds no
-          // credential, and its capability is the preview URL alone; a
-          // framework's dev server gets only what its adapter declares.
+          // credential of Morph's, and its capability is the preview URL
+          // alone; a framework's dev server gets only what its adapter
+          // declares, after the site's own secrets as `siteEnv` gives them.
           env: {
+            ...input.siteEnv,
             NODE_ENV: "development",
             CLOUDFLARE_CF_FETCH_ENABLED: "false",
             WRANGLER_SEND_METRICS: "false",

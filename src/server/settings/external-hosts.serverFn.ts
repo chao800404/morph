@@ -7,6 +7,7 @@ import {
 import { changeExternalHostInputSchema } from "@/lib/storefront/external-hosts/external-host-input";
 import { parseExternalOrigin } from "@/lib/storefront/external-hosts/external-host-policy";
 import { storefrontExternalHostDal } from "@/lib/storefront/external-hosts/storefront-external-host.dal";
+import { listStorefrontSecrets } from "@/lib/storefront/secrets/storefront-secrets.server";
 import { isReservedPlatformHostname } from "@/lib/storefront/service/platform-hostnames";
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
@@ -39,6 +40,10 @@ export const listExternalHosts = createServerFn({ method: "POST" })
       if (!storefront) return noStorefront();
       return ok("External hosts fetched", {
         hosts: await storefrontExternalHostDal.list(storefront.id),
+        // Names alone: the ones the site itself uses.
+        secretNames: (await listStorefrontSecrets(storefront.id, "publish"))
+          .filter((secret) => secret.kind === "site")
+          .map((secret) => secret.name),
       });
     } catch (error) {
       return refusal(error, "Could not read the hosts", "LIST_FAILED");
@@ -50,7 +55,7 @@ export const changeExternalHost = createServerFn({ method: "POST" })
   .middleware([secretsAdminMiddleware])
   .handler(async ({ data: input, context }) => {
     if (!input.success) return input;
-    const { host, action, expectedVersion } = input.data;
+    const { host, action, secretNames, expectedVersion } = input.data;
     const origin = parseExternalOrigin(host);
     if (!origin) {
       return fail(
@@ -74,15 +79,20 @@ export const changeExternalHost = createServerFn({ method: "POST" })
       const { version } = await storefrontExternalHostDal.setStatus({
         storefrontId: storefront.id,
         origin,
-        status: action === "allow" ? "approved" : "removed",
+        status: action === "remove" ? "removed" : "approved",
+        ...(action === "secrets" ? { secretNames } : {}),
         expectedVersion,
         actorId: context.user.id,
         now: new Date().toISOString(),
       });
-      return ok(action === "allow" ? "Host allowed" : "Host removed", {
-        origin,
-        version,
-      });
+      return ok(
+        {
+          allow: "Host allowed",
+          remove: "Host removed",
+          secrets: "Secrets saved",
+        }[action],
+        { origin, version },
+      );
     } catch (error) {
       return refusal(error, "Could not save the host", "SAVE_FAILED");
     }

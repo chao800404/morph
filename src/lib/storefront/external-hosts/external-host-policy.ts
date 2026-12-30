@@ -1,4 +1,5 @@
 import ipaddr from "ipaddr.js";
+import { fillSecretPlaceholders } from "./site-secret-placeholder";
 
 /**
  * Which other hosts a site may reach from a preview or a build, and how
@@ -20,6 +21,11 @@ export type ExternalHostPolicy = Readonly<{
   /** Morph's own hosts, which no approval opens. */
   isOwnHost(hostname: string): boolean;
   resolve(hostname: string): Promise<readonly string[]>;
+  /** The values, of these names, that requests to the origin may carry. */
+  secretsFor(
+    origin: string,
+    names: readonly string[],
+  ): Promise<ReadonlyMap<string, string>>;
   fetch(request: Request): Promise<Response>;
 }>;
 
@@ -89,6 +95,14 @@ export async function answerExternalHost(
   const headers = new Headers(request.headers);
   for (const name of [...headers.keys()])
     if (NOT_THE_SITES.test(name)) headers.delete(name);
+  try {
+    // Last, so nothing before this line ever holds a value.
+    await fillSecretPlaceholders(headers, (names) =>
+      policy.secretsFor(origin, names),
+    );
+  } catch {
+    return refused("UNAVAILABLE");
+  }
   try {
     // A redirect goes back to the site: its next request is checked like any.
     const response = await policy.fetch(

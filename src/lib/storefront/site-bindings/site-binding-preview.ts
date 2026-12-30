@@ -295,8 +295,18 @@ export function buildPreviewWorkerConfig(
   for (const key of SITE_BINDING_WRANGLER_KEYS) {
     if (local[key].length > 0) config[key] = local[key];
   }
-  return config;
+  return { ...config, ...previewDeclaredSecrets(declaration) };
 }
+
+/**
+ * The names the site declares as secrets, never a value: Wrangler reads each
+ * from the environment the preview's process was started with
+ * (`siteSecretEnvironment`), and warns about one that is not there.
+ */
+export const previewDeclaredSecrets = (declaration: SiteBindingDeclaration) =>
+  declaration.secrets.length > 0
+    ? { secrets: { required: declaration.secrets.map(({ name }) => name) } }
+    : {};
 
 /**
  * Wrangler's own local migration command for the preview's D1 target, as the

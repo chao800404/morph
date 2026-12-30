@@ -8,11 +8,13 @@ import {
 import {
   clearStorefrontSecretValue,
   listStorefrontSecrets as listSecrets,
+  setSiteSecretPreviewReadable,
   setStorefrontSecretValue,
 } from "@/lib/storefront/secrets/storefront-secrets.server";
 import {
   clearStorefrontSecretInputSchema,
   listStorefrontSecretsInputSchema,
+  setSecretPreviewReadableInputSchema,
   setStorefrontSecretInputSchema,
 } from "@/lib/validations/storefront-secret";
 import { createServerFn } from "@tanstack/react-start";
@@ -114,5 +116,32 @@ export const clearStorefrontSecretFn = createServerFn({ method: "POST" })
       });
     } catch (error) {
       return refusal("Clear storefront secret error", error, "CLEAR_FAILED");
+    }
+  });
+
+/** Whether previews hand a site secret's value to the site's own code. */
+export const setSecretPreviewReadableFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(setSecretPreviewReadableInputSchema, data),
+  )
+  .middleware([secretsAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      await setSiteSecretPreviewReadable({
+        storefrontId: storefront.id,
+        actorId: context.user.id,
+        input: input.data,
+      });
+      return ok(
+        input.data.readable
+          ? "Previews started from now on can read it"
+          : "Previews started from now on cannot read it",
+        { name: input.data.name },
+      );
+    } catch (error) {
+      return refusal("Set secret preview access error", error, "SAVE_FAILED");
     }
   });

@@ -21,6 +21,12 @@ export type BuildPreviewInstanceStart = Readonly<{
   instanceId: string;
   /** Whose build it is: which other hosts it may reach. Absent: none. */
   storefrontId?: string;
+  /**
+   * The site's secrets as its code finds them in its environment
+   * (`siteSecretEnvironment`): placeholders, but for those an admin made
+   * readable in previews.
+   */
+  siteEnv?: Readonly<Record<string, string>>;
   /** Read from R2 and verified by Core; the executor never reads storage. */
   artifact: BuildPreviewArtifact;
   /**

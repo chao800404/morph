@@ -15,6 +15,8 @@ export interface StorefrontSecretDTO {
   environment: StorefrontSecretEnvironment;
   kind: StorefrontSecretKind;
   last4: string | null;
+  /** Whether previews hand the value itself to the site's code. */
+  previewReadable: boolean;
   /** OCC basis for replace and clear. */
   valueVersion: number;
   updatedAt: string;
@@ -27,6 +29,7 @@ export const STOREFRONT_SECRET_DTO_KEYS = [
   "environment",
   "kind",
   "last4",
+  "previewReadable",
   "valueVersion",
   "updatedAt",
   "updatedBy",
@@ -37,6 +40,7 @@ export const toStorefrontSecretDTO = (row: {
   environment: StorefrontSecretEnvironment;
   kind: StorefrontSecretKind;
   last4: string | null;
+  previewReadable: boolean;
   valueVersion: number;
   updatedAt: string;
   updatedBy: string;
@@ -46,6 +50,7 @@ export const toStorefrontSecretDTO = (row: {
   environment: row.environment,
   kind: row.kind,
   last4: row.last4,
+  previewReadable: row.previewReadable,
   valueVersion: row.valueVersion,
   updatedAt: row.updatedAt,
   updatedBy: { id: row.updatedBy, name: row.updatedByName },

@@ -44,6 +44,7 @@ import {
 import {
   SITE_BINDING_WRANGLER_KEYS,
   previewD1MigrationsTarget,
+  previewDeclaredSecrets,
   previewLocalBindingsWranglerConfig,
 } from "../site-bindings/site-binding-preview";
 import { siteD1MigrationsVitePluginSource } from "../site-bindings/site-binding-live-preview";
@@ -241,7 +242,8 @@ function previewWranglerSource(
   // copy carries none, so the preview gets a local stand-in for each
   // declared one (empty, in memory: the loader forces persistState false,
   // remoteBindings false). Never an id, bucket or namespace of the author's
-  // file, and no secret: a declared secret is undefined in a preview.
+  // file, and no value: a declared secret is read from the
+  // dev server's environment, where Morph put what stands for it.
   const local: Record<string, unknown[]> = {};
   if (siteBindings) {
     const stand_ins = previewLocalBindingsWranglerConfig(siteBindings);
@@ -261,6 +263,7 @@ function previewWranglerSource(
         ? { assets: { binding, run_worker_first: assets?.run_worker_first } }
         : {}),
       ...local,
+      ...(siteBindings ? previewDeclaredSecrets(siteBindings) : {}),
     },
     null,
     2,

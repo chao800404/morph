@@ -8,6 +8,12 @@ import {
   CONTAINER_TRANSFER_ORIGIN,
 } from "@/lib/storefront/service/container-file-transfer";
 import {
+  answerExternalHostGateway,
+  EXTERNAL_HOST_GATEWAY,
+  isExternalHostGateway,
+} from "@/lib/storefront/external-hosts/external-host-gateway";
+import { answerContainerExternalHost } from "./external-host-egress";
+import {
   CONTAINER_HOME,
   type ContainerEgressProps,
   ContainerObject,
@@ -42,9 +48,10 @@ export type BuildContainerBindings = Readonly<{
  * migrations each get a container of their own from, destroyed with the job
  * that asked for it.
  *
- * Its network is its own. One internal host is answered here: the container
+ * Its network is its own. Two internal hosts are answered here: the container
  * may read its job's own stored files, until the first code that is not
- * Morph's runs in it (container-file-transfer.ts).
+ * Morph's runs in it (container-file-transfer.ts), and a page being
+ * prerendered may read the hosts an admin allowed (external-host-gateway.ts).
  *
  * `Sandbox` stays deployed beside it. Which one is used is decided in one
  * place, build-session.ts.
@@ -60,11 +67,13 @@ export class BuildContainer extends ContainerObject<BuildContainerBindings> {
     };
   }
 
-  protected guardEgress(): Promise<void> {
-    return this.container.interceptOutboundHttp(
-      new URL(CONTAINER_TRANSFER_ORIGIN).hostname,
-      this.egress("BuildContainerEgress"),
-    );
+  protected async guardEgress(): Promise<void> {
+    const answers = this.egress("BuildContainerEgress");
+    for (const origin of [CONTAINER_TRANSFER_ORIGIN, EXTERNAL_HOST_GATEWAY])
+      await this.container.interceptOutboundHttp(
+        new URL(origin).hostname,
+        answers,
+      );
   }
 
   protected override ensureStarted(): Promise<void> {
@@ -100,7 +109,7 @@ export class BuildContainer extends ContainerObject<BuildContainerBindings> {
   }
 }
 
-/** What `BuildContainer` answers itself: a job reading its own stored files. */
+/** What `BuildContainer` answers itself: stored files and allowed hosts. */
 export class BuildContainerEgress extends WorkerEntrypoint<BuildContainerBindings> {
   override async fetch(request: Request): Promise<Response> {
     // The object of the container that asks, never one the request names.
@@ -108,6 +117,17 @@ export class BuildContainerEgress extends WorkerEntrypoint<BuildContainerBinding
       this.ctx as unknown as { props: ContainerEgressProps }
     ).props;
     const { BuildContainer: namespace, R2_BUCKET: bucket } = this.env;
+    if (isExternalHostGateway(request)) {
+      return answerExternalHostGateway(request, (asked) =>
+        answerContainerExternalHost(asked, {
+          containerId,
+          readSite: () =>
+            namespace.get(namespace.idFromString(containerId)).site(),
+          env: this.env as unknown as Record<string, unknown>,
+          waitUntil: (work) => this.ctx.waitUntil(work),
+        }),
+      );
+    }
     const answered = await answerContainerFileTransfer(request, {
       resolve: async (token, first, last) =>
         namespace

@@ -79,6 +79,7 @@ vi.mock("@/lib/storefront/dal/storefront-secret.dal", () => ({
           kind: row.kind,
           last4: row.last4,
           valueVersion: row.valueVersion,
+          previewReadable: false,
           updatedAt: row.updatedAt,
           updatedBy: { id: row.updatedBy, name: "Admin" },
         }));
@@ -167,11 +168,12 @@ const add = (name = "OPENAI_API_KEY", value = VALUE) =>
   });
 
 describe("storefront secrets server functions", () => {
-  it("exports exactly list, set and clear, all behind the secrets admin check", () => {
+  it("exports exactly list, set, clear and the preview switch, all behind the secrets admin check", () => {
     expect(Object.keys(fns).sort()).toEqual(
       [
         "clearStorefrontSecretFn",
         "listStorefrontSecretsFn",
+        "setSecretPreviewReadableFn",
         "setStorefrontSecretFn",
       ].sort(),
     );

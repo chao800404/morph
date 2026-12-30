@@ -1,6 +1,7 @@
 import { hasAstroConfig } from "../theme-source-runtime-contract";
 import { assertThemePrerenderArtifacts } from "../compiler/theme-prerender";
 import {
+  astroExternalHosts,
   astroPrerenderRecordsFailure,
   astroRefusedReadsFailure,
 } from "./astro-native-prerender";
@@ -62,7 +63,32 @@ export const astroFramework: ThemeFrameworkAdapter = {
       routeRegistry: THEME_FRAMEWORK_ROUTES.astro,
       allowedPackages: nativeAstroAllowedPackages,
       plan: planNativeAstroBuild,
-      collect: collectNativeAstroArtifact,
+      async collect(outputs, nonce, files, collections) {
+        const artifact = await collectNativeAstroArtifact(
+          outputs,
+          nonce,
+          files,
+          collections,
+        );
+        const { read, refused } = await astroExternalHosts(outputs, nonce);
+        const added = {
+          ...(refused.length > 0
+            ? {
+                warnings: [
+                  ...(artifact.warnings ?? []),
+                  {
+                    message: `A page could not read ${refused.join(", ")} while it was built. An admin can allow a host in Settings > External hosts.`,
+                    code: "EXTERNAL_HOST_REFUSED",
+                  },
+                ],
+              }
+            : {}),
+          ...(read.length > 0
+            ? { metadata: { ...artifact.metadata, externalHosts: read } }
+            : {}),
+        };
+        return { ...artifact, ...added };
+      },
       artifactEntry: "runtime/server/entry.mjs",
       verifyArtifact({
         artifactPaths,

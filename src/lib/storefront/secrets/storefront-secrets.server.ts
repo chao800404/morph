@@ -6,9 +6,11 @@ import type {
 import {
   STOREFRONT_SECRET_MAX_PER_ENVIRONMENT,
   type ClearStorefrontSecretInput,
+  type SetSecretPreviewReadableInput,
   type SetStorefrontSecretInput,
 } from "@/lib/validations/storefront-secret";
 import { storefrontSecretDal } from "../dal/storefront-secret.dal";
+import { siteSecretPlaceholder } from "../external-hosts/site-secret-placeholder";
 import type { StorefrontSecretDTO } from "../dto/storefront-secret.dto";
 import {
   decryptSecretValue,
@@ -209,4 +211,76 @@ export function readSiteSecretVersions(
     names,
     SITE_KIND,
   );
+}
+
+/**
+ * The plaintext of these `site` secrets, for Morph's own request to a host an
+ * admin attached them to (external-host-egress.ts): put into that request's
+ * headers outside the container, and given to nothing else.
+ */
+export async function readSiteSecretsForHost(
+  storefrontId: string,
+  names: readonly string[],
+  deps: SecretServiceDeps = {},
+): Promise<Map<string, string>> {
+  const read = await readSiteSecretsForDeploy(
+    storefrontId,
+    "publish",
+    names,
+    deps,
+  );
+  return new Map([...read].map(([name, secret]) => [name, secret.value]));
+}
+
+/** Names the site's own process depends on; no secret takes their place. */
+const PROCESS_NAMES = /^(?:PATH|HOME|SHELL|TMPDIR|NODE_.*|LD_.*|NPM_.*)$/;
+
+/**
+ * The site's secrets as its code finds them in its environment outside the
+ * published Worker: a placeholder for each, which Morph's own requests turn
+ * into the value. In a preview (`values`), a secret an admin made readable
+ * there is the value itself; a build never holds one.
+ */
+export async function siteSecretEnvironment(
+  storefrontId: string,
+  options: Readonly<{ values: boolean }>,
+  deps: SecretServiceDeps = {},
+): Promise<Record<string, string>> {
+  const secrets = (await storefrontSecretDal.list(storefrontId, "publish"))
+    .filter((secret) => secret.kind === SITE_KIND)
+    .filter((secret) => !PROCESS_NAMES.test(secret.name));
+  const readable = options.values
+    ? await readSiteSecretsForDeploy(
+        storefrontId,
+        "publish",
+        secrets
+          .filter((secret) => secret.previewReadable)
+          .map((secret) => secret.name),
+        deps,
+      )
+    : new Map<string, SiteSecretForDeploy>();
+  return Object.fromEntries(
+    secrets.map(({ name }) => [
+      name,
+      readable.get(name)?.value ?? siteSecretPlaceholder(name),
+    ]),
+  );
+}
+
+/** Lets previews hand a site secret's value to the site's code, or stops it. */
+export async function setSiteSecretPreviewReadable(
+  args: {
+    storefrontId: string;
+    actorId: string;
+    input: SetSecretPreviewReadableInput;
+  },
+  deps: SecretServiceDeps = {},
+): Promise<void> {
+  await storefrontSecretDal.setPreviewReadable({
+    storefrontId: args.storefrontId,
+    environment: "publish",
+    actorId: args.actorId,
+    now: nowOf(deps),
+    ...args.input,
+  });
 }

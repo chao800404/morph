@@ -489,8 +489,13 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       const process = await session.startProcess(
         BUILD_PREVIEW_CONTAINER_COMMAND,
         {
-          // Nothing of Morph's environment: no credential, no binding.
-          env: { WRANGLER_SEND_METRICS: "false", NODE_ENV: "production" },
+          // Nothing of Morph's environment: no credential, no binding. The
+          // site's own secrets are as `siteEnv` gives them.
+          env: {
+            ...input.siteEnv,
+            WRANGLER_SEND_METRICS: "false",
+            NODE_ENV: "production",
+          },
         },
       );
       processId = process.id;

@@ -499,7 +499,7 @@ describe("an own-config Start Theme that declares the site's own resources", () 
     secrets: { required: ["ANTHROPIC_API_KEY"] },
   };
 
-  it("gives the preview Worker a local stand-in for each, never the author's ids or a secret", () => {
+  it("gives the preview Worker a local stand-in for each, never the author's ids", () => {
     const plan = withSite(SITE, [
       { path: "db/migrations/0001_auth.sql", content: "CREATE TABLE users (id TEXT);\n" },
     ]);
@@ -520,7 +520,8 @@ describe("an own-config Start Theme that declares the site's own resources", () 
     for (const authorValue of ["770e9aea", "owner-db", "f27b3d13", "owner-bucket", '"1001"']) {
       expect(source).not.toContain(authorValue);
     }
-    expect(wrangler).not.toHaveProperty("secrets");
+    // Names alone: what stands for their values comes from the process.
+    expect(wrangler.secrets).toEqual({ required: ["ANTHROPIC_API_KEY"] });
     expect(wrangler).not.toHaveProperty("account_id");
     // The D1 target's migrations are applied at the first request from the
     // directory the author's file names.

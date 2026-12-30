@@ -607,10 +607,12 @@ it("uses local stand-ins and the declared migration directory for Astro Wrangler
     }),
   }));
   const config = file(ASTRO_PREVIEW_WRANGLER_PATH)!;
-  expect(config).not.toMatch(/customer-|API_TOKEN/);
+  expect(config).not.toMatch(/customer-/);
   expect(JSON.parse(config)).toMatchObject({
     kv_namespaces: [{ binding: "CACHE" }], d1_databases: [{ binding: "DB" }],
     r2_buckets: [{ binding: "FILES" }],
+    // Its name alone: what stands for it comes from the dev server's process.
+    secrets: { required: ["API_TOKEN"] },
   });
   expect(file(ASTRO_PREVIEW_INTEGRATION_PATH)).toContain('"binding":"DB","directory":"sql"');
 });

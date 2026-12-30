@@ -50,11 +50,12 @@ afterEach(() => {
 });
 
 describe("starting a build container", () => {
-  it("gives it the network, and answers one host itself from before it starts", async () => {
+  it("gives it the network, and answers two hosts itself from before it starts", async () => {
     const { object, container } = setUp();
     await object.exec("true");
-    expect(container.asked.slice(0, 2)).toEqual([
+    expect(container.asked.slice(0, 3)).toEqual([
       'http files.morph.internal {"containerId":"object-1"}',
+      'http external.morph.internal {"containerId":"object-1"}',
       "start",
     ]);
     expect(container.starts[0]).toMatchObject({

@@ -15,6 +15,7 @@ const policy = (over: Partial<ExternalHostPolicy> = {}) => {
     isApproved: async (origin) => origin === "https://api.example.com",
     isOwnHost: (hostname) => hostname.endsWith("cms.example"),
     resolve: async () => ["93.184.215.14"],
+    secretsFor: async () => new Map(),
     fetch,
     ...over,
   };

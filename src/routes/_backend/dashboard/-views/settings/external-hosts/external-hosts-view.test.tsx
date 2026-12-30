@@ -16,7 +16,8 @@ const fns = vi.hoisted(() => ({
 vi.mock("@/server/settings/external-hosts.serverFn", () => fns);
 const { default: ExternalHostsView } = await import("./index");
 
-const answer = (hosts: object[]) => ({ success: true, data: { hosts } });
+const answer = (hosts: object[]) => ({ success: true, data: { hosts, secretNames: ["API_KEY", "OTHER_KEY"] },
+});
 const open = () =>
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -27,8 +28,8 @@ const open = () =>
 beforeEach(() => {
   fns.listExternalHosts.mockReset().mockResolvedValue(
     answer([
-      { origin: "https://api.example.com", status: "asked", version: 3 },
-      { origin: "https://cms.example.com", status: "approved", version: 2 },
+      { origin: "https://api.example.com", status: "asked", secretNames: [], version: 3 },
+      { origin: "https://cms.example.com", status: "approved", secretNames: ["API_KEY"], version: 2 },
     ]),
   );
   fns.changeExternalHost
@@ -84,6 +85,31 @@ it("allows a typed host, and keeps what was typed when it is refused", async () 
   fireEvent.change(input, { target: { value: "api.example.com" } });
   fireEvent.click(add);
   await waitFor(() => expect(input.value).toBe(""));
+});
+
+it("sends another secret to an allowed host, keeping the ones it has", async () => {
+  open();
+  await screen.findByText("API_KEY");
+  expect(
+    screen.queryByRole("button", { name: "Secrets for api.example.com" }),
+  ).toBeNull();
+  fireEvent.keyDown(
+    screen.getByRole("button", { name: "Secrets for cms.example.com" }),
+    { key: "Enter" },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitemcheckbox", { name: "OTHER_KEY" }),
+  );
+  await waitFor(() =>
+    expect(fns.changeExternalHost).toHaveBeenCalledWith({
+      data: {
+        host: "https://cms.example.com",
+        action: "secrets",
+        secretNames: ["API_KEY", "OTHER_KEY"],
+        expectedVersion: 2,
+      },
+    }),
+  );
 });
 
 it("says when the list cannot be read", async () => {

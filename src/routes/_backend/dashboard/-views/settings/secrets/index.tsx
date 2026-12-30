@@ -11,13 +11,18 @@ import {
 import { useInfoStore } from "@/routes/_backend/dashboard/-views/features/global-info/use-info-store";
 import { storefrontSecretQueries } from "@queries/storefront-secret.queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Eye, EyeOff } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   SECRET_KIND_LABELS,
   secretReplaceFormFields,
 } from "./config/secret-form-fields";
-import { clearSecretAction, replaceSecretAction } from "./secret-actions";
+import {
+  clearSecretAction,
+  previewReadableSecretAction,
+  replaceSecretAction,
+} from "./secret-actions";
 
 /**
  * Settings > 私密金鑰. Write-only: the list shows a name, its last four
@@ -56,6 +61,7 @@ export default function Secrets() {
             color={row.kind === "site" ? "blue" : "purple"}
           >
             {SECRET_KIND_LABELS[row.kind]}
+            {row.previewReadable ? " + previews" : ""}
           </StatusBadge>
         ),
       },
@@ -118,13 +124,38 @@ export default function Secrets() {
     },
     [invalidate, setInfoData, setInfoOpen],
   );
+  const previews = useCallback(
+    (row: StorefrontSecretDTO) => {
+      const readable = !row.previewReadable;
+      setInfoData({
+        title: readable ? "Let previews read it" : "Hide from previews",
+        description: readable
+          ? `In Live Preview and Build Preview the site's code, and every package it uses, will be able to read ${row.name}. Needed only when the code signs requests with it or checks its format; otherwise attach it to a host in External hosts.`
+          : `Previews started from now on give the site's code a placeholder for ${row.name}.`,
+        fields: [
+          { type: "hidden", name: "name", value: row.name },
+          { type: "hidden", name: "readable", value: String(readable) },
+          {
+            type: "hidden",
+            name: "expectedValueVersion",
+            value: String(row.valueVersion),
+          },
+        ],
+        action: previewReadableSecretAction,
+        confirmLabel: readable ? "Let previews read it" : "Hide",
+        onSuccess: invalidate,
+      });
+      setInfoOpen(true);
+    },
+    [invalidate, setInfoData, setInfoOpen],
+  );
   return (
     <div className="space-y-4">
       {/* The live site still runs older values of secrets it declares. */}
       <SiteSecretRedeployNotice />
       <DataTableCard
         label="Saved secrets"
-        description="Keys of other services that Morph or the site connects to, such as Google or Cloudflare, stored encrypted. They can only be written, replaced or cleared, and only the last 4 characters are shown. Previews never receive any secret."
+        description="Keys of other services that Morph or the site connects to, such as Google or Cloudflare, stored encrypted. They can only be written, replaced or cleared, and only the last 4 characters are shown. In previews the site's code sees a placeholder for each, unless you let it read the value."
         headerActions={<CollectionCreateButton slug="secrets" scope="settings" />}
         columns={columns}
         rows={rows}
@@ -140,6 +171,21 @@ export default function Secrets() {
             icon: editActionIcon,
             onSelect: () => replace(row),
           },
+          ...(row.kind === "site"
+            ? [
+                {
+                  label: row.previewReadable
+                    ? "Hide from previews"
+                    : "Let previews read it",
+                  icon: row.previewReadable ? (
+                    <EyeOff className="size-4" />
+                  ) : (
+                    <Eye className="size-4" />
+                  ),
+                  onSelect: () => previews(row),
+                },
+              ]
+            : []),
           {
             label: "Clear",
             icon: deleteActionIcon,

@@ -58,10 +58,35 @@ describe("secrets vault exposure", () => {
     expect(importersOf(importing("storefront-secrets\\.server"))).toEqual([
       "src/lib/google-insights/google-connection.server.ts",
       "src/lib/storefront/service/site-secret-deployment.server.ts",
+      "src/lib/storefront/service/theme-build-service.factory.ts",
       "src/lib/storefront/service/theme-worker-deployer.factory.ts",
+      "src/server/build-preview-request.ts",
+      "src/server/external-host-egress.ts",
       "src/server/settings/cloudflare-usage.serverFn.ts",
+      "src/server/settings/external-hosts.serverFn.ts",
       "src/server/storefront/storefront-secrets.serverFn.ts",
+      "src/server/storefront/storefront-theme-preview-server.serverFn.ts",
     ]);
+  });
+
+  it("only a request to a host outside the container is given values to carry", () => {
+    expect(importersOf(/\breadSiteSecretsForHost\b/)).toEqual([
+      "src/lib/storefront/secrets/storefront-secrets.server.ts",
+      "src/server/external-host-egress.ts",
+    ]);
+  });
+
+  it("only previews may be given the values an admin made readable; a build never", () => {
+    const users = importersOf(/siteSecretEnvironment\(/);
+    expect(users).toEqual([
+      "src/lib/storefront/secrets/storefront-secrets.server.ts",
+      "src/lib/storefront/service/theme-build-service.factory.ts",
+      "src/server/build-preview-request.ts",
+      "src/server/storefront/storefront-theme-preview-server.serverFn.ts",
+    ]);
+    expect(
+      FILES.find((file) => file.path === users[1])?.text,
+    ).toMatch(/siteSecretEnvironment\(storefrontId, \{ values: false \}\)/);
   });
 
   it("the secret-staleness check reads versions, never a value", () => {
@@ -121,7 +146,7 @@ describe("secrets vault exposure", () => {
 
   it("the DTO carries no value, ciphertext, IV or key version", () => {
     expect([...STOREFRONT_SECRET_DTO_KEYS].sort()).toEqual(
-      ["environment", "kind", "last4", "name", "updatedAt", "updatedBy", "valueVersion"],
+      ["environment", "kind", "last4", "name", "previewReadable", "updatedAt", "updatedBy", "valueVersion"],
     );
     const dto = toStorefrontSecretDTO({
       name: "A_KEY",
@@ -129,6 +154,7 @@ describe("secrets vault exposure", () => {
       kind: "site",
       last4: "1234",
       valueVersion: 1,
+      previewReadable: false,
       updatedAt: "2026-12-17T00:00:00.000Z",
       updatedBy: "u1",
       updatedByName: null,
