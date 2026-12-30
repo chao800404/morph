@@ -156,20 +156,39 @@ describe("checkPublishPages", () => {
 
   it("waits until the new version is the one answering", async () => {
     const asked: string[] = [];
-    const proof = [page(404), page(200), { status: 200, html: false }];
+    const proof = { status: 200, html: false };
+    const answers = [page(404), page(200), proof, proof, proof];
     const result = await checkPublishPages({
       paths: ["/"],
       proofPath: "/new.js",
       ports: {
         candidate: async (path) => {
           asked.push(path);
-          return path === "/new.js" ? proof.shift()! : page(500);
+          return path === "/new.js" ? answers.shift()! : page(500);
         },
         wait,
       },
     });
-    expect(asked.slice(0, 4)).toEqual(["/new.js", "/new.js", "/new.js", "/"]);
+    expect(asked).toEqual([...Array(5).fill("/new.js"), "/", "/"]);
     expect(result.failing).toHaveLength(1);
+  });
+
+  it("is not taken in by one answer while both versions still answer", async () => {
+    const proof: PageAnswer = { status: 200, html: false };
+    const missing = page(404);
+    const candidate = vi.fn(
+      version({
+        "/new": [proof, missing, proof, proof, missing, proof, proof, proof],
+        "/": page(500),
+      }),
+    );
+    const result = await checkPublishPages({
+      paths: ["/"],
+      proofPath: "/new",
+      ports: { candidate, live: version({}), wait },
+    });
+    expect(result.failing).toEqual([{ path: "/", status: 500 }]);
+    expect(candidate.mock.calls.filter(([path]) => path === "/new")).toHaveLength(8);
   });
 
   it("concludes nothing when the new version never arrives", async () => {

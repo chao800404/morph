@@ -10,6 +10,7 @@ import {
   arrivalProofPath,
   checkPublishPages,
   pagesToCheck,
+  VERSION_ARRIVAL_POLLS,
   type PageAnswer,
 } from "@/lib/storefront/service/publish-page-check";
 import {
@@ -28,7 +29,7 @@ type Refusal = { message: string; failingPages: readonly FailingPage[] };
 
 const PAGE_LIMIT_MS = 8_000;
 /** Publishing waits for this; past it the release goes live unchecked. */
-const CHECK_LIMIT_MS = 20_000;
+const CHECK_LIMIT_MS = 80_000;
 
 /**
  * Opens the pages of a release that is not in the database yet, in the
@@ -145,6 +146,7 @@ async function run(
     proofPath:
       versionProofPath ??
       arrivalProofPath(next.manifest, live?.manifest ?? null),
+    ...(versionProofPath ? { arrivalPolls: VERSION_ARRIVAL_POLLS } : {}),
     ports: {
       candidate: (path) =>
         open(runtime, secret, next, path, headers, unreleasedSource),

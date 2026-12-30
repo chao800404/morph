@@ -28,9 +28,16 @@ export type PublishPageCheckPorts = Readonly<{
 /** Each page is one server render, so a large site is sampled. */
 export const PUBLISH_CHECKED_PAGES_MAX = 8;
 const CONCURRENT_PAGES = 4;
-/** A new version takes up to a few seconds to reach where Core runs. */
 const ARRIVAL_POLL_MS = 400;
+/** A site's own file may never answer (a sign-in before it), so not for long. */
 const ARRIVAL_POLLS = 15;
+/**
+ * A version's own path always answers in the end. Measured on staging, a
+ * version mostly arrived within 6 s, and once took over a minute.
+ */
+export const VERSION_ARRIVAL_POLLS = 150;
+/** For seconds after it first answers, the live version still does at times. */
+const ARRIVALS_IN_A_ROW = 3;
 /** The same, when the build has no file that would show it. */
 const ARRIVAL_WAIT_MS = 3_000;
 const RETRY_WAIT_MS = 1_000;
@@ -136,6 +143,8 @@ export function arrivalProofPath(
 export async function checkPublishPages(args: {
   paths: readonly string[];
   proofPath: string | null;
+  /** How often to ask for `proofPath` before giving up. */
+  arrivalPolls?: number;
   ports: PublishPageCheckPorts;
 }): Promise<{ checked: boolean; failing: FailingPage[] }> {
   const { ports } = args;
@@ -143,7 +152,14 @@ export async function checkPublishPages(args: {
     ports.wait ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   if (args.paths.length === 0) return { checked: false, failing: [] };
-  if (!(await arrived(args.proofPath, ports, wait))) {
+  if (
+    !(await arrived(
+      args.proofPath,
+      args.arrivalPolls ?? ARRIVAL_POLLS,
+      ports,
+      wait,
+    ))
+  ) {
     return { checked: false, failing: [] };
   }
 
@@ -174,6 +190,7 @@ export async function checkPublishPages(args: {
 
 async function arrived(
   proofPath: string | null,
+  polls: number,
   ports: PublishPageCheckPorts,
   wait: (ms: number) => Promise<void>,
 ): Promise<boolean> {
@@ -181,10 +198,12 @@ async function arrived(
     await wait(ARRIVAL_WAIT_MS);
     return true;
   }
-  for (let poll = 0; poll < ARRIVAL_POLLS; poll += 1) {
+  let inARow = 0;
+  for (let poll = 0; poll < polls; poll += 1) {
     const answer = await ports.candidate(proofPath);
     // A site may answer an unknown address with a page of its own.
-    if (answer?.status === 200 && !answer.html) return true;
+    inARow = answer?.status === 200 && !answer.html ? inARow + 1 : 0;
+    if (inARow === ARRIVALS_IN_A_ROW) return true;
     await wait(ARRIVAL_POLL_MS);
   }
   return false;
