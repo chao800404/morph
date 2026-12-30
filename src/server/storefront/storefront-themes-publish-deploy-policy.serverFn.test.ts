@@ -52,6 +52,11 @@ const dal = vi.hoisted(() => ({
   publishTemplate: vi.fn(),
   restoreFailedPublish: vi.fn(),
 }));
+const pageCheck = vi.hoisted(() => ({
+  checkUnreleasedPages: vi.fn(),
+  checkFirstReleasePages: vi.fn(),
+}));
+vi.mock("./publish-page-check.server", () => pageCheck);
 const releaseDal = vi.hoisted(() => ({
   acquireDeploymentLease: vi.fn(async () => true),
   beginDeploymentSwitch: vi.fn(async () => true),
@@ -150,6 +155,15 @@ vi.mock("@/lib/storefront/service/theme-worker-deployer.factory", () => ({
             if (state.prepareOutcome === "fail") return refused;
             return {
               success: true,
+              openTrial: async () => {
+                state.order.push(`trial while ${state.active} is live`);
+                return {
+                  headers: { "x-trial": "1" },
+                  close: async () => {
+                    state.order.push("trial closed");
+                  },
+                };
+              },
               activate: async () => {
                 state.order.push(`activate for ${state.active}`);
                 return state.deployOutcome === "ok"
@@ -212,7 +226,7 @@ type Result = {
   reason?: string;
   message: string;
 };
-const publish = () =>
+const publish = (options: { allowFailingPages?: boolean } = {}) =>
   (
     publishStorefrontThemeTemplate as unknown as (args: {
       data: unknown;
@@ -225,6 +239,7 @@ const publish = () =>
       expectedDraftRevisionId: "00000000-0000-4000-8000-000000000004",
       expectedDraftGeneration: 1,
       expectedReleaseGeneration: 1,
+      ...options,
     },
   });
 const rollBack = (releaseId: string) =>
@@ -340,6 +355,8 @@ beforeEach(() => {
   state.r2Throws = false;
   state.uploads.length = 0;
   dal.publishTemplate.mockImplementation(fakePublishTemplate);
+  pageCheck.checkUnreleasedPages.mockResolvedValue(null);
+  pageCheck.checkFirstReleasePages.mockResolvedValue(null);
   dal.restoreFailedPublish.mockImplementation(
     async (args: { previousActiveReleaseId: string | null }) => {
       state.active = args.previousActiveReleaseId;
@@ -500,6 +517,7 @@ describe("a deployer that uploads ahead of the switch", () => {
     expect(result).toMatchObject({ success: true, message: "Theme published" });
     expect(state.order).toEqual([
       `upload while ${prior} is live`,
+      `trial while ${prior} is live`,
       `activate for ${state.active}`,
     ]);
     expect(state.active).not.toBe(prior);
@@ -565,6 +583,90 @@ describe("a deployer that uploads ahead of the switch", () => {
     state.content = "c3";
     expect(await publish()).toMatchObject({ success: true });
     expect(state.order).toEqual([]);
+  });
+});
+
+describe("a new version whose pages answer with a server error", () => {
+  const failingPages = [{ path: "/about", status: 500 }];
+  const refusal = { message: "refused", failingPages };
+  const live = () => {
+    state.deployerKind = "cloudflare-api";
+    state.content = "c2";
+    state.active = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: { ...LEGACY },
+    });
+    return state.active;
+  };
+
+  it("is refused beside the live release, which nothing touched", async () => {
+    const prior = live();
+    pageCheck.checkUnreleasedPages.mockResolvedValue(refusal);
+
+    const result = await publish();
+
+    expect(result).toMatchObject({
+      success: false,
+      error: "PUBLISH_PAGES_FAILING",
+      message: expect.stringContaining("/about (500)"),
+      details: { kind: "publish-failing-pages", pages: failingPages },
+    });
+    expect(pageCheck.checkUnreleasedPages).toHaveBeenCalledWith({
+      storefrontId: SF,
+      release: expect.objectContaining({
+        themeId: THEME,
+        themeBuildId: BUILD,
+        sourceRevisionId: "src",
+        contentPublicationId: null,
+      }),
+      headers: { "x-trial": "1" },
+    });
+    expect(state.order).toEqual([
+      `upload while ${prior} is live`,
+      `trial while ${prior} is live`,
+      "trial closed",
+    ]);
+    expect(state.active).toBe(prior);
+    expect(state.releases.size).toBe(1);
+    expect(dal.restoreFailedPublish).not.toHaveBeenCalled();
+    expect(releaseDal.releaseDeploymentLease).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes live unchecked when the author publishes anyway", async () => {
+    const prior = live();
+    pageCheck.checkUnreleasedPages.mockResolvedValue(refusal);
+    expect(await publish({ allowFailingPages: true })).toMatchObject({
+      success: true,
+    });
+    expect(pageCheck.checkUnreleasedPages).not.toHaveBeenCalled();
+    expect(state.active).not.toBe(prior);
+  });
+
+  it("puts a site back to unpublished when it is its first release", async () => {
+    state.deployerKind = "cloudflare-api";
+    pageCheck.checkFirstReleasePages.mockResolvedValue(refusal);
+
+    expect(await publish()).toMatchObject({
+      success: false,
+      error: "PUBLISH_PAGES_FAILING",
+      details: { pages: failingPages },
+    });
+    expect(state.active).toBeNull();
+    expect(dal.restoreFailedPublish).toHaveBeenCalledTimes(1);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+
+  it("does not hold up a rollback", async () => {
+    const target = live();
+    state.active = addRelease({
+      themeBuildId: BUILD,
+      content: "c2",
+      metadata: null,
+    });
+    expect(await rollBack(target)).toMatchObject({ success: true });
+    expect(pageCheck.checkUnreleasedPages).not.toHaveBeenCalled();
+    expect(pageCheck.checkFirstReleasePages).not.toHaveBeenCalled();
   });
 });
 

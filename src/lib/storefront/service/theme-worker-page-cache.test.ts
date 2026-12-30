@@ -29,6 +29,7 @@ async function call(
   transport: "service-binding" | "dispatch-namespace",
   request: Request,
   resolved: ResolvedStorefrontHost = live,
+  options: { uncached?: true } = {},
 ): Promise<Init | undefined> {
   let init: Init | undefined;
   const binding = {
@@ -41,7 +42,7 @@ async function call(
     transport === "service-binding"
       ? new ServiceBindingThemeRuntime(() => ({ ok: true, binding }))
       : new DispatchNamespaceThemeRuntime({ get: () => binding });
-  const result = await runtime.handle({ request, resolved });
+  const result = await runtime.handle({ request, resolved, ...options });
   expect(result.success).toBe(true);
   return init;
 }
@@ -84,6 +85,12 @@ describe.each(["service-binding", "dispatch-namespace"] as const)(
       ["a range", { range: "bytes=0-1" }],
     ])("skips it for a request with %s", async (_name, headers) => {
       expect(await call(transport, get("/", headers))).toEqual({
+        cache: "no-store",
+      });
+    });
+
+    it("skips it when Core asks what the Worker does now", async () => {
+      expect(await call(transport, get(), live, { uncached: true })).toEqual({
         cache: "no-store",
       });
     });

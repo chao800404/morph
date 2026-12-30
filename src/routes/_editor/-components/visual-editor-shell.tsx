@@ -1,3 +1,4 @@
+import { PUBLISH_PAGES_FAILING } from "@/lib/storefront/publish-failing-pages";
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
 import { incompleteBuildNotes, takeNewBuildNotes } from "./build-notes";
 import { IsolatedPreviewFrame } from "./isolated-preview-frame";
@@ -2592,6 +2593,10 @@ export function VisualEditorShell({
   const confirmSiteMigrationsRef = useRef<(token: string) => Promise<void>>(
     async () => {},
   );
+  /** Set with it too: publishes again although pages of the version fail. */
+  const publishFailingPagesRef = useRef<
+    (confirmDestructiveSiteMigrations?: string) => Promise<void>
+  >(async () => {});
   const publishMutation = useMutation({
     mutationFn: (variables: {
       templateId: string;
@@ -2603,6 +2608,7 @@ export function VisualEditorShell({
       expectedReleaseGeneration: number;
       expectedSharedLayoutRevisionId: string | null;
       confirmDestructiveSiteMigrations?: string;
+      allowFailingPages?: boolean;
     }) => {
       if (!activeTemplate) throw new Error("No active template");
       return sendEditorWrite(
@@ -2628,6 +2634,9 @@ export function VisualEditorShell({
                       variables.confirmDestructiveSiteMigrations,
                   }
                 : {}),
+              ...(variables.allowFailingPages
+                ? { allowFailingPages: true }
+                : {}),
             },
           }),
       );
@@ -2638,6 +2647,21 @@ export function VisualEditorShell({
         if (confirmRequest) {
           // The owner decides, with each statement in front of them.
           setSiteMigrationConfirm(confirmRequest);
+        } else if (result.error === PUBLISH_PAGES_FAILING) {
+          // A page may fail for a reason of its own, such as a service that
+          // is not set up yet; whether that may go live is the author's call.
+          toast.error(result.message, {
+            id: "publish-failing-pages",
+            duration: Infinity,
+            closeButton: true,
+            action: {
+              label: "Publish anyway",
+              onClick: () =>
+                void publishFailingPagesRef.current(
+                  variables.confirmDestructiveSiteMigrations,
+                ),
+            },
+          });
         } else if (result.error === PUBLISH_HIDE_REBUILD_REQUIRED) {
           // The build predates Morph's hide guard (M3). Rebuilding is the
           // author's call, made here with its reason in front of them; a
@@ -14289,6 +14313,8 @@ export function VisualEditorShell({
         rebuild?: boolean;
         /** The owner's confirmation token for destructive site migrations. */
         confirmDestructiveSiteMigrations?: string;
+        /** The author saw which pages fail and publishes all the same. */
+        allowFailingPages?: boolean;
       }> = {},
     ) => {
       lastPublishNoteRef.current = note;
@@ -14657,6 +14683,7 @@ export function VisualEditorShell({
           sealedScope.expectedSharedLayoutRevisionId,
         confirmDestructiveSiteMigrations:
           options.confirmDestructiveSiteMigrations,
+        allowFailingPages: options.allowFailingPages,
       });
     },
     [
@@ -14692,6 +14719,15 @@ export function VisualEditorShell({
     const scope = lastPublishScopeRef.current;
     if (!scope) return;
     await handlePublish(scope, lastPublishNoteRef.current, { rebuild: true });
+  };
+
+  publishFailingPagesRef.current = async (confirmDestructiveSiteMigrations) => {
+    const scope = lastPublishScopeRef.current;
+    if (!scope) return;
+    await handlePublish(scope, lastPublishNoteRef.current, {
+      confirmDestructiveSiteMigrations,
+      allowFailingPages: true,
+    });
   };
 
   confirmSiteMigrationsRef.current = async (token: string) => {

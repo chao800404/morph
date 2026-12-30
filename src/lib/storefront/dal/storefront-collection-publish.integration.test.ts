@@ -1615,6 +1615,27 @@ describe("rollback and collection items", () => {
       cases: [{ slug: "a", data: { title: "T-a" } }],
     });
 
+    // A publish opens its pages before the release is written: the signed
+    // context names the source. A written release is read as written.
+    const unreleased = (releaseId: string, publicationId: string) =>
+      storefrontThemeBuildDal.readReleaseCollections({
+        storefrontId: site.storefrontId,
+        releaseId,
+        publicationId,
+        unreleasedSource: {
+          themeId: site.themeId,
+          sourceRevisionId: site.sourceRevisionId,
+        },
+        ...withRevisions(site.storefrontId),
+      });
+    expect(await unreleased(randomUUID(), releaseB.publicationId)).toEqual(
+      await read(releaseB),
+    );
+    expect(await unreleased(randomUUID(), randomUUID())).toBeNull();
+    expect(
+      await unreleased(releaseA.releaseId, releaseB.publicationId),
+    ).toBeNull();
+
     // A Build Preview reads a publication by a build's own source revision.
     const buildCollections = (storefrontId: string, publicationId: string) =>
       storefrontThemeBuildDal.readBuildCollections({

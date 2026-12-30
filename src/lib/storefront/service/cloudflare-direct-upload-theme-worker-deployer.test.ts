@@ -1562,6 +1562,50 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     }
   });
 
+  it("lets a version be tried beside the live one, which keeps every visitor", async () => {
+    const serverBytes = toBytes("export default {};");
+    const cf = createStatefulMockCloudflare();
+    cf.state.serviceCreated = true;
+    cf.state.deployments = [
+      { versions: [{ version_id: "ver-live", percentage: 100 }] },
+    ];
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+    });
+    const prepared = await new CloudflareDirectUploadThemeWorkerDeployer({
+      r2Bucket: bucket,
+      credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+      fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+    }).prepare({
+      plan: { ...makePlan(), assets: [] },
+      manifest: makeManifest("bld-1", [
+        { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      ]),
+      artifactPrefix: PREFIX,
+      storefrontId: "sf-1",
+      releaseId: "rel-1",
+      themeBuildId: "bld-1",
+    });
+    if (!prepared.success) throw new Error(prepared.message);
+
+    const trial = await prepared.openTrial!();
+    const opened = cf.state.deployments[0]!.versions;
+    expect(opened[0]).toEqual({ version_id: "ver-live", percentage: 100 });
+    expect(opened[1]!.percentage).toBe(0);
+    expect(trial!.headers).toEqual({
+      "Cloudflare-Workers-Version-Overrides": `morph-theme-sf-1="${opened[1]!.version_id}"`,
+    });
+
+    await trial!.close();
+    expect(cf.state.deployments[0]!.versions).toEqual([
+      { version_id: "ver-live", percentage: 100 },
+    ]);
+    expect((await prepared.activate()).success).toBe(true);
+    expect(cf.state.deployments[0]!.versions).toEqual([
+      { version_id: opened[1]!.version_id, percentage: 100 },
+    ]);
+  });
+
   it("puts the first deploy's stub, which serves at once, only after the switch begins", async () => {
     const serverBytes = toBytes("export default {};");
     const appBytes = toBytes("console.log('first');");

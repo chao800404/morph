@@ -150,7 +150,9 @@ export class ServiceBindingThemeRuntime implements ThemeRuntime {
       }
       const response = await binding.fetch(
         forwarded,
-        themeWorkerCacheInit(forwarded, invocation.resolved),
+        invocation.uncached
+          ? { cache: "no-store" }
+          : themeWorkerCacheInit(forwarded, invocation.resolved),
       );
       if (!matching) return { success: true, response };
 
@@ -247,7 +249,9 @@ export class DispatchNamespaceThemeRuntime implements ThemeRuntime {
       );
       const response = await stub.fetch(
         forwarded,
-        themeWorkerCacheInit(forwarded, invocation.resolved),
+        invocation.uncached
+          ? { cache: "no-store" }
+          : themeWorkerCacheInit(forwarded, invocation.resolved),
       );
       return { success: true, response };
     } catch (error) {

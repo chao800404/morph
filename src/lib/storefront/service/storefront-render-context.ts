@@ -38,6 +38,17 @@ export type StorefrontRenderPin = Readonly<{
   hostname: string;
   releaseId: string;
   contentPublicationId: string | null;
+  /**
+   * Named only while a publish opens the pages of a release that is not in
+   * the database yet (`publish-page-check`): where its collections are
+   * declared, which is otherwise read from the release.
+   */
+  unreleasedSource?: UnreleasedSource;
+}>;
+
+export type UnreleasedSource = Readonly<{
+  themeId: string;
+  sourceRevisionId: string;
 }>;
 
 export type StorefrontRenderContextVerification =
@@ -54,6 +65,8 @@ type Payload = Readonly<{
   r: string;
   p: string | null;
   exp: number;
+  t?: string;
+  sr?: string;
 }>;
 
 async function hmacKey(secret: string): Promise<CryptoKey> {
@@ -114,6 +127,9 @@ function readPayload(bytes: Uint8Array<ArrayBuffer>): Payload | null {
     !isNonEmptyString(record.h) ||
     !isNonEmptyString(record.r) ||
     !(record.p === null || isNonEmptyString(record.p)) ||
+    (record.t === undefined) !== (record.sr === undefined) ||
+    (record.t !== undefined &&
+      !(isNonEmptyString(record.t) && isNonEmptyString(record.sr))) ||
     typeof record.exp !== "number" ||
     !Number.isSafeInteger(record.exp)
   ) {
@@ -135,6 +151,12 @@ export async function signStorefrontRenderContext(args: {
     r: args.pin.releaseId,
     p: args.pin.contentPublicationId,
     exp: args.now + STOREFRONT_RENDER_CONTEXT_TTL_MS,
+    ...(args.pin.unreleasedSource
+      ? {
+          t: args.pin.unreleasedSource.themeId,
+          sr: args.pin.unreleasedSource.sourceRevisionId,
+        }
+      : {}),
   };
   const encoded = base64Url(new TextEncoder().encode(JSON.stringify(payload)));
   const signature = await crypto.subtle.sign(
@@ -197,6 +219,14 @@ export async function verifyStorefrontRenderContext(args: {
       hostname: payload.h,
       releaseId: payload.r,
       contentPublicationId: payload.p,
+      ...(payload.t && payload.sr
+        ? {
+            unreleasedSource: {
+              themeId: payload.t,
+              sourceRevisionId: payload.sr,
+            },
+          }
+        : {}),
     },
   };
 }

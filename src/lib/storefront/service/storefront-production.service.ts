@@ -79,6 +79,7 @@ import {
   signStorefrontRenderContext,
   STOREFRONT_RENDER_CONTEXT_HEADER,
   verifyStorefrontRenderContext,
+  type UnreleasedSource,
 } from "./storefront-render-context";
 import type {
   ThemeRuntime,
@@ -504,6 +505,8 @@ export type StorefrontProductionServiceOptions = Readonly<{
       storefrontId: string;
       releaseId: string;
       publicationId: string | null;
+      /** From a verified render context only. */
+      unreleasedSource?: UnreleasedSource;
     }): Promise<StorefrontCollectionsContent | null>;
   }>;
   /** Required to serve published CMS media on the merchant hostname. */
@@ -1091,8 +1094,11 @@ export class StorefrontProductionService {
     // than read as the active release. A read without one — a browser's own
     // navigation fetch — is a new request, and gets the active release.
     const renderContext = request.headers.get(STOREFRONT_RENDER_CONTEXT_HEADER);
-    let pinned: { releaseId: string; publicationId: string | null } | null =
-      null;
+    let pinned: {
+      releaseId: string;
+      publicationId: string | null;
+      unreleasedSource?: UnreleasedSource;
+    } | null = null;
     if (renderContext !== null) {
       const secret = this.renderContextSecret();
       const verification = secret
@@ -1113,6 +1119,7 @@ export class StorefrontProductionService {
       pinned = {
         releaseId: verification.pin.releaseId,
         publicationId: verification.pin.contentPublicationId,
+        unreleasedSource: verification.pin.unreleasedSource,
       };
     }
 
@@ -1131,6 +1138,9 @@ export class StorefrontProductionService {
             storefrontId: resolved.storefrontId,
             releaseId,
             publicationId,
+            ...(pinned?.unreleasedSource
+              ? { unreleasedSource: pinned.unreleasedSource }
+              : {}),
           })
         : null;
       const answer = answerCollectionRead(
