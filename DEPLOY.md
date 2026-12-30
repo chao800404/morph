@@ -443,6 +443,28 @@ does more than upload a Worker, and each part can fail on its own:
   for the install. Without the binding nothing is installed ahead, and a
   publish installs as it did before.
 
+## The page check before a release goes live
+
+A publish that uploads a Theme Worker opens the site's home page and its other
+fixed pages (up to 8) in the new version first. A page that answers 5xx there
+and not in the live version refuses the publish, and the author may choose
+"Publish anyway". The check needs no setting:
+
+- A live site's new version is tried at 0% beside the live one
+  (`Cloudflare-Workers-Version-Overrides`), so no visitor is served by it. A
+  site's first release is checked right after it goes live, and the site goes
+  back to unpublished when it fails.
+- Nothing but a 5xx stops a publish: a page that times out, a version that has
+  not arrived where Core runs, or a check past 20 seconds lets it through, with
+  a warning in Core's log.
+- Not checked: pages with parameters, pages behind a sign-in, pages served
+  from sealed static HTML, a rollback, and a content-only publish that uploads
+  nothing. A Theme Worker's own D1 and R2 are the site's real ones, so a page
+  that writes when it is opened writes during the check as well.
+
+`pageCheckMs` in the `storefront.theme.publish.timings` line is the time it
+added.
+
 ## The .astro parser Workers
 
 Design mode reads an Astro Theme's `.astro` source through a separate parser

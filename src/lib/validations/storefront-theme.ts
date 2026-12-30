@@ -109,6 +109,8 @@ export const publishStorefrontThemeTemplateInputSchema =
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
+    /** The author publishes although pages of the new version fail. */
+    allowFailingPages: z.boolean().optional(),
   });
 
 export const prepareInitialStorefrontThemeTemplateDraftInputSchema =

@@ -213,6 +213,11 @@ export const storefrontThemeBuildDal = {
     releaseId: string;
     publicationId: string | null;
     /**
+     * The release's Theme source while a publish checks it before writing it
+     * to the database. A release that is there is read, whatever this says.
+     */
+    unreleasedSource?: { themeId: string; sourceRevisionId: string };
+    /**
      * The text of `src/morph/collections.ts` in the release's source
      * revision, through the revision store
      * (`ThemeRevisionStore.readRevisionTextFile`); null when the revision has
@@ -233,7 +238,7 @@ export const storefrontThemeBuildDal = {
         : null;
     }
     const db = await getDb();
-    const [release] = await db
+    const [stored] = await db
       .select({
         themeId: storefrontReleases.themeId,
         sourceRevisionId: storefrontReleases.sourceRevisionId,
@@ -248,6 +253,12 @@ export const storefrontThemeBuildDal = {
         ),
       )
       .limit(1);
+    const release =
+      stored ??
+      (data.unreleasedSource && {
+        ...data.unreleasedSource,
+        contentPublicationId: data.publicationId,
+      });
     if (!release || release.contentPublicationId !== data.publicationId) {
       return null;
     }

@@ -30,6 +30,15 @@ import {
   PUBLISH_SCOPE_CHANGED,
   storefrontThemeDal,
 } from "@/lib/storefront/dal/storefront-theme.dal";
+import {
+  failingPagesMessage,
+  PUBLISH_PAGES_FAILING,
+  type FailingPage,
+} from "@/lib/storefront/publish-failing-pages";
+import {
+  checkFirstReleasePages,
+  checkUnreleasedPages,
+} from "./publish-page-check.server";
 import { queueReleasePreviewCapture } from "./queue-release-preview-capture";
 import {
   storefrontDal,
@@ -721,6 +730,7 @@ type FailedPublishDeployment = Readonly<{
   siteMigration?: SiteMigrationRefusal;
   deploymentDrift?: boolean;
   nothingSwitched?: boolean;
+  failingPages?: readonly FailingPage[];
 }>;
 
 /** Thrown out of a publish's `stage`: nothing was written to D1. */
@@ -736,6 +746,13 @@ class PublishStageRefused extends Error {
  * (`nothingSwitched`) or could not be activated after the switch.
  */
 function publishDeploymentFailure(deployed: FailedPublishDeployment) {
+  if (deployed.failingPages && !deployed.deploymentDrift) {
+    console.warn("Publish refused, pages failing:", deployed.failingPages);
+    return fail(failingPagesMessage(deployed.failingPages), {
+      error: PUBLISH_PAGES_FAILING,
+      details: { kind: "publish-failing-pages", pages: deployed.failingPages },
+    });
+  }
   const siteMigrationRefusal = deployed.siteMigration;
   if (siteMigrationRefusal) {
     // Said with the file and D1 error, or with the statements that need the
@@ -780,7 +797,8 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
     // renders. Letting the ZodError escape the validator instead would
     // reach the browser as an opaque 500 with the reason stripped.
     if (!input.success) return input;
-    const { confirmDestructiveSiteMigrations, ...data } = input.data;
+    const { confirmDestructiveSiteMigrations, allowFailingPages, ...data } =
+      input.data;
     try {
       // The lease covers the whole sequence, not just the deploy.
       //
@@ -911,6 +929,18 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 // publish runs them; a rollback never does.
                 siteMigrations: (step) =>
                   timings.phase("siteMigrations", () => siteMigrations(step)),
+                ...(allowFailingPages
+                  ? {}
+                  : {
+                      checkPages: (trial) =>
+                        timings.phase("pageCheck", () =>
+                          checkUnreleasedPages({
+                            storefrontId: data.storefrontId,
+                            release: { ...target, themeId: data.themeId },
+                            headers: trial.headers,
+                          }),
+                        ),
+                    }),
                 lease,
               });
               if (!outcome.success) throw new PublishStageRefused(outcome);
@@ -1065,14 +1095,35 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     result.previousPublishedSourceRevisionId,
                   previousShell: result.previousShell,
                 }),
-              deploy: async (): Promise<ReleaseDeploymentOutcome> =>
-                staged.activate
-                  ? staged.activate()
-                  : {
-                      success: false,
-                      reason: "DEPLOY_FAILED",
-                      message: "No Theme Worker was made ready for this release.",
-                    },
+              deploy: async (): Promise<ReleaseDeploymentOutcome> => {
+                if (!staged.activate) {
+                  return {
+                    success: false,
+                    reason: "DEPLOY_FAILED",
+                    message: "No Theme Worker was made ready for this release.",
+                  };
+                }
+                const activated = await staged.activate();
+                // A first release has no live site beside which to try it, and
+                // no visitor to keep from it: its pages are opened now, and
+                // the site goes back to unpublished when they fail.
+                if (
+                  !activated.success ||
+                  allowFailingPages ||
+                  result.previousActiveReleaseId
+                ) {
+                  return activated;
+                }
+                const refused = await timings.phase("pageCheck", () =>
+                  checkFirstReleasePages({
+                    storefrontId: data.storefrontId,
+                    releaseId,
+                  }),
+                );
+                return refused
+                  ? { success: false, reason: "PAGES_FAILING", ...refused }
+                  : activated;
+              },
             }));
             if (!deployed.success) return publishDeploymentFailure(deployed);
 

@@ -441,6 +441,88 @@ describe("a deployer that uploads before it activates", () => {
     expect(order).toEqual(["prepare", "migrate:rel_new", "activate"]);
   });
 
+  describe("with a page check", () => {
+    const FAILING = {
+      message: "Not published: the page / (500)",
+      failingPages: [{ path: "/", status: 500 }],
+    };
+    const stage = async (
+      order: string[],
+      verdict: typeof FAILING | null,
+      trial: "open" | "refused" | "none" = "open",
+    ) => {
+      const deployer = stagingDeployer(order);
+      const prepare = deployer.prepare;
+      return stageReleaseArtifact({
+        release: RELEASE,
+        deployer: {
+          ...deployer,
+          prepare: vi.fn(async () => {
+            const prepared = await prepare();
+            return prepared.success && trial !== "none"
+              ? {
+                  ...prepared,
+                  openTrial: async () => {
+                    order.push("trial");
+                    if (trial === "refused") return null;
+                    return {
+                      headers: { version: "new" },
+                      close: async () => void order.push("close"),
+                    };
+                  },
+                }
+              : prepared;
+          }),
+        } as never,
+        r2Bucket: r2(),
+        ports: ports(),
+        lease: { beginSwitch: async () => void order.push("switch") },
+        siteMigrations: async () => {
+          order.push("migrate");
+          return { ok: true } as never;
+        },
+        checkPages: async ({ headers }) => {
+          order.push(`check:${headers.version}`);
+          return verdict;
+        },
+      });
+    };
+
+    it("asks the version that serves nobody, once its tables exist", async () => {
+      const order: string[] = [];
+      expect((await stage(order, null)).success).toBe(true);
+      // The trial changes the live script's deployment, so the lease is
+      // switching by then; the activation replaces it, so it is not closed.
+      expect(order).toEqual([
+        "prepare",
+        "switch",
+        "migrate",
+        "switch",
+        "trial",
+        "check:new",
+      ]);
+    });
+
+    it("takes a failing version off again and says which pages", async () => {
+      const order: string[] = [];
+      expect(await stage(order, FAILING)).toEqual({
+        success: false,
+        reason: "PAGES_FAILING",
+        ...FAILING,
+      });
+      expect(order.at(-1)).toBe("close");
+    });
+
+    it.each(["none", "refused"] as const)(
+      "publishes unchecked when a trial cannot be opened (%s)",
+      async (trial) => {
+        const order: string[] = [];
+        expect((await stage(order, FAILING, trial)).success).toBe(true);
+        expect(order).not.toContain("check:new");
+      },
+    );
+  });
+
   it("does not touch the site's database when the upload is refused", async () => {
     const order: string[] = [];
     const staged = await stageReleaseArtifact({

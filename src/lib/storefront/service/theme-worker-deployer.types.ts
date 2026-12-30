@@ -58,6 +58,13 @@ export type ThemeWorkerDeploymentResult =
       diagnostics?: readonly string[];
     };
 
+export type ThemeWorkerTrial = Readonly<{
+  /** Sent on a service binding request, it is answered by the new version. */
+  headers: Readonly<Record<string, string>>;
+  /** Takes the version off again. Not needed before `activate`. */
+  close(): Promise<void>;
+}>;
+
 /**
  * A build uploaded as a version of the Theme Worker that serves nobody yet.
  * `activate` makes it the live one; without it the upload changes nothing a
@@ -67,6 +74,12 @@ export type PreparedThemeWorkerDeployment =
   | Readonly<{
       success: true;
       activate(): Promise<ThemeWorkerDeploymentResult>;
+      /**
+       * Lets Core alone reach the version before it serves anyone. Null when
+       * there is no live version to put it beside, or it cannot be done; that
+       * is not a failed deployment. The caller holds the lease's switch.
+       */
+      openTrial?(): Promise<ThemeWorkerTrial | null>;
     }>
   | Extract<ThemeWorkerDeploymentResult, { success: false }>;
 

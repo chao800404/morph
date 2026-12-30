@@ -44,6 +44,7 @@ import type {
   ThemeWorkerDeploymentRequest,
   PreparedThemeWorkerDeployment,
   ThemeWorkerDeploymentResult,
+  ThemeWorkerTrial,
 } from "./theme-worker-deployer.types";
 import type {
   ThemeWorkerAsset,
@@ -1020,7 +1021,11 @@ export class CloudflareDirectUploadThemeWorkerDeployer
   ): Promise<PreparedThemeWorkerDeployment> {
     const uploaded = await this.upload(request);
     return uploaded.success
-      ? { success: true, activate: () => uploaded.activate({ justChecked: false }) }
+      ? {
+          success: true,
+          activate: () => uploaded.activate({ justChecked: false }),
+          openTrial: uploaded.openTrial,
+        }
       : uploaded;
   }
 
@@ -1031,6 +1036,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           /** The upload's own private-only check has only just passed. */
           justChecked: boolean;
         }): Promise<ThemeWorkerDeploymentResult>;
+        openTrial(): Promise<ThemeWorkerTrial | null>;
       }
     | Extract<ThemeWorkerDeploymentResult, { success: false }>
   > {
@@ -1544,6 +1550,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         { allowNotFound: true },
       );
       let isFirstDeploy = false;
+      let liveVersionId: string | null = null;
       if (priorDeployments === CF_NOT_FOUND) {
         isFirstDeploy = true;
       } else if (
@@ -1554,6 +1561,12 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       ) {
         if (priorDeployments.deployments.length === 0) {
           isFirstDeploy = true;
+        }
+        const live = priorDeployments.deployments[0]?.versions?.find(
+          (deployed) => deployed?.percentage === 100,
+        );
+        if (typeof live?.version_id === "string") {
+          liveVersionId = live.version_id;
         }
       } else {
         throw new DeployFailureError(
@@ -1856,22 +1869,50 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       const versionId = version.id;
       const uploadMs = Date.now() - startedAt;
 
+      const deployVersions = (
+        versions: { version_id: string; percentage: number }[],
+      ) =>
+        apiCall(`${scriptPath}/deployments`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ strategy: "percentage", versions }),
+        });
+
       return {
         success: true,
+        // At 0% no visitor is ever sent to it; only a request naming it is,
+        // and only Core can reach this Worker at all.
+        openTrial: async () => {
+          if (liveVersionId === null) return null;
+          const live = { version_id: liveVersionId, percentage: 100 };
+          try {
+            await enforcePrivateOnly();
+            await deployVersions([live, { version_id: versionId, percentage: 0 }]);
+          } catch (error) {
+            console.warn("Theme Worker trial not opened:", failed(error).message);
+            return null;
+          }
+          return {
+            headers: {
+              "Cloudflare-Workers-Version-Overrides": `${scriptName}="${versionId}"`,
+            },
+            close: async () => {
+              try {
+                await deployVersions([live]);
+              } catch (error) {
+                // Left at 0%: it still serves nobody.
+                console.warn("Theme Worker trial not closed:", failed(error).message);
+              }
+            },
+          };
+        },
         activate: async ({ justChecked }) => {
           const activateStart = Date.now();
           try {
             // Time has passed since the upload checked it: a site migration
             // and the release's own switch may lie between.
             if (!justChecked) await enforcePrivateOnly();
-            await apiCall(`${scriptPath}/deployments`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                strategy: "percentage",
-                versions: [{ version_id: versionId, percentage: 100 }],
-              }),
-            });
+            await deployVersions([{ version_id: versionId, percentage: 100 }]);
             const [deploymentId] = await Promise.all([
               verifyActiveDeployment(versionId),
               enforcePrivateOnly(),

@@ -103,6 +103,12 @@ export type ThemeRuntimeInvocation = Readonly<{
    * stay on this request's release. Absent when Core has no signing secret.
    */
   renderContext?: string;
+  /**
+   * Has the Theme Worker answer itself, neither reading nor filling its page
+   * cache: a publish asks what the version does now, and an answer from
+   * before the version arrived must not be kept as the new release's page.
+   */
+  uncached?: true;
 }>;
 
 /**

@@ -59,6 +59,19 @@ describe("the render context that pins one page render to its release", () => {
     expect(await verify(token)).toEqual({ ok: true, pin });
   });
 
+  it("names the source of a release a publish is still checking", async () => {
+    const pin = {
+      ...PIN,
+      unreleasedSource: { themeId: "th_1", sourceRevisionId: "src_1" },
+    };
+    const token = await signStorefrontRenderContext({
+      pin,
+      secret: SECRET,
+      now: NOW,
+    });
+    expect(await verify(token)).toEqual({ ok: true, pin });
+  });
+
   it("holds for the render's lifetime and not after it", async () => {
     const token = await signStorefrontRenderContext({
       pin: PIN,

@@ -22,7 +22,9 @@ import type {
   ThemeWorkerDeployer,
   ThemeWorkerDeploymentFailureReason,
   ThemeWorkerDeploymentRequest,
+  ThemeWorkerTrial,
 } from "./theme-worker-deployer.types";
+import type { FailingPage } from "../publish-failing-pages";
 import { deployerUploadsPlan } from "./theme-worker-deployer.types";
 import { readManifestSiteBindings } from "../site-bindings/site-binding-admission";
 import type {
@@ -84,6 +86,8 @@ export type ReleaseActivationFailureReason =
   | "PLAN_REJECTED"
   | "DEPLOY_FAILED"
   | "SITE_MIGRATION_REFUSED"
+  /** Pages answer with a server error in the version about to go live. */
+  | "PAGES_FAILING"
   | "ACTIVATION_CONFLICT"
   /** Another deployment holds, or took over, the storefront's lease. */
   | "DEPLOYMENT_BUSY";
@@ -472,7 +476,17 @@ export type ReleaseDeploymentOutcome =
       message: string;
       /** With SITE_MIGRATION_REFUSED: the file, error, bookmark or confirmation asked for. */
       siteMigration?: SiteMigrationRefusal;
+      /** With PAGES_FAILING. */
+      failingPages?: readonly FailingPage[];
     };
+
+/**
+ * Opens the new version's pages while it serves nobody (`publish-page-check`):
+ * null when they may go live.
+ */
+export type ReleasePageCheck = (
+  trial: Pick<ThemeWorkerTrial, "headers">,
+) => Promise<{ message: string; failingPages: readonly FailingPage[] } | null>;
 
 /**
  * The resources resolved for the bindings a release's build declares, or
@@ -633,6 +647,10 @@ function deployableBuild(
  * previous Worker keeps serving meanwhile, which is why site migrations must
  * stay backward compatible (plan §3e). A rollback never passes it: it rolls
  * back Worker code only, never a site's schema.
+ *
+ * `checkPages` is publish's alone too: it comes last, when the version has
+ * the tables it needs. A rollback is how a broken site is mended, and is
+ * never held up by it.
  */
 export async function stageReleaseArtifact(args: {
   release: DeployableRelease;
@@ -643,6 +661,7 @@ export async function stageReleaseArtifact(args: {
   >;
   r2Bucket?: R2BucketLike;
   siteMigrations?: ReleaseSiteMigrationStep;
+  checkPages?: ReleasePageCheck;
   /** The lease this runs under; its loss is thrown, not returned. */
   lease?: HeldDeploymentLease;
 }): Promise<StagedReleaseDeployment> {
@@ -666,6 +685,7 @@ async function stageDeployableRelease(args: {
   >;
   r2Bucket?: R2BucketLike;
   siteMigrations?: ReleaseSiteMigrationStep;
+  checkPages?: ReleasePageCheck;
   lease?: HeldDeploymentLease;
   provision: boolean;
 }): Promise<StagedReleaseDeployment> {
@@ -752,6 +772,7 @@ async function stageDeployableRelease(args: {
       : {}),
   };
   let activate = () => args.deployer.deploy(request);
+  let openTrial: (() => Promise<ThemeWorkerTrial | null>) | undefined;
   if (args.deployer.prepare) {
     let prepared: PreparedThemeWorkerDeployment;
     try {
@@ -770,6 +791,7 @@ async function stageDeployableRelease(args: {
       };
     }
     activate = prepared.activate;
+    openTrial = prepared.openTrial;
   }
 
   if (args.siteMigrations) {
@@ -803,6 +825,18 @@ async function stageDeployableRelease(args: {
         message: migrated.message,
         siteMigration: migrated,
       };
+    }
+  }
+
+  if (args.checkPages && openTrial) {
+    // A trial replaces the live script's deployment, so an owner that lost
+    // the lease must not open one.
+    await lease?.beginSwitch();
+    const trial = await openTrial();
+    const refused = trial && (await args.checkPages(trial));
+    if (refused) {
+      await trial.close();
+      return { success: false, reason: "PAGES_FAILING", ...refused };
     }
   }
 

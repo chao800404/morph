@@ -1,5 +1,6 @@
 import type { ZodType, z } from "zod";
 import type { PublishHiddenSectionsDetails } from "@/lib/storefront/publish-hidden-sections-details";
+import type { PublishFailingPagesDetails } from "@/lib/storefront/publish-failing-pages";
 import type { SiteMigrationFailureDetails } from "@/lib/storefront/site-bindings/site-d1-migrations";
 
 /**
@@ -24,7 +25,8 @@ export type FieldErrors = Record<string, string[]>;
  */
 export type ServerFailureDetails =
   | PublishHiddenSectionsDetails
-  | SiteMigrationFailureDetails;
+  | SiteMigrationFailureDetails
+  | PublishFailingPagesDetails;
 
 /**
  * The failure half is **not** generic.

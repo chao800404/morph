@@ -59,6 +59,8 @@ const EXPLANATIONS: Record<ReleaseDeploymentFailureCode, string> = {
     "the site sends mail from a domain that is not onboarded to Cloudflare Email Sending in this account",
   SITE_SECRET_MISSING:
     "a secret the site declares has no value; set it in Settings and publish again",
+  PAGES_FAILING:
+    "pages of the new version answer with a server error",
   SITE_MIGRATION_REFUSED: "the site's D1 migrations could not be applied",
   SITE_MIGRATION_DECLARATION_INVALID:
     "the build's D1 binding names a migrations directory outside the site",
