@@ -147,6 +147,50 @@ dataset = "cg_mcp_log"
     expect(withEnvVars.kind).toBe("pages-functions");
   });
 
+  it("deploys the project's own vars, observability and placement", async () => {
+    const project = (config: Record<string, unknown>) =>
+      detectPagesFunctionsProject([
+        { path: "functions/_middleware.js", content: "export const onRequest = ({ next }) => next();" },
+        {
+          path: "wrangler.jsonc",
+          content: JSON.stringify({
+            name: "site",
+            pages_build_output_dir: "./dist",
+            compatibility_date: "2026-09-06",
+            ...config,
+          }),
+        },
+      ]);
+    const detected = project({
+      vars: { GREETING: "top" },
+      observability: { enabled: true },
+      placement: { mode: "smart" },
+      env: { production: { vars: { GREETING: "production" } } },
+    });
+    if (detected.kind !== "pages-functions") throw new Error(JSON.stringify(detected));
+    const artifact = await collectPagesFunctionsArtifact(
+      new Map([
+        [PAGES_WORKER_BUNDLE_PATH, "export default {};"],
+        ["dist/index.html", "<h1>Home</h1>"],
+      ]) as never,
+      detected.metadata,
+      [],
+    );
+    const config = JSON.parse(
+      new TextDecoder().decode(
+        await artifact.files.get("runtime/server/wrangler.json")!.read(),
+      ),
+    );
+    expect(config).toMatchObject({
+      vars: { GREETING: "production" },
+      observability: { enabled: true },
+      placement: { mode: "smart" },
+    });
+    expect(config).not.toHaveProperty("env");
+
+    expect(project({ vars: "GREETING" }).kind).toBe("refused");
+  });
+
   it("recognizes explicit Access JWT verification as authenticated and honors src/morph.access.json", () => {
     const audit = auditPagesFunctionsSecurity(
       [
