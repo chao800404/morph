@@ -76,7 +76,7 @@ function draw(files: Record<string, string>) {
   };
   const Page = load("src/routes/index.tsx").default;
   const host = document.createElement("div");
-  document.body.append(host);
+  document.body.appendChild(host);
   act(() => createRoot(host).render(React.createElement(Page)));
   markComponentUses();
   return (selector: string, nth = 0) => {

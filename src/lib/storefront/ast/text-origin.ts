@@ -102,7 +102,7 @@ const isNode = (value: unknown): value is Node =>
   value !== null &&
   typeof (value as { type?: unknown }).type === "string";
 
-const isFunction = (node: Node | undefined): node is Node =>
+const isFunction = (node: Node | undefined): boolean =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression" ||
   node?.type === "FunctionDeclaration";
@@ -560,7 +560,7 @@ class Resolver {
       const row = this.drawnRow(fn, list, module, above);
       return this.step(rows, row ?? EACH);
     }
-    const use = this.usedAt(fn, module, above);
+    const use = this.usedAt(fn, above);
     return use && [use];
   }
 
@@ -593,7 +593,6 @@ class Resolver {
   /** The use of the component `fn` that drew the element. */
   private usedAt(
     fn: Node,
-    module: Module,
     above: RenderPath,
   ): Extract<Value, { kind: "use" }> | null {
     for (const [index, entry] of above.entries()) {

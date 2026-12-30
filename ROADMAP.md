@@ -52,7 +52,7 @@
 
 1. 預覽與建置只能連到管理員核准的外部網站。核准畫面、三條連線與密鑰的佔位做法見 [`docs/approved-external-hosts.md`](docs/approved-external-hosts.md)，尚未在真實 Cloudflare 驗證。
 2. Wrangler 的 `env` 區塊：Pages 專案使用 `env.production`，Workers 專案使用自己的 `build` 或 `deploy` 指令選的環境。兩者都沒說明、設定又不同時仍會拒絕，不替作者猜。Astro 的 `build.format` 三種設定都已支援。尚未在真實 Cloudflare 驗證。
-3. 編輯器還不能定位套件提供的元件，以及經程式改寫後才顯示的文字。
+3. 編輯器可以選取套件提供的元件（選到的是使用它的那一行），也能修改只有一個來源的文字：常數、清單的一列、資料檔，或元件使用處給的值。由多個值算出來的文字維持唯讀並標出行號。`.astro` 元件經 `Astro.props` 收到的文字、文字以外的計算屬性（例如圖片位址），以及 Vue、Svelte、Solid 島嶼內部的元素還不能這樣修改。尚未在真實 Cloudflare 驗證。
 4. 排程（cron）、佇列、log 目的地與 CPU 上限：會增加費用，先估價再決定。
 5. Durable Objects：有真實網站需要時才做。
 6. Start 網站直接從 `@morph/sdk` 讀取內容、或使用自己的 root 時，隱藏區塊仍會拒絕。
