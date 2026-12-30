@@ -9,17 +9,20 @@ import {
 
 const LIMIT_MS = 10_000;
 
-function state(): CapturePageState {
-  return (globalThis as unknown as Record<string, () => CapturePageState>)[
-    CAPTURE_STATE_GLOBAL
-  ]();
+function state(scripts = 0, others = 0): CapturePageState {
+  return (
+    globalThis as unknown as Record<
+      string,
+      (scripts: number, others: number) => CapturePageState
+    >
+  )[CAPTURE_STATE_GLOBAL](scripts, others);
 }
 
 /** Runs the script in this page; the global is per document in a browser. */
 function start(): void {
   const source = captureSettleScript(LIMIT_MS).replace(
-    "value: () =>",
-    "configurable: true, value: () =>",
+    "value: (",
+    "configurable: true, value: (",
   );
   new Function(source)();
 }
@@ -135,6 +138,67 @@ describe("captureSettleScript", () => {
       await vi.advanceTimersByTimeAsync(200);
     }
     expect(state().ready).toBe(true);
+  });
+
+  /** A canvas on the first screen that got the context it asked for. */
+  const canvas = (top = 0) => {
+    const element = document.createElement("canvas");
+    element.getBoundingClientRect = () =>
+      image(true, top).getBoundingClientRect() as DOMRect;
+    element.getContext("webgl2");
+    return element;
+  };
+
+  /** Asked every 250 ms, as the capture does. */
+  const poll = async (ms: number, scripts: number, others: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+      state(scripts, others);
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    return state(scripts, others).ready;
+  };
+
+  describe("with a canvas", () => {
+    beforeEach(() => {
+      HTMLCanvasElement.prototype.getContext = (() => ({})) as never;
+    });
+
+    it("waits for a model that is still downloading", async () => {
+      start();
+      canvas();
+      expect(await poll(5_000, 0, 1)).toBe(false);
+      expect(await poll(1_500, 0, 0)).toBe(false);
+      expect(await poll(750, 0, 0)).toBe(true);
+    });
+
+    it("does not wait for downloads when the canvas is below the first screen", async () => {
+      start();
+      canvas(50_000);
+      expect(await poll(1_500, 0, 1)).toBe(true);
+    });
+
+    it("waits while geometry and textures are still being uploaded", async () => {
+      class Context {
+        bufferData() {
+          return "uploaded";
+        }
+      }
+      vi.stubGlobal("WebGL2RenderingContext", Context);
+      start();
+      canvas();
+      for (let part = 0; part < 4; part++) {
+        expect(new Context().bufferData()).toBe("uploaded");
+        expect(await poll(1_500, 0, 0)).toBe(false);
+      }
+      expect(await poll(1_000, 0, 0)).toBe(true);
+      vi.unstubAllGlobals();
+    });
+  });
+
+  it("waits for a script still loading, not for a request left open", async () => {
+    start();
+    expect(await poll(3_000, 1, 0)).toBe(false);
+    expect(await poll(1_250, 0, 1)).toBe(true);
   });
 
   it("reports a page that asked for WebGL and got none", () => {

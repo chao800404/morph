@@ -27,6 +27,8 @@ function fakeBrowser(options: {
   states?: (CapturePageState | "navigating")[];
   refuse?: string;
   silentOn?: string;
+  /** Sent by the page once it is opened. */
+  events?: { method: string; params: object }[];
 }) {
   const sent: Sent[] = [];
   const states = [...(options.states ?? [])];
@@ -62,6 +64,18 @@ function fakeBrowser(options: {
             },
           });
         }
+        case "Page.navigate":
+          for (const event of options.events ?? []) {
+            queueMicrotask(() =>
+              receive({
+                data: JSON.stringify({
+                  ...event,
+                  sessionId: command.sessionId,
+                }),
+              }),
+            );
+          }
+          return reply({ result: {} });
         case "Page.captureScreenshot":
           return reply({ result: { data: btoa(options.picture) } });
         default:
@@ -179,6 +193,38 @@ describe("BrowserRunScreenshotter", () => {
     expect(
       methods.indexOf("Page.addScriptToEvaluateOnNewDocument"),
     ).toBeLessThan(methods.indexOf("Page.navigate"));
+  });
+
+  it("tells the page which of its downloads are still open", async () => {
+    const asked = (requestId: string, type: string) => ({
+      method: "Network.requestWillBeSent",
+      params: { requestId, type },
+    });
+    const browser = fakeBrowser({
+      picture: "",
+      events: [
+        asked("script", "Script"),
+        asked("model", "Fetch"),
+        asked("texture", "Image"),
+        asked("chat", "WebSocket"),
+        asked("done", "Fetch"),
+        { method: "Network.loadingFinished", params: { requestId: "done" } },
+        asked("lost", "Script"),
+        { method: "Network.loadingFailed", params: { requestId: "lost" } },
+      ],
+    });
+
+    await new BrowserRunScreenshotter({
+      connect: async () => browser.socket,
+    }).capture({ ...REQUEST, viewports: [VIEWPORTS[0]] });
+
+    expect(
+      browser.sent.find(({ method }) => method === "Runtime.evaluate")?.params
+        .expression,
+    ).toBe("globalThis.__morphCaptureState?.(1, 2)");
+    expect(browser.methods().indexOf("Network.enable")).toBeLessThan(
+      browser.methods().indexOf("Page.navigate"),
+    );
   });
 
   it("photographs a 3D page again where there is WebGL", async () => {

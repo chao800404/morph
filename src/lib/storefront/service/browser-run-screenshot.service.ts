@@ -35,6 +35,15 @@ const STANDARD = { lab: false, settleMs: 15_000, sessionMs: 45_000 } as const;
 /** WebGL is drawn by the CPU there, so a 3D page needs longer to settle. */
 const WEBGL = { lab: true, settleMs: 25_000, sessionMs: 70_000 } as const;
 
+/** Requests that stay open by design say nothing about a page being ready. */
+const NEVER_AWAITED = new Set([
+  "WebSocket",
+  "EventSource",
+  "Media",
+  "Ping",
+  "Preflight",
+]);
+
 type Session = typeof STANDARD | typeof WEBGL;
 
 const ENDPOINT = "https://api.cloudflare.com/client/v4/accounts";
@@ -124,7 +133,17 @@ export class BrowserRunScreenshotter implements ThemeScreenshotter {
     const page = <T>(method: string, params: Record<string, unknown> = {}) =>
       browser.send<T>(method, params, sessionId);
 
+    const downloads = new Map<string, string>();
+    browser.onEvent(sessionId, (method, { requestId, type }) => {
+      if (method === "Network.requestWillBeSent") {
+        if (!NEVER_AWAITED.has(type ?? "")) downloads.set(requestId, type ?? "");
+      } else if (/^Network\.loading(Finished|Failed)$/.test(method)) {
+        downloads.delete(requestId);
+      }
+    });
+
     await page("Page.enable");
+    await page("Network.enable");
     await page("Emulation.setDeviceMetricsOverride", {
       width: viewport.width,
       height: viewport.height,
@@ -143,7 +162,7 @@ export class BrowserRunScreenshotter implements ThemeScreenshotter {
     });
     if (errorText) throw new Error(`The page did not open: ${errorText}`);
 
-    const state = await this.settled(page);
+    const state = await this.settled(page, downloads);
     // A failing page would otherwise be stored as what the release looks like.
     if (state.status >= 400) {
       throw new Error(`The page answered ${state.status}`);
@@ -170,12 +189,16 @@ export class BrowserRunScreenshotter implements ThemeScreenshotter {
   /** Polled, so a page that redirects itself is simply asked again. */
   private async settled(
     page: <T>(method: string, params?: Record<string, unknown>) => Promise<T>,
+    downloads: ReadonlyMap<string, string>,
   ): Promise<CapturePageState> {
     for (;;) {
+      const scripts = [...downloads.values()].filter(
+        (type) => type === "Script",
+      ).length;
       const answer = await page<{ result?: { value?: CapturePageState } }>(
         "Runtime.evaluate",
         {
-          expression: `globalThis.${CAPTURE_STATE_GLOBAL}?.()`,
+          expression: `globalThis.${CAPTURE_STATE_GLOBAL}?.(${scripts}, ${downloads.size - scripts})`,
           returnByValue: true,
         },
       ).catch((error: unknown) => {
@@ -189,6 +212,11 @@ export class BrowserRunScreenshotter implements ThemeScreenshotter {
   }
 }
 
+type PageEventListener = (
+  method: string,
+  params: { requestId: string; type?: string },
+) => void;
+
 /** The browser refused one command; the connection itself still works. */
 class CdpCommandError extends Error {}
 
@@ -200,6 +228,7 @@ class CdpConnection {
     number,
     { resolve: (value: never) => void; reject: (error: Error) => void }
   >();
+  private readonly listeners = new Map<string, PageEventListener>();
   private readonly deadline: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -232,6 +261,11 @@ class CdpConnection {
     });
   }
 
+  /** What one page reports by itself, such as its requests. */
+  onEvent(sessionId: string, listener: PageEventListener): void {
+    this.listeners.set(sessionId, listener);
+  }
+
   /** Runs one task at a time, in the order asked. */
   inTurn<T>(task: () => Promise<T>): Promise<T> {
     const result = this.turn.then(task);
@@ -259,7 +293,14 @@ class CdpConnection {
       id?: number;
       result?: unknown;
       error?: { message?: string };
+      method?: string;
+      params?: { requestId: string; type?: string };
+      sessionId?: string;
     };
+    if (message.method && message.params && message.sessionId) {
+      this.listeners.get(message.sessionId)?.(message.method, message.params);
+      return;
+    }
     const waiter = message.id ? this.waiting.get(message.id) : undefined;
     if (!waiter) return;
     this.waiting.delete(message.id!);
