@@ -198,6 +198,36 @@ export const copy = (lang) => tables[lang];`,
     ).toEqual([["text Two"]]);
     expect(levels([])).toEqual([]);
   });
+
+  it("are of none where another use may be given the same text by code", () => {
+    const levels = (other: Partial<AstroComponentUse>) =>
+      astroComponentLevels({
+        path: "src/ui/Hero.astro",
+        start: 0,
+        read: readAstro,
+        uses: new Map([
+          [
+            "src/pages/index.astro",
+            [
+              use("Hero", 5, { title: literal("One", 10) }),
+              { ...use("Hero", 40, { title: literal("Two", 50) }), ...other },
+            ],
+          ],
+        ]),
+        origins: [
+          {
+            path: "src/pages/index.astro",
+            start: 10,
+            end: 11,
+            value: "One",
+            kind: "attribute",
+          },
+        ],
+      }).length;
+    expect(levels({})).toBe(1);
+    expect(levels({ props: {}, spread: true })).toBe(0);
+    expect(levels({ props: { title: null } })).toBe(0);
+  });
 });
 
 describe("the rows of a list in the source", () => {

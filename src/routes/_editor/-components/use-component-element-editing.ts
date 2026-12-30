@@ -125,6 +125,7 @@ export function useComponentElementEditing(input: {
             ),
           })
         : null,
+    drawn: (from) => contents.get(from),
     readSource,
     commit: input.commit,
     onEditComputed,

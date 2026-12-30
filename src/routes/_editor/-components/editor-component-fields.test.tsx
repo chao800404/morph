@@ -88,7 +88,7 @@ function setup(): EditorComponentFieldsValue {
     ],
     origins: "text" in title && title.text.origin ? [title.text.origin] : [],
     pictures: [],
-    pictureOf: () => null,
+    pictureOf: () => ({ path: null, shared: false }),
     onEdit: vi.fn(),
     onOpen: vi.fn(),
   };

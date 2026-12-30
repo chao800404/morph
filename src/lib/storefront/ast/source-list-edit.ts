@@ -55,36 +55,49 @@ export function isPlainSourceList(source: string, list: SourceList): boolean {
 function copyOf(source: string, row: Node, list: SourceList, rows: Node[]) {
   const text = source.slice(list.start + row.start, list.start + row.end);
   if (row.type !== "ObjectExpression") return text;
-  const named = (of: Node) =>
-    (of.properties ?? []).find(
-      ({ type, key, value }: Node) =>
+  const names = (of: Node) =>
+    ((of.properties ?? []) as Node[]).filter(
+      ({ type, key, value }) =>
         type === "ObjectProperty" &&
         /^(?:id|key|slug)$/.test(key.name ?? key.value ?? "") &&
         /^(?:String|Numeric)Literal$/.test(value.type),
-    )?.value as Node | undefined;
-  const held = named(row);
-  if (!held) return text;
-  const taken = new Set(rows.map((other) => named(other)?.value));
-  let next: string | number;
-  if (held.type === "NumericLiteral") {
-    next = Math.max(...[...taken].map((value) => Number(value) || 0)) + 1;
-  } else {
-    let count = 2;
-    while (taken.has(`${held.value}-${count}`)) count += 1;
-    next = `${held.value}-${count}`;
+    );
+  const nameOf = ({ key }: Node): string => key.name ?? key.value;
+  let copy = text;
+  // The last first: a longer name moves what comes after it.
+  for (const property of names(row).reverse()) {
+    const held = property.value as Node;
+    const taken = new Set(
+      rows.flatMap((other) =>
+        names(other)
+          .filter((entry) => nameOf(entry) === nameOf(property))
+          .map(({ value }) => value.value),
+      ),
+    );
+    let next: string | number;
+    if (held.type === "NumericLiteral") {
+      next = Math.max(...[...taken].map((value) => Number(value) || 0)) + 1;
+    } else {
+      let count = 2;
+      while (taken.has(`${held.value}-${count}`)) count += 1;
+      next = `${held.value}-${count}`;
+    }
+    const quote = text[held.start - row.start]!;
+    const written =
+      typeof next === "number"
+        ? String(next)
+        : `${quote}${JSON.stringify(next)
+            .slice(1, -1)
+            .replaceAll(
+              quote === '"' ? "\u0000" : quote,
+              `\\${quote}`,
+            )}${quote}`;
+    copy =
+      copy.slice(0, held.start - row.start) +
+      written +
+      copy.slice(held.end - row.start);
   }
-  const quote = text[held.start - row.start]!;
-  const written =
-    typeof next === "number"
-      ? String(next)
-      : `${quote}${JSON.stringify(next)
-          .slice(1, -1)
-          .replaceAll(quote === '"' ? "\u0000" : quote, `\\${quote}`)}${quote}`;
-  return (
-    text.slice(0, held.start - row.start) +
-    written +
-    text.slice(held.end - row.start)
-  );
+  return copy;
 }
 
 /** `source` with the list changed; null when that cannot be done safely. */

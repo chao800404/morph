@@ -177,6 +177,8 @@ function Field({
     );
   }
   const place = `${fileOf(field.path)}:${field.line}`;
+  const picture =
+    field.kind === "picture" ? value.pictureOf(field.picture) : null;
   return (
     <div
       ref={ref}
@@ -189,16 +191,30 @@ function Field({
           <PictureSelect
             label={field.label}
             specifier={field.picture.specifier}
-            current={value.pictureOf(field.picture)}
+            current={picture?.path ?? null}
             pictures={value.pictures}
             onChange={(path) => onEdit(field.id, { type: "picture", path })}
           />
         </InspectorField>
       ) : field.kind === "image" ? (
-        <ImageAddress
+        <EditorMediaField
           label={field.label}
-          value={field.text.origin!.value}
-          onCommit={(next) => onEdit(field.id, { type: "value", value: next })}
+          mediaType="image"
+          value={{
+            source: "external",
+            mediaType: "image",
+            url: field.text.origin!.value,
+          }}
+          onChange={(next) => {
+            const url =
+              next.source === "asset"
+                ? resolvePublishedThemeMediaUrl(next)
+                : next.url;
+            // The field answers when it is left, changed or not.
+            if (url !== field.text.origin!.value) {
+              onEdit(field.id, { type: "value", value: url });
+            }
+          }}
         />
       ) : (
         <SourceText
@@ -215,7 +231,9 @@ function Field({
         >
           {field.kind === "code"
             ? `${field.label}: ${field.value === null ? "Controlled in code" : `${field.value} · Controlled in code`}`
-            : `Written in ${place}`}
+            : picture?.shared
+              ? `Written in ${place}, changes everywhere it is shown`
+              : `Written in ${place}`}
         </p>
         <Button
           type="button"
@@ -377,41 +395,6 @@ function PictureSelect({
   );
 }
 
-/** A picked picture is written at once, a typed address when it is left. */
-function ImageAddress({
-  label,
-  value,
-  onCommit,
-}: {
-  label: string;
-  value: string;
-  onCommit: (value: string) => void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <div
-      onBlur={() => {
-        if (draft !== null && draft !== value) onCommit(draft);
-        setDraft(null);
-      }}
-    >
-      <EditorMediaField
-        label={label}
-        mediaType="image"
-        value={{ source: "external", mediaType: "image", url: draft ?? value }}
-        onChange={(next) => {
-          if (next.source === "asset") {
-            setDraft(null);
-            onCommit(resolvePublishedThemeMediaUrl(next));
-          } else {
-            setDraft(next.url);
-          }
-        }}
-      />
-    </div>
-  );
-}
-
 /** Written when the author leaves it: one change in the file, one Undo. */
 function SourceText({
   label,
@@ -428,15 +411,19 @@ function SourceText({
   const id = useId();
   const [draft, setDraft] = useState(value);
   const [shown, setShown] = useState(value);
+  const [committed, setCommitted] = useState<string | null>(null);
   if (shown !== value) {
     setShown(value);
-    setDraft(value);
+    // What was typed since is kept.
+    if (draft === shown || draft === committed) setDraft(value);
   }
   const shared = {
     "aria-label": label,
     value: draft,
     onBlur: () => {
-      if (draft !== value) onCommit(draft);
+      if (draft === value) return;
+      setCommitted(draft);
+      onCommit(draft);
     },
   };
   return (

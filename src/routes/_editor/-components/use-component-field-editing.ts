@@ -13,6 +13,7 @@ import {
 } from "@/lib/storefront/ast/source-list-edit";
 import {
   importedPicture,
+  isPictureShared,
   pictureSpecifier,
 } from "@/lib/storefront/ast/source-picture";
 import {
@@ -37,7 +38,9 @@ export type EditorComponentFieldsValue = Readonly<{
   origins: readonly PlacedLiteral[];
   /** The pictures a field can be pointed at, and the one it names now. */
   pictures: readonly string[];
-  pictureOf: (picture: SourcePicture) => string | null;
+  pictureOf: (
+    picture: SourcePicture,
+  ) => Readonly<{ path: string | null; shared: boolean }>;
   onEdit: (level: number, id: string, edit: ComponentFieldEdit) => void;
   onOpen: (field: ComponentField) => void;
 }>;
@@ -47,34 +50,76 @@ export const originsOf = (computed: readonly ComputedText[]) =>
   computed.flatMap(({ origin }) => (origin ? [origin] : []));
 
 /**
- * Whether the field the newest source has is the one that was shown. An edit
- * above it moves it in the file, so its place in the file is not compared.
+ * Where a place of `before` is in `after`, when what changed between them is
+ * elsewhere; null when it is within what changed.
  */
-const isSame = (shown: ComponentField, now: ComponentField): boolean => {
-  if (shown.kind !== now.kind || shown.path !== now.path) return false;
-  if ("text" in shown && "text" in now) {
-    return (
-      shown.text.origin?.path === now.text.origin?.path &&
-      shown.text.origin?.value === now.text.origin?.value
-    );
+function movedTo(
+  before: string,
+  after: string,
+  start: number,
+  end: number,
+): number | null {
+  if (before === after) return start;
+  const shorter = Math.min(before.length, after.length);
+  let head = 0;
+  while (head < shorter && before[head] === after[head]) head += 1;
+  if (end <= head) return start;
+  let tail = 0;
+  while (
+    tail < shorter - head &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  ) {
+    tail += 1;
   }
-  if (shown.kind === "picture" && now.kind === "picture") {
-    return shown.picture.specifier === now.picture.specifier;
+  return start >= before.length - tail
+    ? start + after.length - before.length
+    : null;
+}
+
+const placeOf = (
+  field: ComponentField,
+): Readonly<{ path: string; start: number; end: number }> | null =>
+  "text" in field
+    ? field.text.origin
+    : field.kind === "picture"
+      ? field.picture
+      : field.kind === "list"
+        ? field.list
+        : null;
+
+/**
+ * Whether the field the newest source has is the one that was shown: the same
+ * characters in the same place, moved only by an edit elsewhere in the file.
+ */
+function isSame(
+  shown: ComponentField,
+  now: ComponentField,
+  drawn: ReadFile,
+  read: ReadFile,
+): boolean {
+  const [one, other] = [placeOf(shown), placeOf(now)];
+  if (shown.kind !== now.kind || !one || !other || one.path !== other.path) {
+    return false;
   }
+  const [before, after] = [drawn(one.path), read(one.path)];
   return (
-    shown.kind === "list" &&
-    now.kind === "list" &&
-    shown.list?.path === now.list?.path &&
-    shown.rows.length === now.rows.length
+    before !== undefined &&
+    after !== undefined &&
+    movedTo(before, after, one.start, one.end) === other.start &&
+    before.slice(one.start, one.end) === after.slice(other.start, other.end)
   );
-};
+}
+
+type ReadFile = (path: string) => string | undefined;
 
 export function useComponentFieldEditing(input: {
   levels: readonly ComponentLevel[];
   computed: readonly ComputedText[];
   /** The levels of the newest source; null when they cannot be read. */
   readLevels: () => Promise<readonly ComponentLevel[] | null>;
-  readSource: (path: string) => string | undefined;
+  /** The source `levels` were read from. */
+  drawn: ReadFile;
+  readSource: ReadFile;
   commit: (edit: {
     path: string;
     before: string;
@@ -109,7 +154,7 @@ export function useComponentFieldEditing(input: {
           now[level]?.name === name
             ? findComponentField(now[level]!.fields, id)
             : null;
-        if (!field || !isSame(seen, field)) {
+        if (!field || !isSame(seen, field, held.drawn, held.readSource)) {
           toast.warning("This value has changed. Select it again.");
           return;
         }
@@ -134,13 +179,18 @@ export function useComponentFieldEditing(input: {
             levels,
             origins: originsOf(computed),
             pictures,
-            pictureOf: ({ path, specifier }) =>
-              importedPicture({
+            pictureOf: ({ path, start, specifier }) => ({
+              path: importedPicture({
                 from: path,
                 specifier,
                 paths: pictures,
-                read: inputRef.current.readSource,
+                read: inputRef.current.drawn,
               }),
+              shared: isPictureShared(
+                inputRef.current.drawn(path) ?? "",
+                start,
+              ),
+            }),
             onEdit,
             onOpen,
           }
@@ -161,7 +211,8 @@ function write(held: Held, field: ComponentField, edit: ComponentFieldEdit) {
       toast.info("Remove this value in Code.");
       return;
     }
-    if (field.kind === "link" && !sanitizeThemeLinkHref(value)) {
+    // Whatever the prop is called, the component may link to it.
+    if (field.kind !== "image" && !sanitizeThemeLinkHref(value)) {
       toast.warning("This address cannot be used as a link.");
       return;
     }

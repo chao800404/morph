@@ -516,6 +516,25 @@ export function astroComponentLevels(input: {
         ? candidates
         : candidates.filter(({ fields }) => holdsOrigin(fields, origins));
     if (named.length !== 1) break;
+    // One that may be given the same text by code could be the one clicked.
+    const told = named[0]!.fields.filter((field) =>
+      holdsOrigin([field], origins),
+    );
+    if (
+      candidates.some(
+        (other) =>
+          other !== named[0] &&
+          (other.at.use.spread ||
+            other.fields.some(
+              (field) =>
+                field.kind === "code" &&
+                field.value === null &&
+                told.some(({ id }) => id === field.id),
+            )),
+      )
+    ) {
+      break;
+    }
     const { at, fields } = named[0]!;
     chosen.set(file, at);
     add(at, fields);

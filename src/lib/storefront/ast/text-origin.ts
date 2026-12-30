@@ -1510,6 +1510,36 @@ export function readComponentUses(
       ),
     });
   }
+  // Under another name it may be drawn anywhere, given anything.
+  for (const [node, parent] of module.parents) {
+    const from =
+      node.type === "Identifier" && /^[A-Z]/.test(node.name)
+        ? imported.get(node.name)
+        : undefined;
+    if (
+      !from ||
+      !parent ||
+      /^Import|^TS/.test(parent.type) ||
+      (parent.type === "MemberExpression" &&
+        parent.property === node &&
+        !parent.computed) ||
+      (parent.type === "ObjectProperty" &&
+        parent.key === node &&
+        !parent.shorthand &&
+        !parent.computed)
+    ) {
+      continue;
+    }
+    uses.push({
+      specifier: from[0],
+      name: from[1],
+      tag: node.name,
+      start: -1,
+      places: {},
+      spread: true,
+      props: {},
+    });
+  }
   return uses;
 }
 

@@ -60,3 +60,17 @@ export function pictureSpecifier(input: {
   const up = here.length - common;
   return `${up === 0 ? "./" : "../".repeat(up)}${there.slice(common).join("/")}${suffix}`;
 }
+
+/** Whether the file shows an imported picture in more than one place. */
+export function isPictureShared(source: string, start: number): boolean {
+  const name = /\bimport\s+([\w$]+)\s+from\s*$/.exec(
+    source.slice(0, start),
+  )?.[1];
+  if (!name) return true;
+  const named = new RegExp(
+    `(?<![\\w$.])${name.replaceAll("$", "\\$")}(?![\\w$])`,
+    "g",
+  );
+  // The import itself, and the place it is given to the component.
+  return (source.match(named)?.length ?? 0) > 2;
+}

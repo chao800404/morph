@@ -116,7 +116,7 @@ it("offers what the component around the element is given", () => {
   const image = field(hero!.fields, "image");
   expect(
     image?.kind === "picture" && components().pictureOf(image.picture),
-  ).toBe("src/images/one.png");
+  ).toEqual({ path: "src/images/one.png", shared: false });
 });
 
 it("writes each change where the value stands", async () => {
@@ -162,4 +162,29 @@ it("refuses an address a link must not have", async () => {
   await edit([0, "ctaHref", { type: "value", value: "javascript:alert(1)" }]);
   expect(commit).not.toHaveBeenCalled();
   await waitFor(() => expect(toast.warning).toHaveBeenCalledOnce());
+});
+
+it("refuses a script address in a text, which may be shown as a link", async () => {
+  const { edit, commit } = setup();
+  await edit([0, "title", { type: "value", value: "javascript:alert(1)" }]);
+  expect(commit).not.toHaveBeenCalled();
+});
+
+it("does not remove a row by a place it no longer has", async () => {
+  const { edit, page } = setup();
+  await edit(
+    [0, "cards", { type: "move", index: 0, to: 1 }],
+    [0, "cards", { type: "remove", index: 1 }],
+  );
+  expect(page()).toContain('"First"');
+  expect(page()).toContain('"Second"');
+  expect(toast.warning).toHaveBeenCalledOnce();
+});
+
+it("does not follow the prop to another constant of the same value", async () => {
+  const { edit, commit, replace } = setup();
+  replace('title="Welcome"', "title={other}");
+  replace("export function", 'const other = "Welcome";\nexport function');
+  await edit([0, "title", { type: "value", value: "Hello" }]);
+  expect(commit).not.toHaveBeenCalled();
 });

@@ -641,6 +641,7 @@ export function useAstroElementEditing(input: {
   const lastLevelsRef = useRef<{
     element: string;
     levels: ReturnType<typeof astroComponentLevels>;
+    contents: ReadonlyMap<string, string>;
   } | null>(null);
   const levels = useMemo(() => {
     if (!selectedPath || !selectedKey) return [];
@@ -661,7 +662,7 @@ export function useAstroElementEditing(input: {
             origins: originsOf(computed),
           })
         : [];
-    lastLevelsRef.current = { element: elementId, levels: found };
+    lastLevelsRef.current = { element: elementId, levels: found, contents };
     return found;
   }, [computed, element, elementId, files, selectedKey, selectedPath, uses]);
   const { readSource } = input;
@@ -712,6 +713,7 @@ export function useAstroElementEditing(input: {
       }
       return null;
     },
+    drawn: (path) => lastLevelsRef.current?.contents.get(path),
     readSource,
     commit: input.commit,
     onEditComputed,
