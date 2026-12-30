@@ -283,6 +283,27 @@ describe("browserRunConnect", () => {
     expect(accept).toHaveBeenCalledTimes(2);
   });
 
+  it("bounds the opening without cutting the opened session", async () => {
+    // The first 3D capture on staging was cut after exactly this limit.
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const connect = (answer: Promise<unknown>) =>
+      browserRunConnect({
+        accountId: "acct",
+        apiToken: "tok",
+        fetchImpl: ((_url: string, init: RequestInit) => {
+          signals.push(init.signal!);
+          return answer;
+        }) as unknown as typeof fetch,
+      })({ lab: true });
+
+    await connect(Promise.resolve({ webSocket: { accept: vi.fn() } }));
+    void connect(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(signals.map((signal) => signal.aborted)).toEqual([false, true]);
+  });
+
   it("carries Cloudflare's reason into the error", async () => {
     // A bad token and a daily cap both fail here, and without the body they
     // would be indistinguishable in the logs.

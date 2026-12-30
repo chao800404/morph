@@ -40,6 +40,7 @@ type Session = typeof STANDARD | typeof WEBGL;
 const ENDPOINT = "https://api.cloudflare.com/client/v4/accounts";
 /** Idle time after which Cloudflare ends a session this never got to close. */
 const KEEP_ALIVE_MS = 30_000;
+const CONNECT_LIMIT_MS = 20_000;
 
 /**
  * Captures a page through Cloudflare Browser Run, over the browser's own
@@ -287,6 +288,10 @@ export function browserRunConnect(options: {
 }): BrowserConnect {
   const fetchImpl = options.fetchImpl ?? fetch;
   return async ({ lab }) => {
+    // Bounds only the opening. A Worker's signal goes on to cut the opened
+    // socket, so an `AbortSignal.timeout` here would end a long capture.
+    const opening = new AbortController();
+    const timer = setTimeout(() => opening.abort(), CONNECT_LIMIT_MS);
     const response = await fetchImpl(
       `${ENDPOINT}/${options.accountId}/browser-rendering/devtools/browser?keep_alive=${KEEP_ALIVE_MS}${lab ? "&lab=true" : ""}`,
       {
@@ -294,9 +299,9 @@ export function browserRunConnect(options: {
           Authorization: `Bearer ${options.apiToken}`,
           Upgrade: "websocket",
         },
-        signal: AbortSignal.timeout(20_000),
+        signal: opening.signal,
       },
-    );
+    ).finally(() => clearTimeout(timer));
     const socket = (
       response as { webSocket?: (BrowserSocket & { accept(): void }) | null }
     ).webSocket;
