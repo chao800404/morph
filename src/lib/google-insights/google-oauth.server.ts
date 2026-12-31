@@ -11,8 +11,13 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const LIMIT_MS = 15_000;
 
-/** Lets Morph create a property and mark key events; asked for only then. */
-const EDIT_SCOPE = "https://www.googleapis.com/auth/analytics.edit";
+/** What more an administrator can allow, each asked for only when it is used. */
+const MORE_SCOPES = {
+  /** Creating a property and marking key events. */
+  analytics: "https://www.googleapis.com/auth/analytics.edit",
+  ads: "https://www.googleapis.com/auth/adwords",
+  products: "https://www.googleapis.com/auth/content",
+} as const;
 
 /** Reading only; `email` names the account that is connected. */
 const SCOPES = [
@@ -36,14 +41,14 @@ export function googleSignInUrl(args: {
   clientId: string;
   redirectUri: string;
   state: string;
-  edit?: boolean;
+  more?: keyof typeof MORE_SCOPES | null;
 }): string {
   const url = new URL(SIGN_IN_URL);
   url.search = new URLSearchParams({
     client_id: args.clientId,
     redirect_uri: args.redirectUri,
     response_type: "code",
-    scope: [...SCOPES, ...(args.edit ? [EDIT_SCOPE] : [])].join(" "),
+    scope: [...SCOPES, ...(args.more ? [MORE_SCOPES[args.more]] : [])].join(" "),
     state: args.state,
     // A refresh token is given with offline access, and again only on consent.
     access_type: "offline",
@@ -97,7 +102,13 @@ async function askForTokens(
 export async function finishGoogleSignIn(
   args: { client: GoogleClient; code: string; redirectUri: string },
   deps: { fetch: typeof fetch },
-): Promise<{ email: string; refreshToken: string; canEdit: boolean }> {
+): Promise<{
+  email: string;
+  refreshToken: string;
+  canEdit: boolean;
+  canAdvertise: boolean;
+  canSell: boolean;
+}> {
   const tokens = await askForTokens(
     args.client,
     {
@@ -114,11 +125,14 @@ export async function finishGoogleSignIn(
       "Google did not give lasting access. Connect again and allow what Morph asks for.",
     );
   }
+  const allowed = new Set((tokens.scope ?? "").split(" "));
   return {
     email,
     refreshToken: tokens.refresh_token,
     // What was allowed, which can be less than what was asked.
-    canEdit: (tokens.scope ?? "").split(" ").includes(EDIT_SCOPE),
+    canEdit: allowed.has(MORE_SCOPES.analytics),
+    canAdvertise: allowed.has(MORE_SCOPES.ads),
+    canSell: allowed.has(MORE_SCOPES.products),
   };
 }
 

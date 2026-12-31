@@ -57,7 +57,7 @@ describe("signing in with Google", () => {
     });
     expect(
       await finishGoogleSignIn({ client, code: "c", redirectUri }, deps),
-    ).toEqual({ email: "owner@example.com", refreshToken: "r", canEdit: false });
+    ).toEqual({ email: "owner@example.com", refreshToken: "r", canEdit: false, canAdvertise: false, canSell: false });
     expect(calls).toEqual([
       {
         url: "https://oauth2.googleapis.com/token",
@@ -79,7 +79,7 @@ describe("signing in with Google", () => {
         clientId: client.clientId,
         redirectUri,
         state: "s1",
-        edit: true,
+        more: "analytics",
       }),
     );
     expect(url.searchParams.get("scope")!.split(" ")).toContain(edit);

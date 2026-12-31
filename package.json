@@ -27,7 +27,7 @@
     "toolchain:astro": "npm ci --ignore-scripts --prefix sandbox/toolchains/astro-7.4 --no-audit --no-fund --include=optional && npm ci --ignore-scripts --prefix sandbox/toolchains/astro-7.5 --no-audit --no-fund --include=optional",
     "toolchain:start": "npm ci --ignore-scripts --prefix sandbox/toolchains/tanstack-start-1.170 --no-audit --no-fund --include=optional && node scripts/check-start-binding.mjs",
     "pretest": "pnpm generate:theme-types",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node --max-old-space-size=8192 node_modules/typescript/bin/tsc --noEmit",
     "pretypecheck": "pnpm generate:theme-types && pnpm generate:preview-bridge",
     "typecheck:data": "node scripts/typecheck-data-layer.mjs",
     "deploy": "tsx scripts/core-deploy.ts deploy",

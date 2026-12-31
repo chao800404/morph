@@ -511,6 +511,21 @@ const marketingBase: CollectionGroup = {
       },
     },
     {
+      title: "Google Ads",
+      slug: "google-ads",
+      icon: "MousePointerClick",
+      label: "Google Ads",
+      index: {
+        view: lazyView(() => import("@views/global/marketing/google-ads")),
+        pendingView: GoogleIndexPendingView,
+        prefetch: async ({ queryClient }: CollectionLoadContext) => {
+          const { googleAdsQueries } =
+            await import("@queries/google-ads.queries");
+          void queryClient.prefetchQuery(googleAdsQueries.current());
+        },
+      },
+    },
+    {
       title: "Campaigns",
       slug: "campaigns",
       icon: "Megaphone",

@@ -39,15 +39,25 @@ export function isUnchangedGoogleTag(source: string): boolean {
 }
 
 export function googleTagSource(settings: GoogleTagSettings): string {
-  const { id, askFirst, message, accept, decline } = settings;
-  const written = JSON.stringify({ id, askFirst, message, accept, decline });
+  const { id, askFirst, ads, message, accept, decline } = settings;
+  const written = JSON.stringify({
+    id,
+    askFirst,
+    ads,
+    message,
+    accept,
+    decline,
+  });
   return `${GOOGLE_TAG_MARK}
 // Change the settings there, or here: they are read back from this line.
 // @ts-nocheck
 const settings = ${written};
 
-// An answer is for this ID alone: another one asks again.
-const CHOICE = "google-tag-consent:" + settings.id;
+// Ads are measured only for a visitor who was asked about them here.
+const forAds = settings.ads && settings.askFirst ? "granted" : "denied";
+// An answer is for this ID and purpose alone: another one asks again.
+const CHOICE =
+  "google-tag-consent:" + settings.id + (forAds === "granted" ? ":ads" : "");
 const isManager = settings.id.startsWith("GTM-");
 let running = false;
 
@@ -84,8 +94,8 @@ function run() {
   window.dataLayer = window.dataLayer || [];
   gtag("consent", "default", {
     analytics_storage: "granted",
-    ad_storage: "denied",
-    ad_user_data: "denied",
+    ad_storage: forAds,
+    ad_user_data: forAds,
     ad_personalization: "denied",
   });
   if (isManager) {
@@ -164,7 +174,7 @@ function stop() {
   const parts = location.hostname.split(".");
   for (const cookie of document.cookie.split("; ")) {
     const name = cookie.split("=")[0];
-    if (!/^_ga(?:_|$)/.test(name)) continue;
+    if (!/^(?:_ga|_gcl|_gac)(?:_|$)/.test(name)) continue;
     document.cookie = name + "=; Max-Age=0; path=/";
     for (let at = 0; at < parts.length - 1; at += 1) {
       document.cookie =

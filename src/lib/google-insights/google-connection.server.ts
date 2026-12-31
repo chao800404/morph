@@ -4,6 +4,7 @@ import {
   setStorefrontSecretValue,
 } from "@/lib/storefront/secrets/storefront-secrets.server";
 import { z } from "zod";
+import { feedSettingsSchema } from "../google-ads/google-merchant";
 import { GOOGLE_CONNECTION_NAME } from "./google-insights";
 
 /**
@@ -18,8 +19,23 @@ const connectionSchema = z.object({
       email: z.string(),
       /** Whether it may create properties and key events. */
       canEdit: z.boolean().optional(),
+      /** Whether it may manage Google Ads. */
+      canAdvertise: z.boolean().optional(),
+      /** Whether it may manage Merchant Center. */
+      canSell: z.boolean().optional(),
     })
     .nullable(),
+  /** The Google Ads account to advertise with. */
+  ads: z
+    .object({
+      customerId: z.string(),
+      managerId: z.string().nullable(),
+      name: z.string(),
+      currency: z.string(),
+    })
+    .optional(),
+  /** Where the shop's products are sent. */
+  feed: feedSettingsSchema.extend({ dataSource: z.string() }).optional(),
   clientSecret: z.string().min(1),
   // Last, so the four characters the vault shows are of nothing secret.
   clientId: z.string().min(1),
@@ -57,7 +73,7 @@ export async function changeGoogleConnection(
 ): Promise<void> {
   const secrets = await listStorefrontSecrets(args.storefrontId, ENVIRONMENT);
   const saved = secrets.find((entry) => entry.name === GOOGLE_CONNECTION_NAME);
-  const { account, clientSecret, clientId } = await change(
+  const { account, ads, feed, clientSecret, clientId } = await change(
     await readGoogleConnection(args.storefrontId),
   );
   await setStorefrontSecretValue({
@@ -66,7 +82,7 @@ export async function changeGoogleConnection(
       name: GOOGLE_CONNECTION_NAME,
       environment: ENVIRONMENT,
       kind: "platform",
-      value: JSON.stringify({ account, clientSecret, clientId }),
+      value: JSON.stringify({ account, ads, feed, clientSecret, clientId }),
       expectedValueVersion: saved?.valueVersion ?? null,
     },
   });
