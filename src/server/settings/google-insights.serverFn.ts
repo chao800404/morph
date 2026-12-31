@@ -242,7 +242,7 @@ export const finishGoogleConnect = createServerFn({ method: "POST" })
           );
           email = account.email;
           // Another account's choices are not this one's.
-          return current.account?.email === account.email
+          return current.account?.subject === account.subject
             ? { ...current, account }
             : { ...current, account, ads: undefined, feed: undefined };
         },

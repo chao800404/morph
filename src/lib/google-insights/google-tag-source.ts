@@ -55,9 +55,11 @@ const settings = ${written};
 
 // Ads are measured only for a visitor who was asked about them here.
 const forAds = settings.ads && settings.askFirst ? "granted" : "denied";
-// An answer is for this ID and purpose alone: another one asks again.
+// An answer is for this ID alone, and for ads to the question that was read.
 const CHOICE =
-  "google-tag-consent:" + settings.id + (forAds === "granted" ? ":ads" : "");
+  "google-tag-consent:" +
+  settings.id +
+  (forAds === "granted" ? ":ads:" + settings.message : "");
 const isManager = settings.id.startsWith("GTM-");
 let running = false;
 

@@ -302,6 +302,12 @@ function TagForm({
             />
             <Label htmlFor="google-tag-ads">Also measure Google Ads</Label>
           </div>
+          {draft.ads ? (
+            <p className="text-muted-foreground">
+              The question must say that ads are measured too. Visitors are
+              asked again whenever it changes.
+            </p>
+          ) : null}
           <div className="space-y-2">
             <Label htmlFor="google-tag-message">Question</Label>
             <Textarea

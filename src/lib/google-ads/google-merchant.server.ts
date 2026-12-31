@@ -67,22 +67,31 @@ export async function readMerchantAccounts(
 
 /** Lets the merchant's Cloud project in, and finds or makes the source. */
 export async function prepareFeed(
-  args: Access & { settings: FeedSettings; email: string },
+  args: Access & {
+    settings: FeedSettings;
+    email: string;
+    storefrontId: string;
+  },
   deps: Deps = {},
 ): Promise<string> {
   const { accountId, country, language } = args.settings;
   const ask = await googleAsk(args, deps);
-  const registration = `${MERCHANT}/accounts/v1/accounts/${accountId}/developerRegistration`;
+  // Once for the project, whichever account it was done with.
   const registered = await ask(
     PRODUCT,
-    registration,
-    z.object({ gcpIds: z.array(z.string()).default([]) }),
-  ).catch(() => ({ gcpIds: [] as string[] }));
-  const project = args.client.clientId.split("-")[0]!;
-  if (!registered.gcpIds.includes(project)) {
-    await ask(PRODUCT, `${registration}:registerGcp`, z.unknown(), {
-      developerEmail: args.email,
-    });
+    `${MERCHANT}/accounts/v1/accounts:getAccountForGcpRegistration`,
+    z.unknown(),
+  ).then(
+    () => true,
+    () => false,
+  );
+  if (!registered) {
+    await ask(
+      PRODUCT,
+      `${MERCHANT}/accounts/v1/accounts/${accountId}/developerRegistration:registerGcp`,
+      z.unknown(),
+      { developerEmail: args.email },
+    );
   }
   const sources = `${MERCHANT}/datasources/v1/accounts/${accountId}/dataSources`;
   const sourceSchema = z.object({
@@ -96,7 +105,8 @@ export async function prepareFeed(
       })
       .optional(),
   });
-  const displayName = `Morph ${country} ${language}`;
+  // Its own: what this shop does not sell is taken out of it.
+  const displayName = `Morph ${args.storefrontId} ${country} ${language}`;
   const { dataSources } = await ask(
     PRODUCT,
     `${sources}?pageSize=1000`,
@@ -169,6 +179,8 @@ export async function sendProducts(
               name: `${product.title} ${variant.title}`.trim(),
               reason: made.reason,
             });
+            // Sent before it lost that, perhaps.
+            await takeAway(ask, args.dataSource, settings, variant.id);
             return;
           }
           await ask(
@@ -190,6 +202,28 @@ export async function sendProducts(
         ? { kind: "send", page: page + 1 }
         : { kind: "clean", pageToken: null },
   };
+}
+
+async function takeAway(
+  ask: GoogleAsk,
+  dataSource: string,
+  of: { accountId: string; language: string; country: string },
+  offerId: string,
+): Promise<void> {
+  try {
+    await ask(
+      PRODUCT,
+      `${MERCHANT}/products/v1/accounts/${of.accountId}/productInputs/${encodeURIComponent(`${of.language}~${of.country}~${offerId}`)}?dataSource=${encodeURIComponent(dataSource)}`,
+      z.unknown(),
+      undefined,
+      "DELETE",
+    );
+  } catch (error) {
+    // Not there is what was wanted.
+    if (!(error instanceof Error && /^answered 404\b/.test(error.message))) {
+      throw error;
+    }
+  }
 }
 
 /** The variants of these that the shop still sells. */
@@ -263,12 +297,11 @@ export async function cleanProducts(
   await Promise.all(
     gone.map(({ offerId, contentLanguage, feedLabel }) =>
       limit(() =>
-        ask(
-          PRODUCT,
-          `${MERCHANT}/products/v1/accounts/${accountId}/productInputs/${encodeURIComponent(`${contentLanguage}~${feedLabel}~${offerId}`)}?dataSource=${encodeURIComponent(args.dataSource)}`,
-          z.unknown(),
-          undefined,
-          "DELETE",
+        takeAway(
+          ask,
+          args.dataSource,
+          { accountId, language: contentLanguage, country: feedLabel },
+          offerId,
         ),
       ),
     ),

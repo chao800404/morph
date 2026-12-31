@@ -103,6 +103,8 @@ export async function finishGoogleSignIn(
   args: { client: GoogleClient; code: string; redirectUri: string },
   deps: { fetch: typeof fetch },
 ): Promise<{
+  /** Google's own name for the account; an address can change hands. */
+  subject: string;
   email: string;
   refreshToken: string;
   canEdit: boolean;
@@ -119,15 +121,15 @@ export async function finishGoogleSignIn(
     "The Google sign-in has expired. Connect again.",
     deps,
   );
-  const email = emailOf(tokens.id_token);
-  if (!tokens.refresh_token || !email) {
+  const person = personOf(tokens.id_token);
+  if (!tokens.refresh_token || !person) {
     throw new GoogleAccessError(
       "Google did not give lasting access. Connect again and allow what Morph asks for.",
     );
   }
   const allowed = new Set((tokens.scope ?? "").split(" "));
   return {
-    email,
+    ...person,
     refreshToken: tokens.refresh_token,
     // What was allowed, which can be less than what was asked.
     canEdit: allowed.has(MORE_SCOPES.analytics),
@@ -137,13 +139,18 @@ export async function finishGoogleSignIn(
 }
 
 /** The token came from Google itself over TLS, so its claims need no check. */
-function emailOf(idToken: string | undefined): string | null {
+function personOf(
+  idToken: string | undefined,
+): { subject: string; email: string } | null {
   try {
     const claims = idToken!
       .split(".")[1]!
       .replace(/-/g, "+")
       .replace(/_/g, "/");
-    return z.object({ email: z.email() }).parse(JSON.parse(atob(claims))).email;
+    const { sub, email } = z
+      .object({ sub: z.string().min(1), email: z.email() })
+      .parse(JSON.parse(atob(claims)));
+    return { subject: sub, email };
   } catch {
     return null;
   }

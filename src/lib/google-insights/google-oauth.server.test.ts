@@ -53,11 +53,18 @@ describe("signing in with Google", () => {
     const { calls, deps } = google({
       access_token: "a",
       refresh_token: "r",
-      id_token: idToken({ email: "owner@example.com" }),
+      id_token: idToken({ sub: "1", email: "owner@example.com" }),
     });
     expect(
       await finishGoogleSignIn({ client, code: "c", redirectUri }, deps),
-    ).toEqual({ email: "owner@example.com", refreshToken: "r", canEdit: false, canAdvertise: false, canSell: false });
+    ).toEqual({
+      subject: "1",
+      email: "owner@example.com",
+      refreshToken: "r",
+      canEdit: false,
+      canAdvertise: false,
+      canSell: false,
+    });
     expect(calls).toEqual([
       {
         url: "https://oauth2.googleapis.com/token",
@@ -86,7 +93,7 @@ describe("signing in with Google", () => {
     const { deps } = google({
       access_token: "a",
       refresh_token: "r",
-      id_token: idToken({ email: "owner@example.com" }),
+      id_token: idToken({ sub: "1", email: "owner@example.com" }),
       scope: `openid ${edit}`,
     });
     expect(
@@ -96,7 +103,7 @@ describe("signing in with Google", () => {
 
   it.each([
     [
-      { access_token: "a", id_token: idToken({ email: "a@b.co" }) },
+      { access_token: "a", id_token: idToken({ sub: "1", email: "a@b.co" }) },
       200,
       "lasting access",
     ],

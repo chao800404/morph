@@ -401,6 +401,7 @@ export const saveProductFeed = createServerFn({ method: "POST" })
         ...access(connection),
         settings,
         email: connection.account.email,
+        storefrontId: site.id,
       });
       await changeGoogleConnection(
         { storefrontId: site.id, actorId: context.user.id },
@@ -428,7 +429,14 @@ export const syncProductsStep = createServerFn({ method: "POST" })
     try {
       const { site, connection } = await connected();
       const { feed } = connection;
-      if (!feed || feed.accountId !== input.data.accountId) {
+      const shown = input.data.settings;
+      if (
+        !feed ||
+        feed.accountId !== shown.accountId ||
+        feed.country !== shown.country ||
+        feed.language !== shown.language ||
+        feed.address !== shown.address
+      ) {
         throw new GoogleAccessError("The setup changed. Reload the page.");
       }
       const context =

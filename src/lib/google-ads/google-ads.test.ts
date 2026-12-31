@@ -178,17 +178,32 @@ describe("a new campaign", () => {
   });
 
   it("is one request, through the manager, and not made twice", async () => {
-    const { sent, deps } = google(() => refused("DUPLICATE_CAMPAIGN_NAME"));
+    const { sent, deps } = google(({ url }) =>
+      url.endsWith(":search") ? {} : refused("DUPLICATE_CAMPAIGN_NAME"),
+    );
     await expect(createCampaign({ ...target, input: search }, deps))
       .resolves //
       .toEqual({ name: "Spring (3f9a1c00)" });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]!.headers["login-customer-id"]).toBe("9");
-    expect(sent[0]!.body.partialFailure).toBe(false);
+    expect(mutations(sent)).toHaveLength(1);
+    expect(sent[1]!.headers["login-customer-id"]).toBe("9");
+    expect(sent[1]!.body.partialFailure).toBe(false);
+  });
+
+  it("is found again when the form was renamed after a lost answer", async () => {
+    const { sent, deps } = google(() => ({
+      results: [{ campaign: { name: "Spring (3f9a1c00)" } }],
+    }));
+    const input = { ...search, name: "Summer" };
+    expect(await createCampaign({ ...target, input }, deps)).toEqual({
+      name: "Spring (3f9a1c00)",
+    });
+    expect(mutations(sent)).toHaveLength(0);
   });
 
   it("says what Google refuses", async () => {
-    const { deps } = google(() => refused("POLICY", "Too many capitals."));
+    const { deps } = google(({ url }) =>
+      url.endsWith(":search") ? {} : refused("POLICY", "Too many capitals."),
+    );
     await expect(
       createCampaign({ ...target, input: search }, deps),
     ).rejects.toThrow("Too many capitals.");
@@ -223,6 +238,23 @@ describe("spending", () => {
         },
       },
     ]);
+  });
+
+  it("is paused again when the budget changed at the same moment", async () => {
+    let reads = 0;
+    const { sent, deps } = google(({ url }) =>
+      url.endsWith(":mutate")
+        ? {}
+        : campaign({}, { amountMicros: reads++ ? "900000000" : "300000000" }),
+    );
+    await expect(
+      changeCampaign({ ...target, input: enable }, deps),
+    ).rejects.toThrow("paused again");
+    expect(
+      mutations(sent).map(
+        ({ body }) => body.mutateOperations[0].campaignOperation.update.status,
+      ),
+    ).toEqual(["ENABLED", "PAUSED"]);
   });
 
   it.each([

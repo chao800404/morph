@@ -29,6 +29,7 @@ import {
 import {
   addKeyword,
   addNegative,
+  campaignMark,
   campaignName,
   campaignOperations,
   type AdsOperation,
@@ -390,6 +391,14 @@ export async function createCampaign(
 ): Promise<{ name: string }> {
   const { account, input } = target;
   const ask = await adsAsk(target, account.managerId, deps);
+  // The form was sent before, perhaps under another name.
+  const [made] = await rows(
+    ask,
+    account.customerId,
+    z.object({ campaign: z.object({ name: z.string() }) }),
+    `SELECT campaign.name FROM campaign WHERE campaign.name LIKE '%${campaignMark(input)}' AND campaign.status != 'REMOVED' LIMIT 1`,
+  );
+  if (made) return { name: made.campaign.name };
   try {
     await mutate(ask, account.customerId, campaignOperations(input));
   } catch (error) {
@@ -459,6 +468,14 @@ export async function changeCampaign(
   }
   if (input.change === "enable") {
     await setStatus("ENABLED");
+    // Google has no way to start it only at this budget, so it is read again.
+    const now = await campaignNow(ask, customerId, input.campaignId);
+    if (ownBudget(now)?.micros !== input.seenBudgetMicros) {
+      await setStatus("PAUSED");
+      throw new GoogleAccessError(
+        "The budget was changed at the same moment, so the campaign was paused again. Look at it again.",
+      );
+    }
     return;
   }
   await mutate(ask, customerId, [
@@ -563,7 +580,7 @@ export async function readCampaignDetail(
                 .optional(),
               metrics: metricsSchema,
             }),
-            `SELECT ${searchView}.search_term, ${METRICS} FROM ${searchView} WHERE ${of} AND ${DURING} ORDER BY metrics.clicks DESC LIMIT 20`,
+            `SELECT ${searchView}.search_term, ${METRICS} FROM ${searchView} WHERE ${of} AND ${DURING} ORDER BY metrics.clicks DESC LIMIT 1000`,
           )
         : [],
       type === PMAX
@@ -625,17 +642,37 @@ export async function readCampaignDetail(
         negative: true,
       })),
     ],
-    searches: searches.map((row) => ({
-      ...row.metrics,
-      text:
-        (row.searchTermView ?? row.campaignSearchTermView)?.searchTerm ?? "",
-    })),
+    searches: bySearch(
+      searches.map((row) => ({
+        ...row.metrics,
+        text:
+          (row.searchTermView ?? row.campaignSearchTermView)?.searchTerm ?? "",
+      })),
+    ),
     ads: ads.map(({ adGroupAd: { ad, policySummary } }) => ({
       id: ad.id,
       approval: policySummary.approvalStatus,
       topics: policySummary.policyTopicEntries.map(({ topic }) => topic),
     })),
   };
+}
+
+/** One row a search, which Google gives once for every ad group. */
+function bySearch(
+  found: readonly (AdsFigures & { text: string })[],
+): (AdsFigures & { text: string })[] {
+  const totals = new Map<string, AdsFigures & { text: string }>();
+  for (const one of found) {
+    const total = totals.get(one.text) ?? { ...NO_FIGURES, text: one.text };
+    totals.set(one.text, {
+      text: one.text,
+      impressions: total.impressions + one.impressions,
+      clicks: total.clicks + one.clicks,
+      costMicros: total.costMicros + one.costMicros,
+      conversions: total.conversions + one.conversions,
+    });
+  }
+  return [...totals.values()].sort((a, b) => b.clicks - a.clicks).slice(0, 20);
 }
 
 export async function changeKeywords(

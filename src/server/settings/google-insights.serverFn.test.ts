@@ -116,7 +116,7 @@ beforeEach(() => {
     Response.json({
       access_token: "access-token",
       refresh_token: "refresh-token",
-      id_token: `h.${btoa(JSON.stringify({ email: "owner@example.com" }))}.s`,
+      id_token: `h.${btoa(JSON.stringify({ sub: "1", email: "owner@example.com" }))}.s`,
     }),
   );
   vi.stubGlobal("fetch", google);
@@ -194,7 +194,7 @@ describe("Marketing > Google", () => {
       return Response.json({
         access_token: "a",
         refresh_token: "r",
-        id_token: `h.${btoa(JSON.stringify({ email: "a@b.co" }))}.s`,
+        id_token: `h.${btoa(JSON.stringify({ sub: "1", email: "a@b.co" }))}.s`,
       });
     });
     expect(await connect()).toMatchObject({

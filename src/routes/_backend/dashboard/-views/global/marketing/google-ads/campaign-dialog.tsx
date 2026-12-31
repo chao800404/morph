@@ -187,7 +187,7 @@ export function CampaignDialog({
               />
               {wanted > 0 ? (
                 <p className="text-muted-foreground">
-                  {`${money(seen)} now. ${monthly(Number(toMicros(wanted)))} What was spent this month already counts beside it.`}
+                  {`${money(seen)} now. ${monthly(Number(toMicros(wanted)))} What was spent this month comes on top, and today's limit follows the highest budget of the day.`}
                 </p>
               ) : null}
             </Confirm>

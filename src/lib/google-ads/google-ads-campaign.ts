@@ -14,11 +14,15 @@ import {
 type Json = Record<string, unknown>;
 export type AdsOperation = Json;
 
+/** Ends the name, so a form that is sent again finds what it made. */
+export const campaignMark = (input: { operation: string }): string =>
+  `(${input.operation.slice(0, 8)})`;
+
 /** Google refuses a second campaign of the same name. */
 export const campaignName = (input: {
   name: string;
   operation: string;
-}): string => `${input.name} (${input.operation.slice(0, 8)})`;
+}): string => `${input.name} ${campaignMark(input)}`;
 
 export function campaignOperations(input: CreateCampaignInput): AdsOperation[] {
   const root = `customers/${input.customerId}`;
@@ -98,7 +102,9 @@ export function campaignOperations(input: CreateCampaignInput): AdsOperation[] {
   for (const place of input.locations) {
     aim({ location: { geoTargetConstant: `geoTargetConstants/${place}` } });
   }
-  for (const language of input.languages) {
+  // Google reads a search ad's language from the ad and its page.
+  const languages = input.type === "SEARCH" ? [] : input.languages;
+  for (const language of languages) {
     aim({ language: { languageConstant: `languageConstants/${language}` } });
   }
 

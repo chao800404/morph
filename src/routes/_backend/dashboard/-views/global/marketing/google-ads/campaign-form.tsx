@@ -184,33 +184,35 @@ export function CampaignForm({
             </Field>
           </div>
           <Places value={draft.places} onChange={(places) => set({ places })} />
-          <fieldset className="space-y-2">
-            <legend className="font-medium">Languages</legend>
-            <div className="flex flex-wrap gap-2">
-              {AD_LANGUAGES.map(({ id, name }) => {
-                const on = draft.languages.includes(id);
-                return (
-                  <Button
-                    key={id}
-                    type="button"
-                    size="sm"
-                    variant={on ? "secondary" : "outline"}
-                    aria-pressed={on}
-                    onClick={() =>
-                      set({
-                        languages: on
-                          ? draft.languages.filter((one) => one !== id)
-                          : [...draft.languages, id],
-                      })
-                    }
-                  >
-                    {name}
-                  </Button>
-                );
-              })}
-            </div>
-            <p className="text-muted-foreground">None is every language.</p>
-          </fieldset>
+          {type === "SEARCH" ? null : (
+            <fieldset className="space-y-2">
+              <legend className="font-medium">Languages</legend>
+              <div className="flex flex-wrap gap-2">
+                {AD_LANGUAGES.map(({ id, name }) => {
+                  const on = draft.languages.includes(id);
+                  return (
+                    <Button
+                      key={id}
+                      type="button"
+                      size="sm"
+                      variant={on ? "secondary" : "outline"}
+                      aria-pressed={on}
+                      onClick={() =>
+                        set({
+                          languages: on
+                            ? draft.languages.filter((one) => one !== id)
+                            : [...draft.languages, id],
+                        })
+                      }
+                    >
+                      {name}
+                    </Button>
+                  );
+                })}
+              </div>
+              <p className="text-muted-foreground">None is every language.</p>
+            </fieldset>
+          )}
           {is("SEARCH", "DISPLAY", "DEMAND_GEN") ? (
             <Field
               id="ads-bidding"
@@ -596,7 +598,7 @@ function Ideas({
           customerId: account.customerId,
           seeds,
           locations: draft.places.map(({ id }) => id).slice(0, 10),
-          language: draft.languages[0] ?? null,
+          language: null,
         },
       }),
     onError: () => toast.error("Google did not answer. Try again later."),

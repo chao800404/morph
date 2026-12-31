@@ -8,17 +8,11 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   saveFeedInputSchema,
   type FeedAnswer,
+  type FeedSettings,
   type SyncProgress,
 } from "@/lib/google-ads/google-merchant";
 import {
@@ -99,13 +93,13 @@ function Feed({ answer }: { answer: FeedAnswer }) {
     onError: () => setProblem("Google did not answer. Try again later."),
   });
   const sync = useMutation({
-    mutationFn: async (accountId: string) => {
+    mutationFn: async (settings: FeedSettings) => {
       const now: Sent = { sent: 0, taken: 0, skipped: [] };
       let step: SyncProgress["next"] = { kind: "send", page: 1 };
       setProgress(now);
       while (step) {
         const result: Awaited<ReturnType<typeof syncProductsStep>> =
-          await syncProductsStep({ data: { accountId, step } });
+          await syncProductsStep({ data: { settings, step } });
         if (!result.success) throw new Error(result.message);
         const { done, skipped, next }: SyncProgress = result.data;
         if (step.kind === "send") now.sent += done;
@@ -127,7 +121,7 @@ function Feed({ answer }: { answer: FeedAnswer }) {
   };
   return (
     <>
-      {answer.problem ? (
+      {answer.problem && saved ? (
         <p role="alert" className="text-destructive">
           {answer.problem}
         </p>
@@ -138,7 +132,7 @@ function Feed({ answer }: { answer: FeedAnswer }) {
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={sync.isPending || !answer.siteUrl}
-              onClick={() => sync.mutate(saved.accountId)}
+              onClick={() => sync.mutate(saved)}
             >
               {sync.isPending ? "Sending…" : "Send products"}
             </Button>
@@ -159,22 +153,27 @@ function Feed({ answer }: { answer: FeedAnswer }) {
       ) : (
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="feed-account">Merchant Center account</Label>
-            <Select
+            <Label htmlFor="feed-account">Merchant Center ID</Label>
+            <Input
+              id="feed-account"
+              inputMode="numeric"
+              list="feed-accounts"
               value={draft.accountId}
-              onValueChange={(accountId) => set({ accountId })}
-            >
-              <SelectTrigger id="feed-account">
-                <SelectValue placeholder="Choose an account" />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map(({ id, name }) => (
-                  <SelectItem key={id} value={id}>
-                    {`${name} · ${id}`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onChange={(event) =>
+                set({ accountId: event.target.value.trim() })
+              }
+            />
+            <datalist id="feed-accounts">
+              {accounts.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </datalist>
+            <p className="text-muted-foreground">
+              The number beside your name in Merchant Center. The first save
+              registers your Google Cloud project there.
+            </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">

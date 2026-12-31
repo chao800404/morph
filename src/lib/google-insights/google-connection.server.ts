@@ -17,6 +17,7 @@ const connectionSchema = z.object({
     .object({
       refreshToken: z.string().min(1),
       email: z.string(),
+      subject: z.string().optional(),
       /** Whether it may create properties and key events. */
       canEdit: z.boolean().optional(),
       /** Whether it may manage Google Ads. */

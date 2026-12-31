@@ -39,7 +39,8 @@ export const saveFeedInputSchema = feedSettingsSchema.extend({
 
 /** Sends the products a few at a time, then takes away what is not sold. */
 export const syncProductsInputSchema = z.object({
-  accountId: feedSettingsSchema.shape.accountId,
+  /** What the page showed: a change made meanwhile ends the run. */
+  settings: feedSettingsSchema,
   step: z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("send"),
