@@ -27,7 +27,10 @@ vi.mock("@queries/currency.queries", () => ({
       queryKey: ["currency", "available"],
       queryFn: async () => ({
         success: true,
-        data: [{ code: "twd", name: "New Taiwan Dollar" }],
+        data: [
+          { code: "twd", name: "New Taiwan Dollar" },
+          { code: "jpy", name: "Japanese Yen" },
+        ],
       }),
     }),
   },
@@ -138,4 +141,43 @@ it("stays open with the reason when the save is refused", async () => {
   await press(button("Finish"));
   expect(stage()).toBe("guide");
   expect(button("Finish").disabled).toBe(false);
+});
+
+const chosenCurrency = () =>
+  document.querySelector<HTMLInputElement>('input[name="currencyCode"]')?.value;
+const choose = async (field: string, option: string) => {
+  const box = document
+    .querySelector(`input[name="${field}"]`)!
+    .parentElement!.querySelector('[role="combobox"]')!;
+  await press(box);
+  await press(
+    [...document.querySelectorAll('[role="option"]')].find(
+      (entry) => entry.textContent?.trim() === option,
+    )!,
+  );
+  await press(box);
+};
+
+it("offers the country's currency, and keeps one chosen by hand", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Element.prototype.scrollIntoView ??= () => undefined;
+  await typeName("Shop");
+  await press(button("Continue"));
+  expect(chosenCurrency()).toBe('["twd"]');
+  await choose("countryCode", "Japan");
+  expect(chosenCurrency()).toBe('["jpy"]');
+
+  await press(document.querySelector('[aria-label^="Remove JPY"]')!);
+  expect(chosenCurrency()).toBe("[]");
+  await choose("currencyCode", "TWD — New Taiwan Dollar");
+  await press(document.querySelector('[aria-label="Remove Japan"]')!);
+  await choose("countryCode", "Japan");
+  expect(chosenCurrency()).toBe('["twd"]');
 });

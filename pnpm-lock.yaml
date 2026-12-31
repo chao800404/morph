@@ -169,6 +169,9 @@ importers:
       cmdk:
         specifier: ^1.1.1
         version: 1.1.1(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(react-dom@19.2.1(react@19.2.1))(react@19.2.1)
+      country-to-currency:
+        specifier: 3.0.2
+        version: 3.0.2
       css-tree:
         specifier: ^3.1.0
         version: 3.1.0
@@ -3291,6 +3294,9 @@ packages:
 
   country-flag-icons@1.6.4:
     resolution: {integrity: sha512-Z3Zi419FI889tlElMsVhCIS5eRkiLDWixr576J5DPiTe5RGxpbRi+enMpHdYVp5iK5WFjr8P/RgyIFAGhFsiFg==}
+
+  country-to-currency@3.0.2:
+    resolution: {integrity: sha512-3P4ot+eEw4gykY9a9247mjEtmpirCqOgllL/nFPsrNbVLY0wwlwh5wcT6VZLiwpwer4ADW54ZRhlkhew7t+qeg==}
 
   cross-env@7.0.3:
     resolution: {integrity: sha512-+/HKd6EgcQCJGh2PSjZuUitQBQynKor4wrFbRg4DtAgS1aWO+gU52xpH7M9ScGgXSYmAVS9bIJ8EzuaGw0oNAw==}
@@ -7539,6 +7545,8 @@ snapshots:
   core-util-is@1.0.3: {}
 
   country-flag-icons@1.6.4: {}
+
+  country-to-currency@3.0.2: {}
 
   cross-env@7.0.3:
     dependencies:

@@ -16,6 +16,7 @@ import { currencyQueries } from "@queries/currency.queries";
 import { regionQueries } from "@queries/region.queries";
 import { storeSetupQueries } from "@queries/store-setup.queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import countryToCurrency from "country-to-currency";
 import { CheckCircle2, CircleDashed } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -26,8 +27,8 @@ type Draft = {
   name: string;
   siteSource: SiteSource;
   commerceEnabled: boolean;
-  /** Null until chosen; the store's own currency is shown meanwhile. */
-  currencyCode: string | null;
+  /** Null once cleared; until touched, the country's, then the store's own. */
+  currencyCode?: string | null;
   countryCode: string | null;
 };
 
@@ -50,6 +51,12 @@ const SOURCES: { value: SiteSource; label: string; description: string }[] = [
   },
 ];
 
+/** Empty for a place the list does not know. */
+const currencyOf = (iso2: string): string =>
+  Object.entries(countryToCurrency).find(
+    ([country]) => country === iso2.toUpperCase(),
+  )?.[1] ?? "";
+
 const first = (value: FormFieldValue | File[]) =>
   Array.isArray(value) && typeof value[0] === "string" ? value[0] : null;
 
@@ -63,7 +70,6 @@ export default function SetupGuide() {
     name: "",
     siteSource: "template",
     commerceEnabled: true,
-    currencyCode: null,
     countryCode: null,
   });
   const store = useQuery(currencyQueries.store()).data;
@@ -77,12 +83,18 @@ export default function SetupGuide() {
     [],
   );
 
+  const local = draft.countryCode
+    ? currencyOf(draft.countryCode).toLowerCase()
+    : null;
+  const suggested =
+    available?.success && available.data.some(({ code }) => code === local)
+      ? local
+      : store?.success
+        ? (store.data.supportedCurrencies.find((entry) => entry.isDefault)
+            ?.code ?? null)
+        : null;
   const currencyCode =
-    draft.currencyCode ??
-    (store?.success
-      ? store.data.supportedCurrencies.find((entry) => entry.isDefault)?.code
-      : undefined) ??
-    null;
+    draft.currencyCode === undefined ? suggested : draft.currencyCode;
 
   const close = useCallback(() => {
     if (pending) return;
@@ -221,6 +233,7 @@ export default function SetupGuide() {
             type: "option-values",
             name: "currencyCode",
             label: "Currency",
+            description: "Follows the country. Choose another if you need to.",
             choices: available?.success
               ? available.data.map((currency) => ({
                   id: currency.code,

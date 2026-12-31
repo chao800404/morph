@@ -26,10 +26,11 @@ import {
   contentCollectionSidebarTitle,
 } from "./dashboard/-queries/content-collection.queries";
 import { storeSetupQueries } from "./dashboard/-queries/store-setup.queries";
+// Not lazy: the server draws it, and a chunk that is still on its way when the
+// page hydrates makes React take it away again until it arrives.
+import SetupGuide from "./dashboard/-views/setup/setup-guide";
 import { DashboardAdapters } from "./dashboard/-components/dashboard-component-adapters";
 
-const loadSetupGuide = () => import("./dashboard/-views/setup/setup-guide");
-const SetupGuide = lazy(loadSetupGuide);
 const EditDialog = lazy(() =>
   import("./dashboard/-views/features/global-edit/edit-dialog").then((m) => ({
     default: m.EditDialog,
@@ -68,13 +69,9 @@ export const Route = createFileRoute("/_backend/dashboard")({
   // With the page, so a store that does not sell never flashes a shop's menu.
   // A failure is not the page's: the menu then shows everything.
   loader: async ({ context }) => {
-    const setup = await context.queryClient
+    await context.queryClient
       .ensureQueryData(storeSetupQueries.current())
       .catch(() => undefined);
-    // The guide comes with the page it covers, not some seconds after it.
-    if (setup?.success && setup.data.stage === "guide") {
-      await loadSetupGuide().catch(() => undefined);
-    }
   },
   component: RouteComponent,
   notFoundComponent: () => <NotFound />,
@@ -228,14 +225,7 @@ function RouteComponent() {
                 <AssetPostProcessDialog />
               </Suspense>
               {setup?.stage === "guide" && session.user.role === "admin" ? (
-                // Covered while it loads, so the dashboard is not seen first.
-                <Suspense
-                  fallback={
-                    <div className="fixed inset-0 z-50 bg-background" />
-                  }
-                >
-                  <SetupGuide />
-                </Suspense>
+                <SetupGuide />
               ) : null}
 
               {/*
