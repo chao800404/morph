@@ -83,7 +83,9 @@ export function GoogleSetup({
             <Outside href="https://console.cloud.google.com/auth/audience">
               publish the app
             </Outside>
-            . Left in testing, the connection ends after 7 days.
+            . Until it is published, Google answers &ldquo;403:
+            access_denied&rdquo;. Once published, Google warns that the app is
+            not verified: that is your own app, so choose Advanced and continue.
           </li>
           <li>
             <Outside href="https://console.cloud.google.com/auth/clients/create">
