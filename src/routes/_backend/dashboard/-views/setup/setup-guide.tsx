@@ -3,6 +3,7 @@ import { DialogFooterActions } from "@/components/dialog/dialog-footer-actions";
 import { RouteFullscreenSurface } from "@/components/dialog/route-fullscreen-surface";
 import { useCloseOnEscape } from "@/components/dialog/route-modal-close";
 import { FieldsRenderer } from "@/components/form/fields-renderer";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getCountryCatalog } from "@/lib/region/countries";
 import type { SiteFramework, SiteSource } from "@/lib/store-setup/store-setup";
@@ -15,11 +16,17 @@ import {
 import { currencyQueries } from "@queries/currency.queries";
 import { regionQueries } from "@queries/region.queries";
 import { storeSetupQueries } from "@queries/store-setup.queries";
+import type { ImportedSource, SourceImportStatus } from "./setup-source-import";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import countryToCurrency from "country-to-currency";
 import { CheckCircle2, CircleDashed } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
+import type { IconType } from "react-icons";
+import { SiAstro, SiTanstack } from "react-icons/si";
 import { toast } from "sonner";
+
+// Only for a site that is imported: it brings the ZIP reader and the checks.
+const SetupSourceImport = lazy(() => import("./setup-source-import"));
 
 const STEPS = ["Site", "Commerce"] as const;
 
@@ -43,7 +50,7 @@ const SOURCES: { value: SiteSource; label: string; description: string }[] = [
     value: "import",
     label: "Import my own code",
     description:
-      "Upload the folder or a ZIP in the site editor after this setup.",
+      "An Astro or TanStack Start site. Other frameworks do not work yet.",
   },
   {
     value: "api",
@@ -56,19 +63,21 @@ const SOURCES: { value: SiteSource; label: string; description: string }[] = [
 const FRAMEWORKS: {
   value: SiteFramework;
   label: string;
+  icon: IconType;
   description: string;
 }[] = [
   {
     value: "tanstack-start",
     label: "TanStack Start",
-    description:
-      "The whole site is one React app, so the cart, sign-in and filters share their state across pages.",
+    icon: SiTanstack,
+    description: "One React app: pages share the cart, sign-in and filters.",
   },
   {
     value: "astro",
     label: "Astro",
+    icon: SiAstro,
     description:
-      "Pages send little JavaScript, and only the parts that need it, such as the cart, are interactive. The Morph template for Astro is not ready yet: your choice is saved.",
+      "Little JavaScript: only parts such as the cart run it. The template is not ready yet; your choice is saved.",
   },
 ];
 
@@ -94,6 +103,8 @@ export default function SetupGuide() {
     commerceEnabled: true,
     countryCode: null,
   });
+  const [importStatus, setImportStatus] = useState<SourceImportStatus>("empty");
+  const [imported, setImported] = useState<ImportedSource | null>(null);
   const store = useQuery(currencyQueries.store()).data;
   const available = useQuery(currencyQueries.available()).data;
   const countries = useMemo(
@@ -119,7 +130,7 @@ export default function SetupGuide() {
     draft.currencyCode === undefined ? suggested : draft.currencyCode;
 
   const close = useCallback(() => {
-    if (pending) return;
+    if (pending || importStatus === "busy") return;
     // Closed at once; the store only has to remember not to open it again.
     queryClient.setQueryData(storeSetupQueries.current().queryKey, (current) =>
       current?.success
@@ -131,7 +142,7 @@ export default function SetupGuide() {
         if (!result.success) toast.error(result.message);
       })
       .catch(() => toast.error("Could not save that you closed the guide"));
-  }, [pending, queryClient]);
+  }, [pending, importStatus, queryClient]);
   useCloseOnEscape(close);
 
   const nameMissing = draft.name.trim() === "";
@@ -139,6 +150,15 @@ export default function SetupGuide() {
     if (next === 1 && nameMissing) {
       setShowIssues(true);
       return;
+    }
+    if (next === 1 && draft.siteSource === "import") {
+      if (importStatus === "busy") return;
+      if (importStatus === "ready") {
+        toast.error("Upload the files you chose, or remove them", {
+          position: "top-center",
+        });
+        return;
+      }
     }
     setShowIssues(false);
     setStep(next);
@@ -335,7 +355,7 @@ export default function SetupGuide() {
         footer={
           <DialogFooterActions
             isSheet={false}
-            isLoading={pending}
+            isLoading={pending || importStatus === "busy"}
             onCancel={close}
             submitLabel={isLastStep ? "Finish" : "Continue"}
             onSubmit={isLastStep ? () => void submit() : () => goTo(1)}
@@ -356,6 +376,15 @@ export default function SetupGuide() {
                 className="grid-cols-1"
                 onChange={change}
               />
+              {index === 0 && draft.siteSource === "import" ? (
+                <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+                  <SetupSourceImport
+                    imported={imported}
+                    onImported={setImported}
+                    onStatus={setImportStatus}
+                  />
+                </Suspense>
+              ) : null}
             </div>
           </TabsContent>
         ))}

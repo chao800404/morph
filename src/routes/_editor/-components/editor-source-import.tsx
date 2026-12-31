@@ -30,6 +30,8 @@ import {
   type ReadyImport,
   zipEntries,
   checkImportFramework,
+  detectImportFramework,
+  type ImportFramework,
   refuseLegacyManifestReplace,
 } from "@/lib/storefront/source-import";
 import {
@@ -45,7 +47,9 @@ import {
   checkStagedImportCommitStatus,
   importStagedThemeSource,
   importThemeSource,
+  readImportTarget,
 } from "@/server/storefront/source-import.serverFn";
+import { setThemeFramework } from "@/server/storefront/storefront-theme-preview-server.serverFn";
 import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
 import { hasStaticBuildTimeExternalAssetDemand } from "@/lib/storefront/external-assets/external-asset-static-plan";
 import { CLOUDFLARE_SETUP_IMPORT_FLAG_PREFIX } from "./editor-cloudflare-setup-dialog";
@@ -58,6 +62,10 @@ type Plan = ReadyImport & {
   removed: string[];
   replaced: string[];
   transport: ImportTransportDecision;
+  /** Set when the import finds out the site's framework by itself. */
+  detected?: ImportFramework;
+  /** Whether the Theme is still to be recorded as Astro. */
+  recordAstro?: boolean;
 };
 
 type StagedSessionState = {
@@ -204,20 +212,47 @@ function isAuthOrPauseError(error: unknown): boolean {
   return error instanceof AuthFailure || error instanceof EditorWritePaused;
 }
 
-export function EditorSourceImport({
+/** The framework the files are in, once the Theme is known to take it. */
+async function detectForTheme(
+  scope: { storefrontId: string; themeId: string },
+  files: ReadyImport["files"],
+): Promise<{ detected: ImportFramework; recordAstro: boolean }> {
+  const detected = detectImportFramework(files);
+  const target = await readImportTarget({ data: scope });
+  if (!target.success) throw Error(target.message);
+  const { framework, astroAvailable } = target.data;
+  // Recorded one way only, so what is recorded decides.
+  if (framework !== null) checkImportFramework(framework, files);
+  else if (detected === "astro" && !astroAvailable) {
+    throw Error("Astro sites are not available on this deployment yet");
+  }
+  return { detected, recordAstro: detected === "astro" && framework === null };
+}
+
+/**
+ * Reviews and imports a site's source: a dry run in the browser, then an
+ * upload that resumes and commits once. The editor and the setup guide draw
+ * their own controls around it.
+ */
+export function useSourceImport({
   storefrontId,
   themeId,
   disabled,
   framework,
-  compact,
+  detectFramework = false,
+  onImported = () => window.location.reload(),
 }: {
   storefrontId: string;
   themeId: string;
   disabled: boolean;
   framework?: string | null;
-  compact?: boolean;
+  /** For a site with no framework yet: it becomes what the files are. */
+  detectFramework?: boolean;
+  onImported?: (result: {
+    fileCount: number;
+    framework?: ImportFramework;
+  }) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [rawEntries, setRawEntries] = useState<ImportEntry[]>();
   const [excludePrefixes, setExcludePrefixes] = useState<string[]>([]);
   const [excludePaths, setExcludePaths] = useState<string[]>([]);
@@ -250,7 +285,10 @@ export function EditorSourceImport({
     options?: { keepDirectories?: boolean },
   ) {
     setProblems(undefined);
-    checkImportFramework(framework, next.files);
+    if (!detectFramework) checkImportFramework(framework, next.files);
+    const found = detectFramework
+      ? await detectForTheme({ storefrontId, themeId }, next.files)
+      : {};
     if (!options?.keepDirectories && next.directoryBreakdown) {
       setAvailableDirectories(next.directoryBreakdown);
     }
@@ -268,6 +306,7 @@ export function EditorSourceImport({
     const nextPaths = new Set(next.files.map((f) => f.path));
     const nextPlan: Plan = {
       ...next,
+      ...found,
       fingerprint: planFingerprintOf(next, result.data.sourceGeneration),
       generation: result.data.sourceGeneration,
       removed: current.filter((p) => !nextPaths.has(p)),
@@ -429,6 +468,14 @@ export function EditorSourceImport({
       );
     }
     return statusRes.data.status;
+  }
+
+  async function finishImport(activePlan: Plan) {
+    await markImportPrompts(activePlan);
+    onImported({
+      fileCount: activePlan.files.length,
+      framework: activePlan.detected,
+    });
   }
 
   /** What the editor asks about once it has reloaded on the imported site. */
@@ -627,8 +674,7 @@ export function EditorSourceImport({
       if (isAuthOrPauseError(err)) throw err;
       const status = await verifyLostCommitOutcome(activePlan, sessionId);
       if (status === "committed") {
-        await markImportPrompts(activePlan);
-        window.location.reload();
+        await finishImport(activePlan);
         return;
       }
       if (status === "superseded") {
@@ -648,8 +694,7 @@ export function EditorSourceImport({
       setSmallSessionId(undefined);
       throw Error(result.message);
     }
-    await markImportPrompts(activePlan);
-    window.location.reload();
+    await finishImport(activePlan);
   }
 
   async function submitStagedBatches(activePlan: Plan) {
@@ -905,8 +950,7 @@ export function EditorSourceImport({
         session.sessionId,
       );
       if (status === "committed") {
-        await markImportPrompts(activePlan);
-        window.location.reload();
+        await finishImport(activePlan);
         return;
       }
       if (status === "superseded") {
@@ -926,8 +970,7 @@ export function EditorSourceImport({
       setStagedSession(undefined);
       throw Error(result.message);
     }
-    await markImportPrompts(activePlan);
-    window.location.reload();
+    await finishImport(activePlan);
   }
 
   async function submit() {
@@ -935,6 +978,24 @@ export function EditorSourceImport({
     if (plan.transport.manifestExceedsLimit) return;
     setError("");
     try {
+      if (plan.recordAstro) {
+        setBusy("Recording the site as Astro…");
+        const recorded = await setThemeFramework({
+          data: {
+            storefrontId,
+            themeId,
+            framework: "astro",
+            expectedFramework: null,
+          },
+        });
+        // Recorded by an earlier try whose answer was lost is as good.
+        if (
+          !recorded.success &&
+          !("framework" in recorded && recorded.framework === "astro")
+        ) {
+          throw Error(recorded.message);
+        }
+      }
       if (plan.transport.mode === "staged-batch") {
         await submitStagedBatches(plan);
       } else {
@@ -960,78 +1021,24 @@ export function EditorSourceImport({
     stagedSession?.fingerprint === plan?.fingerprint &&
     completedBatchCount > 0;
 
-  return (
-    <>
-      <Button
-        type="button"
-        variant={compact ? "ghost" : "outline"}
-        size="sm"
-        className={compact ? "size-6 shrink-0 p-0" : "mt-2"}
-        disabled={disabled}
-        title="Import site source"
-        aria-label="Import site source"
-        onClick={() => setOpen(true)}
-      >
-        <FileArchive className="size-3.5" />
-        {!compact && "Import site source"}
-      </Button>
-      <Dialog
-        open={open}
-        onOpenChange={(v) => {
-          if (!busy) {
-            setOpen(v);
-            reset();
-          }
-        }}
-      >
-        <DialogContent className="max-h-[85vh] overflow-auto">
-          <DialogHeader>
-            <DialogTitle>Import site source</DialogTitle>
-            <DialogDescription>
-              Choose a ZIP or folder for{" "}
-              {framework === "astro" ? "Astro" : "TanStack Start"}. The import
-              replaces the whole workspace: existing files that are skipped or
-              not included are removed. Earlier versions stay in the history and
-              can be restored. Leave out secrets and any .npmrc with
-              credentials.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <label className="block text-xs font-medium">
-              ZIP archive
-              <Input
-                type="file"
-                aria-label="Choose a ZIP"
-                accept=".zip"
-                disabled={!!busy || disabled}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  if (file) void inspectZip(file);
-                }}
-              />
-            </label>
-            <label className="block text-xs font-medium">
-              Project folder
-              <Input
-                type="file"
-                aria-label="Choose a folder"
-                multiple
-                disabled={!!busy || disabled}
-                {...({ webkitdirectory: "", directory: "" } as Record<
-                  string,
-                  string
-                >)}
-                onChange={(e) => {
-                  const files = e.target.files
-                    ? Array.from(e.target.files)
-                    : [];
-                  e.target.value = "";
-                  if (files.length > 0) void inspectFolder(files);
-                }}
-              />
-            </label>
-          </div>
+  return {
+    busy,
+    error,
+    plan,
+    problems,
+    canResume,
+    canSubmit:
+      Boolean(plan) &&
+      !problems &&
+      !busy &&
+      !disabled &&
+      !plan?.transport.manifestExceedsLimit,
+    reset,
+    inspectZip,
+    inspectFolder,
+    submit,
+    review: (
+      <>
           {problems && (
             <section className="space-y-3 text-sm" aria-label="Import issues">
               <p role="alert" className="font-medium">
@@ -1121,11 +1128,13 @@ export function EditorSourceImport({
                   .toLocaleString()}{" "}
                 bytes
               </p>
-              <p className="text-xs text-muted-foreground">
+              {!detectFramework && (
+                <p className="text-xs text-muted-foreground">
                 {plan.transport.mode === "staged-batch"
                   ? `Transfer mode: staged batch upload (up to ${STAGED_BATCH_MAX_FILES} files / 4.5 MiB JSON per batch). ${plan.transport.reason}`
                   : "Transfer mode: fast single-request import."}
               </p>
+              )}
               {plan.textStoragePlan &&
                 plan.textStoragePlan.textBlobPaths.size > 0 && (
                   <p className="text-muted-foreground">
@@ -1223,7 +1232,9 @@ export function EditorSourceImport({
                   ["Replaced", plan.replaced],
                   ["Removed", plan.removed],
                 ] as const
-              ).map(([label, items]) => (
+              )
+                .filter(([label]) => !detectFramework || label === "Skipped")
+                .map(([label, items]) => (
                 <details
                   key={label}
                   open={label === "Skipped" && items.length > 0}
@@ -1251,27 +1262,120 @@ export function EditorSourceImport({
               {error}
             </p>
           )}
+      </>
+    ),
+  };
+}
+
+export function EditorSourceImport({
+  storefrontId,
+  themeId,
+  disabled,
+  framework,
+  compact,
+}: {
+  storefrontId: string;
+  themeId: string;
+  disabled: boolean;
+  framework?: string | null;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const { busy, canResume, canSubmit, review, ...source } = useSourceImport({
+    storefrontId,
+    themeId,
+    disabled,
+    framework,
+  });
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant={compact ? "ghost" : "outline"}
+        size="sm"
+        className={compact ? "size-6 shrink-0 p-0" : "mt-2"}
+        disabled={disabled}
+        title="Import site source"
+        aria-label="Import site source"
+        onClick={() => setOpen(true)}
+      >
+        <FileArchive className="size-3.5" />
+        {!compact && "Import site source"}
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          if (!busy) {
+            setOpen(v);
+            source.reset();
+          }
+        }}
+      >
+        <DialogContent className="max-h-[85vh] overflow-auto">
+          <DialogHeader>
+            <DialogTitle>Import site source</DialogTitle>
+            <DialogDescription>
+              Choose a ZIP or folder for{" "}
+              {framework === "astro" ? "Astro" : "TanStack Start"}. The import
+              replaces the whole workspace: existing files that are skipped or
+              not included are removed. Earlier versions stay in the history and
+              can be restored. Leave out secrets and any .npmrc with
+              credentials.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="block text-xs font-medium">
+              ZIP archive
+              <Input
+                type="file"
+                aria-label="Choose a ZIP"
+                accept=".zip"
+                disabled={!!busy || disabled}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void source.inspectZip(file);
+                }}
+              />
+            </label>
+            <label className="block text-xs font-medium">
+              Project folder
+              <Input
+                type="file"
+                aria-label="Choose a folder"
+                multiple
+                disabled={!!busy || disabled}
+                {...({ webkitdirectory: "", directory: "" } as Record<
+                  string,
+                  string
+                >)}
+                onChange={(e) => {
+                  const files = e.target.files
+                    ? Array.from(e.target.files)
+                    : [];
+                  e.target.value = "";
+                  if (files.length > 0) void source.inspectFolder(files);
+                }}
+              />
+            </label>
+          </div>
+          {review}
           <DialogFooter>
             <Button
               variant="outline"
               disabled={!!busy}
               onClick={() => {
                 setOpen(false);
-                reset();
+                source.reset();
               }}
             >
               Cancel
             </Button>
             <Button
               variant="destructive"
-              disabled={
-                !plan ||
-                !!problems ||
-                !!busy ||
-                disabled ||
-                plan.transport.manifestExceedsLimit
-              }
-              onClick={() => void submit()}
+              disabled={!canSubmit}
+              onClick={() => void source.submit()}
             >
               {canResume ? "Resume import" : "Replace the workspace"}
             </Button>

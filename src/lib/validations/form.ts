@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import { isValidElement } from "react";
 import { z } from "zod";
 import { safeDescriptionSchema, safeTitleSchema } from "./common";
@@ -189,7 +190,13 @@ export type RemoteSelectFormField = FormFieldBase & {
 
 export type ChoiceCardsFormField = FormFieldBase & {
   type: "choice-cards";
-  options: Array<SelectOption & { description?: string }>;
+  /** With an icon on every option the cards stand side by side. */
+  options: Array<
+    SelectOption & {
+      description?: string;
+      icon?: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+    }
+  >;
 };
 
 export type FolderSelectFormField = FormFieldBase & {

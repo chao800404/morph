@@ -2276,6 +2276,15 @@ export const storefrontThemeDal = {
    * makes no revision and touches no template. Builds already made keep the
    * framework frozen into their own records.
    */
+  /** The framework the Theme records, null for none; null when it is gone. */
+  async readFramework(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{ framework: string | null } | null> {
+    const theme = await readOwnedTheme(storefrontId, themeId);
+    return theme ? { framework: theme.themeFramework } : null;
+  },
+
   async setFramework(input: {
     storefrontId: string;
     themeId: string;

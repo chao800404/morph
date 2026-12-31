@@ -1310,6 +1310,24 @@ export async function zipEntries(data: ArrayBuffer) {
     });
 }
 
+/** What an import may be; the first is what a Theme that records none is. */
+export type ImportFramework = "tanstack-start" | "astro";
+
+/**
+ * The framework the files are written in. For a site that has not chosen one
+ * yet; a Theme that has is checked with `checkImportFramework`.
+ */
+export function detectImportFramework(
+  files: readonly { path: string; content?: string }[],
+): ImportFramework {
+  if (hasAstroConfig(files)) return "astro";
+  const start = deriveThemeSourceRouterFramework(files);
+  if (start) return start;
+  throw new SourceImportRefusal(
+    "Morph supports Astro and TanStack Start sites. These files have no astro.config, and no TanStack Start router (src/router.tsx and src/routes/__root.tsx) at the top of the project",
+  );
+}
+
 export function checkImportFramework(
   framework: string | null | undefined,
   files: readonly { path: string; content?: string }[],

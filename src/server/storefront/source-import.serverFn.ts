@@ -1,7 +1,11 @@
+import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { fail, ok, parseInput } from "@/lib/db/server-result";
 import { SourceImportRefusal } from "@/lib/storefront/source-import";
+import { storefrontThemeDal } from "@/lib/storefront/dal/storefront-theme.dal";
+import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
+import { listThemeFilesInputSchema } from "@/lib/validations/storefront-theme-file";
 import { themeSourceStore } from "@/lib/storefront/storage/theme-storage.server";
 import {
   importSchema,
@@ -10,6 +14,23 @@ import {
   commitStagedImport,
   importSessionStatusSchema,
 } from "@/lib/storefront/service/source-import";
+
+/** What a Theme can take, for an import that finds out its own framework. */
+export const readImportTarget = createServerFn({ method: "GET" })
+  .validator((data: unknown) => parseInput(listThemeFilesInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data }) => {
+    if (!data.success) return data;
+    const { storefrontId, themeId } = data.data;
+    const theme = await storefrontThemeDal.readFramework(storefrontId, themeId);
+    if (!theme) return fail("The theme was not found");
+    return ok("Import target read", {
+      framework: theme.framework,
+      astroAvailable: astroThemesEnabled(
+        env as unknown as Record<string, unknown>,
+      ),
+    });
+  });
 
 export const importThemeSource = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(importSchema, data))

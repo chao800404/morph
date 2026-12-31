@@ -39,6 +39,16 @@ vi.mock("@queries/region.queries", () => ({
   regionQueries: { all: () => ["regions"] },
 }));
 
+// Its own test covers the upload; here only what the guide does with it.
+vi.mock("./setup-source-import", () => ({
+  default: ({ onStatus }: { onStatus: (status: string) => void }) => (
+    <>
+      <button onClick={() => onStatus("ready")}>choose files</button>
+      <button onClick={() => onStatus("empty")}>remove files</button>
+    </>
+  ),
+}));
+
 import { storeSetupQueries } from "@queries/store-setup.queries";
 import SetupGuide from "./setup-guide";
 
@@ -206,4 +216,16 @@ it("offers the country's currency, and keeps one chosen by hand", async () => {
   await press(document.querySelector('[aria-label="Remove Japan"]')!);
   await choose("countryCode", "Japan");
   expect(chosenCurrency()).toBe('["twd"]');
+});
+
+it("does not leave chosen files behind without uploading them", async () => {
+  await typeName("Shop");
+  await press(card("Import my own code")!);
+  await vi.waitFor(() => expect(button("choose files")).toBeDefined());
+  await press(button("choose files"));
+  await press(button("Continue"));
+  expect(button("Finish")).toBeUndefined();
+  await press(button("remove files"));
+  await press(button("Continue"));
+  expect(button("Finish")).toBeDefined();
 });
