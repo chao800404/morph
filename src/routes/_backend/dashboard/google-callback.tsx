@@ -1,5 +1,6 @@
 import { Card, CardContent } from "@/components/ui/card";
 import { finishGoogleConnect } from "@/server/settings/google-insights.serverFn";
+import { googleReturn } from "@/lib/google-insights/google-return";
 import { googleInsightsQueries } from "@queries/google-insights.queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -45,7 +46,7 @@ function GoogleCallback() {
       // Replaced, so going back does not send the used code again.
       await navigate({
         to: "/dashboard/$slug",
-        params: { slug: "google" },
+        params: { slug: googleReturn() },
         replace: true,
       });
     })();

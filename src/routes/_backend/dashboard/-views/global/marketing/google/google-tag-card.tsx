@@ -27,6 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DEFAULT_GOOGLE_TAG_TEXTS,
+  GOOGLE_ADS_QUESTION,
   googleTagSettingsSchema,
   type GoogleTagChange,
   type GoogleTagPlanAnswer,
@@ -243,7 +244,7 @@ function TagForm({
   onCancel: (() => void) | null;
 }) {
   const [draft, setDraft] = useState<GoogleTagSettings>(
-    saved ?? { id: "", askFirst: true, ...DEFAULT_GOOGLE_TAG_TEXTS },
+    saved ?? { id: "", askFirst: true, ads: false, ...DEFAULT_GOOGLE_TAG_TEXTS },
   );
   const [problem, setProblem] = useState<string | null>(null);
   const set = (next: Partial<GoogleTagSettings>) =>
@@ -284,6 +285,29 @@ function TagForm({
       </div>
       {draft.askFirst ? (
         <>
+          <div className="relative flex items-center gap-2">
+            <Switch
+              id="google-tag-ads"
+              checked={draft.ads}
+              onCheckedChange={(ads) => {
+                const [from, to] = ads
+                  ? [DEFAULT_GOOGLE_TAG_TEXTS.message, GOOGLE_ADS_QUESTION]
+                  : [GOOGLE_ADS_QUESTION, DEFAULT_GOOGLE_TAG_TEXTS.message];
+                // A question of the administrator's own is left as it is.
+                set({
+                  ads,
+                  ...(draft.message === from ? { message: to } : {}),
+                });
+              }}
+            />
+            <Label htmlFor="google-tag-ads">Also measure Google Ads</Label>
+          </div>
+          {draft.ads ? (
+            <p className="text-muted-foreground">
+              The question must say that ads are measured too. Visitors are
+              asked again whenever it changes.
+            </p>
+          ) : null}
           <div className="space-y-2">
             <Label htmlFor="google-tag-message">Question</Label>
             <Textarea

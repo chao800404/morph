@@ -37,7 +37,8 @@ export default function GoogleView() {
     onError: () => toast.error("Could not reach Google. Try again later."),
   });
   const connect = useMutation({
-    mutationFn: (edit: boolean) => startGoogleConnect({ data: { edit } }),
+    mutationFn: (more: "analytics" | null) =>
+      startGoogleConnect({ data: { more } }),
     onSuccess: (result) => {
       if (result.success) window.location.assign(result.data.url);
       else toast.error(result.message);
@@ -68,7 +69,7 @@ export default function GoogleView() {
     <Button
       variant={primary ? "default" : "outline"}
       disabled={connect.isPending || connect.isSuccess}
-      onClick={() => connect.mutate(false)}
+      onClick={() => connect.mutate(null)}
     >
       {label}
     </Button>
@@ -148,7 +149,7 @@ export default function GoogleView() {
       {answer ? (
         <GoogleTagCard
           connected={answer.email !== null}
-          onAllowEditing={() => connect.mutate(true)}
+          onAllowEditing={() => connect.mutate("analytics")}
         />
       ) : null}
     </div>

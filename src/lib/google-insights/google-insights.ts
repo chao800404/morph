@@ -36,8 +36,8 @@ export const googleClientInputSchema = z.object({
 });
 
 export const startGoogleConnectInputSchema = z.object({
-  /** Also asks to create properties and mark key events. */
-  edit: z.boolean().default(false),
+  /** What it also asks for, beside reading. */
+  more: z.enum(["analytics", "ads", "products"]).nullable().default(null),
 });
 
 export const finishGoogleConnectInputSchema = z.object({

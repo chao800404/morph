@@ -26,6 +26,7 @@ const ok = (data: unknown) => ({ success: true, message: "", data });
 const settings = {
   id: "G-ABCD1234",
   askFirst: true,
+  ads: false,
   ...DEFAULT_GOOGLE_TAG_TEXTS,
 };
 const state = (over: object = {}) =>
