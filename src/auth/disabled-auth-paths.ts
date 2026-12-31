@@ -14,9 +14,9 @@
  *
  * `disabledPaths` is checked in the router's `onRequest` only
  * (dist/api/index.mjs:164-166): server code keeps calling the same endpoints
- * through `auth.api.*` (`updateProfile` calls `updateUser`, the session list
- * calls `listSessions`, revoking calls `revokeSession`, the user admin calls
- * `adminUpdateUser`, invites call `createUser`). Over HTTP a disabled path
+ * through `auth.api.*` (`updateProfile` calls `updateUser`, revoking calls
+ * `revokeSession`, the user admin calls `adminUpdateUser`, invites call
+ * `createUser`). Over HTTP a disabled path
  * answers 404.
  *
  * Still served over HTTP, because Morph's dashboard or a storefront calls
