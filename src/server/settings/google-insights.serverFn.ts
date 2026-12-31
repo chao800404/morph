@@ -12,6 +12,7 @@ import {
   type GoogleInsightsAnswer,
 } from "@/lib/google-insights/google-insights";
 import { readGoogleInsights } from "@/lib/google-insights/google-insights.server";
+import { setUpSearchSite } from "@/lib/google-insights/google-search-setup.server";
 import {
   finishGoogleSignIn,
   GoogleAccessError,
@@ -19,6 +20,7 @@ import {
   revokeGoogleAccess,
 } from "@/lib/google-insights/google-oauth.server";
 import { fail, ok, parseInput } from "@/lib/db/server-result";
+import { addTextRecord } from "@/lib/storefront/cloudflare-domain.server";
 import { storefrontDal } from "@/lib/storefront/dal/storefront.dal";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
 import {
@@ -139,6 +141,7 @@ export const getGoogleInsights = createServerFn({ method: "POST" })
         redirectUri: redirectUri(),
         clientId: connection?.clientId ?? null,
         email: connection?.account?.email ?? null,
+        canAddSite: connection?.account?.canAddSite === true,
         insights,
         problem,
       };
@@ -250,6 +253,41 @@ export const finishGoogleConnect = createServerFn({ method: "POST" })
       return ok("Google connected", { email });
     } catch (error) {
       return refusal(error, "Google did not answer. Connect again.");
+    }
+  });
+
+/** Proves the domain to Google and adds it to Search Console. */
+export const addSiteToSearchConsole = createServerFn({ method: "POST" })
+  .middleware([secretsAdminMiddleware])
+  .handler(async () => {
+    try {
+      const active = await storefrontPageDal.activeStorefront();
+      if (!active) return noSite();
+      const [connection, site] = await Promise.all([
+        readGoogleConnection(active.id),
+        storefrontDal.findActive(active.id),
+      ]);
+      if (!connection?.account?.canAddSite) {
+        return fail("Allow Morph to add the site first.", {
+          error: "NOT_ALLOWED",
+        });
+      }
+      if (!site?.domain) {
+        return fail("Give the site a domain first.", { error: "NOT_FOUND" });
+      }
+      return ok(
+        "Search Console asked",
+        await setUpSearchSite(
+          {
+            client: connection,
+            refreshToken: connection.account.refreshToken,
+            domain: site.domain,
+          },
+          { addTextRecord },
+        ),
+      );
+    } catch (error) {
+      return refusal(error, "Could not add the site. Try again later.");
     }
   });
 

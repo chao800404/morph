@@ -17,6 +17,9 @@ const MORE_SCOPES = {
   analytics: "https://www.googleapis.com/auth/analytics.edit",
   ads: "https://www.googleapis.com/auth/adwords",
   products: "https://www.googleapis.com/auth/content",
+  /** Adding the site to Search Console, and proving whose it is. */
+  search:
+    "https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/siteverification.verify_only",
 } as const;
 
 /** Reading only; `email` names the account that is connected. */
@@ -110,6 +113,7 @@ export async function finishGoogleSignIn(
   canEdit: boolean;
   canAdvertise: boolean;
   canSell: boolean;
+  canAddSite: boolean;
 }> {
   const tokens = await askForTokens(
     args.client,
@@ -135,6 +139,9 @@ export async function finishGoogleSignIn(
     canEdit: allowed.has(MORE_SCOPES.analytics),
     canAdvertise: allowed.has(MORE_SCOPES.ads),
     canSell: allowed.has(MORE_SCOPES.products),
+    canAddSite: MORE_SCOPES.search
+      .split(" ")
+      .every((scope) => allowed.has(scope)),
   };
 }
 

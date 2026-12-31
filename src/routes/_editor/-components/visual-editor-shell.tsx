@@ -1,3 +1,4 @@
+import { announcePublished } from "./announce-published";
 import { PUBLISH_PAGES_FAILING } from "@/lib/storefront/publish-failing-pages";
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
 import { incompleteBuildNotes, takeNewBuildNotes } from "./build-notes";
@@ -2700,7 +2701,7 @@ export function VisualEditorShell({
       }
       // The site is live by now: said before the editor reads its own data
       // again, which the button still waits for.
-      toast.success(result.message);
+      announcePublished(result.message, context.storefront.domain);
       // The publish moved the sealed drafts' generations on; the next edit
       // must be sent at those, not at this session's last write's.
       observeGenerationsAfterPublish(templateDraftGenerationRef.current, {

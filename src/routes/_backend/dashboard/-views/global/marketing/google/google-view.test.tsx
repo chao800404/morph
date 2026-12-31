@@ -16,6 +16,7 @@ const fns = vi.hoisted(() => ({
   startGoogleConnect: vi.fn(),
   finishGoogleConnect: vi.fn(),
   disconnectGoogle: vi.fn(),
+  addSiteToSearchConsole: vi.fn(),
 }));
 const route = vi.hoisted(() => ({
   search: {} as object,
@@ -60,6 +61,7 @@ const answer = (over: object = {}) => ({
     redirectUri: "https://cms.example/dashboard/google-callback",
     clientId: null,
     email: null,
+    canAddSite: false,
     insights: null,
     problem: null,
     ...over,
@@ -83,6 +85,75 @@ const open = (view: React.ReactNode) =>
 
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
+
+it("asks for permission, then adds the site or says what is left", async () => {
+  const data = {
+    clientId: "1-a.apps.googleusercontent.com",
+    email: "owner@example.com",
+    insights,
+  };
+  fns.getGoogleInsights.mockResolvedValue(answer(data));
+  fns.startGoogleConnect.mockResolvedValue({ success: false, message: "no" });
+  const { unmount } = open(<GoogleView />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Allow adding the site to Search Console",
+    }),
+  );
+  await waitFor(() =>
+    expect(fns.startGoogleConnect).toHaveBeenCalledWith({
+      data: { more: "search" },
+    }),
+  );
+  unmount();
+
+  fns.getGoogleInsights.mockResolvedValue(answer({ ...data, canAddSite: true }));
+  fns.addSiteToSearchConsole.mockResolvedValue({
+    success: true,
+    data: { state: "record", name: "example.com", content: "proof" },
+  });
+  open(<GoogleView />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Add the site to Search Console",
+    }),
+  );
+  const content = await screen.findByLabelText("Record content");
+  expect((content as HTMLInputElement).value).toBe("proof");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+});
+
+it("links to enabling the APIs when one is not enabled", async () => {
+  const problem = {
+    state: "problem",
+    message: "The Google Search Console API is not enabled.",
+  };
+  fns.getGoogleInsights.mockResolvedValue(
+    answer({
+      clientId: "1-a.apps.googleusercontent.com",
+      email: "owner@example.com",
+      insights: { ...insights, search: problem },
+    }),
+  );
+  open(<GoogleView />);
+  const link = await screen.findByRole("link", {
+    name: "Enable the four APIs",
+  });
+  expect(link.getAttribute("href")).toContain("searchconsole.googleapis.com");
+});
+
+it("says a saved secret is saved, as its field stays empty", async () => {
+  fns.getGoogleInsights.mockResolvedValue(
+    answer({ clientId: "1-a.apps.googleusercontent.com" }),
+  );
+  open(<GoogleView />);
+  const secret = (await screen.findByLabelText(
+    "Client secret",
+  )) as HTMLInputElement;
+  expect(secret.value).toBe("");
+  expect(secret.placeholder).toContain("Saved");
+  expect(screen.getByText(/secret is saved and never shown/)).toBeTruthy();
+});
 
 it("saves the client with the address Google needs in sight", async () => {
   fns.getGoogleInsights.mockResolvedValue(answer());

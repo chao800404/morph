@@ -16,8 +16,8 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
 /** One page of Google's that turns all three on, in a project chosen there. */
-const ENABLE_APIS_URL =
-  "https://console.cloud.google.com/flows/enableapi?apiid=analyticsadmin.googleapis.com,analyticsdata.googleapis.com,searchconsole.googleapis.com";
+export const ENABLE_APIS_URL =
+  "https://console.cloud.google.com/flows/enableapi?apiid=analyticsadmin.googleapis.com,analyticsdata.googleapis.com,searchconsole.googleapis.com,siteverification.googleapis.com";
 
 /** What is done once in the merchant's own Google Cloud project. */
 export function GoogleSetup({
@@ -71,8 +71,8 @@ export function GoogleSetup({
       <CardContent className="space-y-6 pt-6">
         <ol className="list-decimal space-y-3 pl-5 text-sm">
           <li>
-            <Outside href={ENABLE_APIS_URL}>Enable the three APIs</Outside> in a
-            new or existing project.
+            <Outside href={ENABLE_APIS_URL}>Enable the four APIs</Outside> in a
+            new or existing project. Stay in that project for every step.
           </li>
           <li>
             On the{" "}
@@ -83,14 +83,20 @@ export function GoogleSetup({
             <Outside href="https://console.cloud.google.com/auth/audience">
               publish the app
             </Outside>
-            . Left in testing, the connection ends after 7 days.
+            . Publishing needs the addresses of your home page, privacy policy and
+            terms on its Branding page. Without them, add your own Google
+            account under Test users instead; the connection then ends after 7
+            days. With neither, Google answers &ldquo;403:
+            access_denied&rdquo;.
           </li>
           <li>
             <Outside href="https://console.cloud.google.com/auth/clients/create">
               Create a client
             </Outside>{" "}
-            of type <strong>Web application</strong> with this authorized
-            redirect URI:
+            and choose <strong>Web application</strong> as its type. Leave{" "}
+            <strong>Authorized JavaScript origins</strong> empty. Lower down,
+            under <strong>Authorized redirect URIs</strong>, press{" "}
+            <strong>Add URI</strong> and paste this address:
             <div className="mt-2 flex items-center gap-2">
               <Input
                 readOnly
@@ -109,7 +115,15 @@ export function GoogleSetup({
               </Button>
             </div>
           </li>
-          <li>Save the client&apos;s ID and secret here.</li>
+          <li>
+            Press <strong>Create</strong>. Google then shows the client&apos;s
+            ID and secret: copy both right away, as the secret may not be shown
+            in full again. Save them here.
+          </li>
+          <li>
+            Connect Google. It warns that the app is not verified: that is your
+            own app, so continue, and <strong>tick every box</strong> it shows.
+          </li>
         </ol>
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2">
@@ -130,9 +144,22 @@ export function GoogleSetup({
               type="password"
               required
               autoComplete="off"
+              placeholder={clientId ? "•••••••••••• Saved" : undefined}
+              aria-describedby={
+                clientId ? "google-client-secret-saved" : undefined
+              }
               value={secret}
               onChange={(event) => setSecret(event.target.value)}
             />
+            {clientId ? (
+              <p
+                id="google-client-secret-saved"
+                className="text-xs text-muted-foreground"
+              >
+                The secret is saved and never shown again. Enter one only to
+                replace it.
+              </p>
+            ) : null}
           </div>
           <Button
             type="submit"

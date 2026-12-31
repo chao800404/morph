@@ -178,6 +178,26 @@ describe("readGoogleInsights", () => {
     expect(insights.search.state).toBe("ready");
   });
 
+  it("says a permission was left unticked, not that the account lacks access", async () => {
+    const { fetcher } = google({
+      "/v3/sites": {
+        status: 403,
+        body: {
+          error: {
+            status: "PERMISSION_DENIED",
+            errors: [{ reason: "insufficientPermissions" }],
+            details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }],
+          },
+        },
+      },
+    });
+    const insights = await read(fetcher);
+    expect(insights.search).toEqual({
+      state: "problem",
+      message: expect.stringContaining("tick every box"),
+    });
+  });
+
   it("says what the account has none of", async () => {
     const { fetcher } = google({
       "/accountSummaries": { body: {} },

@@ -42,6 +42,7 @@ import {
   markKeyEvent,
   planGoogleTag,
 } from "@/server/settings/google-tag.serverFn";
+import { currencyQueries } from "@queries/currency.queries";
 import { googleTagQueries } from "@queries/google-tag.queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Star } from "lucide-react";
@@ -378,7 +379,22 @@ function Streams({
   const client = useQueryClient();
   const query = useQuery(googleTagQueries.streams());
   const [account, setAccount] = useState("");
-  const [currency, setCurrency] = useState("USD");
+  const shop = useQuery(currencyQueries.store()).data?.data.supportedCurrencies;
+  const available = useQuery(currencyQueries.available()).data;
+  const [picked, setPicked] = useState<string | null>(null);
+  // The shop's own currency, until another one is picked.
+  const currency =
+    picked ??
+    shop?.find(({ isDefault }) => isDefault)?.code.toUpperCase() ??
+    "";
+  // The shop's currencies first, then every other one.
+  const currencies = [
+    ...new Map(
+      [...(shop ?? []), ...(available?.success ? available.data : [])].map(
+        ({ code, name }) => [code.toUpperCase(), name] as const,
+      ),
+    ),
+  ];
   const [begun, setBegun] = useState<{
     account: string;
     property: string;
@@ -433,13 +449,14 @@ function Streams({
   }
   const { accounts, streams, more, canEdit, url } = result.data;
   const from = account || accounts[0]?.id;
+  const known = streams.some(({ id }) => id === chosen);
   return (
     <div className="space-y-4">
       {streams.length > 0 ? (
         <div className="space-y-2">
           <Label htmlFor="google-tag-stream">Google Analytics property</Label>
           <Select
-            value={streams.some(({ id }) => id === chosen) ? chosen : ""}
+            value={known ? chosen : ""}
             onValueChange={onChoose}
           >
             <SelectTrigger id="google-tag-stream">
@@ -460,7 +477,7 @@ function Streams({
           ) : null}
         </div>
       ) : null}
-      {accounts.length === 0 ? (
+      {known ? null : accounts.length === 0 ? (
         <p>
           No Google Analytics account yet.{" "}
           <a
@@ -500,21 +517,25 @@ function Streams({
               </Select>
             </div>
           ) : null}
-          <div className="w-24 space-y-2">
+          <div className="min-w-48 flex-1 space-y-2">
             <Label htmlFor="google-tag-currency">Currency</Label>
-            <Input
-              id="google-tag-currency"
-              maxLength={3}
-              value={currency}
-              onChange={(event) =>
-                setCurrency(event.target.value.toUpperCase())
-              }
-            />
+            <Select value={currency} onValueChange={setPicked}>
+              <SelectTrigger id="google-tag-currency">
+                <SelectValue placeholder="Choose a currency" />
+              </SelectTrigger>
+              <SelectContent>
+                {currencies.map(([code, name]) => (
+                  <SelectItem key={code} value={code}>
+                    {`${code} · ${name}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           <Button
             type="button"
             variant="outline"
-            disabled={create.isPending || !from}
+            disabled={create.isPending || !from || !currency}
             onClick={() => from && create.mutate(from)}
           >
             Create a property
