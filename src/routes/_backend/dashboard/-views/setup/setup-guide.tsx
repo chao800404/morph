@@ -21,8 +21,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import countryToCurrency from "country-to-currency";
 import { CheckCircle2, CircleDashed } from "lucide-react";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
-import type { IconType } from "react-icons";
-import { SiAstro, SiTanstack } from "react-icons/si";
 import { toast } from "sonner";
 
 // Only for a site that is imported: it brings the ZIP reader and the checks.
@@ -63,19 +61,19 @@ const SOURCES: { value: SiteSource; label: string; description: string }[] = [
 const FRAMEWORKS: {
   value: SiteFramework;
   label: string;
-  icon: IconType;
+  icon: SiteFramework;
   description: string;
 }[] = [
   {
     value: "tanstack-start",
     label: "TanStack Start",
-    icon: SiTanstack,
+    icon: "tanstack-start",
     description: "One React app: pages share the cart, sign-in and filters.",
   },
   {
     value: "astro",
     label: "Astro",
-    icon: SiAstro,
+    icon: "astro",
     description:
       "Little JavaScript: only parts such as the cart run it. The template is not ready yet; your choice is saved.",
   },

@@ -1,7 +1,17 @@
 import { fieldControlVariants } from "@/components/ui/field-control";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
-import type { ChoiceCardsFormField } from "@/lib/validations/form";
+import type {
+  ChoiceCardIcon,
+  ChoiceCardsFormField,
+} from "@/lib/validations/form";
+import type { IconType } from "react-icons";
+import { SiAstro, SiTanstack } from "react-icons/si";
+
+const ICONS: Record<ChoiceCardIcon, IconType> = {
+  astro: SiAstro,
+  "tanstack-start": SiTanstack,
+};
 
 export const ChoiceCardsField = ({
   field,
@@ -35,7 +45,7 @@ export const ChoiceCardsField = ({
       >
         {field.options.map((option) => {
           const selected = option.value === value;
-          const Icon = option.icon;
+          const Icon = option.icon && ICONS[option.icon];
           return (
             <button
               key={option.value}
