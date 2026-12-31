@@ -192,6 +192,13 @@ async function askGoogle<T>(args: {
       `The ${apiName(args.url)} is not enabled in the Google Cloud project of the saved client. Enable it there, then check again.`,
     );
   }
+  // Google's consent page has a box for each permission, and signing in
+  // succeeds with them left empty.
+  if (reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT")) {
+    throw new GoogleAccessError(
+      `${args.product} was not allowed when connecting. Connect again and tick every box on Google's page.`,
+    );
+  }
   if (response.status === 401 || response.status === 403) {
     throw new GoogleAccessError(
       `${args.product} refused the connected account. Connect again and allow it, with an account that has access to the site's property.`,

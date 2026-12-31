@@ -83,9 +83,11 @@ export function GoogleSetup({
             <Outside href="https://console.cloud.google.com/auth/audience">
               publish the app
             </Outside>
-            . Until it is published, Google answers &ldquo;403:
-            access_denied&rdquo;. Once published, Google warns that the app is
-            not verified: that is your own app, so choose Advanced and continue.
+            . Publishing needs the addresses of your home page, privacy policy and
+            terms on its Branding page. Without them, add your own Google
+            account under Test users instead; the connection then ends after 7
+            days. With neither, Google answers &ldquo;403:
+            access_denied&rdquo;.
           </li>
           <li>
             <Outside href="https://console.cloud.google.com/auth/clients/create">
@@ -117,6 +119,10 @@ export function GoogleSetup({
             Press <strong>Create</strong>. Google then shows the client&apos;s
             ID and secret: copy both right away, as the secret may not be shown
             in full again. Save them here.
+          </li>
+          <li>
+            Connect Google. It warns that the app is not verified: that is your
+            own app, so continue, and <strong>tick every box</strong> it shows.
           </li>
         </ol>
         <form onSubmit={submit} className="space-y-4">
