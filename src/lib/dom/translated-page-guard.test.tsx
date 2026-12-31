@@ -6,7 +6,6 @@ import { guardTranslatedPage } from "./translated-page-guard";
 const { insertBefore, removeChild } = Node.prototype;
 let root: Root;
 let host: HTMLElement;
-const failed = vi.fn();
 
 /** What Google Translate does to every text on the page. */
 function translate() {
@@ -35,14 +34,16 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   host = document.body.appendChild(document.createElement("div"));
-  failed.mockReset();
-  root = createRoot(host, { onUncaughtError: failed });
+  root = createRoot(host);
   await act(async () => root.render(<Step />));
   translate();
 });
 afterEach(async () => {
   Object.assign(Node.prototype, { insertBefore, removeChild });
-  await act(async () => root.unmount());
+  // The unguarded case leaves React unable to take its own page down.
+  try {
+    await act(async () => root.unmount());
+  } catch {}
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -54,8 +55,7 @@ const press = () =>
   });
 
 it("is the failure translation causes without the guard", async () => {
-  await press();
-  expect(failed).toHaveBeenCalled();
+  await expect(press()).rejects.toThrow();
 });
 
 it("goes on working once guarded", async () => {
@@ -65,7 +65,6 @@ it("goes on working once guarded", async () => {
   expect(host.querySelector("i")).toBeNull();
   await press();
   expect(host.querySelector("i")).not.toBeNull();
-  expect(failed).not.toHaveBeenCalled();
 });
 
 it("still throws for a misplaced element", () => {
