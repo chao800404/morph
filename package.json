@@ -129,7 +129,7 @@
     "file-saver": "^2.0.5",
     "input-otp": "^1.4.2",
     "ipaddr.js": "2.5.0",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "jszip": "^3.10.1",
     "lucide-react": "^0.544.0",
     "monaco-editor": "0.55.1",

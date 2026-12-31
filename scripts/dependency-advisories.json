@@ -30,6 +30,30 @@
     "reason": "Toolchains only: Miniflare's own connection to workerd on the container's loopback. Miniflare pins it exactly."
   },
   {
+    "advisory": "GHSA-rx28-c24h-x234",
+    "package": "ws",
+    "reviewBy": "2027-03-31",
+    "reason": "Toolchains only: Miniflare and Cloudflare's Vite plugin, both of which pin it exactly. It serves one signed-in author's own preview container; at worst that preview stops and starts again."
+  },
+  {
+    "advisory": "GHSA-w7p6-25gg-jppr",
+    "package": "ws",
+    "reviewBy": "2027-03-31",
+    "reason": "As GHSA-rx28-c24h-x234."
+  },
+  {
+    "advisory": "GHSA-8862-65x6-997w",
+    "package": "ws",
+    "reviewBy": "2027-03-31",
+    "reason": "As GHSA-rx28-c24h-x234."
+  },
+  {
+    "advisory": "GHSA-25qv-j4h4-x525",
+    "package": "ws",
+    "reviewBy": "2027-03-31",
+    "reason": "As GHSA-rx28-c24h-x234."
+  },
+  {
     "advisory": "GHSA-wq5f-xc86-pv6w",
     "package": "sharp",
     "reviewBy": "2027-03-31",
