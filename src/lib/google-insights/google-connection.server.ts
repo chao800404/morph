@@ -24,6 +24,8 @@ const connectionSchema = z.object({
       canAdvertise: z.boolean().optional(),
       /** Whether it may manage Merchant Center. */
       canSell: z.boolean().optional(),
+      /** Whether it may add the site to Search Console. */
+      canAddSite: z.boolean().optional(),
     })
     .nullable(),
   /** The Google Ads account to advertise with. */

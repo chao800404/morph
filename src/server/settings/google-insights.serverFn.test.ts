@@ -124,7 +124,7 @@ beforeEach(() => {
 
 describe("Marketing > Google", () => {
   it("is for administrators, every part of it", () => {
-    expect(spies.middleware).toEqual(Array(5).fill("admin-only"));
+    expect(spies.middleware).toEqual(Array(6).fill("admin-only"));
   });
 
   it("says what to set up before there is a client", async () => {

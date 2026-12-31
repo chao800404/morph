@@ -17,7 +17,7 @@ import { toast } from "sonner";
 
 /** One page of Google's that turns all three on, in a project chosen there. */
 export const ENABLE_APIS_URL =
-  "https://console.cloud.google.com/flows/enableapi?apiid=analyticsadmin.googleapis.com,analyticsdata.googleapis.com,searchconsole.googleapis.com";
+  "https://console.cloud.google.com/flows/enableapi?apiid=analyticsadmin.googleapis.com,analyticsdata.googleapis.com,searchconsole.googleapis.com,siteverification.googleapis.com";
 
 /** What is done once in the merchant's own Google Cloud project. */
 export function GoogleSetup({
@@ -71,7 +71,7 @@ export function GoogleSetup({
       <CardContent className="space-y-6 pt-6">
         <ol className="list-decimal space-y-3 pl-5 text-sm">
           <li>
-            <Outside href={ENABLE_APIS_URL}>Enable the three APIs</Outside> in a
+            <Outside href={ENABLE_APIS_URL}>Enable the four APIs</Outside> in a
             new or existing project. Stay in that project for every step.
           </li>
           <li>

@@ -37,7 +37,7 @@ export const googleClientInputSchema = z.object({
 
 export const startGoogleConnectInputSchema = z.object({
   /** What it also asks for, beside reading. */
-  more: z.enum(["analytics", "ads", "products"]).nullable().default(null),
+  more: z.enum(["analytics", "ads", "products", "search"]).nullable().default(null),
 });
 
 export const finishGoogleConnectInputSchema = z.object({
@@ -88,12 +88,22 @@ export type GoogleInsightsAnswer = {
   clientId: string | null;
   /** The connected Google account, or `null`. */
   email: string | null;
+  /** Whether it may add the site to Search Console. */
+  canAddSite: boolean;
   insights: GoogleInsights | null;
   /** Why a connected account gives no figures. */
   problem: string | null;
 };
 
-const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
+/** Adding the site to Search Console: done, or what is left to do. */
+export type SearchSetup =
+  | { state: "done"; site: string }
+  /** The record is in the DNS; Google has not seen it yet. */
+  | { state: "waiting" }
+  /** Morph does not manage the domain's DNS: to be added by hand. */
+  | { state: "record"; name: string; content: string };
+
+export const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
 
 function hostOf(url: string): string | null {
   try {

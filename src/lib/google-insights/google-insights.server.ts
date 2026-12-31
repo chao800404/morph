@@ -55,7 +55,7 @@ export type GoogleAsk = <T>(
   url: string,
   schema: z.ZodType<T>,
   body?: unknown,
-  method?: "PATCH" | "DELETE",
+  method?: "PATCH" | "PUT" | "DELETE",
 ) => Promise<T>;
 
 /** Asks Google's APIs as the connected account, all within one time limit. */
@@ -152,6 +152,17 @@ const googleErrorSchema = z.object({
   }),
 });
 
+/** An answer with no words for an administrator. */
+export class GoogleAnswerError extends Error {
+  constructor(
+    readonly status: number,
+    said?: string,
+  ) {
+    super(`answered ${status} ${said ?? ""}`.trim());
+    this.name = "GoogleAnswerError";
+  }
+}
+
 async function askGoogle<T>(args: {
   fetcher: typeof fetch;
   token: string;
@@ -160,7 +171,7 @@ async function askGoogle<T>(args: {
   url: string;
   schema: z.ZodType<T>;
   body?: unknown;
-  method?: "PATCH" | "DELETE";
+  method?: "PATCH" | "PUT" | "DELETE";
 }): Promise<T> {
   const response = await args.fetcher(args.url, {
     method: args.method ?? (args.body === undefined ? "GET" : "POST"),
@@ -209,7 +220,7 @@ async function askGoogle<T>(args: {
       `${args.product}'s request limit is used up for now. Try again later.`,
     );
   }
-  throw new Error(`answered ${response.status} ${said?.status ?? ""}`.trim());
+  throw new GoogleAnswerError(response.status, said?.status);
 }
 
 const apiName = (url: string) =>
@@ -219,6 +230,8 @@ const apiName = (url: string) =>
       ? "Google Analytics Data API"
       : url.startsWith("https://merchantapi.")
         ? "Merchant API"
+        : url.startsWith("https://www.googleapis.com/siteVerification/")
+          ? "Google Site Verification API"
         : "Google Search Console API";
 
 // ---------------------------------------------------------------- Analytics

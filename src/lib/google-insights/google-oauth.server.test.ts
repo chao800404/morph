@@ -64,6 +64,7 @@ describe("signing in with Google", () => {
       canEdit: false,
       canAdvertise: false,
       canSell: false,
+      canAddSite: false,
     });
     expect(calls).toEqual([
       {
