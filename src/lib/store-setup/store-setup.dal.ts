@@ -11,7 +11,7 @@ import { stockLocations } from "@/db/stock-location.schema";
 import { storefronts } from "@/db/storefront.schema";
 import { taxRegions } from "@/db/tax.schema";
 import { DEFAULT_STORE_ID } from "@/lib/currency/dal/currency.dal";
-import type { SiteSource, StoreSetup } from "./store-setup";
+import type { SetupTaskId, SiteSource, StoreSetup } from "./store-setup";
 
 /** A store with no row yet is an old one until the guide says otherwise. */
 const UNKNOWN: StoreSetup = {
@@ -161,13 +161,36 @@ export const storeSetupDal = {
     return { row, site };
   },
 
-  async defaultSalesChannelId(): Promise<string | null> {
+  /**
+   * Leaves a task out of the list, or puts it back. One statement, so two
+   * tasks removed at once are both removed.
+   */
+  async setTaskSkipped(id: SetupTaskId, skipped: boolean): Promise<void> {
+    const db = await getDb();
+    const others = sql`SELECT value FROM json_each(${stores.setupSkipped}) WHERE value <> ${id}`;
+    const all = skipped ? sql`${others} UNION ALL SELECT ${id}` : others;
+    await db
+      .update(stores)
+      .set({
+        setupSkipped: sql`(SELECT json_group_array(value) FROM (${all}))`,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(stores.id, DEFAULT_STORE_ID));
+  },
+
+  async taskSettings(): Promise<{
+    salesChannelId: string | null;
+    skipped: SetupTaskId[];
+  }> {
     const db = await getDb();
     const [row] = await db
-      .select({ id: stores.defaultSalesChannelId })
+      .select({
+        salesChannelId: stores.defaultSalesChannelId,
+        skipped: stores.setupSkipped,
+      })
       .from(stores)
       .where(eq(stores.id, DEFAULT_STORE_ID))
       .limit(1);
-    return row?.id ?? null;
+    return row ?? { salesChannelId: null, skipped: [] };
   },
 };

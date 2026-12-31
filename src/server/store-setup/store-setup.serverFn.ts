@@ -1,7 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
-import { finishStoreSetupInputSchema } from "@/lib/store-setup/store-setup";
+import {
+  finishStoreSetupInputSchema,
+  skipSetupTaskInputSchema,
+} from "@/lib/store-setup/store-setup";
 import { storeSetupDal } from "@/lib/store-setup/store-setup.dal";
 import {
   finishStoreSetup as finish,
@@ -41,6 +44,15 @@ export const finishStoreSetup = createServerFn({ method: "POST" })
         "The setup could not be saved",
       );
     }
+  });
+
+export const skipSetupTask = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(skipSetupTaskInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    await storeSetupDal.setTaskSkipped(input.data.id, input.data.skipped);
+    return ok(input.data.skipped ? "Task removed" : "Task put back", null);
   });
 
 const leaveInputSchema = z.object({ stage: z.enum(["guide", "checklist"]) });

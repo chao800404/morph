@@ -1,4 +1,4 @@
-import type { SiteSource, StoreSetupStage } from "@/lib/store-setup/store-setup";
+import type { SetupTaskId, SiteSource, StoreSetupStage } from "@/lib/store-setup/store-setup";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -62,6 +62,11 @@ export const stores = sqliteTable("stores", {
     .default("done"),
   /** What the setup guide was told; only the dashboard's to-do list reads it. */
   siteSource: text("site_source").$type<SiteSource>(),
+  /** Tasks the to-do list was told to leave out. */
+  setupSkipped: text("setup_skipped", { mode: "json" })
+    .$type<SetupTaskId[]>()
+    .notNull()
+    .default([]),
   /** Whether the dashboard shows the shop's menus. It hides, and deletes nothing. */
   commerceEnabled: integer("commerce_enabled", { mode: "boolean" })
     .notNull()

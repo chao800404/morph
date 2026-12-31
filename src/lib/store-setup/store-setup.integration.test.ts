@@ -120,6 +120,24 @@ describe("a new store", () => {
     ]);
   });
 
+  it("leaves out the tasks that were removed, and takes one back", async () => {
+    await storeSetupDal.begin();
+    await finishStoreSetup({
+      name: "Studio",
+      siteSource: "template",
+      commerceEnabled: false,
+    });
+    const ids = async () => (await readSetupTasks()).map((task) => task.id);
+    await Promise.all([
+      storeSetupDal.setTaskSkipped("google", true),
+      storeSetupDal.setTaskSkipped("staff", true),
+      storeSetupDal.setTaskSkipped("staff", true),
+    ]);
+    expect(await ids()).toEqual(["publish", "domain"]);
+    await storeSetupDal.setTaskSkipped("staff", false);
+    expect(await ids()).toEqual(["publish", "domain", "staff"]);
+  });
+
   it("stays open when a step fails, and finishes on the next try", async () => {
     await storeSetupDal.begin();
     vi.spyOn(regionWriteService, "create").mockRejectedValueOnce(

@@ -39,18 +39,25 @@ export const finishStoreSetupInputSchema = z.discriminatedUnion(
 );
 export type FinishStoreSetupInput = z.infer<typeof finishStoreSetupInputSchema>;
 
-export type SetupTaskId =
-  | "publish"
-  | "domain"
-  | "api-key"
-  | "region"
-  | "product"
-  | "location"
-  | "shipping"
-  | "tax"
-  | "order"
-  | "staff"
-  | "google";
+export const SETUP_TASK_IDS = [
+  "publish",
+  "domain",
+  "api-key",
+  "region",
+  "product",
+  "location",
+  "shipping",
+  "tax",
+  "order",
+  "staff",
+  "google",
+] as const;
+export type SetupTaskId = (typeof SETUP_TASK_IDS)[number];
+
+export const skipSetupTaskInputSchema = z.object({
+  id: z.enum(SETUP_TASK_IDS),
+  skipped: z.boolean(),
+});
 
 export type SetupTask = { id: SetupTaskId; done: boolean };
 
@@ -58,6 +65,7 @@ export type SetupTask = { id: SetupTaskId; done: boolean };
 export function setupTasks(
   setup: Pick<StoreSetup, "siteSource" | "commerceEnabled">,
   done: Readonly<Record<SetupTaskId, boolean>>,
+  skipped: readonly SetupTaskId[] = [],
 ): SetupTask[] {
   const ids: SetupTaskId[] = [
     ...(setup.siteSource === "api"
@@ -69,7 +77,9 @@ export function setupTasks(
     "staff",
     ...(setup.siteSource === "api" ? [] : (["google"] as const)),
   ];
-  return ids.map((id) => ({ id, done: done[id] }));
+  return ids
+    .filter((id) => !skipped.includes(id))
+    .map((id) => ({ id, done: done[id] }));
 }
 
 /** The menu entries that are only of use to a store that sells. */

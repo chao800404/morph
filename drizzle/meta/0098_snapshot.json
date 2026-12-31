@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e65b95f2-9b46-4608-8448-2e1467dd8c16",
+  "id": "8a9c44e8-a604-49bf-9220-8f5ab7644e1e",
   "prevId": "d7b5c37c-1650-47a9-991b-9cb8a41455e2",
   "tables": {
     "asset_folders": {
@@ -2026,6 +2026,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "setup_skipped": {
+          "name": "setup_skipped",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
         },
         "commerce_enabled": {
           "name": "commerce_enabled",

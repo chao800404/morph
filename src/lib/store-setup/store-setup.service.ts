@@ -60,16 +60,16 @@ export async function finishStoreSetup(input: FinishStoreSetupInput) {
 }
 
 export async function readSetupTasks(): Promise<SetupTask[]> {
-  const [setup, channelId] = await Promise.all([
+  const [setup, settings] = await Promise.all([
     storeSetupDal.read(),
-    storeSetupDal.defaultSalesChannelId(),
+    storeSetupDal.taskSettings(),
   ]);
-  const { row, site } = await storeSetupDal.progress(channelId);
+  const { row, site } = await storeSetupDal.progress(settings.salesChannelId);
   // A vault that cannot be read is not a connected account.
   const google = site
     ? await readGoogleConnection(site.id).catch(() => null)
     : null;
-  return setupTasks(setup, {
+  const done = {
     publish: Boolean(site?.activeReleaseId),
     domain: Boolean(site?.domain),
     "api-key": Boolean(row?.apiKey),
@@ -81,5 +81,6 @@ export async function readSetupTasks(): Promise<SetupTask[]> {
     order: Boolean(row?.order),
     staff: Boolean(row?.staff),
     google: Boolean(google?.account),
-  });
+  };
+  return setupTasks(setup, done, settings.skipped);
 }

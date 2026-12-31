@@ -199,7 +199,7 @@ export default function SetupGuide() {
       name: "commerceEnabled",
       label: "Sell products",
       description:
-        "Shows products, orders and shipping. You can change this later in Settings > Store.",
+        "Turn this off for a site without a shop: the menus for products, orders, promotions, shipping and taxes are hidden. You can turn it on again in Settings > Store.",
       value: draft.commerceEnabled,
     },
     ...(draft.commerceEnabled
@@ -266,7 +266,7 @@ export default function SetupGuide() {
                       className={cn("size-4", isActive && "text-primary")}
                     />
                   )}
-                  {label}
+                  <span>{label}</span>
                 </TabsTrigger>
               );
             })}

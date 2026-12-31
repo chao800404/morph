@@ -28,7 +28,8 @@ import {
 import { storeSetupQueries } from "./dashboard/-queries/store-setup.queries";
 import { DashboardAdapters } from "./dashboard/-components/dashboard-component-adapters";
 
-const SetupGuide = lazy(() => import("./dashboard/-views/setup/setup-guide"));
+const loadSetupGuide = () => import("./dashboard/-views/setup/setup-guide");
+const SetupGuide = lazy(loadSetupGuide);
 const EditDialog = lazy(() =>
   import("./dashboard/-views/features/global-edit/edit-dialog").then((m) => ({
     default: m.EditDialog,
@@ -67,9 +68,13 @@ export const Route = createFileRoute("/_backend/dashboard")({
   // With the page, so a store that does not sell never flashes a shop's menu.
   // A failure is not the page's: the menu then shows everything.
   loader: async ({ context }) => {
-    await context.queryClient
+    const setup = await context.queryClient
       .ensureQueryData(storeSetupQueries.current())
       .catch(() => undefined);
+    // The guide comes with the page it covers, not some seconds after it.
+    if (setup?.success && setup.data.stage === "guide") {
+      await loadSetupGuide().catch(() => undefined);
+    }
   },
   component: RouteComponent,
   notFoundComponent: () => <NotFound />,
@@ -221,10 +226,17 @@ function RouteComponent() {
                 <InfoAlert />
                 <AssetMoveDialog />
                 <AssetPostProcessDialog />
-                {setup?.stage === "guide" && session.user.role === "admin" ? (
-                  <SetupGuide />
-                ) : null}
               </Suspense>
+              {setup?.stage === "guide" && session.user.role === "admin" ? (
+                // Covered while it loads, so the dashboard is not seen first.
+                <Suspense
+                  fallback={
+                    <div className="fixed inset-0 z-50 bg-background" />
+                  }
+                >
+                  <SetupGuide />
+                </Suspense>
+              ) : null}
 
               {/*
                 The shell above is a fixed viewport box with `overflow-hidden`,
