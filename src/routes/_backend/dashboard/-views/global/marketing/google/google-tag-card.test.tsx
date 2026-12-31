@@ -20,12 +20,12 @@ const fns = vi.hoisted(() => ({
   markKeyEvent: vi.fn(),
 }));
 vi.mock("@/server/settings/google-tag.serverFn", () => fns);
-vi.mock("@/server/currency/currencies.serverFn", () => ({
-  getStoreCurrencySettings: async () => ({
-    success: true,
-    data: { supportedCurrencies: [{ code: "twd", isDefault: true }] },
-  }),
+const money = vi.hoisted(() => ({
+  getStoreCurrencySettings: vi.fn(),
+  listAvailableCurrencies: vi.fn(),
 }));
+vi.mock("@/server/currency/currencies.serverFn", () => money);
+const TWD = { code: "twd", name: "New Taiwan Dollar" };
 const { GoogleTagCard } = await import("./google-tag-card");
 
 const ok = (data: unknown) => ({ success: true, message: "", data });
@@ -57,7 +57,15 @@ const open = (connected = false) =>
     </QueryClientProvider>,
   );
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  money.getStoreCurrencySettings.mockResolvedValue(
+    ok({ supportedCurrencies: [{ ...TWD, isDefault: true }] }),
+  );
+  money.listAvailableCurrencies.mockResolvedValue(
+    ok([TWD, { code: "usd", name: "US Dollar" }]),
+  );
+});
 afterEach(cleanup);
 
 it("shows what would change, and saves only after a yes", async () => {
@@ -130,9 +138,7 @@ it("asks for more permission only to create a property", async () => {
   );
   open(true);
   await waitFor(() =>
-    expect((screen.getByLabelText("Currency") as HTMLInputElement).value).toBe(
-      "TWD",
-    ),
+    expect(screen.getByLabelText("Currency").textContent).toContain("TWD"),
   );
   fireEvent.click(screen.getByRole("button", { name: "Create a property" }));
   await waitFor(() =>
@@ -141,6 +147,31 @@ it("asks for more permission only to create a property", async () => {
         .value,
     ).toBe("G-NEW12345"),
   );
+});
+
+it("leaves the currency to the administrator when the shop has none", async () => {
+  money.getStoreCurrencySettings.mockResolvedValue(
+    ok({ supportedCurrencies: [] }),
+  );
+  fns.getGoogleTag.mockResolvedValue(state());
+  fns.getGoogleStreams.mockResolvedValue(
+    ok({
+      accounts: [{ id: "accounts/1", name: "Shop" }],
+      streams: [],
+      more: false,
+      canEdit: true,
+      url: "https://shop.test",
+    }),
+  );
+  open(true);
+  expect(await screen.findByText("Choose a currency")).toBeTruthy();
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Create a property",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
 });
 
 it("offers no new property once one is chosen", async () => {

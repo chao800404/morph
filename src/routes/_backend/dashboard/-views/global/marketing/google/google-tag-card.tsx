@@ -379,15 +379,22 @@ function Streams({
   const client = useQueryClient();
   const query = useQuery(googleTagQueries.streams());
   const [account, setAccount] = useState("");
-  const shop = useQuery(currencyQueries.store());
-  const [typed, setTyped] = useState<string | null>(null);
-  // The shop's own currency, until another one is typed.
+  const shop = useQuery(currencyQueries.store()).data?.data.supportedCurrencies;
+  const available = useQuery(currencyQueries.available()).data;
+  const [picked, setPicked] = useState<string | null>(null);
+  // The shop's own currency, until another one is picked.
   const currency =
-    typed ??
-    shop.data?.data.supportedCurrencies
-      .find(({ isDefault }) => isDefault)
-      ?.code.toUpperCase() ??
+    picked ??
+    shop?.find(({ isDefault }) => isDefault)?.code.toUpperCase() ??
     "";
+  // The shop's currencies first, then every other one.
+  const currencies = [
+    ...new Map(
+      [...(shop ?? []), ...(available?.success ? available.data : [])].map(
+        ({ code, name }) => [code.toUpperCase(), name] as const,
+      ),
+    ),
+  ];
   const [begun, setBegun] = useState<{
     account: string;
     property: string;
@@ -510,21 +517,25 @@ function Streams({
               </Select>
             </div>
           ) : null}
-          <div className="w-24 space-y-2">
+          <div className="min-w-48 flex-1 space-y-2">
             <Label htmlFor="google-tag-currency">Currency</Label>
-            <Input
-              id="google-tag-currency"
-              maxLength={3}
-              value={currency}
-              onChange={(event) =>
-                setTyped(event.target.value.toUpperCase())
-              }
-            />
+            <Select value={currency} onValueChange={setPicked}>
+              <SelectTrigger id="google-tag-currency">
+                <SelectValue placeholder="Choose a currency" />
+              </SelectTrigger>
+              <SelectContent>
+                {currencies.map(([code, name]) => (
+                  <SelectItem key={code} value={code}>
+                    {`${code} · ${name}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           <Button
             type="button"
             variant="outline"
-            disabled={create.isPending || !from || currency.length !== 3}
+            disabled={create.isPending || !from || !currency}
             onClick={() => from && create.mutate(from)}
           >
             Create a property
