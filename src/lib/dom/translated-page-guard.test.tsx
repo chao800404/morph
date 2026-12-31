@@ -39,11 +39,10 @@ beforeEach(async () => {
   translate();
 });
 afterEach(async () => {
+  // Still guarded: React takes the translated page down too.
+  guardTranslatedPage();
+  await act(async () => root.unmount());
   Object.assign(Node.prototype, { insertBefore, removeChild });
-  // The unguarded case leaves React unable to take its own page down.
-  try {
-    await act(async () => root.unmount());
-  } catch {}
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -54,8 +53,20 @@ const press = () =>
     host.querySelector("button")!.click();
   });
 
-it("is the failure translation causes without the guard", async () => {
-  await expect(press()).rejects.toThrow();
+it("takes a place beside a text that was translated away", () => {
+  const parent = document.createElement("p");
+  const text = parent.appendChild(document.createTextNode("Site"));
+  const font = document.createElement("font");
+  parent.replaceChild(font, text);
+  const icon = document.createElement("i");
+  // What React does next, and what the browser says to it.
+  expect(() => parent.insertBefore(icon, text)).toThrow();
+  expect(() => parent.removeChild(text)).toThrow();
+
+  guardTranslatedPage();
+  parent.insertBefore(icon, text);
+  parent.removeChild(text);
+  expect([...parent.childNodes]).toEqual([font, icon]);
 });
 
 it("goes on working once guarded", async () => {
