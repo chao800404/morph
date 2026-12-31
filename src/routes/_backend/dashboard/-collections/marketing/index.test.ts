@@ -13,6 +13,22 @@ describe("Marketing navigation hierarchy", () => {
     expect(findCollection([General], "google")).toBeUndefined();
   });
 
+  it("nests Ads under Google and keeps its address", () => {
+    const google = Marketing.collections.find(({ slug }) => slug === "google");
+    expect(google?.items?.map(({ title, slug }) => ({ title, slug }))).toEqual([
+      { title: "Ads", slug: "google-ads" },
+    ]);
+    expect(Marketing.collections.map(({ slug }) => slug)).not.toContain(
+      "google-ads",
+    );
+    expect(
+      findBreadcrumbsFromCollections([Marketing], ["google-ads"]),
+    ).toEqual([
+      { name: "Google", href: "/dashboard/google" },
+      { name: "Ads", href: "/dashboard/google-ads" },
+    ]);
+  });
+
   it("nests campaigns and gift cards under Promotions without changing their routes", () => {
     const promotions = Marketing.collections.find(
       (collection) => collection.slug === "promotions",

@@ -737,6 +737,54 @@ describe("(d) an account operation for A whose response arrives after B signed i
     expect(result).toMatchObject({ sessions: expect.any(Array) });
   });
 
+  it("listSessions: a session signed in days ago still lists its own user's active sessions, without tokens", async () => {
+    const jar = new Jar();
+    await signIn(jar, accounts.a.email);
+    const tokenOf = (from: Jar) =>
+      decodeURIComponent(from.get(TOKEN_COOKIE)!).split(".")[0]!;
+    const idOf = async (from: Jar) =>
+      (await d1
+        .prepare("SELECT id FROM sessions WHERE token = ?")
+        .bind(tokenOf(from))
+        .first<{ id: string }>())!.id;
+    const ended = new Jar();
+    await signIn(ended, accounts.a.email);
+    const someoneElse = new Jar();
+    await signIn(someoneElse, accounts.b.email);
+    const [currentId, endedId, otherUserId] = await Promise.all(
+      [jar, ended, someoneElse].map(idOf),
+    );
+    const day = 24 * 60 * 60 * 1000;
+    // Past Better Auth's one-day "fresh" age, well inside the seven-day expiry.
+    await d1
+      .prepare("UPDATE sessions SET created_at = ? WHERE id = ?")
+      .bind(Date.now() - 3 * day, currentId)
+      .run();
+    await d1
+      .prepare("UPDATE sessions SET expires_at = ? WHERE id = ?")
+      .bind(Date.now() - 1000, endedId)
+      .run();
+
+    const { listSessions } =
+      await import("@/server/auth/list-sessions.serverFn");
+    const { result } = await serveInEvent(jar.header(), () =>
+      (listSessions as unknown as ServerFnCall)({ data: undefined }),
+    );
+
+    const listed = result as {
+      currentSessionId: string;
+      sessions: Array<Record<string, unknown> & { id: string }>;
+    };
+    expect(listed.currentSessionId).toBe(currentId);
+    const ids = listed.sessions.map((session) => session.id);
+    expect(ids).toContain(currentId);
+    expect(ids).not.toContain(endedId);
+    expect(ids).not.toContain(otherUserId);
+    for (const session of listed.sessions) {
+      expect(session).not.toHaveProperty("token");
+    }
+  });
+
   it("revokeSession (another of A's sessions): the browser stays B", async () => {
     const other = new Jar();
     await signIn(other, accounts.a.email);

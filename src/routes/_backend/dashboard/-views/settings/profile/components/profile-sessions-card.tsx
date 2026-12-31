@@ -45,7 +45,12 @@ export const ProfileSessionsCard = ({
   );
 
   const handleRemoveOtherSessions = async () => {
-    toast.promise(authClient(publicURL).revokeOtherSessions(), {
+    const removeOthers = async () => {
+      // The auth client answers a refusal with `error` instead of throwing.
+      const { error } = await authClient(publicURL).revokeOtherSessions();
+      if (error) throw new Error(error.message);
+    };
+    toast.promise(removeOthers(), {
       loading: "Removing other sessions...",
       success: () => {
         queryClient.invalidateQueries(sessionQueries.list());

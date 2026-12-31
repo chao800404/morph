@@ -27,7 +27,7 @@ export const revokeSession = createServerFn({ method: "POST" })
     const auth = context.auth;
 
     try {
-      // Better Auth listSessions hides the token required by revokeSession.
+      // The session list never carries the token revokeSession needs.
       const sessionToRevoke = await sessionDal.findRevocableById(data.id);
 
       if (!sessionToRevoke) {
