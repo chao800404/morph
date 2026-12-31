@@ -84,6 +84,19 @@ const open = (view: React.ReactNode) =>
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
+it("says a saved secret is saved, as its field stays empty", async () => {
+  fns.getGoogleInsights.mockResolvedValue(
+    answer({ clientId: "1-a.apps.googleusercontent.com" }),
+  );
+  open(<GoogleView />);
+  const secret = (await screen.findByLabelText(
+    "Client secret",
+  )) as HTMLInputElement;
+  expect(secret.value).toBe("");
+  expect(secret.placeholder).toContain("Saved");
+  expect(screen.getByText(/secret is saved and never shown/)).toBeTruthy();
+});
+
 it("saves the client with the address Google needs in sight", async () => {
   fns.getGoogleInsights.mockResolvedValue(answer());
   fns.saveGoogleClient.mockResolvedValue({ success: true });

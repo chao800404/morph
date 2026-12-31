@@ -136,9 +136,22 @@ export function GoogleSetup({
               type="password"
               required
               autoComplete="off"
+              placeholder={clientId ? "•••••••••••• Saved" : undefined}
+              aria-describedby={
+                clientId ? "google-client-secret-saved" : undefined
+              }
               value={secret}
               onChange={(event) => setSecret(event.target.value)}
             />
+            {clientId ? (
+              <p
+                id="google-client-secret-saved"
+                className="text-xs text-muted-foreground"
+              >
+                The secret is saved and never shown again. Enter one only to
+                replace it.
+              </p>
+            ) : null}
           </div>
           <Button
             type="submit"
