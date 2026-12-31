@@ -637,6 +637,8 @@ describe("the local Live Preview transport", () => {
     // upgrade; it must start, not be refused for good.
     const server = newServer({ workspacesRoot });
     const previewId = "theme-legacy-user-1";
+    // The root is a fixed path: a run that was stopped leaves its own here.
+    await removeTree(server.workspaceRootFor(previewId));
     const modules = path.join(server.workspaceRootFor(previewId), "node_modules");
     await fs.mkdir(path.join(modules, ".vite", "deps"), { recursive: true });
     await fs.writeFile(path.join(modules, ".vite", "deps", "_metadata.json"), "{}");
