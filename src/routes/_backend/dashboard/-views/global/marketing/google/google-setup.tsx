@@ -72,7 +72,7 @@ export function GoogleSetup({
         <ol className="list-decimal space-y-3 pl-5 text-sm">
           <li>
             <Outside href={ENABLE_APIS_URL}>Enable the three APIs</Outside> in a
-            new or existing project.
+            new or existing project. Stay in that project for every step.
           </li>
           <li>
             On the{" "}
@@ -89,8 +89,10 @@ export function GoogleSetup({
             <Outside href="https://console.cloud.google.com/auth/clients/create">
               Create a client
             </Outside>{" "}
-            of type <strong>Web application</strong> with this authorized
-            redirect URI:
+            and choose <strong>Web application</strong> as its type. Leave{" "}
+            <strong>Authorized JavaScript origins</strong> empty. Lower down,
+            under <strong>Authorized redirect URIs</strong>, press{" "}
+            <strong>Add URI</strong> and paste this address:
             <div className="mt-2 flex items-center gap-2">
               <Input
                 readOnly
@@ -109,7 +111,11 @@ export function GoogleSetup({
               </Button>
             </div>
           </li>
-          <li>Save the client&apos;s ID and secret here.</li>
+          <li>
+            Press <strong>Create</strong>. Google then shows the client&apos;s
+            ID and secret: copy both right away, as the secret may not be shown
+            in full again. Save them here.
+          </li>
         </ol>
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2">
