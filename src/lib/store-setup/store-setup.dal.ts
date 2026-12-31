@@ -11,13 +11,19 @@ import { stockLocations } from "@/db/stock-location.schema";
 import { storefronts } from "@/db/storefront.schema";
 import { taxRegions } from "@/db/tax.schema";
 import { DEFAULT_STORE_ID } from "@/lib/currency/dal/currency.dal";
-import type { SetupTaskId, SiteSource, StoreSetup } from "./store-setup";
+import type {
+  SetupTaskId,
+  SiteFramework,
+  SiteSource,
+  StoreSetup,
+} from "./store-setup";
 
 /** A store with no row yet is an old one until the guide says otherwise. */
 const UNKNOWN: StoreSetup = {
   name: null,
   stage: "done",
   siteSource: null,
+  siteFramework: null,
   commerceEnabled: true,
 };
 
@@ -29,6 +35,7 @@ export const storeSetupDal = {
         name: stores.name,
         stage: stores.setupStage,
         siteSource: stores.siteSource,
+        siteFramework: stores.siteFramework,
         commerceEnabled: stores.commerceEnabled,
       })
       .from(stores)
@@ -58,6 +65,7 @@ export const storeSetupDal = {
 
   async finishGuide(input: {
     siteSource: SiteSource;
+    siteFramework: SiteFramework | null;
     commerceEnabled: boolean;
   }): Promise<void> {
     const db = await getDb();

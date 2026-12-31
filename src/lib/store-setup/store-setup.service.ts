@@ -55,6 +55,9 @@ export async function finishStoreSetup(input: FinishStoreSetupInput) {
   }
   await storeSetupDal.finishGuide({
     siteSource: input.siteSource,
+    // Imported code says its own framework, and an API has none.
+    siteFramework:
+      input.siteSource === "template" ? input.siteFramework : null,
     commerceEnabled: input.commerceEnabled,
   });
 }

@@ -72,7 +72,11 @@ describe("the tasks", () => {
 });
 
 it("a shop needs a country and a currency; a site does not", () => {
-  const site = { name: "A", siteSource: "template" };
+  const site = {
+    name: "A",
+    siteSource: "template",
+    siteFramework: "astro",
+  };
   expect(
     finishStoreSetupInputSchema.safeParse({ ...site, commerceEnabled: true })
       .success,

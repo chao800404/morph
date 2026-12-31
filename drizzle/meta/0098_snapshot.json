@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "8a9c44e8-a604-49bf-9220-8f5ab7644e1e",
+  "id": "eaea26e4-2ad8-4183-b2a2-30ed9dfbe9cf",
   "prevId": "d7b5c37c-1650-47a9-991b-9cb8a41455e2",
   "tables": {
     "asset_folders": {
@@ -2022,6 +2022,13 @@
         },
         "site_source": {
           "name": "site_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "site_framework": {
+          "name": "site_framework",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

@@ -12,11 +12,16 @@ export type StoreSetupStage = "guide" | "checklist" | "done";
 export const SITE_SOURCES = ["template", "import", "api"] as const;
 export type SiteSource = (typeof SITE_SOURCES)[number];
 
+export const SITE_FRAMEWORKS = ["tanstack-start", "astro"] as const;
+export type SiteFramework = (typeof SITE_FRAMEWORKS)[number];
+
 export type StoreSetup = {
   /** Null until the store has a row. */
   name: string | null;
   stage: StoreSetupStage;
   siteSource: SiteSource | null;
+  /** What the Morph template is to be written in; null for other sources. */
+  siteFramework: SiteFramework | null;
   commerceEnabled: boolean;
 };
 
@@ -26,11 +31,13 @@ export const finishStoreSetupInputSchema = z.discriminatedUnion(
     z.object({
       name: z.string().trim().min(1, "Site name is required").max(100),
       siteSource: z.enum(SITE_SOURCES),
+      siteFramework: z.enum(SITE_FRAMEWORKS),
       commerceEnabled: z.literal(false),
     }),
     z.object({
       name: z.string().trim().min(1, "Site name is required").max(100),
       siteSource: z.enum(SITE_SOURCES),
+      siteFramework: z.enum(SITE_FRAMEWORKS),
       commerceEnabled: z.literal(true),
       currencyCode: currencyCodeSchema,
       countryCode: countryCodeSchema,

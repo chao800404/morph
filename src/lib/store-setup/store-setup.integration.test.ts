@@ -50,6 +50,7 @@ afterAll(async () => {
 const shop = {
   name: "Blue Door",
   siteSource: "template",
+  siteFramework: "astro",
   commerceEnabled: true,
   currencyCode: "jpy",
   countryCode: "jp",
@@ -62,6 +63,7 @@ describe("a store from before the guide", () => {
       name: "Morph store",
       stage: "done",
       siteSource: null,
+      siteFramework: null,
       commerceEnabled: true,
     });
   });
@@ -98,6 +100,7 @@ describe("a new store", () => {
       name: "Blue Door",
       stage: "checklist",
       siteSource: "template",
+      siteFramework: "astro",
       commerceEnabled: true,
     });
     const tasks = await readSetupTasks();
@@ -110,8 +113,11 @@ describe("a new store", () => {
     await finishStoreSetup({
       name: "Studio",
       siteSource: "api",
+      siteFramework: "astro",
       commerceEnabled: false,
     });
+    // Only the Morph template is written in a framework chosen here.
+    expect((await storeSetupDal.read()).siteFramework).toBeNull();
     expect((await currencyDal.getStoreSettings()).commerceEnabled).toBe(false);
     expect(await regionsMade()).toEqual([]);
     expect((await readSetupTasks()).map((task) => task.id)).toEqual([
@@ -125,6 +131,7 @@ describe("a new store", () => {
     await finishStoreSetup({
       name: "Studio",
       siteSource: "template",
+      siteFramework: "astro",
       commerceEnabled: false,
     });
     const ids = async () => (await readSetupTasks()).map((task) => task.id);
@@ -167,6 +174,7 @@ it("a store edit that says nothing about the shop leaves it as it is", async () 
   await finishStoreSetup({
     name: "Studio",
     siteSource: "import",
+    siteFramework: "astro",
     commerceEnabled: false,
   });
   const store = await currencyDal.getStoreSettings();

@@ -76,6 +76,7 @@ beforeEach(async () => {
       name: null,
       stage: "guide",
       siteSource: null,
+      siteFramework: null,
       commerceEnabled: true,
     },
   });
@@ -129,8 +130,33 @@ it("asks a shop for its country, and a site for nothing more", async () => {
   expect(document.body.textContent).not.toContain("Country you sell to");
   await press(button("Finish"));
   expect(finish).toHaveBeenCalledWith({
-    data: { name: "Studio", siteSource: "template", commerceEnabled: false },
+    data: {
+      name: "Studio",
+      siteSource: "template",
+      siteFramework: "tanstack-start",
+      commerceEnabled: false,
+    },
   });
+});
+
+const card = (label: string) =>
+  [...document.querySelectorAll('[role="radio"]')].find((entry) =>
+    entry.textContent?.startsWith(label),
+  );
+
+it("lets the template's framework be chosen, for a shop as well", async () => {
+  await typeName("Shop");
+  await press(card("Import my own code")!);
+  expect(card("Astro")).toBeUndefined();
+  await press(card("Start from the Morph template")!);
+  await press(card("Astro")!);
+  await press(button("Continue"));
+  expect(
+    document.querySelector('[role="switch"]')!.getAttribute("aria-checked"),
+  ).toBe("true");
+  await press(document.querySelector('[role="switch"]')!);
+  await press(button("Finish"));
+  expect(finish.mock.calls[0]![0].data.siteFramework).toBe("astro");
 });
 
 it("stays open with the reason when the save is refused", async () => {

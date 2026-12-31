@@ -5,7 +5,7 @@ import { useCloseOnEscape } from "@/components/dialog/route-modal-close";
 import { FieldsRenderer } from "@/components/form/fields-renderer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getCountryCatalog } from "@/lib/region/countries";
-import type { SiteSource } from "@/lib/store-setup/store-setup";
+import type { SiteFramework, SiteSource } from "@/lib/store-setup/store-setup";
 import { cn } from "@/lib/utils";
 import type { FormField, FormFieldValue } from "@/lib/validations/form";
 import {
@@ -26,6 +26,7 @@ const STEPS = ["Site", "Commerce"] as const;
 type Draft = {
   name: string;
   siteSource: SiteSource;
+  siteFramework: SiteFramework;
   commerceEnabled: boolean;
   /** Null once cleared; until touched, the country's, then the store's own. */
   currencyCode?: string | null;
@@ -41,13 +42,33 @@ const SOURCES: { value: SiteSource; label: string; description: string }[] = [
   {
     value: "import",
     label: "Import my own code",
-    description: "Morph reads the framework from your project.",
+    description:
+      "Upload the folder or a ZIP in the site editor after this setup.",
   },
   {
     value: "api",
     label: "Use the API only",
     description:
       "Your site lives elsewhere and reads products and orders through the Admin API. Pages and articles are not in it yet.",
+  },
+];
+
+const FRAMEWORKS: {
+  value: SiteFramework;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "tanstack-start",
+    label: "TanStack Start",
+    description:
+      "The whole site is one React app, so the cart, sign-in and filters share their state across pages.",
+  },
+  {
+    value: "astro",
+    label: "Astro",
+    description:
+      "Pages send little JavaScript, and only the parts that need it, such as the cart, are interactive. The Morph template for Astro is not ready yet: your choice is saved.",
   },
 ];
 
@@ -69,6 +90,7 @@ export default function SetupGuide() {
   const [draft, setDraft] = useState<Draft>({
     name: "",
     siteSource: "template",
+    siteFramework: "tanstack-start",
     commerceEnabled: true,
     countryCode: null,
   });
@@ -134,17 +156,18 @@ export default function SetupGuide() {
     }
     setPending(true);
     try {
-      const { name, siteSource } = draft;
+      const { name, siteSource, siteFramework } = draft;
       const result = await finishStoreSetup({
         data: draft.commerceEnabled
           ? {
               name,
               siteSource,
+              siteFramework,
               commerceEnabled: true,
               currencyCode,
               countryCode: draft.countryCode,
             }
-          : { name, siteSource, commerceEnabled: false },
+          : { name, siteSource, siteFramework, commerceEnabled: false },
       });
       if (!result.success) {
         toast.error(result.message, { position: "top-center" });
@@ -173,6 +196,12 @@ export default function SetupGuide() {
       if (name === "siteSource") {
         const source = SOURCES.find((entry) => entry.value === value);
         return source ? { ...current, siteSource: source.value } : current;
+      }
+      if (name === "siteFramework") {
+        const framework = FRAMEWORKS.find((entry) => entry.value === value);
+        return framework
+          ? { ...current, siteFramework: framework.value }
+          : current;
       }
       if (name === "commerceEnabled" && typeof value === "boolean") {
         return { ...current, commerceEnabled: value };
@@ -204,6 +233,24 @@ export default function SetupGuide() {
       value: draft.siteSource,
       options: SOURCES,
     },
+    ...(draft.siteSource === "template"
+      ? ([
+          {
+            type: "choice-cards",
+            name: "siteFramework",
+            label: "Framework",
+            value: draft.siteFramework,
+            options: FRAMEWORKS,
+          },
+          {
+            type: "tip",
+            name: "siteFrameworkTip",
+            label: "Good to know",
+            description:
+              "Both can run a shop or a content site. The site's code is written in the one you choose, so it is hard to change later.",
+          },
+        ] satisfies FormField[])
+      : []),
   ];
   const commerceFields: FormField[] = [
     {
