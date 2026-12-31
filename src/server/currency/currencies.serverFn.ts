@@ -183,6 +183,8 @@ const parseStoreGeneralFormData = (data: unknown) => {
     name: data.get("name"),
     defaultCurrencyCode: data.get("defaultCurrencyCode"),
     defaultSalesChannelId: data.get("defaultSalesChannelId"),
+    // An unticked switch is not in the form at all.
+    commerceEnabled: data.get("commerceEnabled") === "on",
   };
 };
 
@@ -197,11 +199,7 @@ export const updateStoreGeneral = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      await currencyDal.updateStoreGeneral(
-        data.name,
-        data.defaultCurrencyCode,
-        data.defaultSalesChannelId,
-      );
+      await currencyDal.updateStoreGeneral(data);
       return { success: true, message: "Store details updated" };
     } catch (error) {
       return {

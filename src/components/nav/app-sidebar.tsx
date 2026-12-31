@@ -22,7 +22,7 @@ import { NavUser, NavUserProps } from "./nav-user";
 
 type Props = React.ComponentProps<typeof Sidebar> &
   NavUserProps & {
-    appName: string;
+    storeName: string;
     showSettings?: boolean;
     sideData?: NavMainProps[];
     publicURL: string;
@@ -32,7 +32,7 @@ type Props = React.ComponentProps<typeof Sidebar> &
   };
 
 function AppSidebarComponent({
-  appName,
+  storeName,
   user,
   sideData,
   showSettings = true,
@@ -61,9 +61,9 @@ function AppSidebarComponent({
               <div className="w-8 h-8 z-20 absolute -left-1.5 border border-zinc-700 rounded-md shadow-2xs mx-auto">
                 <LogoF size="auto" />
               </div>
-              <div className="text-sm leading-tight flex">
+              <div className="text-sm leading-tight flex min-w-0">
                 <span className="w-8 block" />
-                <span className="truncate font-medium text-foreground">{`${appName} store`}</span>
+                <span className="truncate font-medium text-foreground" title={storeName}>{storeName}</span>
               </div>
             </div>
           </NavHeader>

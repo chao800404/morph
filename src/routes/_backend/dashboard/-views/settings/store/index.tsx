@@ -61,8 +61,10 @@ const StoreGeneralSection = ({
   storeName,
   defaultCurrency,
   defaultSalesChannel,
+  commerceEnabled,
 }: {
   storeName: string;
+  commerceEnabled?: boolean;
   defaultCurrency?: StoreCurrencyDTO;
   defaultSalesChannel?: { id: string; name: string };
 }) => {
@@ -109,8 +111,18 @@ const StoreGeneralSection = ({
           </span>
         ) : undefined,
       },
+      {
+        key: "commerceEnabled",
+        label: "Commerce features",
+        displayValue:
+          commerceEnabled === undefined
+            ? undefined
+            : commerceEnabled
+              ? "On"
+              : "Off",
+      },
     ],
-    [defaultCurrency, defaultSalesChannel?.name, storeName],
+    [commerceEnabled, defaultCurrency, defaultSalesChannel?.name, storeName],
   );
 
   return (
@@ -238,6 +250,9 @@ const Store = () => {
         storeName={result?.success ? result.data.storeName : "Morph store"}
         defaultCurrency={defaultCurrency}
         defaultSalesChannel={defaultSalesChannel}
+        commerceEnabled={
+          result?.success ? result.data.commerceEnabled : undefined
+        }
       />
 
       <DataTableCard

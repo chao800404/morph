@@ -2,6 +2,7 @@ import { parseInput } from "@/lib/db/server-result";
 import { createFirstAdminSchema } from "@/lib/validations/auth";
 import { createServerFn } from "@tanstack/react-start";
 import { ensureNoAdmin } from "../middleware/ensureNoAdmin.middleware";
+import { storeSetupDal } from "@/lib/store-setup/store-setup.dal";
 import { adminStatusDal } from "@/lib/user/dal/admin-status.dal";
 import { getAuthWithAdmin } from "./helpers";
 
@@ -51,6 +52,12 @@ export const createFirstAdminServerFn = createServerFn({
         message: "An administrator already exists. Please sign in instead.",
       };
     }
+
+    // The account exists and must be told so; without the guide the store
+    // starts from its defaults, all of them in Settings.
+    await storeSetupDal.begin().catch((error: unknown) => {
+      console.error("Open setup guide error:", error);
+    });
 
     return {
       success: true as const,

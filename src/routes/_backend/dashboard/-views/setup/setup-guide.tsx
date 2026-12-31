@@ -1,0 +1,305 @@
+import { createSurface } from "@/components/dialog/create-surface";
+import { DialogFooterActions } from "@/components/dialog/dialog-footer-actions";
+import { RouteFullscreenSurface } from "@/components/dialog/route-fullscreen-surface";
+import { useCloseOnEscape } from "@/components/dialog/route-modal-close";
+import { FieldsRenderer } from "@/components/form/fields-renderer";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { getCountryCatalog } from "@/lib/region/countries";
+import type { SiteSource } from "@/lib/store-setup/store-setup";
+import { cn } from "@/lib/utils";
+import type { FormField, FormFieldValue } from "@/lib/validations/form";
+import {
+  finishStoreSetup,
+  leaveStoreSetup,
+} from "@/server/store-setup/store-setup.serverFn";
+import { currencyQueries } from "@queries/currency.queries";
+import { regionQueries } from "@queries/region.queries";
+import { storeSetupQueries } from "@queries/store-setup.queries";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, CircleDashed } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { toast } from "sonner";
+
+const STEPS = ["Site", "Commerce"] as const;
+
+type Draft = {
+  name: string;
+  siteSource: SiteSource;
+  commerceEnabled: boolean;
+  /** Null until chosen; the store's own currency is shown meanwhile. */
+  currencyCode: string | null;
+  countryCode: string | null;
+};
+
+const SOURCES: { value: SiteSource; label: string; description: string }[] = [
+  {
+    value: "template",
+    label: "Start from the Morph template",
+    description: "A ready site you change in the visual editor.",
+  },
+  {
+    value: "import",
+    label: "Import my own code",
+    description: "Morph reads the framework from your project.",
+  },
+  {
+    value: "api",
+    label: "Use the API only",
+    description:
+      "Your site lives elsewhere and reads products and orders through the Admin API. Pages and articles are not in it yet.",
+  },
+];
+
+const first = (value: FormFieldValue | File[]) =>
+  Array.isArray(value) && typeof value[0] === "string" ? value[0] : null;
+
+/** The first questions, once, after the first administrator registers. */
+export default function SetupGuide() {
+  const queryClient = useQueryClient();
+  const [step, setStep] = useState<0 | 1>(0);
+  const [pending, setPending] = useState(false);
+  const [showIssues, setShowIssues] = useState(false);
+  const [draft, setDraft] = useState<Draft>({
+    name: "",
+    siteSource: "template",
+    commerceEnabled: true,
+    currencyCode: null,
+    countryCode: null,
+  });
+  const store = useQuery(currencyQueries.store()).data;
+  const available = useQuery(currencyQueries.available()).data;
+  const countries = useMemo(
+    () =>
+      getCountryCatalog().map((country) => ({
+        id: country.iso2,
+        value: country.name,
+      })),
+    [],
+  );
+
+  const currencyCode =
+    draft.currencyCode ??
+    (store?.success
+      ? store.data.supportedCurrencies.find((entry) => entry.isDefault)?.code
+      : undefined) ??
+    null;
+
+  const close = useCallback(() => {
+    if (pending) return;
+    // Closed at once; the store only has to remember not to open it again.
+    queryClient.setQueryData(storeSetupQueries.current().queryKey, (current) =>
+      current?.success
+        ? { ...current, data: { ...current.data, stage: "checklist" as const } }
+        : current,
+    );
+    void leaveStoreSetup({ data: { stage: "guide" } })
+      .then((result) => {
+        if (!result.success) toast.error(result.message);
+      })
+      .catch(() => toast.error("Could not save that you closed the guide"));
+  }, [pending, queryClient]);
+  useCloseOnEscape(close);
+
+  const nameMissing = draft.name.trim() === "";
+  const goTo = (next: 0 | 1) => {
+    if (next === 1 && nameMissing) {
+      setShowIssues(true);
+      return;
+    }
+    setShowIssues(false);
+    setStep(next);
+  };
+
+  const submit = async () => {
+    if (nameMissing) {
+      setShowIssues(true);
+      setStep(0);
+      return;
+    }
+    if (draft.commerceEnabled && (!currencyCode || !draft.countryCode)) {
+      setShowIssues(true);
+      return;
+    }
+    setPending(true);
+    try {
+      const { name, siteSource } = draft;
+      const result = await finishStoreSetup({
+        data: draft.commerceEnabled
+          ? {
+              name,
+              siteSource,
+              commerceEnabled: true,
+              currencyCode,
+              countryCode: draft.countryCode,
+            }
+          : { name, siteSource, commerceEnabled: false },
+      });
+      if (!result.success) {
+        toast.error(result.message, { position: "top-center" });
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: currencyQueries.all() });
+      void queryClient.invalidateQueries({ queryKey: regionQueries.all() });
+      await queryClient.invalidateQueries({
+        queryKey: storeSetupQueries.all(),
+      });
+      toast.success(result.message, { position: "top-center" });
+    } catch {
+      toast.error("The setup could not be saved. Try again.", {
+        position: "top-center",
+      });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const change = (name: string, value: FormFieldValue | File[]) => {
+    setDraft((current) => {
+      if (name === "name" && typeof value === "string") {
+        return { ...current, name: value };
+      }
+      if (name === "siteSource") {
+        const source = SOURCES.find((entry) => entry.value === value);
+        return source ? { ...current, siteSource: source.value } : current;
+      }
+      if (name === "commerceEnabled" && typeof value === "boolean") {
+        return { ...current, commerceEnabled: value };
+      }
+      if (name === "currencyCode") {
+        return { ...current, currencyCode: first(value) };
+      }
+      if (name === "countryCode") {
+        return { ...current, countryCode: first(value) };
+      }
+      return current;
+    });
+  };
+
+  const siteFields: FormField[] = [
+    {
+      type: "input",
+      name: "name",
+      label: "Site name",
+      value: draft.name,
+      required: true,
+      autoFocus: true,
+      error: showIssues && nameMissing ? "Site name is required" : undefined,
+    },
+    {
+      type: "choice-cards",
+      name: "siteSource",
+      label: "Where does your site come from?",
+      value: draft.siteSource,
+      options: SOURCES,
+    },
+  ];
+  const commerceFields: FormField[] = [
+    {
+      type: "switch",
+      name: "commerceEnabled",
+      label: "Sell products",
+      description:
+        "Shows products, orders and shipping. You can change this later in Settings > Store.",
+      value: draft.commerceEnabled,
+    },
+    ...(draft.commerceEnabled
+      ? ([
+          {
+            type: "option-values",
+            name: "countryCode",
+            label: "Country you sell to",
+            description:
+              "Saved as your first Region. Add more in Settings > Regions.",
+            choices: countries,
+            maxSelected: 1,
+            searchPlaceholder: "Search countries",
+            value: draft.countryCode ? [draft.countryCode] : [],
+            error:
+              showIssues && !draft.countryCode ? "Choose a country" : undefined,
+          },
+          {
+            type: "option-values",
+            name: "currencyCode",
+            label: "Currency",
+            choices: available?.success
+              ? available.data.map((currency) => ({
+                  id: currency.code,
+                  value: `${currency.code.toUpperCase()} — ${currency.name}`,
+                }))
+              : [],
+            maxSelected: 1,
+            searchPlaceholder: "Search currencies",
+            value: currencyCode ? [currencyCode] : [],
+            error:
+              showIssues && !currencyCode ? "Choose a currency" : undefined,
+          },
+        ] satisfies FormField[])
+      : []),
+  ];
+
+  const isLastStep = step === 1;
+  return (
+    <Tabs
+      value={String(step)}
+      onValueChange={(value) => goTo(value === "1" ? 1 : 0)}
+      className="contents"
+    >
+      <RouteFullscreenSurface
+        label="Set up your site"
+        onClose={close}
+        bodyClassName="overflow-y-auto"
+        headerLeading={
+          <TabsList variant="wizard" aria-label="Setup steps">
+            {STEPS.map((label, index) => {
+              const isActive = index === step;
+              return (
+                <TabsTrigger
+                  key={label}
+                  value={String(index)}
+                  variant="wizard"
+                  aria-current={isActive ? "step" : undefined}
+                >
+                  {index < step ? (
+                    <CheckCircle2 className="size-4 text-emerald-500 dark:text-emerald-400" />
+                  ) : (
+                    <CircleDashed
+                      className={cn("size-4", isActive && "text-primary")}
+                    />
+                  )}
+                  {label}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        }
+        footer={
+          <DialogFooterActions
+            isSheet={false}
+            isLoading={pending}
+            onCancel={close}
+            submitLabel={isLastStep ? "Finish" : "Continue"}
+            onSubmit={isLastStep ? () => void submit() : () => goTo(1)}
+          />
+        }
+      >
+        {STEPS.map((label, index) => (
+          <TabsContent key={label} value={String(index)} className="m-0 h-full">
+            <div
+              className={cn(
+                createSurface.content,
+                "flex w-full flex-col gap-8",
+              )}
+            >
+              <h2 className="text-lg font-medium text-foreground">{label}</h2>
+              <FieldsRenderer
+                fields={index === 0 ? siteFields : commerceFields}
+                className="grid-cols-1"
+                onChange={change}
+              />
+            </div>
+          </TabsContent>
+        ))}
+      </RouteFullscreenSurface>
+    </Tabs>
+  );
+}

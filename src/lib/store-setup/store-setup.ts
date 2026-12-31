@@ -1,0 +1,121 @@
+import { z } from "zod";
+import { currencyCodeSchema } from "@/lib/validations/currency";
+import { countryCodeSchema } from "@/lib/validations/commerce";
+
+/**
+ * Where a new store is in its first setup. `guide` opens the setup guide by
+ * itself; `checklist` shows what is left on the dashboard; `done` shows
+ * nothing. Stores from before the guide are `done`.
+ */
+export type StoreSetupStage = "guide" | "checklist" | "done";
+
+export const SITE_SOURCES = ["template", "import", "api"] as const;
+export type SiteSource = (typeof SITE_SOURCES)[number];
+
+export type StoreSetup = {
+  /** Null until the store has a row. */
+  name: string | null;
+  stage: StoreSetupStage;
+  siteSource: SiteSource | null;
+  commerceEnabled: boolean;
+};
+
+export const finishStoreSetupInputSchema = z.discriminatedUnion(
+  "commerceEnabled",
+  [
+    z.object({
+      name: z.string().trim().min(1, "Site name is required").max(100),
+      siteSource: z.enum(SITE_SOURCES),
+      commerceEnabled: z.literal(false),
+    }),
+    z.object({
+      name: z.string().trim().min(1, "Site name is required").max(100),
+      siteSource: z.enum(SITE_SOURCES),
+      commerceEnabled: z.literal(true),
+      currencyCode: currencyCodeSchema,
+      countryCode: countryCodeSchema,
+    }),
+  ],
+);
+export type FinishStoreSetupInput = z.infer<typeof finishStoreSetupInputSchema>;
+
+export type SetupTaskId =
+  | "publish"
+  | "domain"
+  | "api-key"
+  | "region"
+  | "product"
+  | "location"
+  | "shipping"
+  | "tax"
+  | "order"
+  | "staff"
+  | "google";
+
+export type SetupTask = { id: SetupTaskId; done: boolean };
+
+/** The tasks a store has, in the order they are worth doing. */
+export function setupTasks(
+  setup: Pick<StoreSetup, "siteSource" | "commerceEnabled">,
+  done: Readonly<Record<SetupTaskId, boolean>>,
+): SetupTask[] {
+  const ids: SetupTaskId[] = [
+    ...(setup.siteSource === "api"
+      ? (["api-key"] as const)
+      : (["publish", "domain"] as const)),
+    ...(setup.commerceEnabled
+      ? (["region", "product", "location", "shipping", "tax", "order"] as const)
+      : []),
+    "staff",
+    ...(setup.siteSource === "api" ? [] : (["google"] as const)),
+  ];
+  return ids.map((id) => ({ id, done: done[id] }));
+}
+
+/** The menu entries that are only of use to a store that sells. */
+const COMMERCE_SLUGS: ReadonlySet<string> = new Set([
+  "orders",
+  "price-lists",
+  "promotions",
+  "products",
+  "store-credits",
+  "regions",
+  "tax-regions",
+  "sales-channels",
+  "locations",
+  "shipping-profiles",
+  "shipping-option-types",
+  "return-reasons",
+  "refund-reasons",
+  "product-types",
+  "product-tags",
+]);
+
+export const isCommerceSlug = (slug: string) => COMMERCE_SLUGS.has(slug);
+
+type Entry = { slug: string; items?: { slug: string }[] };
+
+/**
+ * The menu of a store that does not sell. Only the menu: the pages keep their
+ * addresses and their permissions, and nothing is deleted.
+ */
+export function withoutCommerce<
+  Item extends Entry,
+  Group extends { collections: Item[] },
+>(groups: Group[]): Group[] {
+  return groups
+    .map((group) => ({
+      ...group,
+      collections: group.collections
+        .filter((item) => !isCommerceSlug(item.slug))
+        .map((item) =>
+          item.items
+            ? {
+                ...item,
+                items: item.items.filter((sub) => !isCommerceSlug(sub.slug)),
+              }
+            : item,
+        ),
+    }))
+    .filter((group) => group.collections.length > 0);
+}

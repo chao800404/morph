@@ -15,7 +15,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { productQueries } from "@queries/product.queries";
 import { salesChannelQueries } from "@queries/sales-channel.queries";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { storeSetupQueries } from "@queries/store-setup.queries";
+import { isCommerceSlug } from "@/lib/store-setup/store-setup";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
@@ -37,6 +39,7 @@ import {
   DASHBOARD_PRODUCT_CARD_TRANSFORMS,
   selectDashboardProductCards,
 } from "./dashboard-home.config";
+import { SetupChecklist } from "./setup-checklist";
 import { SiteTraffic } from "./site-traffic";
 import { StorefrontHomePreview } from "./storefront-home-preview";
 
@@ -148,6 +151,11 @@ export default function DashboardHome() {
       )
     : undefined;
 
+  const setup = useQuery(storeSetupQueries.current()).data;
+  const sells = !setup?.success || setup.data.commerceEnabled;
+  const shown = <Item extends { slug: string }>(links: Item[]) =>
+    sells ? links : links.filter((link) => !isCommerceSlug(link.slug));
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-8 py-8 sm:py-12">
       <section
@@ -188,6 +196,7 @@ export default function DashboardHome() {
           </TooltipContent>
         </Tooltip>
 
+        {sells ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <Link
@@ -221,11 +230,14 @@ export default function DashboardHome() {
             Edit products
           </TooltipContent>
         </Tooltip>
+        ) : null}
       </section>
 
       <section className="flex w-full max-w-2xl flex-col items-center gap-2 text-center">
         <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
-          Your online store is taking shape
+          {sells
+            ? "Your online store is taking shape"
+            : "Your site is taking shape"}
         </h1>
         <p className="text-sm text-muted-foreground">
           Choose where you want to continue working.
@@ -250,7 +262,7 @@ export default function DashboardHome() {
           >
             <DropdownMenuLabel>General links</DropdownMenuLabel>
             <DropdownMenuSeparator />
-            {GENERAL_LINKS.map((item) => (
+            {shown(GENERAL_LINKS).map((item) => (
               <DropdownMenuItem key={`${item.scope}-${item.slug}`} asChild>
                 {item.scope === "settings" ? (
                   <Link
@@ -277,13 +289,15 @@ export default function DashboardHome() {
         </DropdownMenu>
       </section>
 
+      <SetupChecklist />
+
       <SiteTraffic />
 
       <section
         aria-label="Quick links"
         className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2"
       >
-        {QUICK_LINKS.map((item) => {
+        {shown(QUICK_LINKS).map((item) => {
           const Icon = item.icon;
           const card = (
             <Card className="h-full gap-3 p-5 transition-colors group-hover:bg-accent/50 group-focus-visible:ring-2 group-focus-visible:ring-ring">

@@ -30,7 +30,9 @@ import { cn } from "@/lib/utils";
 import { viewPreloader } from "@/lib/config/lazy-view";
 import { findCollection } from "@/lib/config/navigation";
 import { getConfig } from "@/server/get-config";
+import { withoutCommerce } from "@/lib/store-setup/store-setup";
 import { globalSearchQueries } from "@queries/global-search.queries";
+import { storeSetupQueries } from "@queries/store-setup.queries";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
@@ -68,19 +70,21 @@ export const DashboardSearch = () => {
   const [query, setQuery] = useState("");
   const [area, setArea] = useState<GlobalSearchArea>("all");
   const [limit, setLimit] = useState(GLOBAL_SEARCH_DEFAULT_LIMIT);
-  const navigationNamespaces = useMemo(
-    () => [
+  const setup = useQuery(storeSetupQueries.current()).data;
+  const sells = !setup?.success || setup.data.commerceEnabled;
+  const navigationNamespaces = useMemo(() => {
+    const { global, settings } = getConfig().client.collections;
+    return [
       {
         basePath: "/dashboard",
-        groups: getConfig().client.collections.global,
+        groups: sells ? global : withoutCommerce(global),
       },
       {
         basePath: "/dashboard/settings",
-        groups: getConfig().client.collections.settings,
+        groups: sells ? settings : withoutCommerce(settings),
       },
-    ],
-    [],
-  );
+    ];
+  }, [sells]);
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
