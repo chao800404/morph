@@ -564,7 +564,14 @@ describe("a Publish that succeeded", () => {
     );
     await settle();
     expect(publishTemplate).toHaveBeenCalledTimes(1);
-    expect(said).toHaveBeenCalledWith("Theme published");
+    // This store has no domain, so that is what it says.
+    expect(toast.warning).toHaveBeenCalledWith(
+      "Published, but visitors cannot open the site yet",
+      expect.objectContaining({
+        action: expect.objectContaining({ label: "Connect a domain" }),
+      }),
+    );
+    expect(said).not.toHaveBeenCalled();
     // Not ready for the next publish until that data is here.
     expect(document.querySelector("button[aria-busy=\"true\"]")).toHaveProperty(
       "disabled",
