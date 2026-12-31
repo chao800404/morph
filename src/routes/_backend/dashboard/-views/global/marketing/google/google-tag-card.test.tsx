@@ -20,6 +20,12 @@ const fns = vi.hoisted(() => ({
   markKeyEvent: vi.fn(),
 }));
 vi.mock("@/server/settings/google-tag.serverFn", () => fns);
+vi.mock("@/server/currency/currencies.serverFn", () => ({
+  getStoreCurrencySettings: async () => ({
+    success: true,
+    data: { supportedCurrencies: [{ code: "twd", isDefault: true }] },
+  }),
+}));
 const { GoogleTagCard } = await import("./google-tag-card");
 
 const ok = (data: unknown) => ({ success: true, message: "", data });
@@ -123,15 +129,41 @@ it("asks for more permission only to create a property", async () => {
     ok({ id: "G-NEW12345", pages: true }),
   );
   open(true);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Create a property" }),
+  await waitFor(() =>
+    expect((screen.getByLabelText("Currency") as HTMLInputElement).value).toBe(
+      "TWD",
+    ),
   );
+  fireEvent.click(screen.getByRole("button", { name: "Create a property" }));
   await waitFor(() =>
     expect(
       (screen.getByLabelText("Measurement or container ID") as HTMLInputElement)
         .value,
     ).toBe("G-NEW12345"),
   );
+});
+
+it("offers no new property once one is chosen", async () => {
+  fns.getGoogleTag.mockResolvedValue(state());
+  fns.getGoogleStreams.mockResolvedValue(
+    ok({
+      accounts: [{ id: "accounts/1", name: "Shop" }],
+      streams: [{ id: "G-ABCD1234", name: "Shop", url: "https://shop.test" }],
+      more: false,
+      canEdit: true,
+      url: "https://shop.test",
+    }),
+  );
+  open(true);
+  expect(
+    await screen.findByRole("button", { name: "Create a property" }),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Measurement or container ID"), {
+    target: { value: "G-ABCD1234" },
+  });
+  expect(
+    screen.queryByRole("button", { name: "Create a property" }),
+  ).toBeNull();
 });
 
 it("lists the site's events and marks a key event", async () => {
