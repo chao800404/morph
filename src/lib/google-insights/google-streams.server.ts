@@ -257,3 +257,31 @@ export async function addKeyEvent(
   });
   return [...now, args.event];
 }
+
+/**
+ * Offers the property's key events to a Google Ads account. Without audiences:
+ * measuring an ad does not need a visitor to be followed by more of them.
+ */
+export async function linkGoogleAds(
+  args: Access & { property: string; customerId: string },
+  deps: Deps = {},
+): Promise<void> {
+  const ask = await googleAsk(args, deps);
+  const links = `${ANALYTICS_ADMIN}/${args.property}/googleAdsLinks`;
+  const { googleAdsLinks } = await ask(
+    PRODUCT,
+    `${links}?pageSize=200`,
+    z.object({
+      googleAdsLinks: z
+        .array(z.object({ customerId: z.string() }))
+        .default([]),
+    }),
+  );
+  if (googleAdsLinks.some(({ customerId }) => customerId === args.customerId)) {
+    return;
+  }
+  await ask(PRODUCT, links, z.unknown(), {
+    customerId: args.customerId,
+    adsPersonalizationEnabled: false,
+  });
+}

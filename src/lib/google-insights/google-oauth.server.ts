@@ -11,8 +11,13 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const LIMIT_MS = 15_000;
 
-/** Lets Morph create a property and mark key events; asked for only then. */
-const EDIT_SCOPE = "https://www.googleapis.com/auth/analytics.edit";
+/** What more an administrator can allow, each asked for only when it is used. */
+const MORE_SCOPES = {
+  /** Creating a property and marking key events. */
+  analytics: "https://www.googleapis.com/auth/analytics.edit",
+  ads: "https://www.googleapis.com/auth/adwords",
+  products: "https://www.googleapis.com/auth/content",
+} as const;
 
 /** Reading only; `email` names the account that is connected. */
 const SCOPES = [
@@ -36,14 +41,14 @@ export function googleSignInUrl(args: {
   clientId: string;
   redirectUri: string;
   state: string;
-  edit?: boolean;
+  more?: keyof typeof MORE_SCOPES | null;
 }): string {
   const url = new URL(SIGN_IN_URL);
   url.search = new URLSearchParams({
     client_id: args.clientId,
     redirect_uri: args.redirectUri,
     response_type: "code",
-    scope: [...SCOPES, ...(args.edit ? [EDIT_SCOPE] : [])].join(" "),
+    scope: [...SCOPES, ...(args.more ? [MORE_SCOPES[args.more]] : [])].join(" "),
     state: args.state,
     // A refresh token is given with offline access, and again only on consent.
     access_type: "offline",
@@ -97,7 +102,15 @@ async function askForTokens(
 export async function finishGoogleSignIn(
   args: { client: GoogleClient; code: string; redirectUri: string },
   deps: { fetch: typeof fetch },
-): Promise<{ email: string; refreshToken: string; canEdit: boolean }> {
+): Promise<{
+  /** Google's own name for the account; an address can change hands. */
+  subject: string;
+  email: string;
+  refreshToken: string;
+  canEdit: boolean;
+  canAdvertise: boolean;
+  canSell: boolean;
+}> {
   const tokens = await askForTokens(
     args.client,
     {
@@ -108,28 +121,36 @@ export async function finishGoogleSignIn(
     "The Google sign-in has expired. Connect again.",
     deps,
   );
-  const email = emailOf(tokens.id_token);
-  if (!tokens.refresh_token || !email) {
+  const person = personOf(tokens.id_token);
+  if (!tokens.refresh_token || !person) {
     throw new GoogleAccessError(
       "Google did not give lasting access. Connect again and allow what Morph asks for.",
     );
   }
+  const allowed = new Set((tokens.scope ?? "").split(" "));
   return {
-    email,
+    ...person,
     refreshToken: tokens.refresh_token,
     // What was allowed, which can be less than what was asked.
-    canEdit: (tokens.scope ?? "").split(" ").includes(EDIT_SCOPE),
+    canEdit: allowed.has(MORE_SCOPES.analytics),
+    canAdvertise: allowed.has(MORE_SCOPES.ads),
+    canSell: allowed.has(MORE_SCOPES.products),
   };
 }
 
 /** The token came from Google itself over TLS, so its claims need no check. */
-function emailOf(idToken: string | undefined): string | null {
+function personOf(
+  idToken: string | undefined,
+): { subject: string; email: string } | null {
   try {
     const claims = idToken!
       .split(".")[1]!
       .replace(/-/g, "+")
       .replace(/_/g, "/");
-    return z.object({ email: z.email() }).parse(JSON.parse(atob(claims))).email;
+    const { sub, email } = z
+      .object({ sub: z.string().min(1), email: z.email() })
+      .parse(JSON.parse(atob(claims)));
+    return { subject: sub, email };
   } catch {
     return null;
   }

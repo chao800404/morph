@@ -55,7 +55,7 @@ export type GoogleAsk = <T>(
   url: string,
   schema: z.ZodType<T>,
   body?: unknown,
-  method?: "PATCH",
+  method?: "PATCH" | "DELETE",
 ) => Promise<T>;
 
 /** Asks Google's APIs as the connected account, all within one time limit. */
@@ -160,7 +160,7 @@ async function askGoogle<T>(args: {
   url: string;
   schema: z.ZodType<T>;
   body?: unknown;
-  method?: "PATCH";
+  method?: "PATCH" | "DELETE";
 }): Promise<T> {
   const response = await args.fetcher(args.url, {
     method: args.method ?? (args.body === undefined ? "GET" : "POST"),
@@ -210,7 +210,9 @@ const apiName = (url: string) =>
     ? "Google Analytics Admin API"
     : url.startsWith(ANALYTICS_DATA)
       ? "Google Analytics Data API"
-      : "Google Search Console API";
+      : url.startsWith("https://merchantapi.")
+        ? "Merchant API"
+        : "Google Search Console API";
 
 // ---------------------------------------------------------------- Analytics
 

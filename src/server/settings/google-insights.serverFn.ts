@@ -194,7 +194,7 @@ export const startGoogleConnect = createServerFn({ method: "POST" })
           clientId: connection.clientId,
           redirectUri: redirectUri(),
           state,
-          edit: input.data.edit,
+          more: input.data.more,
         }),
       });
     } catch (error) {
@@ -241,7 +241,10 @@ export const finishGoogleConnect = createServerFn({ method: "POST" })
             { fetch: (...call) => fetch(...call) },
           );
           email = account.email;
-          return { ...current, account };
+          // Another account's choices are not this one's.
+          return current.account?.subject === account.subject
+            ? { ...current, account }
+            : { ...current, account, ads: undefined, feed: undefined };
         },
       );
       return ok("Google connected", { email });

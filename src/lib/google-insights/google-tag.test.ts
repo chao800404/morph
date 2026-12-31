@@ -19,6 +19,7 @@ import { googleTagSource, readGoogleTagSettings } from "./google-tag-source";
 const settings = {
   id: "G-ABCD1234",
   askFirst: true,
+  ads: false,
   ...DEFAULT_GOOGLE_TAG_TEXTS,
 };
 const ROOT = `import { createRootRoute } from "@tanstack/react-router";

@@ -20,6 +20,8 @@ export const googleTagSettingsSchema = z.object({
     ),
   /** Off: the site asks in some other way, or does not have to. */
   askFirst: z.boolean(),
+  /** Also ties a visit to the ad it came from, for those who agree. */
+  ads: z.boolean().default(false),
   message: z.string().trim().min(1, "Enter the question").max(400),
   accept: z.string().trim().min(1, "Enter the button's text").max(40),
   decline: z.string().trim().min(1, "Enter the button's text").max(40),
@@ -31,6 +33,9 @@ export const DEFAULT_GOOGLE_TAG_TEXTS = {
   accept: "Accept",
   decline: "Decline",
 } as const;
+/** The question once ads are measured too. */
+export const GOOGLE_ADS_QUESTION =
+  "We use Google Analytics and Google Ads to see which pages and ads are useful. Is that OK?";
 
 export type GoogleTagChange = Readonly<{
   path: string;
