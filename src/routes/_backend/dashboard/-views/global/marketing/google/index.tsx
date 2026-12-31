@@ -22,7 +22,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { GoogleSetup } from "./google-setup";
+import { ENABLE_APIS_URL, GoogleSetup } from "./google-setup";
 import { GoogleTagCard } from "./google-tag-card";
 
 /** Marketing > Google: connecting it, and what each product answers. */
@@ -168,6 +168,23 @@ function Products({ insights }: { insights: GoogleInsights }) {
           ? search.site.replace(/^sc-domain:/, "")
           : search.message}
       </Row>
+      {[analytics, search].some(
+        (product) =>
+          product.state === "problem" &&
+          product.message.includes("is not enabled"),
+      ) ? (
+        <p>
+          <a
+            href={ENABLE_APIS_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-4"
+          >
+            Enable the three APIs
+          </a>{" "}
+          in that project, wait a few minutes, then check again.
+        </p>
+      ) : null}
       <p className="text-muted-foreground">
         Checked {new Date(insights.fetchedAt).toLocaleString()}
       </p>

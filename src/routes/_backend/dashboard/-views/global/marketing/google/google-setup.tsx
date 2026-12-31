@@ -16,7 +16,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
 /** One page of Google's that turns all three on, in a project chosen there. */
-const ENABLE_APIS_URL =
+export const ENABLE_APIS_URL =
   "https://console.cloud.google.com/flows/enableapi?apiid=analyticsadmin.googleapis.com,analyticsdata.googleapis.com,searchconsole.googleapis.com";
 
 /** What is done once in the merchant's own Google Cloud project. */

@@ -84,6 +84,25 @@ const open = (view: React.ReactNode) =>
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
+it("links to enabling the APIs when one is not enabled", async () => {
+  const problem = {
+    state: "problem",
+    message: "The Google Search Console API is not enabled.",
+  };
+  fns.getGoogleInsights.mockResolvedValue(
+    answer({
+      clientId: "1-a.apps.googleusercontent.com",
+      email: "owner@example.com",
+      insights: { ...insights, search: problem },
+    }),
+  );
+  open(<GoogleView />);
+  const link = await screen.findByRole("link", {
+    name: "Enable the three APIs",
+  });
+  expect(link.getAttribute("href")).toContain("searchconsole.googleapis.com");
+});
+
 it("says a saved secret is saved, as its field stays empty", async () => {
   fns.getGoogleInsights.mockResolvedValue(
     answer({ clientId: "1-a.apps.googleusercontent.com" }),
