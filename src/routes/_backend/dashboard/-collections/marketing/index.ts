@@ -511,10 +511,10 @@ const marketingBase: CollectionGroup = {
       },
     },
     {
-      title: "Google Ads",
+      title: "Ads",
       slug: "google-ads",
       icon: "MousePointerClick",
-      label: "Google Ads",
+      label: "Ads",
       index: {
         view: lazyView(() => import("@views/global/marketing/google-ads")),
         pendingView: GoogleIndexPendingView,
@@ -723,9 +723,15 @@ const marketingBase: CollectionGroup = {
   ],
 };
 
-const promotionChildSlugs = ["campaigns", "gift-cards"];
+/** Collections shown beneath another one in the sidebar, by parent slug. */
+const childSlugsByParent: Readonly<Record<string, readonly string[]>> = {
+  promotions: ["campaigns", "gift-cards"],
+  google: ["google-ads"],
+};
 
-const toPromotionChild = (
+const allChildSlugs = Object.values(childSlugsByParent).flat();
+
+const toChild = (
   collection: CollectionItem,
 ): NonNullable<CollectionItem["items"]>[number] => ({
   title: collection.title,
@@ -739,17 +745,19 @@ const toPromotionChild = (
   pages: collection.pages,
 });
 
-const promotionChildren = marketingBase.collections
-  .filter((collection) => promotionChildSlugs.includes(collection.slug))
-  .map(toPromotionChild);
-
 export const Marketing: CollectionGroup = {
   ...marketingBase,
   collections: marketingBase.collections
-    .filter((collection) => !promotionChildSlugs.includes(collection.slug))
-    .map((collection) =>
-      collection.slug === "promotions"
-        ? { ...collection, items: promotionChildren }
-        : collection,
-    ),
+    .filter((collection) => !allChildSlugs.includes(collection.slug))
+    .map((collection) => {
+      const childSlugs = childSlugsByParent[collection.slug];
+      return childSlugs
+        ? {
+            ...collection,
+            items: marketingBase.collections
+              .filter((child) => childSlugs.includes(child.slug))
+              .map(toChild),
+          }
+        : collection;
+    }),
 };
