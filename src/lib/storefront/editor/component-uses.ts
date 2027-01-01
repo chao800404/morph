@@ -223,6 +223,24 @@ function textsDrawn(node: Text): readonly string[] {
     : [];
 }
 
+/**
+ * What a served page says where `node` stands: another item of the same list
+ * may well say what was typed. All of its text, when the place is not known.
+ */
+function servedTextAt(node: Text, page: Document, served: Document): string {
+  const parent = node.parentElement!;
+  const location = parent.getAttribute("data-morph-loc");
+  const alike = location
+    ? `[data-morph-loc="${CSS.escape(location)}"]`
+    : parent.localName;
+  const shown = [...page.querySelectorAll(alike)];
+  const sent = served.querySelectorAll(alike);
+  return (
+    (shown.length === sent.length ? sent[shown.indexOf(parent)] : served.body)
+      ?.textContent ?? ""
+  );
+}
+
 /** What was typed, and the text it took the place of. */
 export type WrittenText = Readonly<{ text: string; replaced: string }>;
 
@@ -250,7 +268,6 @@ export function restoreUndrawnText(
   if (!page.body || typed === old) return false;
   const says = (said: string) =>
     typed ? wordsOf(said).includes(typed) : !wordsOf(said);
-  const isServed = !served?.body || says(served.body.textContent ?? "");
   const walker = page.createTreeWalker(page.body, NodeFilter.SHOW_TEXT);
   let found = false;
   let shown = false;
@@ -272,8 +289,9 @@ export function restoreUndrawnText(
     } else if (
       typed &&
       old &&
-      !isServed &&
-      !node.parentElement?.closest("astro-island")
+      served?.body &&
+      !node.parentElement?.closest("astro-island") &&
+      !says(servedTextAt(node, page, served))
     ) {
       node.data = node.data.replace(text.trim(), () => replaced.trim());
       found = true;

@@ -20,6 +20,7 @@ import {
 import { resolvePageStandIn } from "./preview-dom";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as Record<string, unknown>).CSS ??= { escape: String };
 
 const PATH = "src/routes/index.tsx";
 const h = React.createElement;
@@ -359,5 +360,12 @@ describe("a typed text the page's code does not draw", () => {
       true,
     );
     expect(heading.textContent).toBe("Hello World!");
+
+    // Written to another item of the list.
+    document.body.innerHTML = "<i>Typed</i><i>Typed</i>";
+    expect(check("Typed", "A", [[], served("<i>A</i><i>Typed</i>")])).toBe(
+      true,
+    );
+    expect(document.body.textContent).toBe("ATyped");
   });
 });
