@@ -656,6 +656,9 @@ describe("EditorSectionsPanel editable node tree", () => {
     expect(button.className).toContain(
       "group-hover/tree-row:text-sidebar-accent-foreground",
     );
+    // Pressed, it covers neither the row's highlight nor part of it.
+    expect(button.className).toContain("active:bg-transparent");
+    expect(button.className).not.toContain("active:bg-sidebar-accent");
     // The icon takes the name's colour.
     expect(button.className).toContain("[&>svg]:text-current");
     // The line's own rule reaches exactly this row, not one in a deeper list.

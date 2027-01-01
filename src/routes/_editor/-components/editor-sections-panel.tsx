@@ -801,7 +801,7 @@ function EditableNodeRow({
                 asChild
                 size="sm"
                 isActive={selected}
-                className="group-hover/tree-row:text-sidebar-accent-foreground [&>svg]:size-3.5 [&>svg]:text-current"
+                className="group-hover/tree-row:text-sidebar-accent-foreground active:bg-transparent [&>svg]:size-3.5 [&>svg]:text-current"
               >
                 <button
                   type="button"

@@ -241,7 +241,7 @@ test.describe("the preview page reloading itself while text is typed on the canv
     await prepareThrowawayTheme(browser, FILES);
   });
 
-  test("the new document is the one that answers, the typed text goes with the old one, and the stored text is shown", async ({
+  test("the new document is the one that answers, and the text typed on the old one is saved and shown", async ({
     page,
   }) => {
     test.setTimeout(300_000);
@@ -373,16 +373,16 @@ test.describe("the preview page reloading itself while text is typed on the canv
       pongsAfter.map(() => after),
     );
 
-    // The typed text went with the old document: not saved, not reported as
-    // finished, and the editor no longer counts an open edit.
+    // The old document handed over what was typed as it went: it is saved, and
+    // the editor no longer counts an open edit.
     await expect(saveStatus(page)).toHaveAttribute("aria-label", /^(Unpublished|Published)$/, {
       timeout: 30_000,
     });
     await expect(inlineEditor(page)).toHaveCount(0);
-    // The new document is shown what the editor holds: the stored title.
-    await expect(cardTitle(page)).toHaveText(base, { timeout: 60_000 });
+    // The new document is shown what the editor holds: the title as typed.
+    await expect(cardTitle(page)).toHaveText(`${base}${typed}`, { timeout: 60_000 });
     await page.waitForTimeout(3_000);
-    expect(saves.slice(savesBefore).filter((body) => body.includes(typed))).toEqual([]);
+    expect(saves.slice(savesBefore).filter((body) => body.includes(typed))).toHaveLength(1);
     expect(replays.length).toBeLessThanOrEqual(1);
   });
 });

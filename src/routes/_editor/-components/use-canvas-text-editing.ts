@@ -6,6 +6,13 @@ import type { EditorElementFieldsValue } from "./editor-astro-element-fields";
 /** An Astro file is read by the server, after the selection arrives. */
 const SOURCE_WAIT_MS = 3_000;
 
+/** Shown over the canvas, where it must not take the next press. */
+const refusal = (message: string) =>
+  toast.info(message, {
+    id: "inline-text-refused",
+    className: "pointer-events-none!",
+  });
+
 type Post = (message: {
   type:
     | "morph:storefront-preview-begin-source-text"
@@ -94,9 +101,9 @@ export function useCanvasTextEditing(input: {
     }
     const refuse = () => {
       setAsked(null);
-      toast.info("This text is controlled in code. Edit it in Code.", {
-        id: "inline-text-refused",
-      });
+      refusal(
+        "This text comes from code. Edit it in the Content panel or in Code.",
+      );
     };
     if (!waits) {
       refuse();
@@ -110,10 +117,7 @@ export function useCanvasTextEditing(input: {
     openRef.current = null;
     if (text === null) {
       setAsked(null);
-      toast.info(
-        "This text is in several parts. Edit it in the Content panel.",
-        { id: "inline-text-refused" },
-      );
+      refusal("This text is in several parts. Edit it in the Content panel.");
       return;
     }
     setAsked({ requestId, text });

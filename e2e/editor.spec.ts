@@ -39,7 +39,7 @@ test.describe("visual editor", () => {
     await expect(page.getByText("Not connected", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Send prompt" })).toBeDisabled();
     await page.keyboard.press("Control+k");
-    const input = page.getByRole("dialog").getByRole("combobox");
+    const input = page.getByRole("textbox", { name: "Search pages" });
     await expect(input).toBeFocused();
     const session = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
     try {

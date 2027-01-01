@@ -717,10 +717,9 @@ describe("VisualEditorShell Live Preview idle protection", () => {
         .querySelector('[style*="--morph-canvas-scale"]')
         ?.getAttribute("style") ?? null;
     expect(canvasScaleBefore).not.toBeNull();
-    const mobileButtonBefore = document.querySelector(
-      'button[aria-label*="Mobile"]',
-    );
-    expect(mobileButtonBefore?.getAttribute("aria-pressed")).toBe("true");
+    const phoneSize = () =>
+      document.querySelector('button[aria-label^="Preview size: Phone"]');
+    expect(phoneSize()).not.toBeNull();
 
     setVisibilityState("hidden");
     act(() => {
@@ -755,11 +754,7 @@ describe("VisualEditorShell Live Preview idle protection", () => {
         .querySelector('[style*="--morph-canvas-scale"]')
         ?.getAttribute("style") ?? null,
     ).toBe(canvasScaleBefore);
-    expect(
-      document
-        .querySelector('button[aria-label*="Mobile"]')
-        ?.getAttribute("aria-pressed"),
-    ).toBe("true");
+    expect(phoneSize()).not.toBeNull();
 
     frameReady(iframes[1]);
     await act(async () => {

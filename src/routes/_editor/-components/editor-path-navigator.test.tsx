@@ -88,6 +88,16 @@ describe("the page picker with no source routes read", () => {
     expect(screen.getByPlaceholderText(/Search path/)).toBeTruthy();
   });
 
+  it("opens the first match on Enter, not while a word is being composed", () => {
+    const onSearchChange = open();
+    const input = screen.getByRole("textbox", { name: "Search pages" });
+    fireEvent.change(input, { target: { value: "about" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onSearchChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSearchChange).toHaveBeenCalledTimes(1);
+  });
+
   it("allows the route trigger to shrink inside narrow toolbars without shrinking the refresh button", () => {
     render(
       <EditorPathNavigator

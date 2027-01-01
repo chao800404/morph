@@ -953,7 +953,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       const scripts = asked.filter((call) => call.command.startsWith("npm run "));
       expect(scripts.map((call) => call.command)).toEqual(["npm run postinstall 2>&1"]);
       expect(Object.keys(scripts[0]!.env ?? {}).sort()).toEqual([
+        "ASTRO_TELEMETRY_DISABLED",
         "CI",
+        "CLOUDFLARE_CF_FETCH_ENABLED",
         "HOME",
         "NPM_CONFIG_AUDIT",
         "NPM_CONFIG_CACHE",
@@ -961,6 +963,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         "NPM_CONFIG_GLOBALCONFIG",
         "NPM_CONFIG_UPDATE_NOTIFIER",
         "NPM_CONFIG_USERCONFIG",
+        "WRANGLER_SEND_METRICS",
       ]);
       // The import guard admits what the lockfile installs, "ms" among it.
       const integration = [...harness.written.entries()].find(([file]) =>

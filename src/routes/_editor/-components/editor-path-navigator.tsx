@@ -176,7 +176,8 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+    // Enter that picks a word of an input method is not a choice of page.
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (filteredTemplates.length > 0) {
         const first = filteredTemplates[0];
@@ -235,6 +236,7 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Search path or page..."
+              aria-label="Search pages"
               className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
               autoFocus
             />

@@ -45,7 +45,7 @@ const DECLARATION = `export const collections = {
   },
   news: {
     label: "消息",
-    fields: { body: { type: "richtext" } },
+    fields: { body: { type: "markdown" } },
   },
 };
 `;

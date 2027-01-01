@@ -15,7 +15,7 @@ import {
   shellSingleQuote,
 } from "@/lib/storefront/compiler/sandbox-file-writer";
 import { readStoredArtifactBody } from "@/lib/storefront/compiler/stored-artifact-object";
-import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
+import { QUIET_CLOUDFLARE_TOOLS_ENV, SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
 import {
   BUILD_PREVIEW_D1_MIGRATIONS_ENV,
   buildPreviewD1MigrationsArgs,
@@ -493,7 +493,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
           // site's own secrets are as `siteEnv` gives them.
           env: {
             ...input.siteEnv,
-            WRANGLER_SEND_METRICS: "false",
+            ...QUIET_CLOUDFLARE_TOOLS_ENV,
             NODE_ENV: "production",
           },
         },

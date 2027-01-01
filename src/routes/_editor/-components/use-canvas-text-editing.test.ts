@@ -1,6 +1,14 @@
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 
-import { canvasTextTarget } from "./use-canvas-text-editing";
+import {
+  canvasTextTarget,
+  useCanvasTextEditing,
+} from "./use-canvas-text-editing";
+
+vi.mock("sonner", () => ({ toast: { info: vi.fn() } }));
 
 type Fields = NonNullable<Parameters<typeof canvasTextTarget>[0]>;
 
@@ -63,4 +71,27 @@ describe("where a text on the canvas is written", () => {
     ).toBeNull();
     expect(canvasTextTarget(fieldsOf([], [null]).fields, "Hi")).toBeNull();
   });
+});
+
+it("says why a text cannot be typed over without covering the canvas", () => {
+  const { result } = renderHook(() =>
+    useCanvasTextEditing({
+      fields: fieldsOf([], [null]).fields,
+      waits: false,
+      readSource: () => undefined,
+      post: vi.fn(),
+    }),
+  );
+  act(() => result.current.request(1, "Hi"));
+  act(() => result.current.request(2, null));
+  expect(vi.mocked(toast.info).mock.calls).toEqual([
+    [
+      expect.stringContaining("Content panel"),
+      expect.objectContaining({ className: "pointer-events-none!" }),
+    ],
+    [
+      expect.stringContaining("Content panel"),
+      expect.objectContaining({ className: "pointer-events-none!" }),
+    ],
+  ]);
 });

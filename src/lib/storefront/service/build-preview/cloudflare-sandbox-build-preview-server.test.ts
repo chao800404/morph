@@ -202,7 +202,11 @@ describe("the container Build Preview transport", () => {
     const { server: target } = server(session as never);
     await start(target);
     const env = session.startProcess.mock.calls[0]?.[1]?.env;
+    // Wrangler looks nothing up for itself: the admin would be asked to allow
+    // its hosts as if the site had asked for them.
     expect(env).toEqual({
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_HIDE_BANNER: "true",
       WRANGLER_SEND_METRICS: "false",
       NODE_ENV: "production",
     });

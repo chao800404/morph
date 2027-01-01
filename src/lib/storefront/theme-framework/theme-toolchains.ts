@@ -228,6 +228,18 @@ export function toolchainPublishProblem(build: {
 export const SANDBOX_PLATFORM_ROOT = GENERATED_SANDBOX_PLATFORM_TOOLS.root;
 export const SANDBOX_PLATFORM_WRANGLER_BIN = `${SANDBOX_PLATFORM_ROOT}/node_modules/.bin/wrangler`;
 
+/**
+ * Stops what Cloudflare's tools look up for themselves: Wrangler's newest
+ * version on npm's registry and Miniflare's sample `request.cf`. A container
+ * step without these has the admin asked to allow those hosts, as if the
+ * site had asked for them.
+ */
+export const QUIET_CLOUDFLARE_TOOLS_ENV = {
+  CLOUDFLARE_CF_FETCH_ENABLED: "false",
+  WRANGLER_HIDE_BANNER: "true",
+  WRANGLER_SEND_METRICS: "false",
+} as const;
+
 /** Every registered toolchain, for tests and the registry's own checks. */
 export function registeredThemeToolchains(): readonly ThemeToolchain[] {
   return TOOLCHAINS;

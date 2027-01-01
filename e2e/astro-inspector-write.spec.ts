@@ -892,8 +892,9 @@ const note = "Written by code";
     page,
   }) => {
     const element = page.locator("[data-astro-element]");
+    // The panel lists the nearby content too; the selection's own is marked.
     const field = (name: string) =>
-      element.locator(`[data-astro-element-field="${name}"]`);
+      element.locator(`[data-clicked] [data-astro-element-field="${name}"]`);
     /** The stored file, once it is `expected`. */
     const stored = (expected: string, what: string) =>
       expect

@@ -220,7 +220,7 @@ describe("the draft collections of a Live Preview", () => {
     await create("cases", "a", { title: "A" });
     await create("news", "n", { title: "News" });
     await declare(
-      file(CASES, `news: { label: "News", fields: { body: { type: "richtext" } } },`),
+      file(CASES, `news: { label: "News", fields: { body: { type: "markdown" } } },`),
     );
     expect(Object.keys((await drafts()) ?? {})).toEqual(["cases"]);
     await declare(file(NEWS));
