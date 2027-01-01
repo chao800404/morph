@@ -291,7 +291,10 @@ test.describe("styles of a component on a site without Tailwind", () => {
 
     await select(page, own);
     await page.getByRole("button", { name: /^Content$/ }).click();
-    const text = page.getByRole("textbox", { name: "Text", exact: true });
+    // The panel lists the nearby texts too; the selection's own is marked.
+    const text = page
+      .locator("[data-clicked]")
+      .getByRole("textbox", { name: "Text", exact: true });
     await expect(text).toHaveValue("Text of the page");
     await text.fill("Edited in Design");
     await text.press("Enter");
@@ -320,7 +323,10 @@ test.describe("styles of a component on a site without Tailwind", () => {
     // Neither carries anything of Morph's or a mark of its own.
     const link = previewFrame(page).locator("main > a");
     const second = previewFrame(page).locator("main > ul > li").nth(1);
-    const text = page.getByRole("textbox", { name: "Text", exact: true });
+    // The panel lists the nearby texts too; the selection's own is marked.
+    const text = page
+      .locator("[data-clicked]")
+      .getByRole("textbox", { name: "Text", exact: true });
     const contentTab = page.getByRole("button", { name: /^Content$/ });
     await openRoute(page);
     let source = (await readThemeFile(page, scope!, ROUTE))!;
@@ -344,9 +350,11 @@ test.describe("styles of a component on a site without Tailwind", () => {
 
     await select(page, second);
     await contentTab.click();
-    await expect(text).toHaveValue("Second word");
-    await text.fill("Another word");
-    await text.press("Enter");
+    // An item of a list shows alone: its one text needs no mark.
+    const word = page.getByRole("textbox", { name: "Text", exact: true });
+    await expect(word).toHaveValue("Second word");
+    await word.fill("Another word");
+    await word.press("Enter");
     await stored(
       page,
       ROUTE,

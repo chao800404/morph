@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createInlineTextEditor,
+  soleTextOf,
   type InlineEditTarget,
   type InlineTextCommit,
 } from "./inline-text-editor";
@@ -282,5 +283,79 @@ describe("telling the editor an edit is open", () => {
     editor.finish(true);
 
     expect(events).toEqual([]);
+  });
+});
+
+describe("typing over text the source holds", () => {
+  const drawn = (html: string) => {
+    document.body.innerHTML = html;
+    return document.body.firstElementChild as HTMLElement;
+  };
+  const typing = (element: HTMLElement, text: string) => {
+    const { editor, commits } = editorStoring(undefined);
+    const typed: Array<{ value: string; restore: () => void }> = [];
+    const began = editor.beginSourceText(element, text, (value, restore) =>
+      typed.push({ value, restore }),
+    );
+    return { editor, commits, typed, began };
+  };
+
+  it("knows an element with one text, pictures aside", () => {
+    expect(soleTextOf(drawn("<a><svg></svg> More </a>"))?.data).toBe(" More ");
+    expect(soleTextOf(drawn("<p>One <b>two</b></p>"))).toBeNull();
+    expect(soleTextOf(drawn("<p><b>two</b></p>"))).toBeNull();
+    expect(soleTextOf(drawn("<textarea>x</textarea>"))).toBeNull();
+  });
+
+  it("keeps the page's own node and its icon, showing what was typed", () => {
+    const link = drawn("<a><svg></svg> More </a>");
+    const [icon, node] = Array.from(link.childNodes);
+    const { editor, commits, typed } = typing(link, "More");
+    link.textContent = "Read on";
+    editor.finish(true);
+    expect(typed.map(({ value }) => value)).toEqual(["Read on"]);
+    expect(Array.from(link.childNodes)).toEqual([icon, node]);
+    expect(node!.textContent).toBe(" Read on ");
+    expect(commits).toEqual([]);
+    typed[0]!.restore();
+    expect(node!.textContent).toBe(" More ");
+  });
+
+  it("hands over an emptied text, and can put it back", () => {
+    const link = drawn("<a>More</a>");
+    const { editor, typed } = typing(link, "More");
+    link.textContent = "  ";
+    editor.finish(true);
+    expect(typed.map(({ value }) => value)).toEqual([""]);
+    expect(link.textContent).toBe("");
+    typed[0]!.restore();
+    expect(link.textContent).toBe("More");
+  });
+
+  it("says nothing of an edit left or unchanged", () => {
+    for (const [value, commit] of [
+      ["Other", false],
+      ["More", true],
+    ] as const) {
+      const link = drawn("<a>More</a>");
+      const { editor, typed } = typing(link, "More");
+      link.textContent = value;
+      editor.finish(commit);
+      expect(typed).toEqual([]);
+      expect(link.textContent).toBe("More");
+    }
+  });
+
+  it("hands over what was typed when a render takes the element", () => {
+    const link = drawn("<a>More</a>");
+    const { editor, typed } = typing(link, "More");
+    link.textContent = "Typed";
+    link.remove();
+    editor.finish(false);
+    expect(typed.map(({ value }) => value)).toEqual(["Typed"]);
+  });
+
+  it("does not begin on text the page no longer shows", () => {
+    expect(typing(drawn("<a>New</a>"), "More").began).toBe(false);
   });
 });

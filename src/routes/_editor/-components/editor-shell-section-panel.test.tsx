@@ -7,7 +7,9 @@
  * the real derivation, the real section model and the real panel so the seam
  * itself is covered.
  */
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render as renderAlone, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import {
   deriveThemeLayoutSections,
@@ -20,6 +22,13 @@ import {
 import { resolveEditorSectionModel } from "@/lib/storefront/editor/editor-section-model";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import { EditorAssistantPanel } from "./editor-assistant-panel";
+
+function render(ui: ReactNode) {
+  const client = new QueryClient();
+  return renderAlone(
+    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
+  );
+}
 
 const files = STARTER_THEME_FILES.map((file) => ({
   path: file.path,

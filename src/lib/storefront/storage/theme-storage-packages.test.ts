@@ -7,6 +7,7 @@ const { store, revisions, request } = vi.hoisted(() => ({
     saveFile: vi.fn(async (..._args: unknown[]) => "saved"),
     saveFilesBatch: vi.fn(async (..._args: unknown[]) => "batch"),
     deleteFile: vi.fn(async (..._args: unknown[]) => true),
+    commitStagedImportSession: vi.fn(async (..._args: unknown[]) => "import"),
   },
   revisions: {
     rollbackToRevision: vi.fn(async (..._args: unknown[]) => [
@@ -60,6 +61,16 @@ describe("a write of a Theme's source", () => {
       () =>
         themeSourceStore.deleteFile("s", "t", ".npmrc", "f", 1, {
           expectedSourceGeneration: 4,
+        }),
+      // A large site's import, which writes the whole workspace.
+      () =>
+        themeSourceStore.commitStagedImportSession!({
+          storefrontId: "s",
+          themeId: "t",
+          sessionId: "i",
+          batchIds: ["b"],
+          expectedSourceGeneration: 4,
+          createdBy: "u",
         }),
       () =>
         themeRevisionStore.rollbackToRevision("s", "t", 3, {

@@ -20,6 +20,8 @@ export function Home() {
     <Hero
       title="Welcome"
       ctaHref="/shop"
+      rating={4}
+      startDate="2027-01-31"
       image={photo}
       cards={[
         { title: "First" },
@@ -110,6 +112,8 @@ it("offers what the component around the element is given", () => {
   expect(hero!.fields.map(({ id, kind }) => [id, kind])).toEqual([
     ["title", "text"],
     ["ctaHref", "link"],
+    ["rating", "number"],
+    ["startDate", "date"],
     ["image", "picture"],
     ["cards", "list"],
   ]);
@@ -187,4 +191,14 @@ it("does not follow the prop to another constant of the same value", async () =>
   replace("export function", 'const other = "Welcome";\nexport function');
   await edit([0, "title", { type: "value", value: "Hello" }]);
   expect(commit).not.toHaveBeenCalled();
+});
+
+it("writes a number as a number, and refuses a day there is not", async () => {
+  const run = setup();
+  await run.edit([0, "rating", { type: "literal", value: 5 }]);
+  expect(run.page()).toBe(PAGE_SOURCE.replace("{4}", "{5}"));
+  await run.edit([0, "startDate", { type: "value", value: "2027-02-30" }]);
+  expect(toast.warning).toHaveBeenCalledWith("This value cannot be used here.");
+  await run.edit([0, "startDate", { type: "value", value: "2027-02-28" }]);
+  expect(run.page()).toContain('startDate="2027-02-28"');
 });

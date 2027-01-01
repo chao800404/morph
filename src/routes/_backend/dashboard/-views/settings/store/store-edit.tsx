@@ -8,6 +8,7 @@ import { RouteSurfacePending } from "@/components/dialog/route-surface-pending";
 import { updateStoreGeneral } from "@/server/currency/currencies.serverFn";
 import { currencyQueries } from "@queries/currency.queries";
 import { salesChannelQueries } from "@queries/sales-channel.queries";
+import { storeSetupQueries } from "@queries/store-setup.queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -30,6 +31,7 @@ const StoreEdit = () => {
     await queryClient.invalidateQueries({
       queryKey: salesChannelQueries.all(),
     });
+    await queryClient.invalidateQueries({ queryKey: storeSetupQueries.all() });
     toast.success(result.message, { position: "top-center" });
     close();
     return result;
@@ -90,6 +92,14 @@ const StoreEdit = () => {
             value: currency.code,
           })),
           required: true,
+        },
+        {
+          type: "switch",
+          name: "commerceEnabled",
+          label: "Use commerce features",
+          description:
+            "Off hides products, orders and shipping from the menus. Nothing is deleted.",
+          value: store.commerceEnabled,
         },
       ]}
     />

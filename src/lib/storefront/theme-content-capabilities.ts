@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  isColorValue,
+  isDateTimeValue,
+  isDateValue,
+  isInlineRichTextValue,
+  isRichTextValue,
+  richTextWords,
+} from "./theme-content-values";
 import { THEME_LINK_VALUE_KEYS } from "./theme-link";
 import {
   isSafeThemeMediaUrl,
@@ -57,6 +65,39 @@ const urlContentFieldSchema = z
   .strict();
 
 /**
+ * Text with bold, links, lists and headings in it. The value is markup of a
+ * fixed set of tags (`isRichTextValue`), which a component puts on the page
+ * with `dangerouslySetInnerHTML` or `set:html`. `maxLength` counts its words.
+ */
+const richTextContentFieldSchema = z
+  .object({
+    type: z.literal("richtext"),
+    ...contentStringFieldShape,
+    /** For a heading or a paragraph of the page: words and links alone. */
+    inline: z.boolean().optional(),
+  })
+  .strict();
+
+/** A CSS colour. */
+const colorContentFieldSchema = z
+  .object({
+    type: z.literal("color"),
+    label: fieldLabelSchema,
+    description: fieldDescriptionSchema,
+  })
+  .strict();
+
+/** `2027-01-31`, or `2027-01-31T09:30` with `time`. */
+const dateContentFieldSchema = z
+  .object({
+    type: z.literal("date"),
+    label: fieldLabelSchema,
+    description: fieldDescriptionSchema,
+    time: z.boolean().optional(),
+  })
+  .strict();
+
+/**
  * An `<a>` an author can point somewhere and configure.
  *
  * One field rather than a `href`/`target`/`title` set of separate declarations:
@@ -110,8 +151,18 @@ const numberContentFieldSchema = z
     min: z.number().finite().optional(),
     max: z.number().finite().optional(),
     step: z.number().finite().positive().optional(),
+    /** Dragged between `min` and `max`, which it then needs. */
+    display: z.literal("slider").optional(),
   })
   .strict()
+  .refine(
+    (field) =>
+      field.display !== "slider" ||
+      (field.min !== undefined &&
+        field.max !== undefined &&
+        field.min < field.max),
+    { message: "a slider needs a min below its max" },
+  )
   .refine(
     (field) =>
       field.min === undefined ||
@@ -141,6 +192,8 @@ const selectContentFieldSchema = z
     label: fieldLabelSchema,
     description: fieldDescriptionSchema,
     options: z.array(selectOptionSchema).min(1).max(50),
+    /** Side by side instead of in a menu, for a few short options. */
+    display: z.literal("buttons").optional(),
   })
   .strict()
   .refine(
@@ -161,6 +214,9 @@ const scalarContentFieldSchema = z.discriminatedUnion("type", [
   numberContentFieldSchema,
   booleanContentFieldSchema,
   selectContentFieldSchema,
+  richTextContentFieldSchema,
+  colorContentFieldSchema,
+  dateContentFieldSchema,
 ]);
 
 /** A field that holds one value, which is everything a row may contain. */
@@ -538,6 +594,8 @@ function assertThemeMediaFieldValue(
   }
 }
 
+const MAX_RICH_TEXT_LENGTH = 50_000;
+
 /** Prefix of the error thrown when a value fails its field declaration. */
 export const INVALID_CONTENT_FIELD_ERROR = "INVALID_THEME_CONTENT_FIELD_VALUE";
 
@@ -602,6 +660,34 @@ export function assertThemeContentFieldValue(
     if ((value as string).length > maxLength) invalid();
     if (definition.type === "url" && !isSafeContentUrl(value as string)) {
       invalid();
+    }
+    return;
+  }
+
+  if (
+    definition.type === "richtext" ||
+    definition.type === "color" ||
+    definition.type === "date"
+  ) {
+    if (typeof value !== "string") return invalid();
+    // Nothing chosen is a value of each.
+    if (value === "") return;
+    if (definition.type === "color") {
+      if (!isColorValue(value)) invalid("bad-color");
+    } else if (definition.type === "date") {
+      if (!(definition.time ? isDateTimeValue(value) : isDateValue(value))) {
+        invalid("bad-date");
+      }
+    } else if (
+      value.length > MAX_RICH_TEXT_LENGTH ||
+      richTextWords(value).length >
+        (definition.maxLength ?? MAX_RICH_TEXT_LENGTH)
+    ) {
+      invalid("too-long");
+    } else if (
+      !(definition.inline ? isInlineRichTextValue : isRichTextValue)(value)
+    ) {
+      invalid("bad-rich-text");
     }
     return;
   }

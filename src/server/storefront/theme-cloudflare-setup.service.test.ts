@@ -150,7 +150,7 @@ describe("setting a project up for Cloudflare", () => {
     });
     // Resolves a lockfile, runs nothing, and holds no credential.
     expect(commands.at(-1)).toContain("npm install --package-lock-only --ignore-scripts");
-    expect(environments.every((env) => Object.keys(env as object).every((key) => /^(?:CI|HOME|NPM_CONFIG_)/.test(key)))).toBe(true);
+    expect(environments.every((env) => Object.keys(env as object).every((key) => /^(?:CI$|HOME$|NPM_CONFIG_|ASTRO_TELEMETRY_DISABLED$|WRANGLER_SEND_METRICS$|CLOUDFLARE_CF_FETCH_ENABLED$)/.test(key)))).toBe(true);
     expect(JSON.parse(written.get("/tmp/morph-relock/project/package.json")!).scripts).toBeUndefined();
     expect(destroy).toHaveBeenCalledTimes(1);
   });

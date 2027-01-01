@@ -45,7 +45,7 @@ const undo = () =>
   });
 
 describe("a style on a Start site without Tailwind", () => {
-  it("is a rule in its stylesheet, and undoing takes the class away first", async () => {
+  it("is a rule in its stylesheet, and is taken back with its class by one undo", async () => {
     const server = site(plain);
     applyStylePatch();
 
@@ -59,8 +59,6 @@ describe("a style on a Start site without Tailwind", () => {
 
     undo();
     await waitFor(() => expect(server.file().content).toBe(STYLE_SOURCE));
-    expect(server.otherFile(CSS)?.content).toBe(rule);
-    undo();
     await waitFor(() =>
       expect(server.otherFile(CSS)?.content).toBe(plain[CSS]),
     );

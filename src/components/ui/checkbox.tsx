@@ -22,7 +22,7 @@ function Checkbox({
         "disabled:cursor-not-allowed disabled:opacity-50",
         "aria-invalid:ring-destructive/20 aria-invalid:border-destructive",
         "focus-visible:ring-[3px]",
-        "focus-visible:border-ring focus-visible:ring-ring/50",
+        "focus-visible:border-ring focus-visible:ring-ring-halo",
         "dark:aria-invalid:ring-destructive/40 dark:data-[state=checked]:text-primary-foreground dark:data-[state=checked]:bg-primary dark:data-[state=checked]:border-primary",
         "dark:data-[state=indeterminate]:text-primary-foreground dark:data-[state=indeterminate]:bg-primary dark:data-[state=indeterminate]:border-primary",
         className,

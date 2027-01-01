@@ -91,6 +91,7 @@ function bridgeRouting(page: {
     "restoreSelectedSection",
     "selectionEnabled",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = { label: "Hero" };
     let hoveredItem = null;
     ${source}

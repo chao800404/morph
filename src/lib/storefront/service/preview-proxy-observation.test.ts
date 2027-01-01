@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PENDING_PREVIEW_REQUEST_MS,
+  watchPendingPreviewRequest,
   claimStateLookup,
   observePreviewModuleRetry,
   observePreviewProxyResponse,
@@ -239,5 +241,33 @@ describe("a page the dev server failed to render", () => {
         (line) => line.serverError,
       ),
     ).toEqual([undefined, "[ERROR] first", undefined]);
+  });
+});
+
+describe("a preview request nothing answers", () => {
+  it("is recorded while it waits, and only then", () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const lines = () =>
+      [...log.mock.calls, ...info.mock.calls].flat().map(String).join(" ");
+    try {
+      const at = (path: string) =>
+        new Request(`https://5173-preview1-secrettoken.example.com${path}`);
+      watchPendingPreviewRequest(at("/src/quick.ts"))();
+      watchPendingPreviewRequest(at("/base/_morph/hmr?after=1"));
+      watchPendingPreviewRequest(at("/src/stuck.ts?t=1"));
+      vi.advanceTimersByTime(PENDING_PREVIEW_REQUEST_MS - 1);
+      expect(lines()).not.toContain("pending");
+      vi.advanceTimersByTime(1);
+      expect(lines()).toContain("/src/stuck.ts");
+      expect(lines()).not.toContain("quick");
+      expect(lines()).not.toContain("hmr");
+      expect(lines()).not.toContain("secrettoken");
+    } finally {
+      log.mockRestore();
+      info.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

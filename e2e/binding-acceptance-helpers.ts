@@ -640,7 +640,7 @@ async function offeredFields(page: Page) {
         value:
           (box.querySelector("input, textarea") as HTMLInputElement | null)?.value ??
           null,
-        focused: box.className.includes("ring-primary/30"),
+        focused: box.className.includes("bg-primary/5"),
       })),
     );
 }
@@ -724,7 +724,7 @@ async function expectLocatedField(
   await expect(inspectorInput(page, testCase, target.field)).toHaveValue(
     stored[target.section]![target.field]!,
   );
-  await expect(inspectorFieldBox(page, testCase, target.field)).toHaveClass(/ring-primary\/30/);
+  await expect(inspectorFieldBox(page, testCase, target.field)).toHaveClass(/bg-primary\/5/);
 }
 
 /** S2 for composed text: its raw fields are offered with their stored values. */

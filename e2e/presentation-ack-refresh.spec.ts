@@ -26,6 +26,8 @@ function isPreviewSubresource(page: Page, request: Request) {
 }
 
 type PreviewReadyObservation = {
+  /** When it came, by this machine's clock. */
+  at: number;
   previewDocument: string;
   hasAckCapability: boolean;
   /** What the ready said served the page: `known:<instance>`, `mixed`, `missing` or `none`. */
@@ -84,6 +86,7 @@ async function observePreviewLifecycle(page: Page) {
         previewDocument: string;
         hasAckCapability: boolean;
         servedInstance: string;
+        at: number;
       }>,
       acks: [] as Array<{
         previewDocument: string;
@@ -110,6 +113,7 @@ async function observePreviewLifecycle(page: Page) {
           | { kind?: unknown; instance?: { session?: unknown; serial?: unknown } }
           | undefined;
         state.readyEvents.push({
+          at: Date.now(),
           previewDocument,
           hasAckCapability: capabilities.includes(
             "section-presentation-ack-v1",
@@ -191,8 +195,11 @@ async function presentationOperationsCarrying(
 
 function collectServerFunctions(page: Page) {
   const called: string[] = [];
+  /** When each call was sent, by the clock the page has too. */
+  const sentAt: number[] = [];
   page.on("request", (request) => {
     if (request.method() !== "POST") return;
+    const now = Date.now();
     const id = request.url().split("/_serverFn/")[1]?.split(/[/?]/)[0];
     if (!id) return;
     try {
@@ -208,10 +215,13 @@ function collectServerFunctions(page: Page) {
     } catch {
       called.push("?");
     }
+    sentAt.push(now);
   });
   return {
     called,
     writes: () => called.filter((name) => WRITE_FUNCTION.test(name)),
+    writesSentAt: () =>
+      sentAt.filter((_, index) => WRITE_FUNCTION.test(called[index]!)),
   };
 }
 
@@ -947,7 +957,19 @@ test.describe("presentation ack and unsupported bridge refresh", () => {
           { timeout: 30_000 },
         )
         .toBe(true);
-      expect(serverFunctions.writes().length).toBe(writesBeforeEnd);
+      // The draft is saved once the refreshed preview is ready, which may be
+      // before this line runs: what must not be is a save before that.
+      const { readyEvents, distinctDocuments } = await readLifecycle();
+      const refreshedAt = readyEvents.find(
+        ({ previewDocument }) => previewDocument === distinctDocuments[2],
+      )!.at;
+      expect(
+        serverFunctions
+          .writesSentAt()
+          .slice(writesBeforeEnd)
+          .filter((sent) => sent < refreshedAt),
+        "nothing is saved before the refreshed preview is ready",
+      ).toEqual([]);
 
       await expect(
         page.locator("[data-editor-tree-sortable]").first(),

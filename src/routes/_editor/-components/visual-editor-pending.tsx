@@ -2,10 +2,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 export function VisualEditorPending() {
   return (
-    <div className="grid h-svh grid-rows-[3.5rem_minmax(0,1fr)]">
+    <div className="grid h-svh grid-rows-[2.75rem_minmax(0,1fr)]">
       <div className="flex items-center justify-between border-b px-4">
-        <Skeleton className="h-8 w-44" />
-        <Skeleton className="h-7 w-40" />
+        <Skeleton className="h-6 w-44" />
+        <Skeleton className="h-6 w-40" />
       </div>
       <div className="grid min-h-0 grid-cols-[17rem_minmax(0,1fr)_25rem] bg-muted/40 max-lg:grid-cols-[15rem_minmax(0,1fr)_21rem] max-md:grid-cols-1">
         <aside className="grid min-h-0 grid-rows-[3.25rem_auto_minmax(0,1fr)_auto] border-r bg-component max-md:hidden">

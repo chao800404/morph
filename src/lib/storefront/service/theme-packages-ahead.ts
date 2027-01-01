@@ -5,6 +5,7 @@ import { planThemeDependencyInstall } from "@/lib/storefront/compiler/theme-depe
 import { installThemePackagesAhead } from "@/lib/storefront/compiler/theme-packages-ahead";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
+import { resolveThemeFramework } from "@/lib/storefront/theme-framework";
 import { previewsWithOwnStartConfig } from "@/lib/storefront/theme-framework/tanstack-start-native-preview";
 import { THEME_PACKAGE_FILE_PATHS } from "@/lib/storefront/theme-framework/theme-package-files";
 import { selectThemeToolchain } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
@@ -29,6 +30,9 @@ import {
  * its way. So a run of edits installs once, at its end.
  */
 const QUIET_SECONDS = 20;
+
+/** How long after a save an install may not have begun: the wait, and the queue's own. */
+const QUEUED_MS = (QUIET_SECONDS + 40) * 1_000;
 
 type AheadBindings = {
   /** Its own queue: one busy with a message starts no second consumer, so on
@@ -116,27 +120,11 @@ export async function runThemePackagesAhead({
     (await packagesDigest(storefrontId, themeId)) !== packages;
   if (await superseded()) return report("superseded");
 
-  const [files, framework] = await Promise.all([
-    storefrontThemeFileDal.listFiles(storefrontId, themeId),
-    storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId),
-  ]);
-  // As a build of this source would decide it (theme-build-materializer.ts).
-  if (framework !== "astro" && framework !== "tanstack-start") {
-    return report("not-needed");
-  }
-  const installsItsOwn =
-    framework === "astro"
-      ? bindings.astroThemes
-      : previewsWithOwnStartConfig(files, bindings.nativeStartBuild);
-  if (!installsItsOwn) return report("not-needed");
-  const toolchain = selectThemeToolchain(framework, files);
-  const plan = planThemeDependencyInstall(files, toolchain);
-  // A refusal is the build's to say, where the author reads it.
-  if (!plan.ok || !plan.install) return report("not-needed");
+  const planned = await plannedInstall(bindings, storefrontId, themeId);
+  if (!planned?.install) return report("not-needed");
 
   const outcome = await installThemePackagesAhead({
-    install: plan.install,
-    toolchain,
+    ...planned,
     store: r2ThemeDependencyArchiveStore(bindings.bucket),
     acquire: bindings.container,
     superseded,
@@ -144,5 +132,81 @@ export async function runThemePackagesAhead({
       if (level !== "info") console.warn(`Packages ahead: ${message}`);
     },
   });
-  return report(outcome, plan.install.installKey);
+  return report(outcome, planned.install.installKey);
+}
+
+/** The install a build of the draft would begin with, or null for none. */
+async function plannedInstall(
+  bindings: NonNullable<ReturnType<typeof aheadBindings>>,
+  storefrontId: string,
+  themeId: string,
+) {
+  const [files, recorded] = await Promise.all([
+    storefrontThemeFileDal.listFiles(storefrontId, themeId),
+    storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId),
+  ]);
+  // As a build of this source would decide it (theme-build-materializer.ts).
+  const resolved = resolveThemeFramework(recorded, {
+    astroThemes: bindings.astroThemes,
+  });
+  if (!resolved.ok) return null;
+  const framework = resolved.framework.id;
+  const installsItsOwn =
+    framework === "astro"
+      ? bindings.astroThemes
+      : previewsWithOwnStartConfig(files, bindings.nativeStartBuild);
+  if (!installsItsOwn) return null;
+  const toolchain = selectThemeToolchain(framework, files);
+  const plan = planThemeDependencyInstall(files, toolchain);
+  if (!plan.ok) return { refusal: plan.message };
+  return plan.install ? { install: plan.install, toolchain } : null;
+}
+
+export type ThemePackagesState = Readonly<{
+  /** `missing`: not stored, and nobody is installing them. */
+  state: "ready" | "installing" | "missing";
+  /** Given back by the next question, which then reads no source. */
+  installKey: string | null;
+  /** Why a preview and a build of this source refuse its packages. */
+  refusal?: string;
+}>;
+
+/** Whether the draft's packages are stored, or on their way without a build. */
+export async function readThemePackagesState(
+  storefrontId: string,
+  themeId: string,
+  knownKey?: string,
+): Promise<ThemePackagesState> {
+  const bindings = aheadBindings();
+  if (!bindings) return { state: "missing", installKey: null };
+  const planned = knownKey
+    ? null
+    : await plannedInstall(bindings, storefrontId, themeId);
+  if (planned?.refusal) {
+    return {
+      state: "missing",
+      installKey: null,
+      refusal: planned.refusal.replace(/^[A-Z_]+: /, ""),
+    };
+  }
+  const installKey = knownKey ?? planned?.install?.installKey ?? null;
+  if (!installKey) return { state: "missing", installKey };
+  const store = r2ThemeDependencyArchiveStore(bindings.bucket);
+  if ((await store.readManifest(installKey))?.manifest) {
+    return { state: "ready", installKey };
+  }
+  if (await store.isInstalling?.(installKey)) {
+    return { state: "installing", installKey };
+  }
+  // Saved a moment ago: the install waits its turn.
+  const saved = await storefrontThemeFileDal.listSavedFiles(
+    storefrontId,
+    themeId,
+    THEME_PACKAGE_FILE_PATHS,
+  );
+  const queued = [...saved.values()].some(
+    ({ savedAt }) =>
+      savedAt !== null && Date.now() - Date.parse(savedAt) < QUEUED_MS,
+  );
+  return { state: queued ? "installing" : "missing", installKey };
 }

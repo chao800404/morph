@@ -3,22 +3,31 @@ import {
   ArrowUp,
   ChevronRight,
   Code2,
+  Copy,
   Plus,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ComponentField } from "@/lib/storefront/ast/component-fields";
-import { resolvePublishedThemeMediaUrl } from "@/lib/storefront/theme-media";
+import { isOriginText } from "@/lib/storefront/ast/text-origin";
+import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
+import { ContentFieldControl } from "./content-fields/content-field-control";
 import {
   InspectorField,
   inspectorFieldHintClassName,
+  type InternalLinkPage,
 } from "./content-fields/content-field-controls";
-import { EditorMediaField } from "./editor-media-field";
+import { UsePublishedValue } from "./editor-published-value";
+import { SortableRows } from "./sortable-rows";
+import {
+  SourceLinkField,
+  SourceMediaField,
+} from "./editor-source-value-fields";
 import {
   InspectorSelectContent,
   InspectorSelectItem,
@@ -28,6 +37,10 @@ import type {
   ComponentFieldEdit,
   EditorComponentFieldsValue,
 } from "./use-component-field-editing";
+import {
+  SourceTextPlacesContext,
+  useSourceTextField,
+} from "./use-source-text-drafts";
 
 const fileOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
@@ -72,7 +85,7 @@ export function EditorComponentFields({
 }: {
   value: EditorComponentFieldsValue;
   /** The Theme's pages, offered for a link. */
-  pages: readonly string[];
+  pages: readonly InternalLinkPage[];
   /** A field the element's own already are; it is not offered twice. */
   isShown?: (field: ComponentField) => boolean;
 }) {
@@ -143,6 +156,37 @@ export function EditorComponentFields({
   );
 }
 
+/** The declared field a value's form is edited as; null for the others. */
+function definitionOf(
+  field: ComponentField,
+): ThemeContentFieldDefinition | null {
+  const { kind, label } = field;
+  switch (kind) {
+    case "number":
+    case "boolean":
+      return { type: kind, label };
+    case "date":
+    case "datetime":
+      return { type: "date", label, time: kind === "datetime" };
+    case "select":
+      return {
+        type: "select",
+        label,
+        options: field.options.map((value) => ({ value, label: value })),
+      };
+    default:
+      return null;
+  }
+}
+
+function valueOf(field: ComponentField): unknown {
+  if ("text" in field) return field.text.origin!.value;
+  if (!("literal" in field)) return undefined;
+  return field.kind === "number"
+    ? Number(field.literal.value)
+    : field.literal.value === "true";
+}
+
 function Field({
   field,
   value,
@@ -151,7 +195,7 @@ function Field({
 }: {
   field: ComponentField;
   value: EditorComponentFieldsValue;
-  pages: readonly string[];
+  pages: readonly InternalLinkPage[];
   onEdit: (id: string, edit: ComponentFieldEdit) => void;
 }) {
   const clicked = "text" in field && holds(field, value.origins);
@@ -212,33 +256,68 @@ function Field({
           />
         </InspectorField>
       ) : field.kind === "image" ? (
-        <EditorMediaField
+        <SourceMediaField
           label={field.label}
-          mediaType="image"
-          value={{
-            source: "external",
-            mediaType: "image",
-            url: field.text.origin!.value,
-          }}
+          value={field.text.origin!.value}
+          onChange={(value) => onEdit(field.id, { type: "value", value })}
+        />
+      ) : definitionOf(field) ? (
+        <ContentFieldControl
+          name={field.id}
+          definition={definitionOf(field)!}
+          value={valueOf(field)}
+          commitOnLeave
           onChange={(next) => {
-            const url =
-              next.source === "asset"
-                ? resolvePublishedThemeMediaUrl(next)
-                : next.url;
-            // The field answers when it is left, changed or not.
-            if (url !== field.text.origin!.value) {
-              onEdit(field.id, { type: "value", value: url });
+            if (typeof next === "string") {
+              onEdit(field.id, { type: "value", value: next });
+            } else if (typeof next === "number" || typeof next === "boolean") {
+              onEdit(field.id, { type: "literal", value: next });
             }
           }}
+        />
+      ) : field.kind !== "text" && field.kind !== "link" ? null : field.kind ===
+        "link" ? (
+        <SourceLinkField
+          label={field.label}
+          value={{ href: field.text.origin!.value }}
+          pages={pages}
+          onChange={({ href }) =>
+            onEdit(field.id, { type: "value", value: href ?? "" })
+          }
         />
       ) : (
         <SourceText
           label={field.label}
           value={field.text.origin!.value}
-          pages={field.kind === "link" ? pages : null}
+          origin={field.text.origin!}
           onCommit={(next) => onEdit(field.id, { type: "value", value: next })}
         />
       )}
+      {"text" in field && field.text.origin ? (
+        <UsePublishedValue
+          path={field.text.origin.path}
+          start={field.text.origin.start}
+          end={field.text.origin.end}
+          label={field.label}
+          holds={(written) => isOriginText(written, field.text.origin!)}
+        />
+      ) : field.kind === "picture" ? (
+        <UsePublishedValue
+          path={field.picture.path}
+          start={field.picture.start}
+          end={field.picture.end}
+          label={field.label}
+          holds={(written) => written.slice(1, -1) === field.picture.specifier}
+        />
+      ) : "literal" in field ? (
+        <UsePublishedValue
+          path={field.literal.path}
+          start={field.literal.start}
+          end={field.literal.end}
+          label={field.label}
+          holds={(written) => written === field.literal.value}
+        />
+      ) : null}
       <div className="flex items-center justify-between gap-2">
         <p
           className="min-w-0 truncate text-xs text-muted-foreground"
@@ -304,9 +383,16 @@ function SourceListField({
         data-component-list={field.id}
         className="flex flex-col gap-2"
       >
-        {rows.map((row, index) => (
+        <SortableRows
+          label={label}
+          count={rows.length}
+          className="space-y-2"
+          disabled={!movable || list.rows.length !== rows.length}
+          onMove={(index, to) => onEdit({ type: "move", index, to })}
+          renderRow={(index, handle) => {
+            const row = rows[index]!;
+            return (
           <details
-            key={row.id}
             open={holds(row, value.origins) || undefined}
             className="rounded-md border p-2"
           >
@@ -314,6 +400,7 @@ function SourceListField({
               <span
                 className={`${inspectorFieldHintClassName} flex min-w-0 items-center gap-2`}
               >
+                <span onClick={(event) => event.preventDefault()}>{handle}</span>
                 {pictureIn(row) ? (
                   <img
                     src={pictureIn(row)!}
@@ -340,6 +427,10 @@ function SourceListField({
                   index === (list?.rows.length ?? 0) - 1,
                   { type: "move", index, to: index + 1 },
                 )}
+                {action("Duplicate", <Copy />, false, {
+                  type: "duplicate",
+                  index,
+                })}
                 {action("Remove", <Trash2 />, rows.length === 1, {
                   type: "remove",
                   index,
@@ -348,7 +439,9 @@ function SourceListField({
             </summary>
             <div className="mt-2 space-y-3">{renderRow(row)}</div>
           </details>
-        ))}
+            );
+          }}
+        />
         {movable ? (
           <Button
             type="button"
@@ -430,38 +523,29 @@ function PictureSelect({
   );
 }
 
-/** Written when the author leaves it: one change in the file, one Undo. */
 function SourceText({
   label,
   value,
-  pages,
+  origin,
   onCommit,
 }: {
   label: string;
   value: string;
-  /** The Theme's pages, offered for a link. */
-  pages: readonly string[] | null;
+  origin: Readonly<{ path: string; start: number }>;
   onCommit: (value: string) => void;
 }) {
-  const id = useId();
-  const [draft, setDraft] = useState(value);
-  const [shown, setShown] = useState(value);
+  const field = useSourceTextField({
+    value,
+    onCommit,
+    places: useContext(SourceTextPlacesContext)(origin),
+  });
   // Kept while it is edited: a smaller field would move the ones below it.
-  const [multiline] = useState(pages === null && value.length > 40);
-  const [committed, setCommitted] = useState<string | null>(null);
-  if (shown !== value) {
-    setShown(value);
-    // What was typed since is kept.
-    if (draft === shown || draft === committed) setDraft(value);
-  }
+  const [multiline] = useState(value.length > 40);
   const shared = {
     "aria-label": label,
-    value: draft,
-    onBlur: () => {
-      if (draft === value) return;
-      setCommitted(draft);
-      onCommit(draft);
-    },
+    value: field.draft,
+    placeholder: "Empty",
+    onBlur: field.commit,
   };
   return (
     <InspectorField label={label}>
@@ -470,28 +554,25 @@ function SourceText({
           {...shared}
           rows={3}
           className="text-xs"
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={(event) => field.change(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") field.cancel();
+          }}
         />
       ) : (
         <Input
           {...shared}
-          list={pages ? id : undefined}
           className="h-7 text-xs"
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={(event) => field.change(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) {
               event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              field.cancel();
             }
           }}
         />
       )}
-      {pages ? (
-        <datalist id={id}>
-          {pages.map((path) => (
-            <option key={path} value={path} />
-          ))}
-        </datalist>
-      ) : null}
     </InspectorField>
   );
 }

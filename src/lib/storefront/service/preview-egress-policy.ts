@@ -47,7 +47,7 @@ export function refusePreviewEgress(
     options;
   const method = describeMethod(request.method);
   const destination = describeDestination(request.url);
-  recordRefusal(containerId, method, destination, log);
+  recordRefusal(containerId, method, destination, reason, log);
   return new Response(
     `Live Preview outbound policy refused ${method} ${destination} (${PREVIEW_EGRESS_DENIED}). ` +
       `${EXTERNAL_HOST_REFUSED[reason]} ` +
@@ -113,6 +113,7 @@ function recordRefusal(
   containerId: string,
   method: string,
   destination: string,
+  reason: ExternalHostRefusal,
   log: (line: string) => void,
   now: number = Date.now(),
 ): void {
@@ -142,7 +143,7 @@ function recordRefusal(
     }
     tally.inWindow += 1;
     tally.logged += 1;
-    log(line(key, { method, destination }));
+    log(line(key, { method, destination, reason }));
   } catch {
     // A refusal is answered whether or not it could be recorded.
   }

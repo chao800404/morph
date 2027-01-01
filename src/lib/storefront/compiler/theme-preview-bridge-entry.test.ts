@@ -562,7 +562,7 @@ describe("reversing a style change in the real React preview", () => {
 
 describe("showing what is selected and what is under the pointer", () => {
   it("draws with the same controller the compatibility renderer uses", () => {
-    expect(BRIDGE).toContain("createPreviewSelectionOverlays()");
+    expect(BRIDGE).toContain("createPreviewSelectionOverlays({ actions: true })");
     expect(BRIDGE).toContain('from "./preview/preview-runtime"');
   });
 
@@ -999,6 +999,7 @@ describe("confirming the Theme source the editor is waiting on", () => {
         "applyFixedPageRouteTree",
         "acknowledgePendingStyleRevision",
         "console",
+        "const documentNavigation = false;\n" +
         BRIDGE.slice(before, routeTree) +
           BRIDGE.slice(queue, end) +
           '\npendingStyleRevision = 1; applyWrittenThemeRevision(1, { routePath: "/added", added: true }); return previewHmrApplyQueue;',
@@ -1152,7 +1153,8 @@ describe("confirming the Theme source the editor is waiting on", () => {
       "applyFixedPageRouteTree",
       "acknowledgePendingStyleRevision",
       "console",
-      BRIDGE.slice(before, routeTree) +
+      "const documentNavigation = false;\n" +
+        BRIDGE.slice(before, routeTree) +
         BRIDGE.slice(queue, end) +
         "\nreturn async () => {" +
         '  pendingStyleRevision = 1; applyWrittenThemeRevision(1, { routePath: "/p1", added: false }); await previewHmrApplyQueue;' +
@@ -1238,6 +1240,7 @@ describe("confirming the Theme source the editor is waiting on", () => {
         "console",
         "channel",
         "postPreviewToEditorMessage",
+        "const documentNavigation = false;\n" +
         BRIDGE.slice(before, routeTree) +
           BRIDGE.slice(queue, end) +
           '\npendingStyleRevision = 1; applyWrittenThemeRevision(1, { routePath: "/added", added: true }); return previewHmrApplyQueue;',
@@ -1346,6 +1349,7 @@ describe("confirming the Theme source the editor is waiting on", () => {
         "fixedPage",
         "revisions",
         "together",
+        "const documentNavigation = false;\n" +
         BRIDGE.slice(before, routeTree) +
           BRIDGE.slice(queue, end) +
           `
@@ -1532,6 +1536,7 @@ return (async () => {
         "acknowledged",
         "channel",
         "console",
+        "const documentNavigation = false;\n" +
         BRIDGE.slice(before, routeTree) +
           BRIDGE.slice(queue, end) +
           "\nfunction acknowledgePendingStyleRevision() {" +
@@ -1736,7 +1741,7 @@ return (async () => {
     const application = BRIDGE.slice(
       BRIDGE.lastIndexOf("await applyPayload(entry.payload)"),
     );
-    expect(application.slice(0, 300)).toContain(
+    expect(application.slice(0, 600)).toContain(
       "acknowledgePendingStyleRevision();",
     );
     expect(
@@ -1838,7 +1843,8 @@ describe("a hot update whose module import failed", () => {
       "applyFixedPageRouteTree",
       "lastRestoreTarget",
       "console",
-      BRIDGE.slice(before, routeTree) +
+      "const documentNavigation = false;\n" +
+        BRIDGE.slice(before, routeTree) +
         BRIDGE.slice(queue, end) +
         "\n" +
         hotSource +
@@ -1991,6 +1997,8 @@ describe("answering the editor's request for a route", () => {
   function routeHandler(options: {
     router: Router;
     matched: () => string | undefined;
+    /** The last report listed nothing, and no route was applied yet. */
+    structureOwed?: boolean;
   }) {
     const source = BRIDGE.slice(
       BRIDGE.indexOf("function answerRouteRequest"),
@@ -2017,7 +2025,10 @@ describe("answering the editor's request for a route", () => {
       // (theme-preview-bridge-document-navigation.test.ts has the other).
       "documentNavigation",
       "syncFrameNavigationEpoch",
-      source + "; return applyEditorRoute;",
+      "scheduleStructureReport",
+      `let appliedRoutePath = null; let pageStructureOwed = ${options.structureOwed === true};\n` +
+        source +
+        "; return applyEditorRoute;",
     )(
       {
         __morphPreviewRouter: options.router,
@@ -2045,10 +2056,22 @@ describe("answering the editor's request for a route", () => {
       options.matched,
       false,
       () => 0,
+      () => steps.push("structure-again"),
     ) as (message: Record<string, unknown>) => void;
     return { apply, steps, posted, attributes, timers };
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("reports a page that listed nothing once more, after its answer", async () => {
+    const page = routeHandler({
+      router: { navigate: async () => {} },
+      matched: () => "/levels",
+      structureOwed: true,
+    });
+    page.apply({ routePath: "/levels", routeRequestId: 1 });
+    await settle();
+    expect(page.steps.slice(-2)).toEqual(["answer", "structure-again"]);
+  });
 
   it("answers once the router has arrived, with the route it matched", async () => {
     let arrive!: () => void;
@@ -2363,7 +2386,7 @@ describe("a field outside every section (the page stand-in)", () => {
     // click refuses with the editor's message.
     expect(BRIDGE).toContain("function selectableAt(target)");
     expect(BRIDGE).toContain("resolvePageStandIn(target, {");
-    expect(BRIDGE).toContain("owns: overlays?.owns,");
+    expect(BRIDGE).toContain("owns: isEditorNode,");
     expect(BRIDGE.match(/selectableAt\(event\.target\)/g)).toHaveLength(2);
     expect(BRIDGE).toContain("const item = selectableAt(target);");
   });

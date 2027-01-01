@@ -180,6 +180,11 @@ test.describe("editor responsiveness", () => {
   test("switching between Design and Code stays immediate", async ({
     page,
   }) => {
+    // Design fetches Code mode's files once the browser is idle. Someone who
+    // switches before that pays the whole first use, which is measured here.
+    await page.addInitScript(() => {
+      Object.assign(window, { requestIdleCallback: undefined });
+    });
     const codeOnlyRequests: string[] = [];
     const codeOnlyResponses: string[] = [];
     const isCodeOnlyAsset = (url: string) =>

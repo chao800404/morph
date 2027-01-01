@@ -1,6 +1,10 @@
 import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
 import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-preview-locate";
 import {
+  readPublishedSection,
+  readPublishedThemeFile,
+} from "@/server/storefront/published-content.serverFn";
+import {
   getStorefrontThemeEditor,
   readThemeAstroElements,
   readThemeRouteBindings,
@@ -59,6 +63,66 @@ export const storefrontThemeQueries = {
           },
         }),
       staleTime: Infinity,
+    }),
+  /**
+   * A file as the site was last published with it; null for one that was not
+   * in it. A release never changes, so an answer is kept while the editor is
+   * open.
+   */
+  publishedFile: (
+    storefrontId: string,
+    themeId: string,
+    releaseId: string,
+    path: string,
+  ) =>
+    queryOptions({
+      queryKey: [
+        ...storefrontThemeQueries.all(),
+        "published-file",
+        storefrontId,
+        themeId,
+        releaseId,
+        path,
+      ],
+      queryFn: async (): Promise<string | null> => {
+        const result = await readPublishedThemeFile({
+          data: { storefrontId, themeId, releaseId, path },
+        });
+        if (!result.success) throw new Error(result.message);
+        return result.data.content;
+      },
+      staleTime: Infinity,
+      retry: 1,
+    }),
+  /** One section's values in the release; null for one that was not in it. */
+  publishedSection: (
+    storefrontId: string,
+    themeId: string,
+    releaseId: string,
+    templateId: string,
+    sectionId: string,
+  ) =>
+    queryOptions({
+      queryKey: [
+        ...storefrontThemeQueries.all(),
+        "published-section",
+        storefrontId,
+        themeId,
+        releaseId,
+        templateId,
+        sectionId,
+      ],
+      queryFn: async (): Promise<Record<string, unknown> | null> => {
+        const result = await readPublishedSection({
+          data: { storefrontId, themeId, releaseId, templateId, sectionId },
+        });
+        if (!result.success) throw new Error(result.message);
+        return result.data.props === null
+          ? null
+          : (JSON.parse(result.data.props) as Record<string, unknown>);
+      },
+      staleTime: Infinity,
+      retry: 1,
     }),
   astroElementsKey: (
     storefrontId: string,

@@ -20,8 +20,10 @@ import {
 import {
   astroComputedTexts,
   readComponentUses,
+  holdsTextLiteral,
   readsComponentProps,
   withTextExpressions,
+  writeTextLiteral,
 } from "./text-origin";
 
 let parser: CoreAstroParser;
@@ -104,9 +106,7 @@ describe("reading the elements of an .astro source", () => {
       );
     }
     expect(elements.map((element) => element.tag)).toEqual(
-      "main h1 p br b a img Card li span em aside div div section".split(
-        " ",
-      ),
+      "main h1 p br b a img Card li span em aside div div section".split(" "),
     );
   });
 
@@ -238,6 +238,35 @@ describe("changing one element", () => {
     expect(
       await edit(PAGE, "p", { type: "text", index: 1, value: "later" }),
     ).toMatchObject({ source: PAGE.replace("/>after <b>", "/>later <b>") });
+  });
+
+  it("reads and writes a formatted text whole, and only when it is plain", async () => {
+    const source =
+      '<p>Read <strong>this</strong>\n  and <a href="/b">that</a> &amp; go.</p>';
+    expect(byTag(await read(source), "p").rich?.value).toBe(
+      'Read <strong>this</strong> and <a href="/b">that</a> &amp; go.',
+    );
+    expect(
+      await edit(source, "p", {
+        type: "content",
+        value: "A <em>new</em> {one} &lt;ok&gt;<br>",
+      }),
+    ).toMatchObject({
+      ok: true,
+      source: "<p>A <em>new</em> &#123;one&#125; &lt;ok&gt;<br></p>",
+    });
+    for (const other of [
+      "<p>Only words</p>",
+      '<p>A <strong class="x">b</strong></p>',
+      "<p>A <span>b</span></p>",
+      "<p>A <strong>{b}</strong></p>",
+      '<p>A <a href="javascript:x">b</a></p>',
+      "<div>A <strong>b</strong></div>",
+    ]) {
+      expect(
+        byTag(await read(other), other.slice(1, other.indexOf(">"))).rich,
+      ).toBeUndefined();
+    }
   });
 
   it("keeps the view right across lines, astral characters and CRLF", async () => {
@@ -463,7 +492,7 @@ import { lead } from "../data/site";
 const rows = [{ name: "One" }, { name: "Two" }];
 const { slug } = Astro.params;
 ---
-<Hero title="Tools &amp; parts" lead={lead} action="Start here" {...slug} />
+<Hero title="Tools & parts" lead={lead} action="Start here" {...slug} />
 <List rows={rows} heading={slug} />
 <List rows={[{ name: "Three" }]} />
 `,
@@ -513,15 +542,22 @@ const { rows, heading = "Rows" } = Astro.props;
       shown,
     });
   };
-  const written = ({ origin }: { origin: { path: string; start: number; end: number } | null }) =>
-    origin && [origin.path, files[origin.path]!.slice(origin.start, origin.end)];
+  const written = ({
+    origin,
+  }: {
+    origin: { path: string; start: number; end: number } | null;
+  }) =>
+    origin && [
+      origin.path,
+      files[origin.path]!.slice(origin.start, origin.end),
+    ];
 
   it("is found at the use, through the site's own import names", async () => {
     const hero = "src/ui/Hero.astro";
     const page = "src/pages/index.astro";
     expect(written((await computed(hero, "h1", "Tools & parts"))[0]!)).toEqual([
       page,
-      '"Tools &amp; parts"',
+      '"Tools & parts"',
     ]);
     expect(
       written((await computed(hero, "p", "For every project"))[0]!),
@@ -563,7 +599,424 @@ const { rows, heading = "Rows" } = Astro.props;
 
   it("is taken only whole where a spread may give another value", async () => {
     const hero = "src/ui/Hero.astro";
-    expect((await computed(hero, "h1", "New: Tools & parts"))[0]!.origin).toBeNull();
+    expect(
+      (await computed(hero, "h1", "New: Tools & parts"))[0]!.origin,
+    ).toBeNull();
+  });
+
+  it("is found where the site's middleware gives it to every page", async () => {
+    const own: Record<string, string> = {
+      "src/middleware.ts": `import { defineMiddleware } from "astro:middleware";
+import { getCopy } from "./copy";
+export const onRequest = defineMiddleware((context, next) => {
+  context.locals.copy = getCopy("en");
+  Object.assign(context.locals, { site: { name: "Shop" } });
+  context.locals.user = readUser();
+  return next();
+});`,
+      "src/copy.ts": `const tables = { en: { home: { title: "Hello", ok: "OK" } }, fr: { home: { title: "Bonjour", ok: "OK" } } };
+export const getCopy = (locale: string) => tables[locale];`,
+      "src/pages/index.astro": `---
+import Title from "../ui/Title.astro";
+const { copy: t } = Astro.locals;
+---
+<h1>{t.home.title}</h1><p>{Astro.locals.site.name}</p><i>{t.home.ok}</i><b>{Astro.locals.user.name}</b><u>{Astro.locals.other}</u>
+<Title text={t.home.title} />`,
+      "src/ui/Title.astro": `---
+const { text } = Astro.props;
+---
+<h2>{text}</h2>`,
+    };
+    const page = "src/pages/index.astro";
+    const uses = new Map([
+      [page, readComponentUses(await project(own[page]!))] as const,
+    ]);
+    const origin = async (path: string, tag: string, shown: string) => {
+      const projection = await project(own[path]!);
+      const element = byTag(
+        withTextExpressions(readAstroElements(projection), projection),
+        tag,
+      );
+      const found = astroComputedTexts({
+        path,
+        expressions: JSON.parse(JSON.stringify(element.expressions)),
+        read: (file) => own[file],
+        uses,
+        shown,
+      })[0]!.origin;
+      return found && [found.path, found.value];
+    };
+    const hello = ["src/copy.ts", "Hello"];
+    expect(await origin(page, "h1", "Hello")).toEqual(hello);
+    expect(await origin("src/ui/Title.astro", "h2", "Hello")).toEqual(hello);
+    expect(await origin(page, "p", "Shop")).toEqual([
+      "src/middleware.ts",
+      "Shop",
+    ]);
+    // The same in two languages, of which the code says one.
+    expect(await origin(page, "i", "OK")).toEqual(["src/copy.ts", "OK"]);
+    // Not written in the site, and never given.
+    expect(await origin(page, "b", "Ann")).toBeNull();
+    expect(await origin(page, "u", "x")).toBeNull();
+    // A page may give its own value: only the very text is taken.
+    expect(await origin(page, "h1", "Hello!")).toBeNull();
+  });
+
+  describe("across content files, spreads and markup", () => {
+    const own: Record<string, string> = {
+      "src/content.config.ts": `import { defineCollection } from "astro:content";
+import { glob } from "astro/loaders";
+const products = defineCollection({ loader: glob({ pattern: "**/*.md", base: "./src/goods" }) });
+export const collections = { products };`,
+      "src/goods/bolt.md": `---
+title: Hex bolts
+main: { alt: "A bolt" }
+---
+Body`,
+      "src/goods/nut.md": `---
+title: Nuts
+main: { alt: A bolt }
+---`,
+      "src/content/blog/post.md": `---
+title: Nuts
+---`,
+      "src/entries.ts": `import { getCollection } from "astro:content";
+export async function entriesFor(name) {
+  const entries = await getCollection("products");
+  return entries.sort((a, b) => a.id - b.id);
+}`,
+      "src/copy.ts": `const tables = { en: { tabs: { a: { heading: "Tools" } }, hero: 'Equip <b>Shop</b> now', quotes: [{ said: "Great", by: "Ann" }], menu: "Blog" }, fr: { tabs: { a: { heading: "Outils" } }, hero: "Equipez", quotes: [], menu: "Blog" } };
+export const getCopy = (locale) => tables[locale];`,
+      "src/pages/index.astro": `---
+import Card from "../ui/Card.astro";
+import Tabs from "../ui/Tabs.astro";
+import { entriesFor } from "../entries";
+import { getCopy } from "../copy";
+const goods = await entriesFor("products");
+const copy = getCopy(Astro.currentLocale);
+const quotes = copy.quotes.map((quote) => ({ ...quote, picture: "/a.png" }));
+const first = { title: "Before", ...readOther() };
+---
+{goods.map((product) => <Card product={product} />)}
+<Tabs title={copy.hero} tabs={[{ ...copy.tabs.a, icon: "x" }]} />
+{quotes.map((quote) => <p>{quote.said}</p>)}
+{quotes.map((quote) => <Card {...quote} />)}
+<nav>{copy.menu}</nav><i>{first.title}</i>`,
+      "src/ui/Card.astro": `---
+const { product, by } = Astro.props;
+---
+<h3>{product.data.title}</h3><small>{product.data.main.alt}</small><em>{by}</em><u>{product.id}</u>`,
+      "src/ui/Tabs.astro": `---
+const { title, tabs } = Astro.props;
+---
+<h1><Fragment set:html={title} /></h1>{tabs.map((tab) => <li>{tab.heading}</li>)}`,
+      "src/pages/[id].astro": `---
+import { getCollection } from "astro:content";
+export async function getStaticPaths() {
+  const goods = await getCollection("products");
+  return goods.map((good) => ({ params: { id: good.id }, props: { good } }));
+}
+const { good } = Astro.props;
+---
+<h2>{good.data.title}</h2>`,
+    };
+    const page = "src/pages/index.astro";
+    const at = async (path: string, tag: string, shown: string, language?: string) => {
+      const uses = new Map([
+        [page, readComponentUses(await project(own[page]!))] as const,
+      ]);
+      const projection = await project(own[path]!);
+      const element = byTag(
+        withTextExpressions(readAstroElements(projection), projection),
+        tag,
+      );
+      return astroComputedTexts({
+        path,
+        expressions: JSON.parse(JSON.stringify(element.expressions)),
+        read: (file) => own[file],
+        paths: Object.keys(own),
+        uses,
+        shown,
+        language,
+      }).map(({ origin }) => origin);
+    };
+    const places = async (...of: Parameters<typeof at>) =>
+      (await at(...of)).map((origin) => origin && [origin.path, origin.value]);
+
+    it("finds a content file's field", async () => {
+      const card = "src/ui/Card.astro";
+      const [origin] = await at(card, "h3", "Hex bolts");
+      expect(origin).toMatchObject({ path: "src/goods/bolt.md", kind: "yaml" });
+      expect(
+        writeTextLiteral(own["src/goods/bolt.md"]!, origin!, "Bolts: new"),
+      ).toContain('title: "Bolts: new"\nmain:');
+      // Of this collection, not of the one that says it too.
+      expect(await places(card, "h3", "Nuts")).toEqual([
+        ["src/goods/nut.md", "Nuts"],
+      ]);
+      expect(await places("src/pages/[id].astro", "h2", "Hex bolts")).toEqual([
+        ["src/goods/bolt.md", "Hex bolts"],
+      ]);
+      // Said by two entries, changed by a schema, and not a field.
+      expect(await places(card, "small", "A bolt")).toEqual([null]);
+      expect(await places(card, "h3", "HEX BOLTS")).toEqual([null]);
+      expect(await places(card, "u", "bolt")).toEqual([null]);
+    });
+
+    it("finds what an object or a use takes from another", async () => {
+      expect(await places("src/ui/Tabs.astro", "li", "Tools")).toEqual([
+        ["src/copy.ts", "Tools"],
+      ]);
+      expect(await places(page, "p", "Great")).toEqual([["src/copy.ts", "Great"]]);
+      expect(await places("src/ui/Card.astro", "em", "Ann")).toEqual([
+        ["src/copy.ts", "Ann"],
+      ]);
+      // What is spread after it may replace it.
+      expect(await places(page, "i", "Before")).toEqual([null]);
+    });
+
+    it("finds each text of a markup string", async () => {
+      const runs = await at("src/ui/Tabs.astro", "h1", "Equip now");
+      expect(runs.map((run) => run?.value)).toEqual(["Equip", "Shop", "now"]);
+      const source = own["src/copy.ts"]!;
+      const after = writeTextLiteral(source, runs[1]!, "It's <new>");
+      expect(after).toContain("'Equip <b>It\\'s &lt;new&gt;</b> now'");
+      expect(holdsTextLiteral(source, runs[1]!)).toBe(true);
+      expect(holdsTextLiteral(after, runs[1]!)).toBe(false);
+      expect(await places("src/ui/Tabs.astro", "h1", "Equip later")).toEqual([null]);
+    });
+
+    it("takes the page's language where two say the same", async () => {
+      expect(await places(page, "nav", "Blog")).toEqual([null]);
+      const [en] = await at(page, "nav", "Blog", "en-US");
+      const [fr] = await at(page, "nav", "Blog", "fr");
+      const source = own["src/copy.ts"]!;
+      expect(en!.start).toBe(source.indexOf('"Blog"'));
+      expect(fr!.start).toBe(source.lastIndexOf('"Blog"'));
+      expect(await places(page, "nav", "Blog", "de")).toEqual([null]);
+    });
+  });
+
+  describe("does not take a text that only looks like the one shown", () => {
+    const CARD = `---
+const { title, item } = Astro.props;
+---
+<h2>{title}</h2><h3>{item.title}</h3>`;
+    const CONFIG = (loader: string) =>
+      `export const collections = { posts: defineCollection({ loader: ${loader} }) };`;
+    const POSTS = `import { getCollection, getEntry } from "astro:content";\n`;
+    /** What the first `tag` of a page is said to be written as. */
+    const origins = async (
+      code: string,
+      body: string,
+      shown: string,
+      more: Record<string, string> = {},
+      [path, tag]: readonly [string, string] = ["src/pages/index.astro", "h1"],
+      language?: string,
+    ) => {
+      const page = "src/pages/index.astro";
+      const own: Record<string, string> = {
+        [page]: `---\nimport Card from "../ui/Card.astro";\n${code}\n---\n${body}`,
+        "src/ui/Card.astro": CARD,
+        ...more,
+      };
+      const uses = new Map([
+        [page, readComponentUses(await project(own[page]!))] as const,
+      ]);
+      const projection = await project(own[path]!);
+      const element = byTag(
+        withTextExpressions(readAstroElements(projection), projection),
+        tag,
+      );
+      return astroComputedTexts({
+        path,
+        expressions: JSON.parse(JSON.stringify(element.expressions)),
+        read: (file) => own[file],
+        paths: Object.keys(own),
+        uses,
+        shown,
+        language,
+      }).map(({ origin }) => origin && [origin.path, origin.value]);
+    };
+    const h2 = ["src/ui/Card.astro", "h2"] as const;
+    const h3 = ["src/ui/Card.astro", "h3"] as const;
+    const page = "src/pages/index.astro";
+
+    it("where something given after it takes its place", async () => {
+      for (const [body, at] of [
+        ['<Card title="Same" {...{ title: String("Same") }} />', h2],
+        ['<Card {...{ title: "Same" }} title={read()} />', h2],
+        ['<Card item={{ title: "Same", ...read() }} />', h3],
+        ['<Card item={{ ...{ title: "Same" }, title: read() }} />', h3],
+      ] as const) {
+        expect(await origins("", body, "Same", {}, at), body).toEqual([null]);
+      }
+      for (const [body, at] of [
+        ['<Card {...read()} title="Same" />', h2],
+        // Nothing says that it has a title: the very text is the one written.
+        ['<Card title="Same" {...read()} />', h2],
+        ['<Card {...read()} {...{ title: "Same" }} />', h2],
+        ['<Card item={{ ...read(), title: "Same" }} />', h3],
+      ] as const) {
+        expect(await origins("", body, "Same", {}, at), body).toEqual([
+          [page, "Same"],
+        ]);
+      }
+    });
+
+    it("where it is given another value before it is shown", async () => {
+      const p = `const p = { title: "Same" }; p.title = String("Same");`;
+      expect(await origins(p, "<Card {...p} />", "Same", {}, h2)).toEqual([null]);
+      expect(await origins(p, "<Card item={p} />", "Same", {}, h3)).toEqual([null]);
+      expect(await origins(p, "<h1>{p.title}</h1>", "Same")).toEqual([null]);
+      const data = { "src/d.ts": `export const item = { title: "Same", by: "Ann" };` };
+      const d = `import { item } from "../d"; item.title = read();`;
+      expect(await origins(d, "<h1>{item.title}</h1>", "Same", data)).toEqual([null]);
+      expect(await origins(d, "<h1>{item.by}</h1>", "Ann", data)).toEqual([
+        ["src/d.ts", "Ann"],
+      ]);
+      const locals = (code: string) => ({
+        "src/middleware.ts": `export const onRequest = (context, next) => {
+  context.locals.site = { name: "Shop" };
+  ${code}
+};`,
+      });
+      const shown = "<h1>{Astro.locals.site.name}</h1>";
+      expect(await origins("", shown, "Shop", locals(""))).toEqual([
+        ["src/middleware.ts", "Shop"],
+      ]);
+      expect(
+        await origins("Astro.locals.site = read();", shown, "Shop", locals("")),
+      ).toEqual([null]);
+      expect(
+        await origins("", shown, "Shop", locals("Object.assign(context.locals.site, read());")),
+      ).toEqual([null]);
+      expect(
+        await origins("", shown, "Shop", {
+          ...locals(""),
+          "src/middleware.ts": `export { onRequest } from "./own";`,
+          "src/own.ts": locals("")["src/middleware.ts"],
+        }),
+      ).toEqual([["src/own.ts", "Shop"]]);
+    });
+
+    it("is given to a component as it is written", async () => {
+      // Astro gives `&amp;` between a prop's quotes on as five letters.
+      const body = `<Card title="Saw &amp; co" />`;
+      expect(await origins("", body, "Saw & co", {}, h2)).toEqual([null]);
+      expect(await origins("", body, "Saw &amp; co", {}, h2)).toEqual([
+        [page, "Saw &amp; co"],
+      ]);
+      const source = `<Card title="Saw" />`;
+      const literal = { start: 12, end: 17, value: "Saw", kind: "prop" as const };
+      for (const [value, expected] of [
+        ["A & B <b>", `"A & B <b>"`],
+        [`12" saw`, `'12" saw'`],
+        [`It's 12"`, `{"It's 12\\""}`],
+      ] as const) {
+        expect(writeTextLiteral(source, literal, value)).toBe(
+          `<Card title=${expected} />`,
+        );
+      }
+      expect(holdsTextLiteral(source, literal)).toBe(true);
+      const projection = await project(`<Image alt="A &amp; B" /><img alt="A &amp; B" />`);
+      const elements = readAstroElements(projection);
+      const alts = elements.map(({ attributes }) => attributes.alt);
+      expect(alts).toMatchObject([{ value: "A &amp; B" }, { value: "A & B" }]);
+      const write = (tag: string) => {
+        const done = editAstroElement(
+          projection.source,
+          elements,
+          elements.find((element) => element.tag === tag)!.key,
+          { type: "attribute", name: "alt", value: "C & D" },
+        );
+        return done.ok && done.source;
+      };
+      expect(write("Image")).toContain(`<Image alt="C & D" />`);
+      expect(write("img")).toContain(`<img alt="C &amp; D" />`);
+    });
+
+    it("of another entry or another collection", async () => {
+      const posts = (loader: string, files: Record<string, string>) => ({
+        "src/content.config.ts": CONFIG(loader),
+        ...files,
+      });
+      const YAML = "[{ id: a, title: News }, { id: b, title: Old }, { id: c, title: Old }]";
+      const shown = (id: string) =>
+        [`${POSTS}const e = await getEntry("posts", "${id}");`, "<h1>{e.data.title}</h1>"] as const;
+      const list = posts(`file("src/p.yaml")`, { "src/p.yaml": YAML });
+      expect(await origins(...shown("a"), "News", list)).toEqual([["src/p.yaml", "News"]]);
+      // Said by two, yet only one is asked for.
+      expect(await origins(...shown("c"), "Old", list)).toEqual([["src/p.yaml", "Old"]]);
+      expect(await origins(...shown("b"), "News", list)).toEqual([null]);
+      expect(await origins(...shown("z"), "News", list)).toEqual([null]);
+      const alias = posts(`file("src/p.yaml")`, {
+        "src/p.yaml": "[{ id: a, copy: &t News, title: *t }, { id: b, title: News }]",
+      });
+      expect(await origins(...shown("a"), "News", alias)).toEqual([null]);
+      const all = [
+        `${POSTS}const all = await getCollection("posts");`,
+        "{all.map((e) => <h1>{e.data.title}</h1>)}",
+      ] as const;
+      expect(await origins(...all, "News", list)).toEqual([["src/p.yaml", "News"]]);
+      expect(await origins(...all, "News", alias)).toEqual([null]);
+      const pages = { "src/content/blog/a.md": "---\ntitle: News\n---" };
+      for (const loader of ["fetchFromApi()", `glob({ pattern: "en/*.md", base: "src/content" })`]) {
+        expect(await origins(...all, "News", posts(loader, pages)), loader).toEqual([null]);
+      }
+      expect(
+        await origins(`${POSTS}const all = await getCollection(read());`, all[1], "News", pages),
+      ).toEqual([null]);
+    });
+
+    it("that an address or a table goes by", async () => {
+      const route = `export async function getStaticPaths() {
+  const slug = "bolt"; const name = "Bolt";
+  return [{ params: { slug }, props: { slug, name } }];
+}`;
+      expect(await origins(route, "<h1>{Astro.props.slug}</h1>", "bolt")).toEqual([null]);
+      expect(await origins(route, "<h1>{Astro.props.name}</h1>", "Bolt")).toEqual([[page, "Bolt"]]);
+      const cats = `const cats = ["Tools"]; const MAP = { Tools: ["Saw"] };`;
+      const body = "{cats.map((cat) => <section><h1>{cat}</h1>{MAP[cat].map((x) => <b>{x}</b>)}</section>)}";
+      expect(await origins(cats, body, "Tools")).toEqual([null]);
+      expect(await origins(cats, body, "Saw", {}, [page, "b"])).toEqual([[page, "Saw"]]);
+      const item = `const item = { href: "/a", label: "A" };`;
+      expect(await origins(item, "<h1>{item.href}</h1>", "/a")).toEqual([null]);
+    });
+
+    it("in another language, or in what is no table of languages", async () => {
+      const copy = {
+        "src/copy.ts": `const T = { en: { menu: "Blog" }, fr: { menu: "Blog" } };
+export const getCopy = (locale) => T[locale];`,
+      };
+      const source = copy["src/copy.ts"];
+      const ask = (given: string) =>
+        [`import { getCopy } from "../copy"; const t = getCopy(${given});`, "<h1>{t.menu}</h1>", "Blog", copy] as const;
+      expect(await origins(...ask("read()"), [page, "h1"], "en")).toHaveLength(1);
+      expect(await origins(...ask("read()"), [page, "h1"], "de")).toEqual([null]);
+      // The code says which; the page's own language does not change it.
+      expect(await origins(...ask(`"fr"`), [page, "h1"], "en")).toEqual([["src/copy.ts", "Blog"]]);
+      expect(source.indexOf("Blog")).toBeLessThan(source.lastIndexOf("Blog"));
+      const status = `const S = { yes: { label: "OK" }, no: { label: "OK" } };`;
+      expect(
+        await origins(status, "<h1>{S[read()].label}</h1>", "OK", {}, [page, "h1"], "no"),
+      ).toEqual([null]);
+    });
+
+    it("in markup whose other forms are not known", async () => {
+      const card = { "src/ui/Card.astro": "---\nconst { title } = Astro.props;\n---\n<h2 set:html={title} />" };
+      const one = `<Card title="Built for <b>Bolts</b>" />`;
+      expect(await origins("", one, "Built for", card, h2)).toEqual([
+        [page, "Built for"],
+        [page, "Bolts"],
+      ]);
+      expect(
+        await origins("", `${one}<Card title={read()} />`, "Built for", card, h2),
+      ).toEqual([[page, "Built for"]]);
+      expect(
+        await origins("", `${one}<Card title="Built for <svg></svg><b>Nuts</b>" />`, "Built for", card, h2),
+      ).toEqual([null]);
+    });
   });
 
   it("is found in a copy table a function answers with", async () => {

@@ -152,6 +152,7 @@ function clientPreview(router: ReturnType<typeof productRouter>) {
     "requestAnimationFrame",
     "isContentRefreshPending",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = null;
     let hoveredItem = null;
     ${source}

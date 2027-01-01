@@ -1,11 +1,22 @@
 import { Button } from "@/components/ui/button";
 import type { ContentFieldOrderNode } from "@/lib/storefront/editor/content-field-order";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import type { StorefrontThemeFileDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import type {
+  StorefrontThemeBinaryFileDTO,
+  StorefrontThemeFileDTO,
+} from "@/lib/storefront/dto/storefront-theme-file.dto";
+import { themeBinaryFileUrl } from "../-queries/theme-binary-files";
+import { SourcePictureUrlContext } from "./editor-source-value-fields";
+import {
+  IconChoicesContext,
+  noIconChoices,
+  type AskIconChoices,
+} from "./use-icon-choices";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { decidingStyleValue } from "@/lib/storefront/ast/applied-style-source";
 import { cn } from "@/lib/utils";
+import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
@@ -13,7 +24,18 @@ import { EditorAppliedStyles } from "./editor-applied-styles";
 import type { ComponentCssRules } from "./use-component-css-rules";
 import { GOOGLE_TAG_PATH } from "@/lib/google-insights/google-tag-settings";
 import {
+  SourceTextDraftsContext,
+  type SourceTextDrafts,
+} from "./use-source-text-drafts";
+import type { AffectedPages } from "@/lib/storefront/editor/affected-pages";
+import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
+import {
+  PublishedContentContext,
+  type PublishedContent,
+} from "./editor-published-value";
+import {
   EditorAstroElementFields,
+  type EditorContentTree,
   type EditorAstroElement,
   type EditorElementFieldsValue,
 } from "./editor-astro-element-fields";
@@ -98,6 +120,8 @@ type EditorAssistantPanelProps = {
   style?: React.CSSProperties;
   className?: string;
   themeFiles?: StorefrontThemeFileDTO[];
+  /** The Theme's stored pictures and fonts, to show the ones it names. */
+  binaryFiles?: readonly StorefrontThemeBinaryFileDTO[];
   selection?: EditorSelectionDescriptor | null;
   /** Preview nodes in document order; orders the Content tab's fields. */
   editableNodes?: readonly ContentFieldOrderNode[];
@@ -201,7 +225,23 @@ type EditorAssistantPanelProps = {
    * The selection, when it is an element of a Start page's own source: its
    * text, link and picture stand in the Content tab.
    */
+  /** Shows a text on the page while it is typed here. */
+  sourceTextDrafts?: SourceTextDrafts | null;
+  /** Asks the page which icons a package of the site has. */
+  iconChoices?: AskIconChoices;
+  /** The live release's own values, to go back to one of them. */
+  publishedContent?: PublishedContent | null;
+  /** Where the selected section's published values are kept. */
+  publishedTemplateId?: string | null;
+  pagesOf?: (paths: readonly string[]) => AffectedPages;
+  /** The Sections tree, which the selected element's contents follow. */
+  contentTree?: EditorContentTree | null;
   pageElement?: EditorElementFieldsValue | null;
+  /**
+   * The element is still the one before the selection, until the page has
+   * answered: it is shown, and cannot be changed.
+   */
+  isElementHeld?: boolean;
   /** The CSS rules that style the selection, on a site without Tailwind. */
   componentCssRules?: ComponentCssRules | null;
   /**
@@ -309,6 +349,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   sharedLayoutPaths,
   sectionTemplatePaths,
   routeSourcePath,
+  binaryFiles,
   onPromoteText,
   onCreatePageCopy,
   onResetContentFields,
@@ -349,6 +390,13 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   astroContent = null,
   astroElement = null,
   pageElement = null,
+  isElementHeld = false,
+  sourceTextDrafts = null,
+  iconChoices = noIconChoices,
+  publishedContent = null,
+  publishedTemplateId = null,
+  pagesOf,
+  contentTree = null,
   componentCssRules = null,
   collectionEntry = null,
 }: EditorAssistantPanelProps) {
@@ -630,17 +678,50 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
     setTab("content");
   }, [astroContentKey]);
   // Only what the Style panel reads of a section: where its source is.
-  const offersLinks = Boolean(
-    astroElement?.components ?? pageElement?.components,
-  );
+  const { data: publishedProps } = useQuery({
+    ...storefrontThemeQueries.publishedSection(
+      context.storefront.id,
+      context.theme.id,
+      publishedContent?.releaseId ?? "",
+      publishedTemplateId ?? "",
+      inspectorSection?.id ?? "",
+    ),
+    enabled: Boolean(
+      tab === "content" &&
+        publishedContent &&
+        publishedTemplateId &&
+        inspectorSection &&
+        contentStore === "document",
+    ),
+  });
+  const offersLinks = Boolean(astroElement ?? pageElement);
   const linkPages = useMemo(
     () =>
       offersLinks
-        ? resolveInternalLinkPages(themeFiles, context.theme.framework).map(
-            ({ path }) => path,
-          )
+        ? resolveInternalLinkPages(themeFiles, context.theme.framework)
         : [],
     [context.theme.framework, offersLinks, themeFiles],
+  );
+  const pictureUrl = useCallback(
+    (address: string) => {
+      if (!address.startsWith("/")) return null;
+      let path: string;
+      try {
+        path = `public${decodeURI(address.replace(/[?#].*$/, ""))}`;
+      } catch {
+        return null;
+      }
+      const file = binaryFiles?.find((entry) => entry.path === path);
+      return file
+        ? themeBinaryFileUrl({
+            storefrontId: context.storefront.id,
+            themeId: context.theme.id,
+            path,
+            blobDigest: file.blobDigest,
+          })
+        : null;
+    },
+    [binaryFiles, context.storefront.id, context.theme.id],
   );
   const tracksClicks = useMemo(
     () => themeFiles?.some(({ path }) => path === GOOGLE_TAG_PATH) ?? false,
@@ -713,12 +794,19 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         {tab === "content" && astroContent ? (
           <EditorAstroContentFields content={astroContent} />
         ) : null}
+        <IconChoicesContext.Provider value={iconChoices}>
+        <SourcePictureUrlContext.Provider value={pictureUrl}>
+        <SourceTextDraftsContext.Provider value={sourceTextDrafts}>
+        <PublishedContentContext.Provider value={publishedContent}>
+        <div className="contents" inert={isElementHeld}>
         {tab === "content" && astroElement ? (
           <EditorAstroElementFields
             value={astroElement}
             pagePath={routeSourcePath}
             linkPages={linkPages}
+            pagesOf={pagesOf}
             tracksClicks={tracksClicks}
+            tree={contentTree}
             showComponents={!astroContent}
           />
         ) : null}
@@ -727,9 +815,17 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             value={pageElement}
             pagePath={routeSourcePath}
             linkPages={linkPages}
+            pagesOf={pagesOf}
             tracksClicks={tracksClicks}
+            tree={contentTree}
           />
         ) : null}
+        </div>
+        </PublishedContentContext.Provider>
+        </SourceTextDraftsContext.Provider>
+        </SourcePictureUrlContext.Provider>
+        </IconChoicesContext.Provider>
+        <div className="contents" inert={isElementHeld}>
         {tab === "styles" && astroElement && astroElementSection ? (
           <EditorStyleInspector
             resourceKey={`${context.storefront.id}:${context.theme.id}:astro-element:${astroElement.resetKey}`}
@@ -762,6 +858,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             onJumpToCode={onJumpToCode}
           />
         ) : null}
+        </div>
         {tab === "content" && collectionEntry ? collectionEntry : null}
         {tab === "content" &&
         !inspectorSection &&
@@ -834,6 +931,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
               onPromoteText={onPromoteText}
               onCreatePageCopy={onCreatePageCopy}
               onResetContentFields={onResetContentFields}
+              publishedProps={publishedProps}
               selection={selection}
               editableNodes={editableNodes}
               activeComputedStyleRevision={activeComputedStyleRevision}

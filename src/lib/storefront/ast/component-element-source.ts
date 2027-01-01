@@ -11,6 +11,15 @@ import { readElements, type AstroElement } from "./astro-element-source";
 
 /** Null where the source cannot be read. */
 export function readComponentElements(source: string): AstroElement[] | null {
+  const held = read.get(source);
+  if (held !== undefined) return held;
   const ast = parseSource(source);
-  return ast && readElements(source, ast.program, true);
+  const elements = ast && readElements(source, ast.program, true);
+  if (read.size >= MAX_READ) read.delete(read.keys().next().value!);
+  read.set(source, elements);
+  return elements;
 }
+
+/** The same few files are read again with every selection in them. */
+const MAX_READ = 24;
+const read = new Map<string, AstroElement[] | null>();

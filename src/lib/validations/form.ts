@@ -187,9 +187,19 @@ export type RemoteSelectFormField = FormFieldBase & {
   excludedIds?: string[];
 };
 
+/** By name: a form definition is data, and is also sent by the server. */
+export const CHOICE_CARD_ICONS = ["astro", "tanstack-start"] as const;
+export type ChoiceCardIcon = (typeof CHOICE_CARD_ICONS)[number];
+
 export type ChoiceCardsFormField = FormFieldBase & {
   type: "choice-cards";
-  options: Array<SelectOption & { description?: string }>;
+  /** An option with an icon is a tile of the icon and the label only. */
+  options: Array<
+    SelectOption & {
+      description?: string;
+      icon?: ChoiceCardIcon;
+    }
+  >;
 };
 
 export type FolderSelectFormField = FormFieldBase & {
@@ -420,7 +430,10 @@ const choiceCardsFormFieldSchema = z.object({
   type: z.literal("choice-cards"),
   options: z
     .array(
-      selectOptionSchema.safeExtend({ description: z.string().optional() }),
+      selectOptionSchema.safeExtend({
+        description: z.string().optional(),
+        icon: z.enum(CHOICE_CARD_ICONS).optional(),
+      }),
     )
     .min(1)
     .max(20),

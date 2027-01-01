@@ -343,9 +343,12 @@ describe("the Sandbox runner's native build", () => {
     );
     expect(build?.cwd).toBe("/workspace");
     expect(Object.keys(build?.env ?? {}).sort()).toEqual([
+      "CLOUDFLARE_CF_FETCH_ENABLED",
       "CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH",
       "NODE_ENV",
       "NODE_OPTIONS",
+      "WRANGLER_HIDE_BANNER",
+      "WRANGLER_SEND_METRICS",
     ]);
     // The runner's own option and the plan's module hook, neither replacing
     // the other; then the route manifest's capture hook, by absolute path.

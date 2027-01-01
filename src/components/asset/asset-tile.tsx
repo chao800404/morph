@@ -1,4 +1,8 @@
-import { fieldControlVariants, focusRing } from "@/components/ui/field-control";
+import {
+  fieldControlVariants,
+  focusRing,
+  selectedRing,
+} from "@/components/ui/field-control";
 import { cn } from "@/lib/utils";
 import { Check, X } from "lucide-react";
 import type { ReactNode } from "react";
@@ -122,7 +126,7 @@ export const AssetTile = ({
         "group relative aspect-square overflow-hidden",
         "transition-[border-color,box-shadow]",
         focusRing,
-        selected && "border-primary/50 ring-[1.5px] ring-inset ring-primary/50",
+        selected && selectedRing,
         dragging && "opacity-50",
       )}
       title={asset.name}

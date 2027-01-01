@@ -1,4 +1,7 @@
-import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
+import {
+  NO_ASTRO_ATTRIBUTES,
+  type AstroElement,
+} from "@/lib/storefront/ast/astro-element-source";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -260,6 +263,7 @@ function elementsOf(source: string): AstroElement[] {
       end: source.indexOf(end, start) + end.length,
       selfClosing: false,
       attributes: {
+        ...NO_ASTRO_ATTRIBUTES,
         class: quoted
           ? {
               state: "literal" as const,
@@ -269,11 +273,6 @@ function elementsOf(source: string): AstroElement[] {
               value: quoted[1]!.slice(1, -1),
             }
           : absent,
-        style: absent,
-        href: absent,
-        src: absent,
-        alt: absent,
-        "data-ga-event": absent,
       },
       texts: inner.includes("{")
         ? []

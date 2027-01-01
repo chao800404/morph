@@ -417,6 +417,8 @@ async function forwardToPreviewSandbox(
     const { proxyPreviewModuleRequest, finishPreviewResponse } =
       await loadPreviewResponse();
     const { framableByMorph, morphFrameSources } = await loadPreviewFraming();
+    const { watchPendingPreviewRequest } = await loadPreviewObservation();
+    const answered = watchPendingPreviewRequest(request);
     const retries: PreviewModuleRetry[] = [];
     const response = await proxyPreviewModuleRequest(
       request,
@@ -426,7 +428,7 @@ async function forwardToPreviewSandbox(
       (moduleRetry) => {
         retries.push(moduleRetry);
       },
-    );
+    ).finally(answered);
     for (const moduleRetry of retries) {
       // A refusal a retry recovered from is otherwise invisible: the response
       // observation below sees only the final answer. Off the response path.

@@ -2,7 +2,7 @@ import { AssetGrid } from "@/components/asset/asset-grid";
 import type { SelectedAsset } from "@/components/asset/asset-tile";
 import { CardPagination } from "@/components/dashboard/card-pagination";
 import { Button } from "@/components/ui/button";
-import { focusRing } from "@/components/ui/field-control";
+import { focusRing, selectedRing } from "@/components/ui/field-control";
 import {
   InputGroup,
   InputGroupAddon,
@@ -194,7 +194,7 @@ export function AssetLibraryPicker({
                       "transition-[border-color,box-shadow] disabled:opacity-50",
                       focusRing,
                       isSelected &&
-                        "border-primary/50 ring-[1.5px] ring-inset ring-primary/50",
+                        selectedRing,
                     )}
                   >
                     {assetType === "video" ? (

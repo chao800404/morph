@@ -333,7 +333,10 @@ describe("a Theme's install and build run beside no credential", () => {
     const root = `/opt/morph-deps/${"a".repeat(64)}`;
     const env = themeInstallEnvironment(root);
     expect(Object.keys(env).sort()).toEqual([...THEME_INSTALL_ENVIRONMENT_KEYS]);
-    for (const [key, value] of Object.entries(env)) {
+    // The one CLOUDFLARE_* name is an off switch, never a value of Morph's.
+    const { CLOUDFLARE_CF_FETCH_ENABLED: lookup, ...others } = env;
+    expect(lookup).toBe("false");
+    for (const [key, value] of Object.entries(others)) {
       expect(key, key).not.toMatch(SECRET_NAME);
       expect(value, key).not.toMatch(SECRET_NAME);
     }

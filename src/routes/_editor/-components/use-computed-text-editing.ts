@@ -8,6 +8,46 @@ import {
 } from "@/lib/storefront/ast/text-origin";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 
+/** Writes a text in place; null, and said why, when it cannot be. */
+export function commitComputedText(
+  { origin }: ComputedText,
+  value: string,
+  input: Readonly<{
+    readSource: (path: string) => string | undefined;
+    commit: (edit: {
+      path: string;
+      before: string;
+      after: string;
+      label: string;
+      shown: boolean;
+      text?: string;
+      replaced?: string;
+      start?: number;
+    }) => unknown;
+  }>,
+): Readonly<{ before: string; after: string }> | null {
+  if (!origin) return null;
+  const before = input.readSource(origin.path);
+  // The place is where the source had it when it was last drawn.
+  if (before === undefined || !holdsTextLiteral(before, origin)) {
+    toast.warning("This text has changed. Select it again.");
+    return null;
+  }
+  const after = writeTextLiteral(before, origin, value);
+  if (after === before) return null;
+  input.commit({
+    path: origin.path,
+    before,
+    after,
+    label: `Text · ${origin.path.slice(origin.path.lastIndexOf("/") + 1)}`,
+    shown: false,
+    text: value,
+    replaced: origin.value,
+    start: origin.start,
+  });
+  return { before, after };
+}
+
 /**
  * Editing a text where it was written, when the selected element's source
  * only names it: a constant, a list's row, a data file, or a component's use.
@@ -53,35 +93,18 @@ export function useComputedTextEditing(input: {
   const onEditComputed = useCallback((text: ComputedText, value: string) => {
     const { origin } = text;
     if (!origin) return;
-    const before = inputRef.current.readSource(origin.path);
-    // The place is where the source had it when it was last drawn.
-    if (before === undefined || !holdsTextLiteral(before, origin)) {
-      toast.warning("This text has changed. Select it again.");
-      return;
-    }
-    if (value.trim() === "") {
-      toast.info("Remove this text in Code.");
-      return;
-    }
-    const after = writeTextLiteral(before, origin, value);
-    if (after === before) return;
     const held = shownRef.current;
+    const written = commitComputedText(text, value, inputRef.current);
+    if (!written) return;
     if (held.reported !== null && held.shown !== null) {
       setEdited({
         location: held.location,
         before: held.reported,
         after: held.shown.replace(origin.value, () => value),
         path: origin.path,
-        sources: [before, after],
+        sources: [written.before, written.after],
       });
     }
-    inputRef.current.commit({
-      path: origin.path,
-      before: before,
-      after,
-      label: `Text · ${origin.path.slice(origin.path.lastIndexOf("/") + 1)}`,
-      shown: false,
-    });
   }, []);
 
   const onOpenComputed = useCallback((text: ComputedText) => {

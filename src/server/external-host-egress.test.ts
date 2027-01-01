@@ -69,6 +69,22 @@ describe("a preview container's request to another host", () => {
     expect(spies.recordAsked).not.toHaveBeenCalled();
   });
 
+  // https://github.com/cloudflare/workerd/issues/6886
+  it("is answered for a host behind an alias, which workerd lists as an address", async () => {
+    spies.resolve4.mockResolvedValue(["shop.cdn.example.", "93.184.215.14"]);
+    expect((await ask(API)).kind).toBe("answered");
+  });
+
+  it.each([
+    ["a private address behind the alias", ["shop.cdn.example.", "10.0.0.7"]],
+    ["an alias and no address", ["shop.cdn.example."]],
+    ["something that is neither", ["93.184.215.14", "fe80::1%eth0"]],
+  ])("is still refused for %s", async (_, answers) => {
+    spies.resolve4.mockResolvedValue(answers);
+    expect(await ask(API)).toEqual({ kind: "refused", reason: "NOT_PUBLIC" });
+    expect(outside).not.toHaveBeenCalled();
+  });
+
   it("is refused in a container Core never named a site for", async () => {
     for (const read of [
       async () => null,

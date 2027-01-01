@@ -219,7 +219,7 @@ const ProductCreateWizard = () => {
                       className={cn("size-4", isActive && "text-primary")}
                     />
                   )}
-                  {label}
+                  <span>{label}</span>
                 </TabsTrigger>
               );
             })}

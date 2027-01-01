@@ -1,3 +1,4 @@
+import type { ElementContent } from "./component-uses";
 import type { InspectorOverride } from "./inspector-modules";
 import type { AppliedStyleReport } from "./preview-style-rules";
 
@@ -187,8 +188,14 @@ export type EditorSelectionDescriptor = {
   styleRules?: AppliedStyleReport | null;
   /** What drew the element, inside out, as the preview says it. */
   renderPath?: readonly string[];
+  /** The language the page says it is in there. */
+  language?: string;
   /** The element's own text as the page shows it; null when not said. */
   ownText?: string | null;
+  /** The texts, links and pictures in it, or around it in its component. */
+  contents?: readonly ElementContent[];
+  /** Chosen in the tree: the canvas has not said yet what it holds. */
+  isAsked?: true;
 };
 
 const TEXT_KINDS = new Set<SelectionKind>([

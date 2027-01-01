@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 import {
+  copyOfElement,
   editAstroElement,
   findAstroElement,
   type AstroElementEdit,
@@ -9,7 +10,12 @@ import {
 import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
 import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
 import { componentLevels } from "@/lib/storefront/ast/component-fields";
-import { componentComputedTexts } from "@/lib/storefront/ast/text-origin";
+import {
+  componentComputedTexts,
+  isElementFilledFromState,
+  type ModuleCache,
+  mappedRows,
+} from "@/lib/storefront/ast/text-origin";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import type { EditorElementFieldsValue } from "./editor-astro-element-fields";
 import {
@@ -17,6 +23,8 @@ import {
   useComponentFieldEditing,
 } from "./use-component-field-editing";
 import { useComputedTextEditing } from "./use-computed-text-editing";
+import { useSelectionContents } from "./use-selection-contents";
+import { itemOrigins, useSourceItems } from "./use-source-items";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
@@ -80,30 +88,38 @@ export function useComponentElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const renderPath = selection?.renderPath;
-  const contents = useMemo(
+  const language = selection?.language;
+  const sources = useMemo(
     () => new Map(files.map((file) => [file.path, file.content])),
     [files],
   );
+  // What is read of the sources holds until one of them changes.
+  const modules = useMemo<ModuleCache>(() => new Map(), [files]);
+  const paths = useMemo(() => files.map((file) => file.path), [files]);
   const computed = useMemo(() => {
     if (!path || !key || source === undefined) return [];
     return componentComputedTexts({
       path,
       key,
-      read: (from) => contents.get(from),
+      read: (from) => sources.get(from),
       renderPath: renderPath ?? [],
       shown,
+      modules,
+      paths,
+      language,
     });
-  }, [contents, key, path, renderPath, shown, source]);
+  }, [key, language, modules, path, paths, renderPath, shown, source, sources]);
   const levels = useMemo(
     () =>
       path
         ? componentLevels({
-            read: (from) => contents.get(from),
+            read: (from) => sources.get(from),
             renderPath: renderPath ?? [],
             origins: originsOf(computed),
+            modules,
           })
         : [],
-    [computed, contents, path, renderPath],
+    [computed, modules, path, renderPath, sources],
   );
   const { readSource } = input;
   const components = useComponentFieldEditing({
@@ -121,11 +137,13 @@ export function useComponentElementEditing(input: {
                 read: readSource,
                 renderPath: renderPath ?? [],
                 shown,
+                paths,
+                language,
               }),
             ),
           })
         : null,
-    drawn: (from) => contents.get(from),
+    drawn: (from) => sources.get(from),
     readSource,
     commit: input.commit,
     onEditComputed,
@@ -158,11 +176,13 @@ export function useComponentElementEditing(input: {
         label: `${
           edit.type === "remove"
             ? "Delete"
-            : edit.type === "move"
-              ? "Move"
-              : edit.type === "text"
-                ? "Text ·"
-                : `${edit.name} ·`
+            : edit.type === "duplicate"
+              ? "Duplicate"
+              : edit.type === "move"
+                ? "Move"
+                : edit.type === "text" || edit.type === "content"
+                  ? "Text ·"
+                  : `${edit.name} ·`
         } <${tag}>`,
         shown: false,
       });
@@ -177,9 +197,93 @@ export function useComponentElementEditing(input: {
     inputRef.current.onOpenInCode(path, line!, column!);
   }, [key, path]);
 
+  const contents = useSelectionContents({
+    contents: place ? selection?.contents : undefined,
+    language,
+    files,
+    modules,
+    readSource,
+    commit: input.commit,
+    onOpenInCode: input.onOpenInCode,
+  });
+
+  const element = useMemo(
+    () => findAstroElement(elements ?? [], key) ?? null,
+    [elements, key],
+  );
+  const origins = useMemo(
+    () => itemOrigins(element, path, computed, contents),
+    [computed, contents, element, path],
+  );
+  const elementsOf = useCallback(
+    (from: string) => {
+      if (from === path) return elements;
+      const text = sources.get(from);
+      return text === undefined ? null : readComponentElements(text);
+    },
+    [elements, path, sources],
+  );
+  // The frame draws the page from the new source and says where the selected
+  // element stands in it.
+  const mapped = useMemo(
+    () =>
+      path && key && element?.repeated !== false
+        ? mappedRows({
+            path,
+            key,
+            read: (from) => sources.get(from),
+            renderPath: renderPath ?? [],
+            modules,
+          })
+        : null,
+    [element, key, modules, path, renderPath, sources],
+  );
+  const items = useSourceItems({
+    path,
+    key,
+    origins,
+    mapped,
+    renderPath,
+    language,
+    files,
+    elementsOf,
+    readSource,
+    commit: input.commit,
+  });
+  const canDuplicate = useMemo(
+    () =>
+      element !== null &&
+      source !== undefined &&
+      copyOfElement(source, elements ?? [], element) !== null,
+    [element, elements, source],
+  );
+
+  const runtime = useMemo(() => {
+    if (!path || !key || !element) return null;
+    const isFilled = isElementFilledFromState({
+      path,
+      key,
+      read: (from) => sources.get(from),
+      modules,
+    });
+    if (!isFilled && !computed.some(({ runtime: isState }) => isState)) {
+      return null;
+    }
+    // Of one of many that code draws, all of them are what is around it.
+    const around = element.repeated
+      ? (elements ?? [])
+          .filter(
+            ({ start, end, repeated }) =>
+              !repeated && start < element.start && end > element.end,
+          )
+          .sort((one, other) => other.start - one.start)
+          .map((outer) => `${path}:${outer.key}`)
+      : [];
+    return { isFilled, around };
+  }, [computed, element, elements, key, modules, path, sources]);
+
   return useMemo(() => {
     if (!path || !key || !selection) return null;
-    const element = findAstroElement(elements ?? [], key) ?? null;
     return {
       resetKey: `${path}:${key}`,
       filePath: path,
@@ -195,18 +299,27 @@ export function useComponentElementEditing(input: {
       onEditComputed,
       onOpenComputed,
       components,
+      contents,
+      items,
+      runtime,
+      canDuplicate,
       onOpenInCode,
     };
   }, [
+    canDuplicate,
     components,
     computed,
+    contents,
+    element,
     elements,
+    items,
     key,
     onEdit,
     onEditComputed,
     onOpenComputed,
     onOpenInCode,
     path,
+    runtime,
     selection,
   ]);
 }

@@ -22,6 +22,7 @@ import {
   isPreviewDevInfrastructureSpecifier,
   previewHttpHmrPluginSource,
   THEME_PREVIEW_HMR_FAILED_EVENT,
+  THEME_PREVIEW_HMR_INVALIDATED_EVENT,
   previewDevInfrastructureGuardSource,
   SANDBOX_TOOLCHAIN_ROOT,
   THEME_PREVIEW_DEP_OPTIMIZE_EXCLUDES,
@@ -241,6 +242,13 @@ class Other { warnFailedUpdate(err, path) {} }`,
     ).toThrow("MORPH_PREVIEW_HMR_CLIENT_CONTRACT_CHANGED");
   });
 
+  it("tells the page, in place of a socket that is not there", () => {
+    const { id, code } = viteClient();
+    const { code: served } = relayPlugin().transform(code, id)!;
+    expect(served).toContain("transport.send = (payload) =>");
+    expect(served).toContain(THEME_PREVIEW_HMR_INVALIDATED_EVENT);
+  });
+
   it("leaves every other module alone", () => {
     expect(
       relayPlugin().transform("warnFailedUpdate(err, path) {}", "/src/x.ts"),
@@ -324,6 +332,88 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
       );
     }
     expect(await unaffected()).toBe(2);
+  });
+});
+
+describe("a module that cannot show its own update", () => {
+  let root = "";
+  let server: ViteDevServer | null = null;
+  afterEach(async () => {
+    await server?.close();
+    server = null;
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("is answered with Vite's update of what imports it, for each page, outside the journal", { timeout: 40_000 }, async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "morph-hmr-invalidate-")));
+    mkdirSync(join(root, "src"));
+    const accepts = "if (import.meta.hot) import.meta.hot.accept();\n";
+    writeFileSync(join(root, "src/list.js"), `export const a = 1;\n${accepts}`);
+    writeFileSync(
+      join(root, "src/page.js"),
+      `import { a } from "./list.js";\nconsole.log(a);\n${accepts}`,
+    );
+    server = await createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      cacheDir: join(root, ".cache"),
+      // The test itself says what changed: a busy machine's watcher can miss a
+      // write made right after the start.
+      server: { port: 0, host: "127.0.0.1", watch: null },
+      plugins: [new Function(`return ${previewHttpHmrPluginSource()};`)() as Plugin],
+    });
+    await server.listen();
+    const address = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}/_morph/hmr`;
+    await server.transformRequest("/src/page.js");
+    await server.transformRequest("/src/list.js");
+    const ask = async (body: string) => {
+      const response = await fetch(address, { method: "POST", body });
+      return { status: response.status, ...((await response.json()) as object) };
+    };
+    const question = JSON.stringify({
+      path: "/src/list.js",
+      message: "Could not Fast Refresh",
+      firstInvalidatedBy: "/src/list.js",
+    });
+    // Nothing was written: there is nothing to update.
+    expect(await ask(question)).toEqual({ status: 200, payloads: [] });
+
+    writeFileSync(join(root, "src/list.js"), `export const a = 1234;\n${accepts}`);
+    server.watcher.emit("change", join(root, "src/list.js"));
+    const journal = async () =>
+      (await (await fetch(`${address}?after=0`)).json()) as {
+        sequence: number;
+        entries: { payload: { updates: { path: string }[] } }[];
+      };
+    const written = await journal();
+    expect(written.entries[0]!.payload.updates[0]!.path).toBe("/src/list.js");
+
+    const answer = {
+      status: 200,
+      payloads: [
+        {
+          type: "update",
+          updates: [
+            expect.objectContaining({
+              path: "/src/page.js",
+              acceptedPath: "/src/page.js",
+            }),
+          ],
+        },
+      ],
+    };
+    expect(await ask(question)).toEqual(answer);
+    expect(await ask(question)).toEqual(answer);
+    expect((await journal()).sequence).toBe(written.sequence);
+
+    expect(await ask(JSON.stringify({ path: "/src/none.js" }))).toEqual({
+      status: 200,
+      payloads: [],
+    });
+    for (const bad of ["{", "{}", JSON.stringify({ path: "x".repeat(9000) })]) {
+      expect(await ask(bad)).toEqual({ status: 400, payloads: [] });
+    }
   });
 });
 

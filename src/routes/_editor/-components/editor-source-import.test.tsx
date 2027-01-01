@@ -180,7 +180,7 @@ it("after a failed commit, asks for a fresh dry-run and uploads only bytes the s
   });
 });
 
-it("reviews all issues and requires a separate replacement after safe repair", async () => {
+it("fixes standard SVG declarations unasked, names the files, and still waits for the replacement", async () => {
   const zip = new JSZip();
   for (const name of ["a", "b"])
     zip.file(
@@ -193,15 +193,14 @@ it("reviews all issues and requires a separate replacement after safe repair", a
   fireEvent.change(screen.getByLabelText("Choose a ZIP"), {
     target: { files: [{ arrayBuffer: async () => bytes }] },
   });
-  const fix = await screen.findByRole("button", {
-    name: "Fix all safe issues",
-  });
+  await screen.findByText("Replaced 0 files");
+  screen.getByText("Fixed 2 files in the import copy");
   screen.getByText("public/a.svg");
   screen.getByText("public/b.svg");
+  expect(
+    screen.queryByRole("button", { name: "Fix all safe issues" }),
+  ).toBeNull();
   const replace = screen.getByRole("button", { name: "Replace the workspace" });
-  expect(replace.hasAttribute("disabled")).toBe(true);
-  fireEvent.click(fix);
-  await screen.findByText("Replaced 0 files");
   expect(replace.hasAttribute("disabled")).toBe(false);
   expect(mocks.commit).not.toHaveBeenCalled();
 });

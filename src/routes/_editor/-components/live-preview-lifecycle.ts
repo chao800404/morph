@@ -552,7 +552,7 @@ export function livePreviewLifecycleLabel(
     case "starting-server":
       return "Starting Live Preview…";
     case "loading-frame":
-      return "Loading React preview…";
+      return "Loading preview…";
     case "syncing-source":
       return "Syncing Theme source…";
     case "reconnecting":

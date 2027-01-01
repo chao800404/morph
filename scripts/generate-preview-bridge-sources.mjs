@@ -66,6 +66,7 @@ const MODULES = [
   "preview-sizing-css",
   "preview-height-reporter",
   "preview-viewport-frame",
+  "page-icons",
   "component-uses",
   "preview-dom",
   "preview-empty-text-layout",
@@ -74,6 +75,10 @@ const MODULES = [
   "selection-style-preview",
   "inline-text-edit",
   "inline-text-editor",
+  "source-text-draft",
+  "stylesheet-watch",
+  "spacing-overlay-layer",
+  "served-page-patch",
   "array-item-field-path",
   "source-location-key",
   "preview-reorder-identity",
@@ -177,6 +182,7 @@ export {
   previewBoundaryNonce,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
+  onDisabledControlPress,
   PREVIEW_SOURCE_SECTION_PREFIX,
   previewSectionSelector,
   previewSourceIdentityReport,
@@ -191,11 +197,15 @@ export {
   selectionStyleSnapshot,
 } from "./preview-dom";
 export {
+  elementContents,
+  elementLanguage,
   elementOwnText,
   elementRenderPath,
   markComponentUses,
   markComponentUsesAround,
+  createTypedTexts,
 } from "./component-uses";
+export { iconChoices } from "./page-icons";
 export { appliedStyleRules } from "./preview-style-rules";
 export { startPreviewHeightReporter } from "./preview-height-reporter";
 export { startViewportFrame } from "./preview-viewport-frame";
@@ -207,7 +217,12 @@ export {
   createSelectionStylePreview,
   selectionStylePreviewNeedsOverlayUpdate,
 } from "./selection-style-preview";
-export { createInlineTextEditor } from "./inline-text-editor";
+export { createInlineTextEditor, soleTextOf } from "./inline-text-editor";
+export { isInlineTextSelectionKind } from "./inline-text-edit";
+export { createSourceTextDraft } from "./source-text-draft";
+export { createSpacingOverlays } from "./spacing-overlay-layer";
+export { watchStylesheets } from "./stylesheet-watch";
+export { planServedPagePatch } from "./served-page-patch";
 export {
   getFieldPathValue,
   setFieldPathValue,

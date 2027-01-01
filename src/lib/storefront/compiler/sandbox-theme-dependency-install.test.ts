@@ -1780,6 +1780,23 @@ describe("the Theme's own root scripts", () => {
     if (!result.ok) expect(result.message).toContain("boom");
   });
 
+  // A site's `postinstall: wrangler types` otherwise reaches for
+  // sparrow.cloudflare.com and workers.cloudflare.com, and the person is asked
+  // to allow hosts their site never uses.
+  it("run with the frameworks' own usage reports off", async () => {
+    const { session, calls } = standIn(() => null);
+    await runThemeRootInstallScripts(
+      session,
+      { root: ROOT, rootScripts: ["postinstall"] },
+      { cwd: "/workspace", addLog: logs().addLog },
+    );
+    expect(calls[0]?.env).toMatchObject({
+      ASTRO_TELEMETRY_DISABLED: "1",
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_SEND_METRICS: "false",
+    });
+  });
+
   // `npm run install` runs preinstall and postinstall around it, and
   // `npm run prepare` its own pair: asked for event by event, those four ran
   // twice (2026-12-17 review). Each is asked for once.
@@ -2285,10 +2302,17 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
         /TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|ACCESS_KEY|ACCOUNT|BETTER_AUTH|DATABASE|R2_/i,
       );
     }
-    // The one CLOUDFLARE_* name a build may carry is a file path of its own.
-    expect([...names].filter((name) => name.startsWith("CLOUDFLARE_"))).toEqual([
+    // The only CLOUDFLARE_* names a build may carry: an off switch and a file
+    // path of its own.
+    expect(
+      [...names].filter((name) => name.startsWith("CLOUDFLARE_")).sort(),
+    ).toEqual([
+      "CLOUDFLARE_CF_FETCH_ENABLED",
       "CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH",
     ]);
+    for (const call of calls) {
+      expect(call.env?.CLOUDFLARE_CF_FETCH_ENABLED ?? "false").toBe("false");
+    }
     for (const call of calls) {
       for (const value of Object.values(call.env ?? {})) {
         expect(value).not.toMatch(/token|secret|password/i);

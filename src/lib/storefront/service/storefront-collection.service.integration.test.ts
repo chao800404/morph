@@ -186,7 +186,7 @@ describe("the declaration the admin reads (B4)", () => {
     await declare(
       file(
         CASES(),
-        `news: { label: "News", fields: { body: { type: "richtext" } } },`,
+        `news: { label: "News", fields: { body: { type: "markdown" } } },`,
       ),
     );
     expect(await states()).toEqual({ cases: "ready", news: "invalid" });

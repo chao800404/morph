@@ -158,7 +158,7 @@ export const AssetEditSurface = ({
                     data-item-id={item.id}
                     className={cn(
                       "cursor-pointer rounded-lg border p-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary",
-                      item.id === activeItem?.id && "ring-[1.5px] ring-ring/50",
+                      item.id === activeItem?.id && "ring-[1.5px] ring-ring",
                     )}
                     onClick={() => onActivate(item)}
                     onKeyDown={(event) => {

@@ -1273,7 +1273,7 @@ test.describe("Start preview content sync on the container transport", () => {
           .getByRole("button", { name: "Delete page", exact: true })
           .click();
         await expect(button).toHaveCount(0, { timeout: 60_000 });
-        await expect(page.getByText("Loading React preview…")).toHaveCount(0, {
+        await expect(page.getByText("Loading preview…")).toHaveCount(0, {
           timeout: 120_000,
         });
       }

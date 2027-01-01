@@ -183,10 +183,13 @@ function collectAliases(ast: any): Map<string, any> {
   return aliases;
 }
 
-function findDefaultComponent(ast: any): any | null {
-  const defaultDeclaration = (ast.program.body ?? []).find(
-    (statement: any) => statement.type === "ExportDefaultDeclaration",
-  )?.declaration;
+/** The component a file exports by default, or the one named `name`. */
+function findComponent(ast: any, name?: string): any | null {
+  const defaultDeclaration = name
+    ? undefined
+    : (ast.program.body ?? []).find(
+        (statement: any) => statement.type === "ExportDefaultDeclaration",
+      )?.declaration;
   if (
     defaultDeclaration?.type === "FunctionDeclaration" ||
     defaultDeclaration?.type === "ArrowFunctionExpression" ||
@@ -195,7 +198,10 @@ function findDefaultComponent(ast: any): any | null {
     return defaultDeclaration;
   }
   const defaultName =
-    defaultDeclaration?.type === "Identifier" ? defaultDeclaration.name : null;
+    name ??
+    (defaultDeclaration?.type === "Identifier"
+      ? defaultDeclaration.name
+      : null);
   if (!defaultName) return null;
   for (const statement of ast.program.body ?? []) {
     const declaration =
@@ -328,7 +334,7 @@ export function inferThemeContentFields(
   }
 
   const aliases = collectAliases(ast);
-  const component = findDefaultComponent(ast);
+  const component = findComponent(ast);
   if (!component) return { fields: {} };
   let parameter = component.params?.[0];
   if (parameter?.type === "AssignmentPattern") parameter = parameter.left;
@@ -369,4 +375,74 @@ export function inferThemeContentFields(
     if (Object.keys(fields).length >= MAX_INFERRED_FIELDS) break;
   }
   return { fields };
+}
+
+const HELD_OPTIONS = 200;
+const held = new Map<
+  string,
+  Readonly<{ source: string; options: PropOptions }>
+>();
+
+/** The values a prop may have, for the props whose type lists them. */
+export type PropOptions = Readonly<Record<string, readonly string[]>>;
+
+/**
+ * What a component's own types say its props may be: `"left" | "right"`. Read
+ * from the file it is written in (`Props` of an `.astro` one), and kept until
+ * that file changes.
+ */
+export function componentPropOptions(
+  path: string,
+  source: string,
+  /** The component's name in the file; none for the default export. */
+  name?: string,
+): PropOptions {
+  const key = `${path}#${name ?? ""}`;
+  const last = held.get(key);
+  if (last?.source === source) return last.options;
+  const options = readPropOptions(path, source, name);
+  held.delete(key);
+  held.set(key, { source, options });
+  if (held.size > HELD_OPTIONS) held.delete(held.keys().next().value!);
+  return options;
+}
+
+function readPropOptions(
+  path: string,
+  source: string,
+  name?: string,
+): PropOptions {
+  let fields: Record<string, ThemeContentFieldDefinition> = {};
+  try {
+    if (path.endsWith(".astro")) {
+      const script = /^\s*---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1];
+      if (!script) return {};
+      // The script of an `.astro` file may `return`, outside a function.
+      const ast = parse(script, {
+        sourceType: "module",
+        plugins: ["typescript"],
+        allowReturnOutsideFunction: true,
+      });
+      const aliases = collectAliases(ast);
+      fields = fieldsFromMembers(typeMembers(aliases.get("Props")), aliases);
+    } else {
+      const ast = parseAst(source);
+      const aliases = collectAliases(ast);
+      let parameter = findComponent(ast, name)?.params?.[0];
+      if (parameter?.type === "AssignmentPattern") parameter = parameter.left;
+      fields = fieldsFromMembers(
+        resolveMembers(parameter?.typeAnnotation?.typeAnnotation, aliases),
+        aliases,
+      );
+    }
+  } catch {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(fields).flatMap(([key, field]) =>
+      field.type === "select"
+        ? [[key, field.options.map(({ value }) => value)] as const]
+        : [],
+    ),
+  );
 }

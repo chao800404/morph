@@ -299,3 +299,85 @@ describe("ContentFieldControl", () => {
     );
   });
 });
+
+describe("the controls of a value with a form", () => {
+  it("edits a formatted text, and reports nothing for only looking", async () => {
+    const onChange = control(
+      { type: "richtext", label: "Body" },
+      "<p>Hi <strong>you</strong></p>",
+    );
+    const editor = await screen.findByRole("textbox", { name: "Body" });
+    expect(editor.querySelector("strong")!.textContent).toBe("you");
+    fireEvent.focus(editor);
+    fireEvent.blur(editor);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Bulleted list" }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      "<ul><li><p>Hi <strong>you</strong></p></li></ul>",
+    );
+  });
+
+  it("offers words alone, no list or heading, inside a line", async () => {
+    control(
+      { type: "richtext", label: "Body", inline: true },
+      "Hi <em>you</em>",
+    );
+    await screen.findByRole("textbox", { name: "Body" });
+    expect(screen.getByRole("button", { name: "Bold" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Heading" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Bulleted list" })).toBeNull();
+  });
+
+  it("draws a date, a date with its time, a slider and buttons", () => {
+    const onDate = control({ type: "date", label: "Day" }, "2027-01-31");
+    const day = screen.getByLabelText<HTMLInputElement>("Day");
+    expect(day.type).toBe("date");
+    fireEvent.change(day, { target: { value: "2027-02-01" } });
+    expect(onDate).toHaveBeenCalledWith("2027-02-01");
+    control({ type: "date", label: "At", time: true }, "2027-01-31T09:30");
+    expect(screen.getByLabelText<HTMLInputElement>("At").type).toBe(
+      "datetime-local",
+    );
+    const onSlide = control(
+      { type: "number", label: "Size", display: "slider", min: 0, max: 10 },
+      4,
+    );
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
+    expect(onSlide).toHaveBeenCalledWith(5);
+    const onChoose = control(
+      {
+        type: "select",
+        label: "Side",
+        display: "buttons",
+        options: [
+          { value: "left", label: "Left" },
+          { value: "right", label: "Right" },
+        ],
+      },
+      "left",
+    );
+    fireEvent.click(screen.getByText("Right"));
+    expect(onChoose).toHaveBeenCalledWith("right");
+  });
+
+  it.each([
+    ["Email", "email address", "a@b.co", "mailto:a@b.co"],
+    ["Phone", "phone number", "+886 2 1234", "tel:+88621234"],
+    ["Section", "section id", "contact", "#contact"],
+  ])(
+    "writes a link to an address of its kind: %s",
+    (kind, name, typed, href) => {
+      const onChange = control({ type: "link", label: "Go" }, { href: "/a" });
+      const type = screen.getByRole("combobox", { name: "Go type" });
+      fireEvent.keyDown(type, { key: "Enter" });
+      fireEvent.click(screen.getByRole("option", { name: kind }));
+      const input = screen.getByLabelText<HTMLInputElement>(`Go ${name}`);
+      expect(input.value).toBe("");
+      // Looked at, and left as it was.
+      fireEvent.blur(input);
+      expect(onChange).not.toHaveBeenCalled();
+      fireEvent.blur(input, { target: { value: typed } });
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ href }));
+    },
+  );
+});

@@ -195,6 +195,17 @@ export function findPreviewSelectionRestoreElement(
   // every plain element in the same section would resolve to the previously
   // selected sibling simply because it remains connected to the DOM.
   if (sourceLocationSelector) {
+    // Of several, the one nearest to what was selected: the same item of a
+    // list stays the selected one.
+    for (
+      let around = retainedElement?.isConnected ? retainedElement : null;
+      around && around !== root && root.contains(around);
+      around = around.parentElement
+    ) {
+      if (around.matches(sourceLocationSelector)) return around;
+      const near = around.querySelector<HTMLElement>(sourceLocationSelector);
+      if (near) return near;
+    }
     const match = root.querySelector<HTMLElement>(sourceLocationSelector);
     if (match) return match;
   }
@@ -921,7 +932,10 @@ function hasBoundDescendantField(element: HTMLElement): boolean {
   return false;
 }
 
-function previewEditableNodeLabel(element: HTMLElement): string {
+function previewEditableNodeLabel(
+  element: HTMLElement,
+  fieldPath = element.dataset.storefrontFieldPath ?? "",
+): string {
   // `Div#hero-content`, or `Div` when the element was never named: the tag says
   // what it is and the id says which one. Written this way round rather than
   // the id alone so one form covers both, and so a named element still reads
@@ -934,7 +948,6 @@ function previewEditableNodeLabel(element: HTMLElement): string {
   const authoredId = element.id.trim();
   const idSuffix =
     authoredId && authoredId.length <= 200 ? `#${authoredId}` : "";
-  const fieldPath = element.dataset.storefrontFieldPath ?? "";
   const rawLabel = element.tagName.toLowerCase();
   const label = rawLabel
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -952,11 +965,163 @@ function previewEditableNodeLabel(element: HTMLElement): string {
   }${idSuffix}`.slice(0, 200);
 }
 
-export function collectPreviewEditableNodes(root: {
-  querySelectorAll<T extends Element = Element>(
-    selectors: string,
-  ): NodeListOf<T>;
-}): PreviewEditableNode[] {
+/** A file's name as a person reads it: `level-select-page` and `PageHeader`. */
+function sourceFileLabel(path: string): string | null {
+  const parts = path.replace(/\.[^./]+$/, "").split("/");
+  const last = parts.at(-1);
+  const name = last === "index" ? parts.at(-2) : last;
+  const words = (name ?? "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[-_.\s]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1));
+  return words.length > 0 ? words.join(" ").slice(0, 200) : null;
+}
+
+/**
+ * What a row of a page without sections reads. The outermost element a
+ * component's file draws stands for that component; within it, and in the
+ * page's own files, an element is its tag as everywhere else.
+ */
+function pageElementLabel(element: HTMLElement, copies: number): string {
+  const file = element.dataset.morphSourceFile;
+  const around = element.parentElement?.closest<HTMLElement>(
+    "[data-morph-source-file]",
+  )?.dataset.morphSourceFile;
+  const label =
+    (isThemeComponentSourcePath(file) && file && file !== around
+      ? sourceFileLabel(file)
+      : null) ?? previewEditableNodeLabel(element, "");
+  return copies > 1 ? `${label} ×${copies}`.slice(0, 200) : label;
+}
+
+/** What lists a page without sections needs to know of it. */
+export type PreviewPageStructure = Readonly<{
+  routePath: string | null;
+  /** The copy of a repeated element the selection is in is the one listed. */
+  selected?: Element | null;
+  /**
+   * The places in the source that drew an element, the same for each item of
+   * one list. Without it, what every copy holds is listed under one row.
+   */
+  drawnBy?: (element: Element) => string;
+  /** Filled with the copies whose contents are not listed. */
+  unlisted?: Set<Element>;
+}>;
+
+/**
+ * The copies of a list's item that are left out: one is listed with what is
+ * in it, as each may hold something else.
+ */
+function unlistedCopies(
+  candidates: readonly HTMLElement[],
+  counts: ReadonlyMap<string, number>,
+  { selected, drawnBy, unlisted = new Set() }: PreviewPageStructure,
+): { unlisted: Set<Element>; listed: ReadonlySet<Element> } {
+  unlisted.clear();
+  const listed = new Set<Element>();
+  if (!drawnBy) return { unlisted, listed };
+  const keys = new Map<Element, string>();
+  const copies = new Map<string, HTMLElement[]>();
+  for (const candidate of candidates) {
+    const at = candidate.dataset.morphLoc ?? "";
+    if ((counts.get(at) ?? 0) < 2) continue;
+    const drawn = drawnBy(candidate);
+    if (!drawn) continue;
+    const key = `${at}\n${drawn}`;
+    keys.set(candidate, key);
+    const held = copies.get(key);
+    if (held) held.push(candidate);
+    else copies.set(key, [candidate]);
+  }
+  // One line of code is one row, also where it draws two lists.
+  const lists = new Map<string, HTMLElement[]>();
+  for (const held of copies.values()) {
+    if (held.length < 2) continue;
+    const at = held[0]!.dataset.morphLoc!;
+    lists.set(at, [...(lists.get(at) ?? []), ...held]);
+  }
+  const chosen = new Map<string, HTMLElement>();
+  for (const candidate of candidates) {
+    const around =
+      candidate.parentElement?.closest<HTMLElement>("[data-morph-loc]");
+    const key = keys.get(candidate);
+    if (around && unlisted.has(around)) {
+      unlisted.add(candidate);
+      continue;
+    }
+    if (!key || copies.get(key)!.length < 2) continue;
+    const at = candidate.dataset.morphLoc!;
+    let choice = chosen.get(at);
+    if (!choice) {
+      choice =
+        (selected && lists.get(at)!.find((copy) => copy.contains(selected))) ||
+        candidate;
+      chosen.set(at, choice);
+      listed.add(choice);
+    }
+    // A component inside itself is not another item of the list.
+    if (choice !== candidate && !choice.contains(candidate)) {
+      unlisted.add(candidate);
+    }
+  }
+  return { unlisted, listed };
+}
+
+const sourceAround = (element: Element): string =>
+  element.parentElement?.closest<HTMLElement>("[data-morph-loc]")?.dataset
+    .morphLoc ?? "";
+
+/**
+ * One piece of code may be drawn inside elements of different code: the same
+ * lines in a link and in a button. It has one row, in the element the
+ * selection is in, or else the nearest to it; without one, in the first.
+ */
+function chosenHolders(
+  candidates: readonly HTMLElement[],
+  counts: ReadonlyMap<string, number>,
+  unlisted: ReadonlySet<Element>,
+  selected: Element | null | undefined,
+): ReadonlyMap<string, HTMLElement> {
+  const held = new Map<string, HTMLElement[]>();
+  for (const candidate of candidates) {
+    const at = candidate.dataset.morphLoc ?? "";
+    if ((counts.get(at) ?? 0) < 2 || unlisted.has(candidate)) continue;
+    const copies = held.get(at);
+    if (copies) copies.push(candidate);
+    else held.set(at, [candidate]);
+  }
+  const chosen = new Map<string, HTMLElement>();
+  for (const [at, copies] of held) {
+    if (new Set(copies.map(sourceAround)).size < 2) continue;
+    let choice: HTMLElement | undefined;
+    for (
+      let around = selected;
+      around && !choice;
+      around = around.parentElement
+    ) {
+      choice = copies.find((copy) => around!.contains(copy));
+    }
+    choice ??= copies[0]!;
+    // Of a component inside itself, the outer one.
+    chosen.set(at, copies.find((copy) => copy.contains(choice!))!);
+  }
+  return chosen;
+}
+
+export function collectPreviewEditableNodes(
+  root: {
+    querySelectorAll<T extends Element = Element>(
+      selectors: string,
+    ): NodeListOf<T>;
+  },
+  /**
+   * The route the editor asked for, once this document shows it: the id a
+   * click outside every section is reported under (`resolvePageStandIn`), and
+   * so the one a page without sections lists its elements under.
+   */
+  page?: PreviewPageStructure,
+): PreviewEditableNode[] {
   const nodes: PreviewEditableNode[] = [];
   const nodeIds = new Set<string>();
   // An HTML id is only an identity while it is the document's. The same
@@ -973,8 +1138,10 @@ export function collectPreviewEditableNodes(root: {
     PREVIEW_SECTION_ROOT_SELECTOR,
   );
 
+  let hasSection = false;
   for (const section of sections) {
     if (!isPreviewSectionRoot(section)) continue;
+    hasSection = true;
     // Listed nowhere a click could not reach either.
     if (isInHiddenPreviewSection(section)) continue;
     // Components nest by nature, so a nested component root stays its own
@@ -996,6 +1163,36 @@ export function collectPreviewEditableNodes(root: {
         closestPreviewSectionRoot(candidate) === section &&
         !candidate.matches(PREVIEW_ROW_WRAPPER_SELECTOR),
     );
+    if (!collect(sectionId, section, candidates)) return nodes;
+  }
+
+  // An imported site draws its pages from its own components and has no
+  // section to list. What it drew is on the canvas and can be selected there
+  // under the page's route; the tree lists the same elements under it.
+  const routePath = page?.routePath;
+  if (
+    !hasSection &&
+    routePath?.startsWith("/") &&
+    routePath.length <= 100 &&
+    !previewSourceSelection()
+  ) {
+    collect(
+      routePath,
+      null,
+      Array.from(
+        root.querySelectorAll<HTMLElement>("[data-morph-loc]"),
+      ).filter(isPageSourceElement),
+    );
+  }
+
+  return nodes;
+
+  /** Adds what one section, or the page itself, offers; false once full. */
+  function collect(
+    sectionId: string,
+    section: HTMLElement | null,
+    candidates: readonly HTMLElement[],
+  ): boolean {
     const morphNodeCounts = new Map<string, number>();
     const fieldKeyCounts = new Map<string, number>();
     const sourceLocationCounts = new Map<string, number>();
@@ -1020,16 +1217,64 @@ export function collectPreviewEditableNodes(root: {
       }
     }
 
+    const { unlisted, listed } = section
+      ? { unlisted: new Set<Element>(), listed: new Set<Element>() }
+      : unlistedCopies(candidates, sourceLocationCounts, page!);
+    const chosen = section
+      ? new Map<string, HTMLElement>()
+      : chosenHolders(
+          candidates,
+          sourceLocationCounts,
+          unlisted,
+          page!.selected,
+        );
     const elementNodeIds = new Map<HTMLElement, string>();
+    /** What is listed elsewhere, by the one that is listed for it. */
+    const listedAs = new Map<Element, HTMLElement>();
     for (const candidate of candidates) {
-      if (nodes.length >= 500) return nodes;
-      const nodeId = candidate.dataset.morphNode;
-      const binding = previewFieldBinding(candidate);
+      if (nodes.length >= 500) return false;
+      if (unlisted.has(candidate)) continue;
+      let left = listedAs.size > 0 ? candidate.parentElement : null;
+      while (left && !listedAs.has(left)) left = left.parentElement;
+      if (
+        left &&
+        listedAs
+          .get(left)!
+          .querySelector(
+            `[data-morph-loc="${CSS.escape(candidate.dataset.morphLoc ?? "")}"]`,
+          )
+      ) {
+        // Inside that one it is listed too.
+        unlisted.add(candidate);
+        continue;
+      }
+      const choice = chosen.get(candidate.dataset.morphLoc ?? "");
+      if (
+        choice &&
+        choice !== candidate &&
+        sourceAround(choice) !== sourceAround(candidate)
+      ) {
+        unlisted.add(candidate);
+        // Before the row there is; after it, what it holds is inside that one.
+        if (
+          candidate.compareDocumentPosition(choice) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ) {
+          listedAs.set(candidate, choice);
+          continue;
+        }
+      }
+      // Outside every section an element is only where its source puts it, as
+      // a click on it reports (`pageElement`): no field and no marker.
+      const nodeId = section ? candidate.dataset.morphNode : undefined;
+      const binding = section ? previewFieldBinding(candidate) : null;
       const fieldPath = binding?.fieldPath ?? undefined;
       const fieldKey = binding?.fieldKey ?? undefined;
-      const elementKey = candidate.dataset.morphElement;
-      const itemId = candidate.closest<HTMLElement>("[data-storefront-item-id]")
-        ?.dataset.storefrontItemId;
+      const elementKey = section ? candidate.dataset.morphElement : undefined;
+      const itemId = section
+        ? candidate.closest<HTMLElement>("[data-storefront-item-id]")?.dataset
+            .storefrontItemId
+        : undefined;
       const htmlId = candidate.id.trim();
       if (
         (nodeId?.length ?? 0) > 200 ||
@@ -1052,12 +1297,27 @@ export function collectPreviewEditableNodes(root: {
         !fieldPath &&
         !hasUniqueNodeId &&
         !hasUniqueFieldKey &&
-        !hasUniqueSourceLocation
+        !hasUniqueSourceLocation &&
+        section
       ) {
         continue;
       }
 
-      const hasUniqueHtmlId = Boolean(htmlId) && htmlIdCounts.get(htmlId) === 1;
+      // One line of the page's code that draws many elements is one row: a
+      // change to it changes them all.
+      const total = section
+        ? 1
+        : (sourceLocationCounts.get(sourceLocation ?? "") ?? 1);
+      // Inside the one item listed, only those in that item are counted.
+      let item = total > 1 ? candidate.parentElement : null;
+      while (item && !listed.has(item)) item = item.parentElement;
+      const copies = item
+        ? item.querySelectorAll(
+            `[data-morph-loc="${CSS.escape(sourceLocation ?? "")}"]`,
+          ).length
+        : total;
+      const hasUniqueHtmlId =
+        total === 1 && Boolean(htmlId) && htmlIdCounts.get(htmlId) === 1;
       // An id the author wrote, ahead of everything the platform derived: it
       // is the one identity that survives an edit above the element, which a
       // source position does not. A row inside a repeated field keeps its
@@ -1075,7 +1335,12 @@ export function collectPreviewEditableNodes(root: {
                 ? `field:${fieldKey}`
                 : `loc:${sourceLocation}`;
       const id = `${sectionId}:${identity}`;
-      if (id.length > 500 || nodeIds.has(id)) continue;
+      if (id.length > 500) continue;
+      if (nodeIds.has(id)) {
+        // What only a later copy holds is still inside that one row.
+        if (!section) elementNodeIds.set(candidate, id);
+        continue;
+      }
 
       let parentElement = candidate.parentElement;
       let parentId: string | null = null;
@@ -1087,6 +1352,14 @@ export function collectPreviewEditableNodes(root: {
         }
         parentElement = parentElement.parentElement;
       }
+
+      // Counted where the repeating starts, not again on all it holds.
+      const copiesAround = item
+        ? 1
+        : (sourceLocationCounts.get(
+            candidate.parentElement?.closest<HTMLElement>("[data-morph-loc]")
+              ?.dataset.morphLoc ?? "",
+          ) ?? 1);
 
       const target: PreviewSelectionRestoreTarget = {
         sectionId,
@@ -1112,7 +1385,9 @@ export function collectPreviewEditableNodes(root: {
         id,
         parentId,
         sectionId,
-        label: previewEditableNodeLabel(candidate),
+        label: section
+          ? previewEditableNodeLabel(candidate)
+          : pageElementLabel(candidate, copies > copiesAround ? copies : 1),
         kind,
         tagName: candidate.tagName.toLowerCase().slice(0, 32),
         htmlId: htmlId || undefined,
@@ -1124,9 +1399,8 @@ export function collectPreviewEditableNodes(root: {
       nodeIds.add(id);
       elementNodeIds.set(candidate, id);
     }
+    return true;
   }
-
-  return nodes;
 }
 
 export function collectEditableDescendantFields(
@@ -1400,6 +1674,23 @@ function isThemeComponentSourcePath(path: string | undefined): boolean {
   );
 }
 
+function isPageSourceLocation(location: string | null | undefined): boolean {
+  return /^src\/(?!morph\/).+\.[jt]sx:\d+:\d+$/.test(location ?? "");
+}
+
+/** Whether `pageElement` takes this element, and an author sees it. */
+function isPageSourceElement(element: HTMLElement): boolean {
+  return (
+    !/^(?:html|head|body|script|style|link|meta|title|template)$/i.test(
+      element.tagName,
+    ) &&
+    isPageSourceLocation(element.dataset.morphLoc) &&
+    // A drawing is one element (`clickedElement`), not each of its shapes.
+    !element.parentElement?.closest("svg") &&
+    !element.closest("head")
+  );
+}
+
 /**
  * An element outside every section as the page's own: where it stands in the
  * Theme's source, and no field. The document's own elements are not one, nor
@@ -1407,9 +1698,7 @@ function isThemeComponentSourcePath(path: string | undefined): boolean {
  */
 function pageElement(item: SelectableInfo): SelectableInfo | null {
   if (/^(?:html|head|body)$/i.test(item.element.tagName)) return null;
-  if (!/^src\/(?!morph\/).+\.[jt]sx:\d+:\d+$/.test(item.sourceLocation ?? "")) {
-    return null;
-  }
+  if (!isPageSourceLocation(item.sourceLocation)) return null;
   return {
     ...item,
     elementKey: null,
@@ -1468,14 +1757,17 @@ export function resolvePageStandIn(
   const component = item.element.closest<HTMLElement>(
     "[data-morph-source-file]",
   );
-  const named =
+  const isField =
     item.descendantFields.length === 0 &&
     previewFieldBinding(item.element) &&
     item.fieldKey &&
     item.fieldPath &&
-    isThemeComponentSourcePath(component?.dataset.morphSourceFile)
-      ? item
-      : pageElement(item);
+    isThemeComponentSourcePath(component?.dataset.morphSourceFile);
+  // A row is an entry of a list a section stores; no section is around it.
+  const isRow = /\.\d+(?:\.|$)/.test(item.fieldPath ?? "");
+  const named = isField
+    ? ((isRow && pageElement(item)) || item)
+    : pageElement(item);
   return named && { ...named, sectionId: routePath };
 }
 
@@ -1769,3 +2061,51 @@ const resolveSelectableElement = (
 
   return null;
 };
+
+const DISABLED_CONTROL_SELECTOR =
+  "button:disabled, input:disabled, select:disabled, textarea:disabled";
+
+/** Further than this between down and up is a drag, not a click. */
+const PRESS_MOVE_LIMIT = 5;
+
+/**
+ * Tells of a press on a disabled control, or on anything inside one.
+ *
+ * Browsers send no click for those, only the pointer going down and up, so an
+ * editor that waits for the click can highlight such an element but never
+ * select it. The control itself stays disabled: the site hears nothing of it.
+ */
+export function onDisabledControlPress(
+  target: Window | Document,
+  press: (event: PointerEvent) => void,
+): () => void {
+  let down: { control: Element; x: number; y: number } | null = null;
+  const controlAt = (event: PointerEvent) =>
+    event.target instanceof Element && event.button === 0
+      ? event.target.closest(DISABLED_CONTROL_SELECTOR)
+      : null;
+  const handleDown = (event: Event) => {
+    const { clientX: x, clientY: y } = event as PointerEvent;
+    const control = controlAt(event as PointerEvent);
+    down = control ? { control, x, y } : null;
+  };
+  const handleUp = (event: Event) => {
+    const pointer = event as PointerEvent;
+    const from = down;
+    down = null;
+    if (!from || controlAt(pointer) !== from.control) return;
+    const moved = Math.hypot(pointer.clientX - from.x, pointer.clientY - from.y);
+    if (moved <= PRESS_MOVE_LIMIT) press(pointer);
+  };
+  const handleCancel = () => {
+    down = null;
+  };
+  target.addEventListener("pointerdown", handleDown, true);
+  target.addEventListener("pointerup", handleUp, true);
+  target.addEventListener("pointercancel", handleCancel, true);
+  return () => {
+    target.removeEventListener("pointerdown", handleDown, true);
+    target.removeEventListener("pointerup", handleUp, true);
+    target.removeEventListener("pointercancel", handleCancel, true);
+  };
+}

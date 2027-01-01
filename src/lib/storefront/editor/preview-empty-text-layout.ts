@@ -13,6 +13,19 @@ const TEXT_SELECTION_KINDS = new Set<SelectionKind>([
   "code",
 ]);
 
+const TEXT_TAGS =
+  /^(?:h[1-6]|p|strong|small|em|b|i|label|blockquote|figcaption|button|a|li|dt|dd|th|td)$/;
+
+/** An element that says nothing now and, by its tag, is there for a text. */
+export function isEmptyTextElement(element: Element): boolean {
+  return (
+    (TEXT_TAGS.test(element.localName) ||
+      element.hasAttribute(PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE)) &&
+    element.childElementCount === 0 &&
+    !element.textContent?.trim()
+  );
+}
+
 type EmptyTextLineCandidate = Readonly<{
   kind: SelectionKind;
   content: string;

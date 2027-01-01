@@ -665,10 +665,13 @@ test.describe("the editor on a preview page running an older bridge", () => {
       await expect(viewport).toHaveAttribute("data-viewport-mode", "canvas");
       const live = await previewFrameObject(page);
       const timeOrigin = await live.evaluate(() => performance.timeOrigin);
+      const sizeMenu = page.getByRole("button", { name: /^Preview size/ });
+      await sizeMenu.click();
       await page.getByRole("button",{name:"Device",exact:true}).click();
       await expect(viewport).toHaveAttribute("data-viewport-mode","device");
       await page.getByRole("button",{name:"Canvas",exact:true}).click();
       await expect(viewport).toHaveAttribute("data-viewport-mode","canvas");
+      await sizeMenu.click();
       expect(await live.evaluate(()=>performance.timeOrigin)).toBe(timeOrigin);
       // An ordinary CSS viewport unit must never grow the real viewport.
       const baseline=await live.evaluate(()=>innerHeight);

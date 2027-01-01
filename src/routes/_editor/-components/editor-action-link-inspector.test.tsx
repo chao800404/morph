@@ -508,6 +508,14 @@ export default function Hero({ actionLabel = "Go", actionHref = "/products" }) {
   });
 });
 
+/** Opens the select that says what the link leads to, and takes another. */
+function chooseLinkKind(label: string, now: string, next: string) {
+  const kind = screen.getByRole("combobox", { name: `${label} type` });
+  expect(kind.textContent).toBe(now);
+  fireEvent.keyDown(kind, { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name: next }));
+}
+
 describe("unified action fields", () => {
   it("uses the shared destination mode control for a scalar shared-component link", () => {
     const { onPropsChange } = renderInspector(
@@ -517,8 +525,7 @@ describe("unified action fields", () => {
          return <ThemeLink link={actionHref}>{actionLabel}</ThemeLink>;
        }`,
     );
-    expect(screen.getByText("This store")).toBeTruthy();
-    fireEvent.click(screen.getByText("External URL"));
+    chooseLinkKind("Action Button", "This store", "External URL");
     fireEvent.blur(
       screen.getByRole("textbox", { name: "Action Button path or URL" }),
       {
@@ -592,7 +599,7 @@ describe("unified action fields", () => {
     fireEvent.blur(label);
     expect(onPropsChange).toHaveBeenCalledTimes(1);
     expect(screen.queryByDisplayValue("/obsolete")).toBeNull();
-    fireEvent.click(screen.getByText("External URL"));
+    chooseLinkKind("Action link", "This store", "External URL");
     fireEvent.blur(
       screen.getByRole("textbox", { name: "Action link path or URL" }),
       { target: { value: "https://example.com" } },

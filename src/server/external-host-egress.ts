@@ -52,6 +52,13 @@ export function resetExternalHostEgress() {
   for (const kept of [approvals, addresses, asked, sites]) kept.clear();
 }
 
+/**
+ * workerd answers with the aliases it followed as well ("site.cdn.net."),
+ * which are not addresses. Only a plain name is left out: anything else
+ * stays, and is refused if it is no public address.
+ */
+const ALIAS = /^(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*\.?$/i;
+
 async function addressesOf(hostname: string): Promise<readonly string[]> {
   const known = addresses.get(hostname);
   if (known) return known;
@@ -60,9 +67,9 @@ async function addressesOf(hostname: string): Promise<readonly string[]> {
     resolve4(hostname),
     resolve6(hostname),
   ]);
-  const all = found.flatMap((one) =>
-    one.status === "fulfilled" ? one.value : [],
-  );
+  const all = found
+    .flatMap((one) => (one.status === "fulfilled" ? one.value : []))
+    .filter((address) => !ALIAS.test(address));
   return all.length > 0 ? addresses.set(hostname, all, ADDRESSES_MS) : all;
 }
 

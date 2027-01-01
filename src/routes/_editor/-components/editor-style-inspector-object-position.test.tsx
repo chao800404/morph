@@ -108,6 +108,44 @@ export default function Gallery({ items = [{ id: "row-1", image: { src: "/defaul
 describe("the object position control's refusals", () => {
   afterEach(() => cleanup());
 
+  it("does not ask to select an image again whose position no field holds", () => {
+    const source =
+      'export default function Logo() {\n  return <img src="/logo.png" />;\n}';
+    render(
+      <EditorStyleInspector
+        view="styles"
+        selectionSourceCurrent={false}
+        onPropsChange={vi.fn()}
+        onUpdateThemeFileStyle={vi.fn()}
+        section={{
+          id: "/",
+          type: "/",
+          componentRef: PATH,
+          enabled: true,
+          props: {},
+        }}
+        themeFiles={[file(source)]}
+        selection={
+          {
+            sectionId: "/",
+            kind: "image",
+            sourceFilePath: PATH,
+            sourceLocation: locationOf(source),
+            descendantFields: [],
+            tagName: "img",
+            className: "",
+            isSection: false,
+          } as never
+        }
+      />,
+    );
+    const note = document.querySelector(
+      '[data-inspector-note="object-position"]',
+    )?.textContent;
+    expect(note).toContain("You can change it in Code.");
+    expect(note).not.toContain("Select it again");
+  });
+
   it("does not write a row the Document does not store yet", () => {
     // The canvas shows the component's own default row, id and all; writing
     // one field of it would store a list holding only that row.

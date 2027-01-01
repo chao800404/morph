@@ -1,3 +1,4 @@
+import { focusWithinRing } from "@/components/ui/field-control";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -40,7 +41,10 @@ interface OptionValuesFieldProps {
   choices?: OptionValueChoice[];
   selectedIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
-  /** Refuses further picks once this many are selected. */
+  /**
+   * Refuses further picks once this many are selected. With 1, a pick takes
+   * the place of the last one and closes the list.
+   */
   maxSelected?: number;
   searchPlaceholder?: string;
   emptyMessage?: string;
@@ -145,7 +149,17 @@ const ChoiceValues = ({
     onSelectionChange?.(next);
   };
 
-  const atLimit = maxSelected !== undefined && selected.length >= maxSelected;
+  const single = maxSelected === 1;
+  const atLimit =
+    !single && maxSelected !== undefined && selected.length >= maxSelected;
+  const replace = (id: string) => {
+    commit([id]);
+    setOpen(false);
+    if (search) {
+      setSearch("");
+      onSearchChange?.("");
+    }
+  };
 
   // Selection order follows `choices`, so the chips and anything derived from
   // them stay in the order the source defines rather than click order.
@@ -211,7 +225,7 @@ const ChoiceValues = ({
             className={cn(
               inputVariants({ variant: "card", size: "md" }),
               "h-auto min-h-9 cursor-pointer flex-wrap items-center gap-2 py-2",
-              "focus:border-ring focus:ring-ring/50 focus:ring-[3px] focus:outline-none",
+              "focus:outline-solid focus:outline-1 focus:-outline-offset-1 focus:outline-ring focus:ring-ring-halo focus:ring-[3px]",
             )}
           >
             <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -268,6 +282,7 @@ const ChoiceValues = ({
                   <CommandItem
                     value={typed}
                     onSelect={() => {
+                      if (single) return replace(typed);
                       commit([...selected, typed]);
                       setSearch("");
                     }}
@@ -283,7 +298,11 @@ const ChoiceValues = ({
                       key={choice.id}
                       value={choice.value}
                       // Staying open lets several be picked in one pass.
-                      onSelect={() => toggle(choice.id, !checked)}
+                      onSelect={() =>
+                        single && !checked
+                          ? replace(choice.id)
+                          : toggle(choice.id, !checked)
+                      }
                       disabled={!checked && atLimit}
                     >
                       <Checkbox
@@ -378,7 +397,7 @@ const FreeformValues = ({
           className={cn(
             inputVariants({ variant: "card", size: "md" }),
             "h-auto min-h-9 flex-wrap gap-2 py-2",
-            "focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]",
+            focusWithinRing,
           )}
         >
           {values.map((item, idx) => (

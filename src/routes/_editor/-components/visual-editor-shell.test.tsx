@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
-import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import type {
   PreviewEditableNode,
   PreviewSelectionRestoreTarget,
@@ -10,6 +9,7 @@ import type {
 import {
   createEditorSelectionDescriptor,
   EditorCodeModeSurface,
+  useIdleCodePreload,
   EditorControls,
   EditorModeSurface,
 } from "./visual-editor-shell";
@@ -91,21 +91,10 @@ describe("EditorControls", () => {
       },
       templates: [{ id: "index-1", type: "index", name: "Home" }],
     } as unknown as StorefrontThemeEditorDTO;
-    const search = {
-      template: "index",
-      templateId: "index-1",
-      viewport: "desktop",
-    } as StorefrontThemeEditorSearch;
-
     render(
       <QueryClientProvider client={client}>
         <EditorControls
           context={context}
-          search={search}
-          onSearchChange={vi.fn()}
-          onRouteIntent={vi.fn()}
-          onPrefetchRoute={vi.fn()}
-          themeRoutes={[]}
           isSelectionMode={false}
           onSelectionModeChange={vi.fn()}
           spacingOverlayMode="off"
@@ -114,7 +103,7 @@ describe("EditorControls", () => {
           onOpenPreviewTab={vi.fn()}
           isCommentMode={false}
           onCommentModeChange={vi.fn()}
-          onRefresh={vi.fn()}
+          zoom={<input aria-label="Canvas zoom percentage" />}
         />
       </QueryClientProvider>,
     );
@@ -133,6 +122,7 @@ describe("EditorControls", () => {
     expect(
       screen.getByRole("button", { name: "Open preview in new tab" }),
     ).toBeTruthy();
+    expect(screen.getByLabelText("Canvas zoom percentage")).toBeTruthy();
   });
 });
 
@@ -209,4 +199,27 @@ describe("createEditorSelectionDescriptor", () => {
       },
     );
   });
+});
+
+it("fetches Code mode's files once the preview is shown and nothing else runs", () => {
+  const idle: (() => void)[] = [];
+  const cancel = vi.fn();
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => idle.push(run));
+  vi.stubGlobal("cancelIdleCallback", cancel);
+  const preload = vi.fn();
+  function Host({ isReady }: { isReady: boolean }) {
+    useIdleCodePreload(isReady, preload);
+    return null;
+  }
+  const { rerender, unmount } = render(<Host isReady={false} />);
+  expect(idle).toHaveLength(0);
+  rerender(<Host isReady />);
+  rerender(<Host isReady />);
+  expect(idle).toHaveLength(1);
+  expect(preload).not.toHaveBeenCalled();
+  idle[0]!();
+  expect(preload).toHaveBeenCalledTimes(1);
+  unmount();
+  expect(cancel).toHaveBeenCalledWith(1);
+  vi.unstubAllGlobals();
 });

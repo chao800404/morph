@@ -134,8 +134,12 @@ export async function checkCanvasLab(page: Page) {
     await test.step(mode, async () => {
       if (
         (await outer.getAttribute("data-viewport-mode")) !== mode.toLowerCase()
-      )
+      ) {
+        const sizeMenu = page.getByRole("button", { name: /^Preview size/ });
+        await sizeMenu.click();
         await page.getByRole("button", { name: mode, exact: true }).click();
+        await sizeMenu.click();
+      }
       await expect(outer).toHaveAttribute(
         "data-viewport-mode",
         mode.toLowerCase(),

@@ -612,6 +612,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.sessionStorage.clear();
   vi.clearAllTimers();
   vi.useRealTimers();
 });

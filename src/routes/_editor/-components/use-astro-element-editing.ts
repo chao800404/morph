@@ -9,6 +9,7 @@ import { toast } from "sonner";
 
 import {
   astroElementsAsComponentMeta,
+  copyOfElement,
   editAstroElement,
   findAstroElement,
   importGraph,
@@ -25,9 +26,11 @@ import {
   appliedStyleSources,
   removeAppliedDeclaration,
 } from "@/lib/storefront/ast/applied-style-source";
+import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
 import { astroComponentLevels } from "@/lib/storefront/ast/component-fields";
 import {
   astroComputedTexts,
+  type ModuleCache,
   readsComponentProps,
   type AstroComponentUse,
   type ComputedText,
@@ -47,6 +50,12 @@ import {
 } from "./use-component-field-editing";
 import { useComputedTextEditing } from "./use-computed-text-editing";
 import type { PreviewSelectionReport } from "./use-preview-selection";
+import {
+  isSameElement,
+  useSelectionContents,
+  type AstroContents,
+} from "./use-selection-contents";
+import { itemOrigins, itemUsePath, useSourceItems } from "./use-source-items";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
@@ -56,8 +65,15 @@ export type AstroSourceCommit = Readonly<{
   before: string;
   after: string;
   label: string;
+  /** What the other files of the same edit are written with. */
+  group?: object;
   /** The canvas already shows it, so the frame need not draw the page again. */
   shown: boolean;
+  /** The text written, where the source was read for its place. */
+  text?: string;
+  /** The text that stood there, and where in `before`. */
+  replaced?: string;
+  start?: number;
 }>;
 
 type Selected = Readonly<{
@@ -93,6 +109,7 @@ const descriptorOf = (
   sectionComputed: message.sectionComputedStyle,
   inspectorOverride: null,
   ownText: message.ownText ?? null,
+  contents: message.contents,
 });
 
 /** Files of one page read for what they give a component. */
@@ -108,6 +125,13 @@ const offsetOf = (source: string, key: string): number => {
   }
   return offset + column! - 1;
 };
+
+type ElementsRead = Readonly<{
+  elements: readonly AstroElement[] | null;
+}>;
+
+const readElementsOf = (results: UseQueryResult<ElementsRead>[]) =>
+  results.map(({ data }) => data?.elements ?? null);
 
 type UsesRead = Readonly<{ path: string; uses: AstroComponentUse[] }>;
 
@@ -287,6 +311,7 @@ export function useAstroElementEditing(input: {
               parentComputed: message.parentComputedStyle,
               sectionComputed: message.sectionComputedStyle,
               ownText: message.ownText ?? null,
+              contents: message.contents,
             },
             styleRevision: message.styleRevision,
             styleRules: message.styleRules ?? null,
@@ -392,7 +417,9 @@ export function useAstroElementEditing(input: {
           ? "Delete"
           : edit.type === "move"
             ? "Move"
-            : edit.type === "text"
+            : edit.type === "duplicate"
+            ? "Duplicate"
+            : edit.type === "text" || edit.type === "content"
               ? "Text ·"
               : edit.name === "class" || edit.name === "style"
                 ? "Style ·"
@@ -578,6 +605,7 @@ export function useAstroElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const selectedPath = selected?.filePath;
+  const language = selected?.descriptor.language;
   const selectedKey = selected?.key;
   // A text given as a prop is written where the page's files use the
   // component: those between the page and this one.
@@ -614,6 +642,8 @@ export function useAstroElementEditing(input: {
     computed: ComputedText[];
   } | null>(null);
   const elementId = selected ? `${selected.filePath}:${selected.key}` : "";
+  // What is read of the sources holds until one of them changes.
+  const modules = useMemo<ModuleCache>(() => new Map(), [files]);
   const computed = useMemo(() => {
     if (!selectedPath || !element?.expressions) return [];
     // An edit changed a file: what was read of it stays until it is read
@@ -632,12 +662,25 @@ export function useAstroElementEditing(input: {
       read: (from) => contents.get(from),
       uses: uses instanceof Map ? uses : undefined,
       shown,
+      paths: [...contents.keys()],
+      modules,
+      language,
     });
     if (uses !== "pending") {
       lastComputedRef.current = { element: elementId, computed: found };
     }
     return found;
-  }, [element, elementId, files, fromProps, selectedPath, shown, uses]);
+  }, [
+    element,
+    elementId,
+    files,
+    fromProps,
+    language,
+    modules,
+    selectedPath,
+    shown,
+    uses,
+  ]);
   const lastLevelsRef = useRef<{
     element: string;
     levels: ReturnType<typeof astroComponentLevels>;
@@ -707,6 +750,9 @@ export function useAstroElementEditing(input: {
               read: readSource,
               uses: used,
               shown,
+              paths: files.map(({ path }) => path),
+              modules: new Map(),
+              language,
             }),
           ),
         });
@@ -720,6 +766,203 @@ export function useAstroElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
     pictures: input.pictures,
   });
+  // The files what is inside the selection is written in, and those that say
+  // what their components are given.
+  const contents = selected?.descriptor.contents;
+  const contentPaths = useMemo(
+    () => [
+      ...new Set(
+        (contents ?? []).flatMap(({ at }) => {
+          const path = at.replace(/:\d+:\d+$/, "");
+          return path.endsWith(".astro") ? [path] : [];
+        }),
+      ),
+    ],
+    [contents],
+  );
+  const contentSources = useMemo(
+    () =>
+      contentPaths.flatMap((path) => {
+        const text = files.find((file) => file.path === path)?.content;
+        return text === undefined ? [] : [{ path, source: text }];
+      }),
+    [contentPaths, files],
+  );
+  const contentElements = useQueries({
+    queries: contentSources.map(({ path, source: text }) =>
+      queryFor(path, text),
+    ),
+    combine: readElementsOf,
+  });
+  const contentUsers = useMemo(() => {
+    if (!pagePath || contentPaths.length === 0) return [];
+    const graph = importGraph(files);
+    const between = [...graph.closure(pagePath)].filter((path) => {
+      if (!path.endsWith(".astro")) return false;
+      const reached = graph.closure(path);
+      return contentPaths.some((held) => held !== path && reached.has(held));
+    });
+    if (between.length > MAX_USERS) return null;
+    return between.map((path) => ({ path, source: graph.byPath.get(path)! }));
+  }, [contentPaths, files, pagePath]);
+  const contentUses = useQueries({
+    queries: (contentUsers ?? []).map(({ path, source: text }) =>
+      storefrontThemeQueries.astroUses(storefrontId, themeId, path, text),
+    ),
+    combine: readUses,
+  });
+  const onEditContent = useCallback<AstroContents["onEdit"]>(
+    (path, key, shownElement, edit) => {
+      const before = inputRef.current.readSource(path);
+      const hash = before === undefined ? "" : astroPreviewSourceHash(before);
+      const held = heldElements(path, hash);
+      if (before === undefined || !held) {
+        toast.info("Reading this file. Try again in a moment.");
+        return;
+      }
+      const result = isSameElement(
+        shownElement,
+        findAstroElement(held, key),
+        edit,
+      )
+        ? editAstroElement(before, held, key, edit)
+        : null;
+      if (!result?.ok) {
+        toast.warning("This content has changed. Select it again.");
+        return;
+      }
+      if (result.source === before) return;
+      if (result.elements) {
+        const { elements: next } = result;
+        const nextHash = astroPreviewSourceHash(result.source);
+        queryClient.setQueryData(
+          storefrontThemeQueries.astroElementsKey(
+            storefrontId,
+            themeId,
+            path,
+            nextHash,
+          ),
+          { elements: [...next], unavailable: null },
+        );
+        successorsRef.current.set(`${path}:${hash}`, nextHash);
+        // The selection may stand below it in the same file.
+        setSelected((current) => {
+          if (current?.filePath !== path) return current;
+          const index = held.findIndex((entry) => entry.key === current.key);
+          const moved = next[index]?.key;
+          return !moved || moved === current.key
+            ? current
+            : {
+                ...current,
+                key: moved,
+                descriptor: {
+                  ...current.descriptor,
+                  sourceLocation: `${path}:${moved}`,
+                },
+              };
+        });
+      }
+      inputRef.current.commit({
+        path,
+        before,
+        after: result.source,
+        label: `${edit.type === "attribute" ? edit.name : "Text"} · <${shownElement.tag}>`,
+        shown: false,
+      });
+    },
+    [heldElements, queryClient, storefrontId, themeId],
+  );
+  const astroContents = useMemo<AstroContents>(
+    () => ({
+      keyOf: ({ at, version }) =>
+        version ? followed(at.replace(/:\d+:\d+$/, ""), at, version) : null,
+      elementsOf: (path) =>
+        contentElements[
+          contentSources.findIndex((entry) => entry.path === path)
+        ] ?? null,
+      uses:
+        contentUsers && contentUses instanceof Map ? contentUses : undefined,
+      onEdit: onEditContent,
+    }),
+    [
+      contentElements,
+      contentSources,
+      contentUsers,
+      contentUses,
+      followed,
+      onEditContent,
+    ],
+  );
+  const contentEntries = useSelectionContents({
+    contents,
+    language,
+    files,
+    readSource: input.readSource,
+    commit: input.commit,
+    onOpenInCode: input.onOpenInCode,
+    astro: astroContents,
+  });
+  const origins = useMemo(
+    () => itemOrigins(element, selectedPath, computed, contentEntries),
+    [computed, contentEntries, element, selectedPath],
+  );
+  const usePath = itemUsePath(origins, selectedPath);
+  const useSource = usePath
+    ? files.find((file) => file.path === usePath)?.content
+    : undefined;
+  const useElements =
+    useQuery({
+      ...queryFor(usePath ?? "", useSource ?? ""),
+      enabled: usePath !== null && useSource !== undefined,
+    }).data?.elements ?? null;
+  const itemElementsOf = useCallback(
+    (path: string): readonly AstroElement[] | null => {
+      if (path === selectedPath) return elements;
+      if (path === usePath) return useElements;
+      const text = path.endsWith(".astro")
+        ? undefined
+        : inputRef.current.readSource(path);
+      return text === undefined ? null : readComponentElements(text);
+    },
+    [elements, selectedPath, useElements, usePath],
+  );
+  const items = useSourceItems({
+    path: selectedPath,
+    key: selectedKey,
+    origins,
+    uses: astroContents.uses,
+    language,
+    files,
+    elementsOf: itemElementsOf,
+    readSource: input.readSource,
+    commit: input.commit,
+    onMoved: (path, key) => {
+      if (key === null) {
+        clear();
+        inputRef.current.onDeselected();
+        return;
+      }
+      setSelected((held) =>
+        held?.filePath === path
+          ? {
+              ...held,
+              key,
+              descriptor: {
+                ...held.descriptor,
+                sourceLocation: `${path}:${key}`,
+              },
+            }
+          : held,
+      );
+    },
+  });
+  const canDuplicate = useMemo(
+    () =>
+      element !== null &&
+      source !== undefined &&
+      copyOfElement(source, elements ?? [], element) !== null,
+    [element, elements, source],
+  );
   const inspector = useMemo<EditorAstroElement | null>(
     () =>
       selected
@@ -739,6 +982,9 @@ export function useAstroElementEditing(input: {
             onEditComputed,
             onOpenComputed,
             components,
+            contents: contentEntries,
+            items,
+            canDuplicate,
             onPreviewStyle: previewStyle,
             onUpdateStyle: updateStyle,
             onOpenInCode: openInCode,
@@ -747,8 +993,11 @@ export function useAstroElementEditing(input: {
     [
       appliedStyles,
       apply,
+      canDuplicate,
       components,
       computed,
+      contentEntries,
+      items,
       onEditComputed,
       onOpenComputed,
       element,

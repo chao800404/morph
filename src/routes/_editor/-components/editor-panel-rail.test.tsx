@@ -3,6 +3,32 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { EditorPanelRail } from "./editor-panel-rail";
 describe("editor rail", () => {
+  it("closes the panel with the button of what it shows, and has no other for it", () => {
+    const toggle = vi.fn(),
+      select = vi.fn();
+    const rail = (expanded: boolean) => (
+      <EditorPanelRail
+        active="sections"
+        enabled
+        expanded={expanded}
+        onSelect={select}
+        onToggle={toggle}
+      />
+    );
+    const { rerender } = render(rail(true));
+    for (const button of screen.getAllByRole("button")) {
+      expect(button.hasAttribute("aria-pressed")).toBe(true);
+    }
+    const sections = screen.getByRole("button", { name: "Sections" });
+    expect(sections.title).toContain("Close Sections");
+    fireEvent.click(sections);
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(select).not.toHaveBeenCalled();
+    rerender(rail(false));
+    expect(sections.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(sections);
+    expect(select).toHaveBeenCalledWith("sections");
+  });
   it("ignores composing keys and editable contexts before dispatching panel actions", () => {
     const select = vi.fn(),
       toggle = vi.fn();
@@ -42,15 +68,6 @@ describe("editor rail", () => {
     expect(select).toHaveBeenCalledWith("pages");
   });
 });
-import { EditorPagesSearch } from "./editor-pages-search";
-it("opens the page path outside the sidebar and ignores IME shortcuts", () => {
-  render(<EditorPagesSearch routes={[]} currentPath="/process" />);
-  fireEvent.keyDown(document, { key: "k", ctrlKey: true, isComposing: true });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /Switch page.*process/ }));
-  expect(screen.getByRole("dialog")).toBeTruthy();
-});
-
 it("requires fresh confirmation when switching pages even on return", () => {
   const view = (path: string) => (
     <EditorAgentSidebar path={path} selection={null} />

@@ -43,6 +43,7 @@ function SelectTrigger({
       className={cn(
         fieldControlVariants({ variant }),
         fieldControlDensity.control,
+        "data-[state=open]:outline-solid data-[state=open]:outline-1 data-[state=open]:-outline-offset-1 data-[state=open]:outline-ring",
         "flex w-full items-center justify-between gap-2 text-sm whitespace-nowrap",
         "data-[placeholder]:text-muted-foreground [&_svg:not([class*='text-'])]:text-muted-foreground",
         "data-[size=default]:h-9 data-[size=sm]:h-8",

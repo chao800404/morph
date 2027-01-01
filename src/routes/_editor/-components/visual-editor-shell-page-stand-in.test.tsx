@@ -546,10 +546,72 @@ describe("an element of the page's own source", () => {
     expect(field("Text")?.value).toBe("New <text>");
   });
 
+  const posted = (type: string) =>
+    vi
+      .mocked(postEditorToPreviewMessage)
+      .mock.calls.map(([, message]) => message)
+      .filter((message) => message.type === type);
+  const askText = async (
+    liveFrame: Awaited<ReturnType<typeof open>>["liveFrame"],
+    text: string | null,
+    requestId = 1,
+  ) => {
+    fromFrame(liveFrame, {
+      type: "morph:storefront-preview-request-source-text",
+      requestId,
+      text,
+    });
+    await wait(30);
+  };
+
+  it("is typed over on the canvas, written where its text is", async () => {
+    const { liveFrame, since } = await open("main > p");
+    await askText(liveFrame, "Own text", 7);
+    expect(posted("morph:storefront-preview-begin-source-text")).toEqual([
+      { type: "morph:storefront-preview-begin-source-text", requestId: 7 },
+    ]);
+    const typed = {
+      type: "morph:storefront-preview-commit-source-text",
+      requestId: 7,
+      value: "Typed here",
+    };
+    fromFrame(liveFrame, { ...typed, requestId: 6 });
+    fromFrame(liveFrame, typed);
+    // Said twice, it is one edit.
+    fromFrame(liveFrame, { ...typed, value: "Again" });
+    await wait(1800);
+    expect(savedFiles).toHaveLength(1);
+    expect(written()?.content).toBe(OWN.replace("Own text", "Typed here"));
+    noDocumentWrite(since);
+    expect(field("Text")?.value).toBe("Typed here");
+    expect(posted("morph:storefront-preview-restore-source-text")).toEqual([]);
+  });
+
+  it("is not opened for typing when the source does not say it", async () => {
+    const info = vi.spyOn(toast, "info").mockImplementation(() => "");
+    const { liveFrame } = await open("main > p");
+    await askText(liveFrame, "Something else");
+    await askText(liveFrame, null, 2);
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(posted("morph:storefront-preview-begin-source-text")).toEqual([]);
+    fromFrame(liveFrame, {
+      type: "morph:storefront-preview-commit-source-text",
+      requestId: 1,
+      value: "Forged",
+    });
+    await wait(600);
+    expect(savedFiles).toEqual([]);
+    info.mockRestore();
+  });
+
   it("shows a link's address beside its text", async () => {
     const { since } = await open("main > a");
     expect(field("Text")?.value).toBe("More");
-    await commit("Link", "/contact");
+    // No page is at this address: it is typed.
+    const kind = within(panel()).getByRole("combobox", { name: "Link type" });
+    fireEvent.keyDown(kind, { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "External URL" }));
+    await commit("Link path or URL", "/contact");
     expect(written()?.content).toBe(OWN.replace("/about", "/contact"));
     noDocumentWrite(since);
   });
@@ -653,5 +715,42 @@ describe("a forged page stand-in writes nothing", () => {
     expect(contentPosts(since)).toEqual([]);
     // Refused without a word about a section: there is none to speak of.
     expect(error).not.toHaveBeenCalled();
+  });
+});
+
+describe("the bar over the canvas selection", () => {
+  const press = (
+    liveFrame: ReturnType<typeof createLiveFrame>,
+    action: "comment" | "code",
+  ) =>
+    fromFrame(liveFrame, {
+      type: "morph:storefront-preview-selection-action",
+      action,
+      x: 100,
+      y: 80,
+    });
+
+  it("opens the code the selection is written in", async () => {
+    const { report } = await canvasReport(EXPLICIT, "h1");
+    const liveFrame = await editorWithFrame(EXPLICIT, "current");
+    fromFrame(liveFrame, report);
+    await wait(30);
+    const mode = (name: string) => screen.getByRole("button", { name }).className;
+    const [active, idle] = [mode("Design"), mode("Code")];
+    expect(active).not.toBe(idle);
+    press(liveFrame, "code");
+    await wait(30);
+    expect([mode("Design"), mode("Code")]).toEqual([idle, active]);
+  });
+
+  it("starts a comment where the selection is", async () => {
+    const { report } = await canvasReport(EXPLICIT, "h1");
+    const liveFrame = await editorWithFrame(EXPLICIT, "current");
+    fromFrame(liveFrame, report);
+    await wait(30);
+    press(liveFrame, "comment");
+    await wait(120);
+    expect(document.querySelector("[data-comment-pin]")).not.toBeNull();
+    expect(savedFiles).toEqual([]);
   });
 });

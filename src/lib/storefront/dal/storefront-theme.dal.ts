@@ -178,6 +178,7 @@ import {
   inArray,
   isNull,
   max,
+  ne,
   notInArray,
   or,
 } from "drizzle-orm";
@@ -528,6 +529,8 @@ async function readOwnedTheme(storefrontId: string, themeId: string) {
         eq(storefrontThemes.id, themeId),
         isNull(storefronts.deletedAt),
         isNull(storefrontThemes.deletedAt),
+        // Deleted in Settings: kept as a backup, and not to be worked on.
+        ne(storefrontThemes.status, "archived"),
       ),
     )
     .limit(1);
@@ -2276,6 +2279,15 @@ export const storefrontThemeDal = {
    * makes no revision and touches no template. Builds already made keep the
    * framework frozen into their own records.
    */
+  /** The framework the Theme records, null for none; null when it is gone. */
+  async readFramework(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{ framework: string | null } | null> {
+    const theme = await readOwnedTheme(storefrontId, themeId);
+    return theme ? { framework: theme.themeFramework } : null;
+  },
+
   async setFramework(input: {
     storefrontId: string;
     themeId: string;

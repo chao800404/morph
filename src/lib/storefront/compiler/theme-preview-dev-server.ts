@@ -215,6 +215,16 @@ export const THEME_PREVIEW_DEP_OPTIMIZE_INCLUDES: readonly string[] = [
 export const THEME_PREVIEW_HMR_FAILED_EVENT =
   "morph:storefront-preview-hmr-failed";
 
+/**
+ * Window event the preview's Vite client fires when a module that took an
+ * update cannot show it (`import.meta.hot.invalidate`), with what Vite's client
+ * would send its server. React Refresh does so for a file that exports a
+ * component beside anything else, and Vite answers by updating what imports
+ * it. The bridge asks the relay for that answer.
+ */
+export const THEME_PREVIEW_HMR_INVALIDATED_EVENT =
+  "morph:storefront-preview-hmr-invalidated";
+
 /** Lets the current document keep its editor channel across Vite's reload. */
 export const THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT =
   "morph:storefront-preview-before-hmr-reload";
@@ -288,9 +298,31 @@ export function previewHttpHmrPluginSource(): string {
   let affecting = 0;
   let environments = [];
   let publicDir = "";
+  // Vite's own answer to a module that cannot show its update. It is bound to
+  // the WebSocket no page here has, and is taken as Vite binds it.
+  let invalidate = null;
   return {
   name: "morph-preview-http-hmr",
   enforce: "post",
+  configResolved(config) {
+    const dev = config.environments?.client?.dev;
+    const create = dev?.createEnvironment;
+    if (typeof create !== "function") return;
+    dev.createEnvironment = async function (name, options, context) {
+      const ws = context?.ws;
+      const on = ws?.on;
+      if (typeof on !== "function") return create.call(this, name, options, context);
+      ws.on = function (event, listener) {
+        if (event === "vite:invalidate") invalidate = listener;
+        return on.call(ws, event, listener);
+      };
+      try {
+        return await create.call(this, name, options, context);
+      } finally {
+        ws.on = on;
+      }
+    };
+  },
   configureServer(server) {
     environments = Object.values(server.environments);
     publicDir = server.config.publicDir;
@@ -315,8 +347,32 @@ export function previewHttpHmrPluginSource(): string {
     };
     const hot = server.environments.client.hot;
     const send = hot.send.bind(hot);
+    // What Vite sends while it answers one page is that page's alone: in the
+    // journal it would be taken for the update of a written file.
+    let answer = null;
+    const answers = new Map();
+    const answerInvalidation = ({ path, message, firstInvalidatedBy }) => {
+      const module = server.environments.client.moduleGraph.urlToModuleMap.get(path);
+      if (!module || !invalidate) return [];
+      answer = [];
+      let payloads;
+      try {
+        invalidate({ path, message, firstInvalidatedBy }, { send() {} });
+      } finally {
+        payloads = answer;
+        answer = null;
+      }
+      // Vite answers once for each update; another page of this preview, with
+      // the same module, is owed the same.
+      const stamp = module.lastHMRTimestamp;
+      if (payloads.length > 0) answers.set(path, { stamp, payloads });
+      const known = answers.get(path);
+      return known?.stamp === stamp ? known.payloads : [];
+    };
     hot.send = (payload, ...rest) => {
-      if (payload && typeof payload === "object" && payload.type !== "connected") {
+      if (answer && payload && typeof payload === "object") {
+        answer.push(payload);
+      } else if (payload && typeof payload === "object" && payload.type !== "connected") {
         sequence += 1;
         entries.push({ sequence, payload });
         if (entries.length > 500) entries.splice(0, entries.length - 500);
@@ -366,6 +422,29 @@ export function previewHttpHmrPluginSource(): string {
           nameWrites(res, sequence + "." + affecting);
         }
         return next();
+      }
+      if (req.method === "POST") {
+        let body = "";
+        req.setEncoding("utf8");
+        req.on("data", (chunk) => {
+          if (body.length <= 8192) body += chunk;
+        });
+        req.on("end", () => {
+          let asked = null;
+          try {
+            if (body.length <= 8192) asked = JSON.parse(body);
+          } catch {}
+          const isText = (value) => value === undefined || typeof value === "string";
+          const valid =
+            typeof asked?.path === "string" &&
+            isText(asked.message) &&
+            isText(asked.firstInvalidatedBy);
+          res.statusCode = valid ? 200 : 400;
+          res.setHeader("content-type", "application/json; charset=utf-8");
+          res.setHeader("cache-control", "no-store");
+          res.end(JSON.stringify({ payloads: valid ? answerInvalidation(asked) : [] }));
+        });
+        return;
       }
       const after = Number(url.searchParams.get("after") || "0");
       const respond = () => {
@@ -440,7 +519,11 @@ export function previewHttpHmrPluginSource(): string {
         .replace(
           connect,
           ${JSON.stringify(REACT_OWNED_STYLESHEET_UPDATE_SOURCE)} +
-            "\\nglobalThis.__morphApplyViteHmrPayload = (payload) => morphApplyHmrPayload(payload, handleMessage);",
+            "\\nglobalThis.__morphApplyViteHmrPayload = (payload) => morphApplyHmrPayload(payload, handleMessage);" +
+            "\\nconst morphTransportSend = transport.send;" +
+            '\\ntransport.send = (payload) => payload?.type === "custom" && payload.event === "vite:invalidate"' +
+            ' ? Promise.resolve(void globalThis.dispatchEvent(new CustomEvent(${JSON.stringify(THEME_PREVIEW_HMR_INVALIDATED_EVENT)}, { detail: payload.data })))' +
+            " : morphTransportSend.call(transport, payload);",
         )
         .replace(
           reload,

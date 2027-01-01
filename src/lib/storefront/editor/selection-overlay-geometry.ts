@@ -21,6 +21,8 @@ type SelectionOverlayFallbackCandidateInput = Readonly<{
   /** Inline height is the only authored `height: 0` signal DOM APIs expose reliably. */
   inlineHeight: string;
   inlineMaxHeight: string;
+  /** Text is all it is there for, whatever its kind. */
+  isContentField?: boolean;
 }>;
 
 type SelectionOverlayGeometryInput = SelectionOverlayFallbackCandidateInput &

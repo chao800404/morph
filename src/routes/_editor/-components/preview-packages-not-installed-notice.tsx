@@ -1,5 +1,5 @@
 import { LoaderCircle, PackagePlus } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -51,6 +51,20 @@ export function isThemePackagesNotInstalled(
  */
 export type PackagesBuildOutcome = "succeeded" | "failed" | "not-run";
 
+/** What `getThemePackagesState` answers. */
+export type PackagesInstallState = Readonly<{
+  state: "ready" | "installing" | "missing";
+  installKey: string | null;
+}>;
+
+const CHECK_EVERY_MS = 4_000;
+const CHECKS_UNANSWERED = 3;
+/**
+ * The sets a preview was started again for on this page: one that is refused
+ * once more with the set stored gets the button, not another start.
+ */
+const restartedFor = new Set<string>();
+
 /**
  * Why the canvas is empty when a Theme brings a new or changed
  * lockfile: a Live Preview container has no network and installs
@@ -67,11 +81,17 @@ export type PackagesBuildOutcome = "succeeded" | "failed" | "not-run";
  * button can be pressed again.
  */
 export function PreviewPackagesNotInstalledNotice({
+  onCheck,
   reason = "not-installed",
   building,
   onBuild,
   onRestart,
 }: {
+  /**
+   * Whether the packages are being installed without a build: they are after
+   * every save or import that changes them. Without it, only a build does.
+   */
+  onCheck?: (installKey?: string) => Promise<PackagesInstallState | null>;
   /** Which refusal the preview start answered with. */
   reason?: PackagesNoticeReason;
   /** A build is running, started here or anywhere else in the editor. */
@@ -85,6 +105,43 @@ export function PreviewPackagesNotInstalledNotice({
   // A second press before the first render with `building` set.
   const pressedRef = useRef(false);
   const busy = building || own === "building";
+  const [ahead, setAhead] = useState<"unknown" | "installing" | "none">(
+    onCheck && reason === "not-installed" ? "unknown" : "none",
+  );
+  const latest = useRef({ onCheck, onRestart });
+  latest.current = { onCheck, onRestart };
+  const watching = ahead !== "none" && !busy;
+  useEffect(() => {
+    if (!watching) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let left = false;
+    let key: string | undefined;
+    let unanswered = 0;
+    const ask = async () => {
+      const answer = await latest.current.onCheck?.(key).catch(() => null);
+      if (left) return;
+      if (!answer) {
+        unanswered += 1;
+        if (unanswered >= CHECKS_UNANSWERED) return setAhead("none");
+      } else {
+        unanswered = 0;
+        key = answer.installKey ?? undefined;
+        if (answer.state === "ready" && key && !restartedFor.has(key)) {
+          restartedFor.add(key);
+          latest.current.onRestart();
+          return;
+        }
+        if (answer.state !== "installing") return setAhead("none");
+        setAhead("installing");
+      }
+      timer = setTimeout(() => void ask(), CHECK_EVERY_MS);
+    };
+    void ask();
+    return () => {
+      left = true;
+      clearTimeout(timer);
+    };
+  }, [watching]);
 
   const install = useCallback(async () => {
     if (pressedRef.current || building) return;
@@ -101,6 +158,29 @@ export function PreviewPackagesNotInstalledNotice({
     setOwn(outcome === "not-run" ? "not-run" : "idle");
     if (outcome !== "not-run") onRestart();
   }, [building, onBuild, onRestart]);
+
+  if (watching) {
+    // Nothing is said until it is known which of the two it is.
+    if (ahead === "unknown") return null;
+    return (
+      <div
+        role="status"
+        data-slot="preview-packages-installing"
+        className="absolute left-1/2 top-16 z-50 flex w-[min(30rem,calc(100%-2rem))] -translate-x-1/2 items-start gap-3 rounded-lg border bg-background/95 p-3 text-sm shadow-lg backdrop-blur-sm"
+      >
+        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" />
+        <div className="min-w-0 space-y-1">
+          <p className="font-medium text-foreground">
+            Installing your site&apos;s packages…
+          </p>
+          <p className="text-xs text-muted-foreground">
+            This happens once after an import or a package change and can take
+            a few minutes. The preview then starts by itself.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

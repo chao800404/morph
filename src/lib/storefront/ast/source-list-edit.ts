@@ -12,6 +12,8 @@ import type { SourceList } from "./component-fields";
 export type SourceListEdit =
   | Readonly<{ type: "add" }>
   | Readonly<{ type: "remove"; index: number }>
+  /** A copy of the row, right after it. */
+  | Readonly<{ type: "duplicate"; index: number }>
   | Readonly<{ type: "move"; index: number; to: number }>;
 
 type Node = { type: string; start: number; end: number } & Record<string, any>;
@@ -50,6 +52,13 @@ export function isPlainSourceList(source: string, list: SourceList): boolean {
   );
   return gaps.every((gap) => /^[\s,]*$/.test(gap));
 }
+
+/**
+ * Whether a copy of the row can stand beside it. A row that is itself a list
+ * may be a name and its value, and a second of the same name is an error.
+ */
+export const isCopyableRow = (source: string, [start, end]: readonly [number, number]) =>
+  !/^\[/.test(source.slice(start, end));
 
 /** A copy of a row, with a name of its own where rows are told apart by one. */
 function copyOf(source: string, row: Node, list: SourceList, rows: Node[]) {
@@ -100,6 +109,28 @@ function copyOf(source: string, row: Node, list: SourceList, rows: Node[]) {
   return copy;
 }
 
+/** `source` with one span at another's place; what is between them stays. */
+export function moveSpans(
+  source: string,
+  spans: readonly (readonly [number, number])[],
+  index: number,
+  to: number,
+): string {
+  const order = spans.map((_, at) => at);
+  order.splice(to, 0, ...order.splice(index, 1));
+  return (
+    source.slice(0, spans[0]![0]) +
+    order
+      .map(
+        (from, at) =>
+          source.slice(...spans[from]!) +
+          source.slice(spans[at]![1], spans[at + 1]?.[0] ?? spans[at]![1]),
+      )
+      .join("") +
+    source.slice(spans.at(-1)![1])
+  );
+}
+
 /** `source` with the list changed; null when that cannot be done safely. */
 export function editSourceList(
   source: string,
@@ -132,19 +163,23 @@ export function editSourceList(
       ? source.slice(0, start) + source.slice(next[0])
       : source.slice(0, rows[edit.index - 1]![1]) + source.slice(end);
     count -= 1;
+  } else if (edit.type === "duplicate") {
+    const row = rows[edit.index];
+    if (!row || !isCopyableRow(source, row)) return null;
+    const before = source.slice(
+      edit.index > 0 ? rows[edit.index - 1]![1] : list.start + 1,
+      row[0],
+    );
+    const space = before.replace(/,/g, "") || " ";
+    after =
+      source.slice(0, row[1]) +
+      `,${space}${copyOf(source, nodes[edit.index]!, list, nodes)}` +
+      source.slice(row[1]);
+    count += 1;
   } else {
     const { index, to } = edit;
-    if (!rows[index] || !rows[to] || Math.abs(index - to) !== 1) return null;
-    const [first, second] = [
-      rows[Math.min(index, to)]!,
-      rows[Math.max(index, to)]!,
-    ];
-    after =
-      source.slice(0, first[0]) +
-      source.slice(second[0], second[1]) +
-      source.slice(first[1], second[0]) +
-      source.slice(first[0], first[1]) +
-      source.slice(second[1]);
+    if (!rows[index] || !rows[to] || index === to) return null;
+    after = moveSpans(source, rows, index, to);
   }
   try {
     const written = parseExpression(

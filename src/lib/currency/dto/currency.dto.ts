@@ -17,6 +17,7 @@ export interface StoreCurrencySettingsDTO {
   storeName: string;
   defaultSalesChannelId: string;
   salesChannels: Array<{ id: string; name: string }>;
+  commerceEnabled: boolean;
   supportedCurrencies: StoreCurrencyDTO[];
 }
 

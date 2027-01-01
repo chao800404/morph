@@ -1,3 +1,4 @@
+import { isPageStandInId } from "./page-stand-in";
 import type { PreviewEditableNode } from "./preview-protocol";
 
 /**
@@ -52,8 +53,31 @@ export function splitPageRoots({
     if (seen.has(sectionId)) continue;
     seen.add(sectionId);
     (passedTemplateSections ? after : before).push(sectionId);
-    if (sectionId !== routeSourcePath) shared.add(sectionId);
+    // The page under its own route is this page, whoever draws it.
+    if (sectionId !== routeSourcePath && !isPageStandInId(sectionId)) {
+      shared.add(sectionId);
+    }
   }
 
   return { before, after, shared };
+}
+
+/**
+ * The structure held now when a report says the same again, so that holding it
+ * is not a change; the reported one otherwise.
+ */
+export function keepSamePreviewStructure<
+  T extends Readonly<{
+    key: string;
+    routePath: string;
+    nodes: readonly PreviewEditableNode[];
+  }>,
+>(current: T | null, reported: T): T {
+  return current !== null &&
+    current.key === reported.key &&
+    current.routePath === reported.routePath &&
+    current.nodes.length === reported.nodes.length &&
+    JSON.stringify(current.nodes) === JSON.stringify(reported.nodes)
+    ? current
+    : reported;
 }

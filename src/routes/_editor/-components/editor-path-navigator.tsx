@@ -13,7 +13,8 @@ import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-t
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { cn } from "@/lib/utils";
 import { Check, ChevronDown, RefreshCw, Search } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { ignoreEditorShortcut } from "./editor-panel-rail";
 import {
   resolveEditorTemplate,
   resolveEditorTemplateDescriptor,
@@ -61,6 +62,23 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
 }: EditorPathNavigatorProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        ignoreEditorShortcut(event) ||
+        event.altKey ||
+        event.key.toLocaleLowerCase() !== "k" ||
+        (!event.ctrlKey && !event.metaKey)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setOpen(true);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   const activeTemplate = resolveEditorTemplate(context, search);
 
@@ -158,7 +176,8 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+    // Enter that picks a word of an input method is not a choice of page.
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (filteredTemplates.length > 0) {
         const first = filteredTemplates[0];
@@ -168,10 +187,10 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
   };
 
   return (
-    <div className="flex min-w-0 max-w-full items-center gap-0.5">
+    <div className="flex min-w-0 max-w-full flex-1 items-center gap-0.5">
       <button
         type="button"
-        className="flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+        className="flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
         onClick={(e) => {
           e.stopPropagation();
           onRefresh();
@@ -187,9 +206,9 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
           <Button
             variant="ghost"
             size="xs"
-            className="h-7 min-w-0 max-w-64 items-center gap-1.5 px-2 text-xs leading-none shadow-none"
+            className="h-6 min-w-0 flex-1 items-center justify-start gap-1.5 px-2 text-xs leading-none shadow-none"
             aria-label={`Current route: ${descriptor.path}. Click to switch page path.`}
-            title="Switch template or page route"
+            title="Switch page (Ctrl/⌘+K)"
           >
             <span className="truncate font-medium">{descriptor.name}</span>
             <span aria-hidden="true" className="opacity-50">
@@ -203,7 +222,7 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
         </PopoverTrigger>
 
         <PopoverContent
-          side="top"
+          side="bottom"
           align="center"
           sideOffset={8}
           className="w-72 p-0 overflow-hidden rounded-xl border bg-popover shadow-xl text-popover-foreground"
@@ -217,6 +236,7 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="Search path or page..."
+              aria-label="Search pages"
               className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
               autoFocus
             />

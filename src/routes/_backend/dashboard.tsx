@@ -6,6 +6,7 @@ import { IdleTimerProvider } from "@/components/provider/idle-timer-provider";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Toaster } from "@/components/ui/sonner";
 import { findBreadcrumbsFromCollections } from "@/lib/config/navigation";
+import { withoutCommerce } from "@/lib/store-setup/store-setup";
 import { cn } from "@/lib/utils";
 import { getSession } from "@/server/auth/getSession";
 import { NotFound } from "@/components/not-found/not-found";
@@ -24,6 +25,11 @@ import {
   contentCollectionQueries,
   contentCollectionSidebarTitle,
 } from "./dashboard/-queries/content-collection.queries";
+import { storeSetupQueries } from "./dashboard/-queries/store-setup.queries";
+// Not lazy: the server draws it, and a chunk that is still on its way when the
+// page hydrates makes React take it away again until it arrives.
+import SetupGuide from "./dashboard/-views/setup/setup-guide";
+import { SetupChecklist } from "./dashboard/-views/setup/setup-checklist";
 import { DashboardAdapters } from "./dashboard/-components/dashboard-component-adapters";
 
 const EditDialog = lazy(() =>
@@ -61,6 +67,13 @@ export const Route = createFileRoute("/_backend/dashboard")({
     }
     return { session };
   },
+  // With the page, so a store that does not sell never flashes a shop's menu.
+  // A failure is not the page's: the menu then shows everything.
+  loader: async ({ context }) => {
+    await context.queryClient
+      .ensureQueryData(storeSetupQueries.current())
+      .catch(() => undefined);
+  },
   component: RouteComponent,
   notFoundComponent: () => <NotFound />,
 });
@@ -75,9 +88,16 @@ function RouteComponent() {
   });
   const config = getConfig().client;
   const isSettings = pathname.startsWith("/dashboard/settings");
-  const rawSideData = isSettings
-    ? config.collections.settings
-    : config.collections.global;
+  const setupResult = useQuery(storeSetupQueries.current()).data;
+  const setup = setupResult?.success ? setupResult.data : null;
+  const showsSetupList =
+    setup?.stage === "checklist" && session.user.role === "admin";
+  const rawSideData = useMemo(() => {
+    const groups = isSettings
+      ? config.collections.settings
+      : config.collections.global;
+    return setup?.commerceEnabled === false ? withoutCommerce(groups) : groups;
+  }, [config, isSettings, setup?.commerceEnabled]);
 
   // The Theme's content collections, one sidebar entry each. A query of its
   // own: while it loads or when it fails, only these entries are missing.
@@ -186,7 +206,7 @@ function RouteComponent() {
           <AppSidebar
             sideData={sideData}
             showSettings={!isSettings}
-            appName={config.appName}
+            storeName={setup?.name ?? `${config.appName} store`}
             publicURL={publicURL}
             user={sidebarUser}
             activePathname={pathname}
@@ -207,6 +227,10 @@ function RouteComponent() {
                 <AssetMoveDialog />
                 <AssetPostProcessDialog />
               </Suspense>
+              {(setup?.stage === "guide" || setup?.stage === "site") &&
+              session.user.role === "admin" ? (
+                <SetupGuide siteOnly={setup.stage === "site"} />
+              ) : null}
 
               {/*
                 The shell above is a fixed viewport box with `overflow-hidden`,
@@ -220,10 +244,17 @@ function RouteComponent() {
               */}
               <div
                 id="dashboard-scroll-container"
-                className="h-full min-h-0 overflow-y-auto p-4 max-lg:h-auto"
+                className={cn(
+                  "h-full min-h-0 overflow-y-auto p-4 max-lg:h-auto",
+                  // So the end of a page can be scrolled clear of the list.
+                  showsSetupList && "pb-20",
+                )}
               >
                 <Outlet />
               </div>
+              {showsSetupList ? (
+                <SetupChecklist source={setup.siteSource} pathname={pathname} />
+              ) : null}
               <Toaster />
             </div>
           </SidebarInset>

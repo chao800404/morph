@@ -131,6 +131,7 @@ function frame() {
     "flushArrivedPresentationTokens",
     "importRouteTree",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = null;
     let hoveredItem = null;
     let pendingStyleRevision = 1;

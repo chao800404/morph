@@ -25,7 +25,7 @@ describe("ScrubbableNumberInput", () => {
       expect.arrayContaining(["bg-transparent", "shadow-none", "border-0"]),
     );
     expect(classNames).not.toContain("focus-visible:ring-[3px]");
-    expect(classNames).not.toContain("focus-visible:ring-ring/50");
+    expect(classNames).not.toContain("focus-visible:ring-ring-halo");
     expect(classNames).not.toContain("bg-background");
     expect(classNames).not.toContain("shadow-xs");
     expect(classNames).not.toContain("dark:bg-input/30");

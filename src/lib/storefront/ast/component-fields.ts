@@ -14,7 +14,16 @@
  * source, and its own fields write it.
  */
 import type { AstroComponentUse } from "./text-origin";
+import {
+  componentPropOptions,
+  type PropOptions,
+} from "./infer-theme-content-fields";
 import { isPlainSourceList } from "./source-list-edit";
+import {
+  isColorValue,
+  isDateTimeValue,
+  isDateValue,
+} from "@/lib/storefront/theme-content-values";
 import {
   givenValue,
   holdsMarkup,
@@ -30,6 +39,7 @@ import {
   type ComponentUses,
   type ComputedText,
   type Module,
+  type ModuleCache,
   type Node,
   type PlacedLiteral,
   type RenderPath,
@@ -53,6 +63,14 @@ export type SourcePicture = Readonly<{
   specifier: string;
 }>;
 
+/** A number, or `true`, as it is written. */
+export type SourceLiteral = Readonly<{
+  path: string;
+  start: number;
+  end: number;
+  value: string;
+}>;
+
 export type ComponentField = Readonly<{
   /** `cards.0.title`: its place in what the component is given. */
   id: string;
@@ -62,7 +80,17 @@ export type ComponentField = Readonly<{
   line: number;
 }> &
   (
-    | Readonly<{ kind: "text" | "link" | "image"; text: ComputedText }>
+    | Readonly<{
+        kind: "text" | "link" | "image" | "date" | "datetime";
+        text: ComputedText;
+      }>
+    /** One of the values the component's type lists. */
+    | Readonly<{
+        kind: "select";
+        text: ComputedText;
+        options: readonly string[];
+      }>
+    | Readonly<{ kind: "number" | "boolean"; literal: SourceLiteral }>
     | Readonly<{ kind: "picture"; picture: SourcePicture }>
     | Readonly<{ kind: "group"; fields: readonly ComponentField[] }>
     | Readonly<{
@@ -93,9 +121,20 @@ const MAX_HOPS = 12;
 /** Not content: how it looks, what it does, and what React keeps. */
 const NOT_CONTENT =
   /^(?:class|className|style|key|ref|slot|children|on[A-Z].*|data-.*|(?:client|set|is|define|transition|server):.*|.*[cC]lass(?:Name)?)$/;
+/** How it looks, which the Style panel is for. */
+const APPEARANCE =
+  /^(?:.*[cC]olou?r|font(?:Size|Weight|Family|Style)|lineHeight|letterSpacing|textAlign|opacity)$/;
+const isContentName = (name: string) =>
+  !NOT_CONTENT.test(name) && !APPEARANCE.test(name);
 /** Names something for the code; a new value would mean nothing to it. */
 const TECHNICAL =
   /^(?:id|slug|type|name|variant|size|icon|color|theme|locale|lang|as|rel|target|loading|decoding|.*(?:Id|Icon|Variant|Size|Type|Key))$/;
+/**
+ * A date is told by its name and its value together: `2027-01-31`
+ * alone may be a part number, and `date` alone "Next spring".
+ */
+const DATE_NAME =
+  /(?:^|_)(?:date|datetime|day|deadline)$|[a-z](?:Date|DateTime|Day|Deadline|At)$/;
 const LINK = /(?:^|[a-z_-])(?:href|url|link)$|^to$/i;
 const ADDRESS = /^(?:https?:\/\/|\/(?!\/)|#|mailto:|tel:)\S*$/i;
 
@@ -182,6 +221,7 @@ class FieldReader {
     values: Values,
     at: Readonly<{ path: string; start: number }>,
     depth = 0,
+    options?: readonly string[],
   ): ComponentField {
     const base = { id, label: fieldLabel(name), ...this.place(at) };
     const value = this.settle(values);
@@ -223,7 +263,26 @@ class FieldReader {
         ...(value.branches ? { branches: value.branches } : {}),
       };
       const place = this.place(origin);
-      if (TECHNICAL.test(name)) {
+      const written = literal.value.trim();
+      const chosen = options?.includes(literal.value) ? options : undefined;
+      const form = !DATE_NAME.test(name)
+        ? null
+        : isDateValue(written)
+          ? ("date" as const)
+          : isDateTimeValue(written)
+            ? ("datetime" as const)
+            : null;
+      const text = {
+        line: base.line,
+        column: 1,
+        expression: name,
+        origin: { ...origin, line: place.line },
+      };
+      if (chosen) {
+        return { ...base, ...place, kind: "select", text, options: chosen };
+      }
+      if (form) return { ...base, ...place, kind: form, text };
+      if (TECHNICAL.test(name) || isColorValue(written)) {
         return { ...base, ...place, kind: "code", value: literal.value };
       }
       return {
@@ -235,12 +294,7 @@ class FieldReader {
             : LINK.test(name) || ADDRESS.test(literal.value.trim())
               ? "link"
               : "text",
-        text: {
-          line: base.line,
-          column: 1,
-          expression: name,
-          origin: { ...origin, line: place.line },
-        },
+        text,
       };
     }
     if (depth >= MAX_DEPTH) return code();
@@ -257,6 +311,8 @@ class FieldReader {
           depth,
         );
       }
+      // A list made of another is not written in one place.
+      if (reference.from === "each") return code();
       const list = {
         path: module.path,
         start: reference.start,
@@ -273,8 +329,29 @@ class FieldReader {
     }
     if (value.kind !== "node") return code();
     const { node, module, above } = value;
-    if (/^(?:Numeric|Boolean)Literal$/.test(node.type)) {
-      return code(String(node.value));
+    const negative =
+      node.type === "UnaryExpression" &&
+      node.operator === "-" &&
+      node.argument.type === "NumericLiteral";
+    if (negative || /^(?:Numeric|Boolean)Literal$/.test(node.type)) {
+      const value = String(negative ? -node.argument.value : node.value);
+      const written = (this.read(module.path) ?? "").slice(
+        node.start,
+        node.end,
+      );
+      // `1_000` and `0x10` are the author's way to write it.
+      if (TECHNICAL.test(name) || written !== value) return code(value);
+      return {
+        ...base,
+        ...this.place({ path: module.path, start: node.start }),
+        kind: node.type === "BooleanLiteral" ? "boolean" : "number",
+        literal: {
+          path: module.path,
+          start: node.start,
+          end: node.end,
+          value,
+        },
+      };
     }
     if (node.type === "ObjectExpression") {
       const properties = node.properties as Node[];
@@ -333,7 +410,7 @@ class FieldReader {
       ...base,
       kind: "group",
       fields: entries
-        .filter(([key]) => !NOT_CONTENT.test(key))
+        .filter(([key]) => isContentName(key))
         .map(([key, values]) =>
           this.field(`${base.id}.${key}`, key, values(), at, depth + 1),
         ),
@@ -368,6 +445,44 @@ class FieldReader {
       })),
     };
   }
+}
+
+/** What the types of the component a use names say its props may be. */
+function optionsAt(
+  resolver: Resolver,
+  from: string,
+  specifier: string,
+  name: string,
+): PropOptions {
+  const written = resolver.componentSource(from, specifier, name);
+  return written
+    ? componentPropOptions(written.path, written.source, written.name)
+    : {};
+}
+
+/** The same for a tag of a component's source. */
+function optionsOfTag(
+  resolver: Resolver,
+  module: Module,
+  tag: string,
+): PropOptions {
+  for (const statement of module.program.body as Node[]) {
+    if (statement.type !== "ImportDeclaration") continue;
+    const found = (statement.specifiers as Node[]).find(
+      ({ local }) => local.name === tag,
+    );
+    if (!found) continue;
+    if (found.type === "ImportNamespaceSpecifier") return {};
+    return optionsAt(
+      resolver,
+      module.path,
+      statement.source.value,
+      found.type === "ImportDefaultSpecifier"
+        ? "default"
+        : (found.imported.name ?? found.imported.value),
+    );
+  }
+  return componentPropOptions(module.path, module.source, tag);
 }
 
 type UseAt = Readonly<{ path: string; use: AstroComponentUse }>;
@@ -409,9 +524,11 @@ export function componentLevels(input: {
   renderPath: RenderPath;
   /** Where the clicked element's own texts were found. */
   origins: readonly PlacedLiteral[];
+  /** Shared by the calls for one state of the sources. */
+  modules?: ModuleCache;
 }): ComponentLevel[] {
   const { read, renderPath, origins } = input;
-  const resolver = new Resolver(read);
+  const resolver = new Resolver(read, undefined, input.modules);
   const reader = new FieldReader(resolver, read, branchesOf(origins));
   const levels: ComponentLevel[] = [];
   const seen = new Set<string>();
@@ -430,11 +547,12 @@ export function componentLevels(input: {
     // A spread may give any prop another value.
     if (attributes.some(({ type }) => type !== "JSXAttribute")) continue;
     const above = renderPath.slice(index + 1);
+    const options = optionsOfTag(resolver, module, tagOf(opening.name));
     const fields = attributes
       .filter(
         ({ name, value }) =>
           name.type === "JSXIdentifier" &&
-          !NOT_CONTENT.test(name.name) &&
+          isContentName(name.name) &&
           value &&
           !holdsMarkup(value) &&
           !(
@@ -448,6 +566,8 @@ export function componentLevels(input: {
           attribute.name.name,
           resolver.given(attribute, module, above),
           { path: module.path, start: givenValue(attribute).start },
+          0,
+          options[attribute.name.name],
         ),
       );
     if (!fields.some(isEditable)) continue;
@@ -489,19 +609,22 @@ export function astroComponentLevels(input: {
     const all = usesOf(of);
     return all.length === 1 ? all[0]! : null;
   });
-  const fieldsOf = ({ path: file, use }: UseAt): ComponentField[] =>
-    use.spread
-      ? []
-      : Object.entries(use.props)
-          .filter(([name]) => !NOT_CONTENT.test(name))
-          .map(([name, given]) =>
-            reader.field(
-              name,
-              name,
-              resolver.fromReferences(given, unparsed(file)),
-              { path: file, start: use.places[name] ?? use.start },
-            ),
-          );
+  const fieldsOf = ({ path: file, use }: UseAt): ComponentField[] => {
+    if (use.spread) return [];
+    const options = optionsAt(resolver, file, use.specifier, use.name);
+    return Object.entries(use.props)
+      .filter(([name]) => isContentName(name))
+      .map(([name, given]) =>
+        reader.field(
+          name,
+          name,
+          resolver.fromReferences(given, unparsed(file)),
+          { path: file, start: use.places[name] ?? use.start },
+          0,
+          options[name],
+        ),
+      );
+  };
 
   const levels: ComponentLevel[] = [];
   const add = (at: UseAt, fields: readonly ComponentField[]) => {

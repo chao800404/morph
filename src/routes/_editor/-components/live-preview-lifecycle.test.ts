@@ -304,7 +304,7 @@ describe("Live Preview lifecycle", () => {
 
   it("gives each waiting phase a user-facing label", () => {
     expect(livePreviewLifecycleLabel("starting-server")).toMatch(/Starting/);
-    expect(livePreviewLifecycleLabel("loading-frame")).toMatch(/React/);
+    expect(livePreviewLifecycleLabel("loading-frame")).toMatch(/Loading/);
     expect(livePreviewLifecycleLabel("syncing-source")).toMatch(/Syncing/);
     expect(livePreviewLifecycleLabel("reconnecting")).toMatch(/Reconnecting/);
     expect(livePreviewLifecycleLabel("ready")).toBeNull();

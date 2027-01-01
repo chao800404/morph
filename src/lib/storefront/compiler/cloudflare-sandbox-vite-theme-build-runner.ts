@@ -92,6 +92,7 @@ import {
 } from "../theme-framework";
 import {
   shortToolchainId,
+  QUIET_CLOUDFLARE_TOOLS_ENV,
   SANDBOX_PLATFORM_WRANGLER_BIN,
   themeToolchainById,
   unregisteredToolchainRefusal,
@@ -1734,6 +1735,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           configPath: args[configAt + 1]!,
           env: {
             NODE_ENV: "production",
+            ...QUIET_CLOUDFLARE_TOOLS_ENV,
             ...plan.env,
             NODE_OPTIONS: [
               "--unhandled-rejections=strict",
@@ -1802,6 +1804,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           ? { [SITE_SECRET_PLACEHOLDERS_ENV]: JSON.stringify(siteSecrets) }
           : {}),
         NODE_ENV: "production",
+        ...QUIET_CLOUDFLARE_TOOLS_ENV,
         ...plan.env,
         // The plan's options (its module hook) and this runner's own.
         NODE_OPTIONS: [
@@ -1842,8 +1845,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
         env: {
           CI: "true",
-          WRANGLER_SEND_METRICS: "false",
-          WRANGLER_HIDE_BANNER: "true",
+          ...QUIET_CLOUDFLARE_TOOLS_ENV,
         },
       });
       if (pagesBuilt.stdout) addLog("info", pagesBuilt.stdout);

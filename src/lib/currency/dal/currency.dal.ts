@@ -230,6 +230,7 @@ export const currencyDal = {
         channels[0]?.id ??
         DEFAULT_SALES_CHANNEL_ID,
       salesChannels: channels,
+      commerceEnabled: store?.commerceEnabled ?? true,
       supportedCurrencies: supportedCurrencies.sort(
         (left, right) => Number(right.isDefault) - Number(left.isDefault),
       ),
@@ -717,11 +718,18 @@ export const currencyDal = {
     }
   },
 
-  async updateStoreGeneral(
-    name: string,
-    defaultCurrencyCode: string,
-    defaultSalesChannelId: string,
-  ): Promise<void> {
+  async updateStoreGeneral({
+    name,
+    defaultCurrencyCode,
+    defaultSalesChannelId,
+    commerceEnabled,
+  }: {
+    name: string;
+    defaultCurrencyCode: string;
+    defaultSalesChannelId: string;
+    /** Absent leaves it as it is. */
+    commerceEnabled?: boolean;
+  }): Promise<void> {
     await ensureCurrencyData();
     const db = await getDb();
     const now = new Date().toISOString();
@@ -755,7 +763,7 @@ export const currencyDal = {
     await db.batch([
       db
         .update(stores)
-        .set({ name, defaultSalesChannelId, updatedAt: now })
+        .set({ name, defaultSalesChannelId, commerceEnabled, updatedAt: now })
         .where(eq(stores.id, DEFAULT_STORE_ID)),
       db
         .update(storeSupportedCurrencies)

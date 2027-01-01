@@ -11,14 +11,18 @@ import {
   elementRenderPath,
   markComponentUses,
 } from "../editor/component-uses";
+import { collectPreviewEditableNodes } from "../editor/preview-dom";
+import { readComponentElements } from "./component-element-source";
 import { injectPreviewBindings } from "./inject-preview-bindings";
 import {
   componentComputedTexts,
   holdsTextLiteral,
+  mappedRows,
   writeTextLiteral,
 } from "./text-origin";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as Record<string, unknown>).CSS ??= { escape: String };
 
 const kit = {
   Button: ({ children }: any) =>
@@ -275,6 +279,110 @@ export default () => {
   });
 });
 
+describe("a text read by a name the code works out", () => {
+  const COPY = "src/copy.ts";
+  const files = (read: string): Record<string, string> => ({
+    [COPY]: `export const COPY = {
+  en: { music: "Play", sound: "Play", hint: "Tip", about: (n: number) => n + " items", deep: { a: "b" } },
+  fr: { music: "Jouer", sound: "Jouer", hint: "Aide", about: (n: number) => n + " choses", deep: { a: "c" } },
+};`,
+    [HERE]: `import { COPY } from "@/copy";
+const ROWS: Array<{ id: string; label: "music" | "sound" }> = [
+  { id: "a", label: "music" }, { id: "b", label: "sound" },
+];
+export default function Page() {
+  const lang = Math.random() > 2 ? "fr" : "en";
+  const copy = COPY[lang];
+  return <ul>{ROWS.map((row) => <li key={row.id}>{${read}}</li>)}</ul>;
+}`,
+  });
+
+  it("is the one of the row it is drawn for", () => {
+    const own = files("copy[row.label]");
+    const of = draw(own);
+    const start = own[COPY]!.indexOf('"Play"');
+    expect(of("li")).toMatchObject([{ path: COPY, start }]);
+    expect(of("li", 1)).toMatchObject([
+      { path: COPY, start: own[COPY]!.indexOf('"Play"', start + 1) },
+    ]);
+  });
+
+  it("is found by its words beside what shows no text", () => {
+    // String() is not followed, so any name of the table may be meant.
+    const of = draw(files('copy[String("hint")]'));
+    expect(of("li")).toMatchObject([{ path: COPY, value: "Tip" }]);
+  });
+});
+
+describe("a text that is given another value later", () => {
+  const show = (change: string, shown = "item.title") =>
+    page(`const item: any = { title: "Before", note: "Same" };
+${change}
+export default function Page() {
+  return <b>{${shown}}</b>;
+}`)("b")[0];
+
+  it.each([
+    ["set", `item.title = "Before";`],
+    ["set by its name", `item["title"] = "Before";`],
+    ["set by any name", `for (const k of ["title"]) item[k] = "Before";`],
+    ["assigned", `Object.assign(item, { title: "Before" });`],
+    ["defined", `Object.defineProperty(item, "title", { value: "Before" });`],
+    ["reflected", `Reflect.set(item, "title", "Before");`],
+  ])("is not taken from where it was first written: %s", (_name, change) => {
+    expect(show(change)).toMatchObject({ expression: "item.title" });
+  });
+
+  it("is still found when only something else is set", () => {
+    expect(show(`item.title = "After";`, "item.note")).toMatchObject({
+      value: "Same",
+    });
+  });
+});
+
+describe("a text that is not what is shown in the end", () => {
+  const first = (source: string) => page(source)("b")[0];
+  const READ = `const read = (text: string): any => [text].join("");\n`;
+  it.each([
+    ["an answer left out", `function t(skip) { if (skip) return; return "Same"; }`, `t(true) ?? read("Same")`],
+    ["no answer at the end", `function t(skip) { if (!skip) return "Same"; }`, `t(true) ?? read("Same")`],
+    ["an async answer's other form", `const t = (on) => on && "Same";`, `t(false) || read("Same")`],
+    ["a spread that takes its place", `const c = { ...{ title: "Same" }, ...{ title: read("Same") } };`, "c.title"],
+    ["set by the name of its module", `import * as d from "@/d"; d.item.title = read("Same");`, "d.item.title"],
+  ])("is not taken: %s", (_name, code, shown) => {
+    const of = page(
+      `${code.startsWith("import") ? code.replace("; ", ";\n" + READ) : READ + code}
+export default () => <b>{${shown}}</b>;`,
+      { "src/d.ts": `export const item = { title: "Same" };` },
+    );
+    expect(of("b")[0]).toMatchObject({ expression: expect.any(String) });
+  });
+
+  it("offers no markup that another value replaces", () => {
+    const of = page(`const live = { __html: "Read <i>live</i>" };
+export default () => <b dangerouslySetInnerHTML={{ __html: "Read <i>old</i>", ...live }} />;`);
+    expect(of("b")).toEqual([{ expression: expect.any(String), line: 2 }]);
+    document.body.innerHTML = "";
+    expect(
+      first(`export default () => <b dangerouslySetInnerHTML={{ __html: "Read <i>old</i>" }} />;`),
+    ).toMatchObject({ value: "Read" });
+  });
+
+  it("gives up in time where the ways to it are too many", () => {
+    const names = Array.from({ length: 30 }, (_, n) =>
+      n === 0 ? `const k0 = "a";` : `const k${n} = flag ? k${n - 1} : k${n - 1};`,
+    );
+    const before = performance.now();
+    expect(
+      first(`const flag = Math.random() > 2;
+const table = { a: "Same", b: "Other" };
+${names.join("\n")}
+export default () => <b>{table[k29]}</b>;`),
+    ).toMatchObject({ expression: "table[k29]" });
+    expect(performance.now() - before).toBeLessThan(8000);
+  });
+});
+
 describe("writing a text where it stands", () => {
   const write = (source: string, kind: any, value: string) => {
     const literal = { start: 2, end: source.length - 1, value: "", kind };
@@ -284,6 +392,7 @@ describe("writing a text where it stands", () => {
     expect(write(`= 'a';`, "string", `it's "x" \\`)).toBe(`'it\\'s "x" \\\\'`);
     expect(write(`= "a";`, "string", `it's "x"`)).toBe(`"it's \\"x\\""`);
     expect(write("= `a`;", "template", "a`b${c}")).toBe("`a\\`b\\${c}`");
+    expect(write("= `a`;", "template", "a\r\nb")).toBe("`a\\r\nb`");
     expect(write(`: "a"}`, "json", `q"`)).toBe(`"q\\""`);
     expect(write(`="a">`.replace("=", "x="), "attribute", `a"b&`)).toBe(
       `"a&quot;b&amp;"`,
@@ -296,4 +405,154 @@ describe("writing a text where it stands", () => {
     expect(holdsTextLiteral(`a = "c"`, literal)).toBe(false);
     expect(holdsTextLiteral(`a = b+c`, literal)).toBe(false);
   });
+});
+
+it("the tree lists the selected item of a list as it was drawn", () => {
+  page(`const KINDS = ["one", "two", "three"];
+const Cell = () => <span>x</span>;
+const Box = ({ children }) => <section>{children}</section>;
+function Visual({ kind }) {
+  if (kind === "one") return <div className="a"><Cell /><Cell /></div>;
+  if (kind === "two") return <div className="b"><Cell /><Cell /><Cell /></div>;
+  return <div className="c"><i>fish</i></div>;
+}
+export default () => (
+  <main>
+    <Box><h1>A</h1></Box>
+    <Box><p>B</p></Box>
+    <div>{KINDS.map((kind) => <article key={kind}><Visual kind={kind} /></article>)}</div>
+  </main>
+);`);
+  const tree = (selected?: Element | null) => {
+    const nodes = collectPreviewEditableNodes(document, {
+      routePath: "/",
+      selected,
+      drawnBy: (element) =>
+        elementRenderPath(element)
+          .map((entry) => entry.slice(0, entry.lastIndexOf("@")))
+          .join("|"),
+    });
+    const depth = (id: string | null): number =>
+      id ? 1 + depth(nodes.find((node) => node.id === id)!.parentId) : 0;
+    return nodes.map(
+      ({ label, parentId }) => "-".repeat(depth(parentId)) + label,
+    );
+  };
+  // Two uses of one wrapper are not items of a list: all they hold is there.
+  const around = ["Main", "-Section ×2", "--H1", "--P", "-Div"];
+  expect(tree()).toEqual([
+    ...around,
+    "--Article ×3",
+    "---Div",
+    "----Span ×2",
+  ]);
+  expect(tree(document.querySelector(".b span"))).toEqual([
+    ...around,
+    "--Article ×3",
+    "---Div",
+    "----Span ×3",
+  ]);
+  expect(tree(document.querySelector(".c"))).toEqual([
+    ...around,
+    "--Article ×3",
+    "---Div",
+    "----I",
+  ]);
+});
+
+it.each([
+  ["a copied and sorted list", "{[...L].sort(byText).map((c) => CARD)}", ""],
+  ["Array.from", "{Array.from(L, (c) => CARD)}", ""],
+  ["reduce", "{L.reduce((all, c) => [...all, CARD], [])}", ""],
+  ["forEach", "{drawn}", "const drawn = []; L.forEach((c) => { drawn.push(CARD); });"],
+  ["for of", "{drawn}", "const drawn = []; for (const c of L) drawn.push(CARD);"],
+])("finds the texts and the list of %s", (_name, body, code) => {
+  const card = "<article key={c.t}><h2>{c.t}</h2></article>";
+  const source = `const L = [{ t: "Bb" }, { t: "Aa" }, { t: "Cc" }];
+const byText = (a, b) => (a.t < b.t ? -1 : 1);
+export default () => {
+  ${code.replace("CARD", card)}
+  return <ul>${body.replace("CARD", card)}</ul>;
+};`;
+  const of = page(source);
+  for (const [index, element] of [
+    ...document.querySelectorAll("h2"),
+  ].entries()) {
+    const said = element.textContent!;
+    expect(of("h2", index)).toMatchObject([
+      { path: HERE, start: source.indexOf(`"${said}"`) },
+    ]);
+  }
+  const [card1] = readComponentElements(source)!.filter(
+    ({ tag }) => tag === "article",
+  );
+  expect(card1!.repeated).toBe(true);
+  const rows = mappedRows({
+    path: HERE,
+    key: card1!.key,
+    read: () => source,
+    renderPath: [],
+  });
+  // The order a sorted list is drawn in is not the source's.
+  if (!body.includes("sort")) {
+    expect(rows).toMatchObject({ start: source.indexOf("[{"), whole: true });
+  }
+});
+
+/** The row each `tag` on the page is said to be of. */
+const rowsOf = (files: Record<string, string>, tag: string) => {
+  draw(files);
+  const key = readComponentElements(files[HERE]!)!.find(
+    (element) => element.tag === tag,
+  )!.key;
+  return [...document.querySelectorAll(tag)].map(
+    (element) =>
+      mappedRows({
+        path: HERE,
+        key,
+        read: (path) => files[path],
+        renderPath: elementRenderPath(element),
+      })?.row ?? null,
+  );
+};
+
+it.each([
+  ["as it is written", "", "L.map(ROW)", [0, 1, 2]],
+  ["filtered in a variable", "const s = L.filter((n) => n !== 'a');", "s.map(ROW)", [0, 2]],
+  ["sorted in a variable", "const s = [...L].sort();", "s.map(ROW)", [1, 0, 2]],
+  ["sorted where it is", "L.sort();", "L.map(ROW)", [1, 0, 2]],
+  ["swapped where it is", "[L[0], L[1]] = [L[1], L[0]];", "L.map(ROW)", [1, 0, 2]],
+  ["turned by a helper", "const flip = (a) => a.reverse(); flip(L);", "L.map(ROW)", [2, 1, 0]],
+  ["turned once drawn", "", "L.map(ROW).reverse()", [2, 1, 0]],
+  ["cut once drawn", "", "L.map(ROW).slice(1)", [1, 2]],
+  ["drawn after another", "", "[<b key='first' />, ...L.map(ROW)]", [0, 1, 2]],
+  ["read from its end", "", "L.map((_, i) => { const n = L[L.length - 1 - i]; return <li key={n} />; })", [2, 1, 0]],
+  // No value of a row: nothing on the page says which one it is.
+  ["keyed by place", "", "[...L].reverse().map((n, i) => <li key={i} />)", [null, null, null]],
+  ["without a key", "", "L.map((n) => <li />)", [null, null, null]],
+])("knows the row of a list %s by its key", (_name, code, list, rows) => {
+  const source = `const L = ["b", "a", "c"];
+${code}
+export default () => <ul>{${list.replace("ROW", "(n) => <li key={n} />")}}</ul>;`;
+  expect(rowsOf({ [HERE]: source }, "li")).toEqual(rows);
+});
+
+it("knows a row by the id its component is keyed with, in another file", () => {
+  const files = {
+    [HERE]: `import { L } from "@/data";
+import "@/turn";
+const Card = ({ c }) => <article><h2>{c.t}</h2></article>;
+export default () => <main>{L.map((c) => <Card key={c.id} c={c} />)}</main>;`,
+    "src/data.ts": `export const L = [{ id: 2, t: "Same" }, { id: 1, t: "Same" }];`,
+    "src/turn.ts": `import { L } from "@/data";\nL.reverse();`,
+  };
+  expect(rowsOf(files, "article")).toEqual([1, 0]);
+  document.body.innerHTML = "";
+  expect(rowsOf(files, "h2")).toEqual([1, 0]);
+});
+
+it("does not take one of several things drawn for a row as the row", () => {
+  const source = `const L = ["b", "a"];
+export default () => <dl>{L.map((n) => [<dt key={n} />, <dd key={n + n} />])}</dl>;`;
+  expect(rowsOf({ [HERE]: source }, "dd")).toEqual([null, null]);
 });

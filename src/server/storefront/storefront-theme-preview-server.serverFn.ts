@@ -932,6 +932,39 @@ export const wakeThemePreviewServer = createServerFn({ method: "POST" })
     return ok("Live Preview is being prepared", null);
   });
 
+export const getThemePackagesState = createServerFn({ method: "GET" })
+  .validator((data: unknown) =>
+    parseInput(
+      themePreviewServerInputSchema.extend({
+        installKey: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
+      }),
+      data,
+    ),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    const { storefrontId, themeId, installKey } = input.data;
+    if (
+      !(await storefrontThemeBuildDal.verifyThemeOwnership(
+        storefrontId,
+        themeId,
+      ))
+    ) {
+      return fail("Storefront theme not found", { error: "NOT_FOUND" });
+    }
+    const { readThemePackagesState } = await import(
+      "@/lib/storefront/service/theme-packages-ahead"
+    );
+    return ok(
+      "Packages read",
+      await readThemePackagesState(storefrontId, themeId, installKey),
+    );
+  });
+
 export const stopThemePreviewServer = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(themePreviewServerInputSchema, data))
   .middleware([commerceAdminMiddleware])
@@ -1215,6 +1248,23 @@ export const touchThemePreviewServer = createServerFn({ method: "POST" })
     });
   });
 
+const probeThemePreviewAddressInputSchema =
+  touchThemePreviewServerInputSchema.extend({
+    /**
+     * How far the frame says it has come, for the log only: which wait this
+     * is, and why the editor has not given up on it.
+     */
+    waiting: z
+      .object({
+        phase: z.enum(["loading-frame", "syncing-source"]),
+        visible: z.boolean(),
+        reached: z.array(z.string().max(20)).max(10),
+        resources: z.number().int().min(0),
+        elapsedMs: z.number().min(0),
+      })
+      .optional(),
+  });
+
 /**
  * Whether the address a loading preview frame uses still answers.
  *
@@ -1227,12 +1277,12 @@ export const touchThemePreviewServer = createServerFn({ method: "POST" })
  */
 export const probeThemePreviewAddress = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
-    parseInput(touchThemePreviewServerInputSchema, data),
+    parseInput(probeThemePreviewAddressInputSchema, data),
   )
   .middleware([commerceAdminMiddleware])
   .handler(async ({ data: input, context }) => {
     if (!input.success) return input;
-    const { storefrontId, themeId, previewOrigin } = input.data;
+    const { storefrontId, themeId, previewOrigin, waiting } = input.data;
 
     const selection = createServerThemePreviewServer(
       env as unknown as Record<string, unknown>,
@@ -1295,6 +1345,7 @@ export const probeThemePreviewAddress = createServerFn({ method: "POST" })
         status: response.status,
         code,
         state,
+        ...(waiting ? { waiting } : {}),
       });
       return answer(state, response.status);
     } catch {

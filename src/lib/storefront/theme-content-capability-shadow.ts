@@ -23,11 +23,7 @@ export type ThemeContentShadowClassification =
   | "unsupported";
 
 export type ThemeSourceContractComparisonStatus =
-  | "equivalent"
-  | "drift"
-  | "manifest-only"
-  | "unsupported"
-  | "not-declared";
+  "equivalent" | "drift" | "manifest-only" | "unsupported" | "not-declared";
 
 export type ThemeSourceContractComparison = Readonly<{
   status: ThemeSourceContractComparisonStatus;
@@ -64,8 +60,7 @@ export type ThemeContentRevisionSourceKey = Readonly<{
 }>;
 
 export type ThemeContentSourceKey =
-  | ThemeContentWorkspaceSourceKey
-  | ThemeContentRevisionSourceKey;
+  ThemeContentWorkspaceSourceKey | ThemeContentRevisionSourceKey;
 
 export type ThemeContentShadowReport = Readonly<{
   derivationVersion: typeof THEME_CONTENT_DERIVATION_VERSION;
@@ -150,9 +145,7 @@ function manifestSourcePath(value: unknown): string | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const source = record.source ?? record.path;
-  return typeof source === "string"
-    ? source.replace(/\\/g, "/").trim()
-    : null;
+  return typeof source === "string" ? source.replace(/\\/g, "/").trim() : null;
 }
 
 function contractComparison(
@@ -256,7 +249,9 @@ function compareSourceContract(args: {
   }
   if (args.derivation.categories.sections === "unsupported") {
     componentStatus = "unsupported";
-    componentDifferences.push("Source section/component discovery is incomplete.");
+    componentDifferences.push(
+      "Source section/component discovery is incomplete.",
+    );
   }
 
   const derivedSectionSources = new Set(
@@ -589,9 +584,7 @@ function reportFromResolution(args: {
   if (!sourceContractDerivation.complete) {
     migrationBlockers.push("Source contract derivation produced diagnostics.");
   }
-  for (const [category, result] of Object.entries(
-    sourceContractComparisons,
-  )) {
+  for (const [category, result] of Object.entries(sourceContractComparisons)) {
     if (result.status !== "equivalent" && result.status !== "not-declared") {
       migrationBlockers.push(
         `Source contract ${category} comparison is ${result.status}.`,
@@ -623,7 +616,10 @@ function reportFromResolution(args: {
         "At least one manifest declaration is invalid or unreadable in source.",
       );
     }
-    if (summary["manifest-only"] > 0 || summary["source-derived-manifest-drift"] > 0) {
+    if (
+      summary["manifest-only"] > 0 ||
+      summary["source-derived-manifest-drift"] > 0
+    ) {
       manifestRemovalBlockers.push(
         "The source-derived capability contract is not equivalent to the authored manifest.",
       );
@@ -699,12 +695,8 @@ function reportFromResolution(args: {
           }),
         }
       : {}),
-    ...(draftSourceComponentRefs
-      ? { draftSourceComponentRefs }
-      : {}),
-    ...(historicalSourceComponentRefs
-      ? { historicalSourceComponentRefs }
-      : {}),
+    ...(draftSourceComponentRefs ? { draftSourceComponentRefs } : {}),
+    ...(historicalSourceComponentRefs ? { historicalSourceComponentRefs } : {}),
   };
 }
 

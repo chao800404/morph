@@ -148,6 +148,9 @@ export function useEditorCodeMonacoFrom(loader: EditorCodeMonacoLoader) {
 /** The page's one Monaco: every Code workspace shares the same runtime. */
 const editorCodeMonacoLoader = createEditorCodeMonacoLoader();
 
+/** Starts the load before a Code workspace is there to ask for it. */
+export const preloadEditorCodeMonaco = () => editorCodeMonacoLoader.load();
+
 export function useEditorCodeMonaco() {
   return useEditorCodeMonacoFrom(editorCodeMonacoLoader);
 }

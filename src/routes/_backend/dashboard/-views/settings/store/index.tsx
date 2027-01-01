@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { CommandBar } from "@/components/ui/command-bar";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { findCollection } from "@/lib/config/navigation";
@@ -20,15 +21,24 @@ import {
   updateStoreCurrency,
 } from "@/server/currency/currencies.serverFn";
 import { getConfig } from "@/server/get-config";
+import { showSetupList } from "@/server/store-setup/store-setup.serverFn";
 import { currencyQueries } from "@queries/currency.queries";
+import { storeSetupQueries } from "@queries/store-setup.queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import {
+  getRouteApi,
+  useNavigate,
+  useRouter,
+  useSearch,
+} from "@tanstack/react-router";
 import { CheckCircle2, Plus, Trash2, XCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { FrontEndSection } from "./front-end-section";
 
 const PAGE_SIZE = 10;
+const routeApi = getRouteApi("/_backend/dashboard/settings/$slug");
 
 const columns: DataTableColumn<StoreCurrencyDTO>[] = [
   {
@@ -61,13 +71,32 @@ const StoreGeneralSection = ({
   storeName,
   defaultCurrency,
   defaultSalesChannel,
+  commerceEnabled,
 }: {
   storeName: string;
+  commerceEnabled?: boolean;
   defaultCurrency?: StoreCurrencyDTO;
   defaultSalesChannel?: { id: string; name: string };
 }) => {
   const navigate = useNavigate();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const setup = useQuery(storeSetupQueries.current()).data;
+  const listClosed = setup?.success && setup.data.stage === "done";
+  const showList = useMutation({
+    mutationFn: () => showSetupList(),
+    onSuccess: async (shown) => {
+      if (!shown.success) {
+        toast.error(shown.message);
+        return;
+      }
+      await queryClient.invalidateQueries({
+        queryKey: storeSetupQueries.all(),
+      });
+    },
+    onError: () => toast.error("The list could not be shown. Try again."),
+  });
+  const { mutate: showAgain, isPending: isShowing } = showList;
   const editView = useMemo(
     () =>
       findCollection(getConfig().client.collections.settings, "store")?.edit
@@ -109,8 +138,43 @@ const StoreGeneralSection = ({
           </span>
         ) : undefined,
       },
+      {
+        key: "commerceEnabled",
+        label: "Commerce features",
+        displayValue:
+          commerceEnabled === undefined
+            ? undefined
+            : commerceEnabled
+              ? "On"
+              : "Off",
+      },
+      {
+        key: "setupList",
+        label: "Setup list",
+        displayValue: listClosed ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isShowing}
+            onClick={() => showAgain()}
+          >
+            Show again
+          </Button>
+        ) : (
+          "Shown"
+        ),
+      },
     ],
-    [defaultCurrency, defaultSalesChannel?.name, storeName],
+    [
+      commerceEnabled,
+      defaultCurrency,
+      defaultSalesChannel?.name,
+      isShowing,
+      listClosed,
+      showAgain,
+      storeName,
+    ],
   );
 
   return (
@@ -126,6 +190,7 @@ const StoreGeneralSection = ({
 };
 
 const Store = () => {
+  const { session } = routeApi.useRouteContext();
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as DashboardSearch;
   const queryClient = useQueryClient();
@@ -238,6 +303,9 @@ const Store = () => {
         storeName={result?.success ? result.data.storeName : "Morph store"}
         defaultCurrency={defaultCurrency}
         defaultSalesChannel={defaultSalesChannel}
+        commerceEnabled={
+          result?.success ? result.data.commerceEnabled : undefined
+        }
       />
 
       <DataTableCard
@@ -308,6 +376,8 @@ const Store = () => {
           },
         ]}
       />
+
+      {session?.user.role === "admin" ? <FrontEndSection /> : null}
 
       <CommandBar
         open={selectedIds.size > 0}

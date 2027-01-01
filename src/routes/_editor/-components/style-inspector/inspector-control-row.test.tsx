@@ -56,7 +56,7 @@ describe("InspectorControlRow", () => {
         "border-input",
         "bg-background",
         "rounded-md-plus",
-        "focus-within:ring-ring/50",
+        "focus-within:ring-ring-halo",
       ]),
     );
   });

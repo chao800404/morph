@@ -29,6 +29,7 @@ import {
   astroPositionAt,
   type AstroProjection,
 } from "../source-language/astro-source-language";
+import { isInlineRichTextValue } from "@/lib/storefront/theme-content-values";
 import type { TextExpression } from "./text-origin";
 import type {
   ComponentElementMeta,
@@ -41,6 +42,13 @@ export const ASTRO_ELEMENT_ATTRIBUTES = [
   "href",
   "src",
   "alt",
+  // How a link opens and what it is called.
+  "target",
+  "rel",
+  "title",
+  "aria-label",
+  "download",
+  "datetime",
   // The event a click on it is counted as, by the Google tag.
   "data-ga-event",
 ] as const;
@@ -89,6 +97,11 @@ export type AstroElement = Readonly<{
     Record<AstroElementAttributeName, AstroElementAttribute>
   >;
   texts: readonly AstroElementText[];
+  /**
+   * All it holds, as one formatted text: words, bold, links and line breaks
+   * with nothing of the author's own on them. Only when it has any of these.
+   */
+  rich?: AstroElementText;
   /** Its texts that code says, and where from (`text-origin.ts`). */
   expressions?: readonly TextExpression[];
   /** Written once and rendered for every item of a list. */
@@ -110,7 +123,11 @@ export type AstroElementEdit =
       value: string | null;
     }>
   | Readonly<{ type: "text"; index: number; value: string }>
+  /** All of `rich`, in the form `isInlineRichTextValue` accepts. */
+  | Readonly<{ type: "content"; value: string }>
   | Readonly<{ type: "remove" }>
+  /** A copy of it, right after it. */
+  | Readonly<{ type: "duplicate" }>
   | Readonly<{ type: "move"; direction: "up" | "down" }>;
 
 export type AstroElementEditResult =
@@ -171,6 +188,41 @@ const NAMED_ENTITIES: Record<string, string> = {
   times: "\u00d7",
   rarr: "\u2192",
   larr: "\u2190",
+  uarr: "\u2191",
+  darr: "\u2193",
+  harr: "\u2194",
+  laquo: "\u00ab",
+  raquo: "\u00bb",
+  lsaquo: "\u2039",
+  rsaquo: "\u203a",
+  sbquo: "\u201a",
+  bdquo: "\u201e",
+  deg: "\u00b0",
+  plusmn: "\u00b1",
+  divide: "\u00f7",
+  minus: "\u2212",
+  ne: "\u2260",
+  le: "\u2264",
+  ge: "\u2265",
+  infin: "\u221e",
+  frac12: "\u00bd",
+  frac14: "\u00bc",
+  frac34: "\u00be",
+  sup2: "\u00b2",
+  sup3: "\u00b3",
+  euro: "\u20ac",
+  pound: "\u00a3",
+  yen: "\u00a5",
+  cent: "\u00a2",
+  sect: "\u00a7",
+  para: "\u00b6",
+  dagger: "\u2020",
+  check: "\u2713",
+  star: "\u2606",
+  starf: "\u2605",
+  hearts: "\u2665",
+  iexcl: "\u00a1",
+  iquest: "\u00bf",
 };
 
 /** Null when an entity is one this module cannot write back faithfully. */
@@ -208,6 +260,21 @@ export const escapeAstroText = (value: string) =>
 export const escapeAstroAttribute = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
+/**
+ * What stands between the quotes of a component's prop in an `.astro` file is
+ * given to it as it is: `&amp;` is no `&` there, as it is on a plain tag.
+ */
+const givesAsWritten = (element: Pick<AstroElement, "jsx" | "tag">) =>
+  !element.jsx && /^[A-Z]|\./.test(element.tag);
+
+/** A text as such a prop, in braces where it holds both kinds of quotes. */
+export const astroPropText = (value: string) =>
+  !value.includes('"')
+    ? `"${value}"`
+    : !value.includes("'")
+      ? `'${value}'`
+      : `{${JSON.stringify(value)}}`;
+
 /** HTML's white space, without the no-break space an author typed. */
 const SPACE = /[ \t\r\n\f]+/g;
 const leadingSpace = (text: string) => /^[ \t\r\n\f]*/.exec(text)![0].length;
@@ -230,9 +297,17 @@ function jsxName(node: unknown): string {
 const isPlainTag = (tag: string) => /^[a-z][^.]*$/.test(tag);
 
 /** A list's own function: what it holds is drawn for each item. */
-const LOOP_METHODS = new Set(["map", "flatMap", "from"]);
+const LOOP_METHODS = new Set([
+  "map",
+  "flatMap",
+  "from",
+  "forEach",
+  "reduce",
+  "reduceRight",
+]);
 
 function isLoop(node: Node): boolean {
+  if (/^(?:For(?:Of|In)?|(?:Do)?While)Statement$/.test(node.type)) return true;
   if (
     node.type !== "CallExpression" &&
     node.type !== "OptionalCallExpression"
@@ -250,6 +325,7 @@ const writtenName = (
 ): string => {
   if (!element.jsx) return name;
   if (name === "class") return "className";
+  if (name === "datetime") return "dateTime";
   return name === "href" && element.tag === "Link" ? "to" : name;
 };
 
@@ -263,6 +339,12 @@ export const NO_ASTRO_ATTRIBUTES: AstroElement["attributes"] = {
   href: ABSENT,
   src: ABSENT,
   alt: ABSENT,
+  target: ABSENT,
+  rel: ABSENT,
+  title: ABSENT,
+  "aria-label": ABSENT,
+  download: ABSENT,
+  datetime: ABSENT,
   "data-ga-event": ABSENT,
 };
 
@@ -300,6 +382,22 @@ function readAttributes(
     );
     if (!known) continue;
     const value = attribute.value;
+    // `download` alone is on; there is nothing between quotes to replace.
+    if (
+      known === "download" &&
+      value == null &&
+      read[known].state === "absent"
+    ) {
+      const end = attribute.end!;
+      read[known] = {
+        state: "literal",
+        nameStart: attribute.start!,
+        start: end,
+        end,
+        value: "",
+      };
+      continue;
+    }
     if (
       read[known].state !== "absent" ||
       !isNode(value) ||
@@ -312,7 +410,8 @@ function readAttributes(
     const end = value.end!;
     const written = source.slice(start, end);
     const quoted = /^(["'])[\s\S]*\1$/.test(written);
-    const text = readAstroEntities(quoted ? written.slice(1, -1) : written);
+    const raw = quoted ? written.slice(1, -1) : written;
+    const text = givesAsWritten(element) ? raw : readAstroEntities(raw);
     read[known] =
       text === null
         ? DYNAMIC
@@ -360,6 +459,80 @@ function readTexts(
   }
   take(cursor, end);
   return texts;
+}
+
+const FORMATTED_TAGS = new Set([
+  ...["p", "li", "blockquote", "figcaption", "dd", "dt", "td", "th"],
+  ...["h1", "h2", "h3", "h4", "h5", "h6"],
+]);
+
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Text as the page has it: JSX drops the lines' own indentation. */
+function shownText(written: string, jsx: boolean): string {
+  if (!jsx) return written.replace(SPACE, " ");
+  const lines = written.split(/\r\n|\n|\r/);
+  return lines
+    .map((line, index) => {
+      let kept = line.replace(/\t/g, " ");
+      if (index > 0) kept = kept.replace(/^ +/, "");
+      if (index < lines.length - 1) kept = kept.replace(/ +$/, "");
+      return kept;
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The children as one formatted text; null when anything else is in them. */
+function formattedText(
+  source: string,
+  children: readonly Node[],
+  jsx: boolean,
+): string | null {
+  let formatted = "";
+  for (const child of children) {
+    if (child.type === "JSXText") {
+      const written = source.slice(child.start!, child.end!);
+      const text = written.includes("<!--")
+        ? null
+        : readAstroEntities(shownText(written, jsx));
+      if (text === null) return null;
+      formatted += escapeHtml(text);
+      continue;
+    }
+    if (child.type !== "JSXElement") return null;
+    const opening = child.openingElement as Node;
+    const tag = jsxName(opening.name);
+    let given = "";
+    for (const attribute of opening.attributes as Node[]) {
+      if (attribute.type !== "JSXAttribute") return null;
+      const name = jsxName(attribute.name);
+      const value = attribute.value;
+      if (
+        tag !== "a" ||
+        !/^(?:href|target|rel)$/.test(name) ||
+        !isNode(value) ||
+        value.type !== "StringLiteral"
+      ) {
+        return null;
+      }
+      const text = readAstroEntities(
+        source.slice(value.start! + 1, value.end! - 1),
+      );
+      if (text === null) return null;
+      given += ` ${name}="${escapeHtml(text).replace(/"/g, "&quot;")}"`;
+    }
+    if (tag === "br") {
+      formatted += "<br>";
+      continue;
+    }
+    const inner = formattedText(source, child.children as Node[], jsx);
+    if (inner === null) return null;
+    formatted += `<${tag}${given}>${inner}</${tag}>`;
+  }
+  // Another tag, or an address that is none, is not a formatted text's.
+  return isInlineRichTextValue(formatted) ? formatted : null;
 }
 
 /** Every element of the template, in source order. */
@@ -445,6 +618,16 @@ export function readElements(
           texts = [{ start: openingEnd, end: openingEnd, value: "" }];
         }
       }
+      let rich: AstroElementText | undefined;
+      if (
+        FORMATTED_TAGS.has(tag) &&
+        !contentReplaced &&
+        closing &&
+        children.some(({ type }) => type === "JSXElement")
+      ) {
+        const value = formattedText(source, children, jsx)?.trim();
+        if (value) rich = { start: openingEnd, end: closing.start!, value };
+      }
       elements.push({
         key: `${position.line}:${position.column + 1}`,
         ...kind,
@@ -456,6 +639,7 @@ export function readElements(
         selfClosing,
         attributes,
         texts,
+        ...(rich ? { rich } : {}),
         repeated: place.repeated,
         conditional: place.conditional,
         removable: place.siblings !== null,
@@ -647,7 +831,9 @@ function editAttribute(
     if (current.state === "literal" && current.value === value) {
       return { ok: true, source, elements, key: element.key };
     }
-    const written = `"${escapeAstroAttribute(value)}"`;
+    const written = givesAsWritten(element)
+      ? astroPropText(value)
+      : `"${escapeAstroAttribute(value)}"`;
     const says = writtenName(element, name);
     const nameStart =
       current.state === "literal" ? current.nameStart : element.nameEnd + 1;
@@ -661,13 +847,15 @@ function editAttribute(
             end: element.nameEnd,
             text: ` ${says}=${written}`,
           };
-    attribute = {
-      state: "literal",
-      nameStart,
-      start,
-      end: start + written.length,
-      value,
-    };
+    attribute = written.startsWith("{")
+      ? DYNAMIC
+      : {
+          state: "literal",
+          nameStart,
+          start,
+          end: start + written.length,
+          value,
+        };
   }
   const next = replaced(source, change);
   return {
@@ -738,6 +926,71 @@ function editText(
   };
 }
 
+/** Attributes that name an element, and those that say such a name. */
+const NAMING = /^(?:id|key|transition:name|transition:persist)$/;
+const REFERRING =
+  /^(?:for|htmlFor|form|list|href|aria-(?:labelledby|describedby|controls|owns|details|activedescendant))$/;
+
+/**
+ * An element's source for a second one beside it, its ids new ones. Null when
+ * it is not known that no id would be there twice: one that code says, or
+ * that a spread may hold.
+ */
+export function copyOfElement(
+  source: string,
+  elements: readonly AstroElement[],
+  element: AstroElement,
+): string | null {
+  if (!element.removable) return null;
+  const inside = elements.filter(
+    ({ start, end }) => start >= element.start && end <= element.end,
+  );
+  if (inside.some(({ tag }) => tag === "script")) return null;
+  type Said = Readonly<{ name: string; start: number; value: string }>;
+  const said: Said[] = [];
+  for (const { nameEnd, openingEnd } of inside) {
+    const opening = source.slice(nameEnd, openingEnd);
+    if (/\{\s*\.\.\.|\s(?:id|transition:name|transition:persist)\s*=\s*[{`]|\{\s*id\s*\}/.test(opening)) {
+      return null;
+    }
+    for (const match of opening.matchAll(
+      /(\s)([\w:-]+)=(["'])([^"']*)\3/g,
+    )) {
+      said.push({
+        name: match[2]!,
+        start: nameEnd + match.index + match[1]!.length + match[2]!.length + 2,
+        value: match[4]!,
+      });
+    }
+  }
+  const renamed = new Map<string, string>();
+  for (const { name, value } of said) {
+    if (!NAMING.test(name) || !value || renamed.has(value)) continue;
+    let count = 2;
+    while (source.includes(`${value}-${count}`)) count += 1;
+    renamed.set(value, `${value}-${count}`);
+  }
+  let copy = source.slice(element.start, element.end);
+  for (const { name, start, value } of said.reverse()) {
+    const next = NAMING.test(name)
+      ? renamed.get(value)
+      : name === "href"
+        ? value.startsWith("#") && renamed.has(value.slice(1))
+          ? `#${renamed.get(value.slice(1))}`
+          : undefined
+        : REFERRING.test(name)
+          ? value
+              .split(" ")
+              .map((id) => renamed.get(id) ?? id)
+              .join(" ")
+          : undefined;
+    if (next === undefined) continue;
+    const at = start - element.start;
+    copy = copy.slice(0, at) + next + copy.slice(at + value.length);
+  }
+  return copy;
+}
+
 /**
  * Changes one element of `source`, which `elements` is the view of. The
  * caller holds the two together; a key the view does not have is refused.
@@ -758,6 +1011,32 @@ export function editAstroElement(
   if (edit.type === "text") {
     return editText(source, elements, element, edit.index, edit.value);
   }
+  if (edit.type === "content") {
+    const { rich } = element;
+    if (!rich || !isInlineRichTextValue(edit.value)) {
+      return { ok: false, reason: "not-editable" };
+    }
+    const written = edit.value
+      .split(/(<[^>]*>)/)
+      .map((piece) =>
+        piece.startsWith("<")
+          ? element.jsx && piece === "<br>"
+            ? "<br />"
+            : piece
+          : escapeAstroText(readAstroEntities(piece) ?? piece),
+      )
+      .join("");
+    return {
+      ok: true,
+      source: replaced(source, {
+        start: rich.start,
+        end: rich.end,
+        text: written,
+      }),
+      elements: null,
+      key: element.key,
+    };
+  }
   if (edit.type === "remove") {
     if (!element.removable) return { ok: false, reason: "not-editable" };
     // Its own line goes with it.
@@ -776,6 +1055,22 @@ export function editAstroElement(
       }),
       elements: null,
       key: null,
+    };
+  }
+  if (edit.type === "duplicate") {
+    const copy = copyOfElement(source, elements, element);
+    if (copy === null) return { ok: false, reason: "not-editable" };
+    const lineStart = source.lastIndexOf("\n", element.start - 1) + 1;
+    const indent = source.slice(lineStart, element.start);
+    return {
+      ok: true,
+      source: replaced(source, {
+        start: element.end,
+        end: element.end,
+        text: (indent.trim() === "" ? `\n${indent}` : "") + copy,
+      }),
+      elements: null,
+      key: element.key,
     };
   }
   const other = edit.direction === "up" ? element.before : element.after;

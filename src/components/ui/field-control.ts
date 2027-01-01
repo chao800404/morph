@@ -17,7 +17,19 @@ import { cva } from "class-variance-authority";
  * ring width.
  */
 export const focusRing =
-  "focus-visible:outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px]";
+  "focus-visible:outline-solid focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring focus-visible:ring-ring-halo focus-visible:ring-[3px]";
+
+/** The same, for a wrapper that is drawn as the control around its input. */
+export const focusWithinRing =
+  "focus-within:outline-solid focus-within:outline-1 focus-within:-outline-offset-1 focus-within:outline-ring focus-within:ring-ring-halo focus-within:ring-[3px]";
+
+/**
+ * What is chosen: the focus ring's line and glow, kept on. An outline over
+ * the border, not the border: a card has none at its bottom in the dark, and
+ * an outline moves nothing.
+ */
+export const selectedRing =
+  "outline-solid outline-1 -outline-offset-1 outline-ring ring-ring-halo ring-[3px]";
 
 /**
  * Form-field density rules.
@@ -45,6 +57,7 @@ export const fieldControlVariants = cva(
     "transition-[color,box-shadow] outline-none placeholder:text-muted-foreground",
     focusRing,
     "focus-visible:border-ring",
+    "focus-visible:aria-invalid:outline-destructive",
     "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40",
     "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
     "data-[disabled=true]:pointer-events-none data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50",

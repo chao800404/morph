@@ -1,6 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ASTRO_SECTION_NOT_ON_PAGE_MESSAGE } from "@/lib/storefront/editor/astro-section-visibility";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  ASTRO_SECTIONS_UNCONFIRMED_MESSAGE,
+  ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+} from "@/lib/storefront/editor/astro-section-visibility";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
@@ -189,6 +192,60 @@ describe("EditorSectionsPanel pages", () => {
     expect(screen.getByRole("button", { name: "/about" })).toBeTruthy();
   });
 
+  it("names Pages once when it has the rail panel to itself", () => {
+    const view = renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: routes,
+      railPanel: "pages",
+      onAddPage: vi.fn(),
+    });
+    const header = view.container.querySelector<HTMLElement>(
+      "[data-sidebar=header]",
+    )!;
+
+    expect(screen.getAllByText("Pages")).toHaveLength(1);
+    expect(within(header).getByRole("heading", { name: "Pages" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Add page" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Collapse pages" })).toBeNull();
+    expect(screen.getByRole("button", { name: "/about" })).toBeTruthy();
+  });
+
+  it("lists what a page without sections draws, open to where it divides", () => {
+    const node = (id: string, parentId: string | null, label: string) => ({
+      id,
+      parentId,
+      sectionId: "/about",
+      label,
+      kind: "container" as const,
+      tagName: "div",
+      target: {
+        sectionId: "/about",
+        sourceLocation: `src/about.tsx:${id}:1`,
+        isSection: false,
+      },
+    });
+    const onSelectEditableNode = vi.fn();
+    renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: routes,
+      railPanel: "sections",
+      activeRoute: routes.find((route) => route.path === "/about"),
+      onSelectEditableNode,
+      editableNodes: [
+        node("1", null, "Main"),
+        node("2", "1", "About Page"),
+        node("3", "2", "Page Header"),
+        node("4", "2", "Section"),
+      ],
+    });
+
+    expect(screen.queryByText(/has no sections yet/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^\/about/ })).toBeTruthy();
+    fireEvent.click(screen.getByText("Page Header"));
+    expect(onSelectEditableNode).toHaveBeenCalledWith(
+      expect.objectContaining({ sectionId: "/about" }),
+      "field-row",
+    );
+  });
+
   it("opens a standalone command dialog and filters pages by route or source path", async () => {
     const onOpenThemeRoute = vi.fn();
     renderPanel(vi.fn(), vi.fn(), { themeRoutes: routes, onOpenThemeRoute });
@@ -374,6 +431,24 @@ describe("EditorSectionsPanel visibility controls", () => {
     fireEvent.click(pageButton);
     expect(onPrefetchThemeRoute).toHaveBeenCalledWith(route);
     expect(onOpenThemeRoute).toHaveBeenCalledWith(route);
+  });
+
+  it("does not call a page empty before the preview has said what is on it", () => {
+    const empty = {
+      context: {
+        ...context,
+        templates: context.templates.map((template) => ({
+          ...template,
+          document: { ...template.document, sections: [] },
+        })),
+      } as unknown as StorefrontThemeEditorDTO,
+    };
+    renderPanel(vi.fn(), vi.fn(), empty);
+    expect(screen.queryByText(/has no sections yet/)).toBeNull();
+    expect(screen.getByText(/once the preview has loaded/)).toBeTruthy();
+    cleanup();
+    renderPanel(vi.fn(), vi.fn(), { ...empty, editableNodes: [] });
+    expect(screen.getByText(/has no sections yet/)).toBeTruthy();
   });
 
   it("does not paint the previous template tree while the selected route loads", () => {
@@ -590,6 +665,32 @@ describe("EditorSectionsPanel editable node tree", () => {
     expect(screen.getByRole("button", { name: "H1" })).toBeTruthy();
   });
 
+  it("lights a hovered row's name and icon, and the line its list hangs on", () => {
+    renderPanel(vi.fn(), vi.fn(), { editableNodes });
+
+    const button = screen.getByRole("button", { name: "Heading" });
+    const row = button.closest("[data-editor-tree-row]")!;
+    expect(row.className).toContain("group/tree-row");
+    expect(button.className).toContain(
+      "group-hover/tree-row:text-sidebar-accent-foreground",
+    );
+    // Pressed, it covers neither the row's highlight nor part of it.
+    expect(button.className).toContain("active:bg-transparent");
+    expect(button.className).not.toContain("active:bg-sidebar-accent");
+    // The icon takes the name's colour.
+    expect(button.className).toContain("[&>svg]:text-current");
+    // The line's own rule reaches exactly this row, not one in a deeper list.
+    const list = button.closest('[data-sidebar="menu-sub"]')!;
+    expect(list.className).toContain(
+      "has-[>li>div>div>[data-editor-tree-row]:hover]:border-",
+    );
+    expect(
+      [
+        ...list.querySelectorAll(":scope > li > div > div > [data-editor-tree-row]"),
+      ].includes(row),
+    ).toBe(true);
+  });
+
   it("uses the shared shadcn sidebar menu and submenu presentation", () => {
     const { container } = renderPanel(vi.fn(), vi.fn(), { editableNodes });
 
@@ -675,11 +776,31 @@ describe("EditorSectionsPanel editable node tree", () => {
     expect(
       screen
         .getByRole("button", { name: "Description" })
-        .querySelector('[data-editor-tree-icon="text"]'),
+        .querySelector('[data-editor-tree-icon="paragraph"]'),
     ).toBeTruthy();
     expect(
       container.querySelectorAll('[data-editor-tree-icon][aria-hidden="true"]'),
     ).toHaveLength(6);
+  });
+
+  it("brings the row of what is picked on the canvas into view", () => {
+    const shown: Element[] = [];
+    Element.prototype.scrollIntoView = function () {
+      shown.push(this);
+    };
+    try {
+      renderPanel(vi.fn(), vi.fn(), {
+        editableNodes,
+        activeSelection: editableNodes[1]
+          .target as EditorSectionsPanelProps["activeSelection"],
+      });
+      const row = screen
+        .getByRole("button", { name: "Heading" })
+        .closest("[data-editor-tree-row]");
+      expect(shown).toEqual([row]);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 
   it("renders the real section root once and keeps its descendants selectable", () => {
@@ -1624,6 +1745,43 @@ describe("EditorSectionsPanel on a Theme of another framework", () => {
     expect(list.textContent).not.toContain(ASTRO_SECTION_NOT_ON_PAGE_MESSAGE);
   });
 
+  it("says nothing of an imported site's leftover template sections", () => {
+    renderPanel(vi.fn(), vi.fn(), {
+      ...structureProps(true),
+      astroSections: ["hero", "newsletter"].map((id) => ({
+        id,
+        label: id,
+        enabled: true,
+        toggleUnavailable: ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+      })),
+    });
+
+    expect(document.body.textContent).not.toContain("Not on this page");
+    expect(screen.queryByRole("list", { name: "Page sections" })).toBeNull();
+    expect(
+      screen.getAllByText(SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE),
+    ).toHaveLength(1);
+  });
+
+  it("lists nothing as the page's while the page cannot be confirmed", () => {
+    renderPanel(vi.fn(), vi.fn(), {
+      ...structureProps(true),
+      astroSections: ["hero", "newsletter"].map((id) => ({
+        id,
+        label: id,
+        enabled: true,
+        toggleUnavailable: ASTRO_SECTIONS_UNCONFIRMED_MESSAGE,
+      })),
+    });
+
+    expect(screen.queryByRole("list", { name: "Page sections" })).toBeNull();
+    expect(screen.queryByText("newsletter")).toBeNull();
+    expect(
+      screen.getAllByText(SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE),
+    ).toHaveLength(1);
+    expect(screen.queryByText(ASTRO_SECTIONS_UNCONFIRMED_MESSAGE)).toBeNull();
+  });
+
   it("never lists the Astro rows on TanStack Start", () => {
     renderPanel(vi.fn(), vi.fn(), {
       ...structureProps(false),
@@ -1709,4 +1867,55 @@ describe("EditorSectionsPanel preview sync status slot", () => {
     expect(statuses[0]!.getAttribute("title")).toBe(DEFAULT_TEXT);
     expect(statuses[0]!.className).toContain("truncate");
   });
+});
+
+it("draws the row a selection leaves and the one it goes to, not the tree", () => {
+  const drawn: string[] = [];
+  const nodes = Array.from({ length: 30 }, (_, index) => {
+    const node = {
+      id: `n${index}`,
+      sectionId: "section-1",
+      parentId: null,
+      kind: "text",
+      tagName: "p",
+      target: {
+        sectionId: "section-1",
+        sourceLocation: `src/a.tsx:${index + 1}:1`,
+      },
+    };
+    Object.defineProperty(node, "label", {
+      get: () => {
+        drawn.push(node.id);
+        return `Row ${index}`;
+      },
+    });
+    return node as unknown as PreviewEditableNode;
+  });
+  const client = new QueryClient();
+  const panel = (index: number) => (
+    <QueryClientProvider client={client}>
+      <EditorSectionsPanel
+        context={context}
+        search={search}
+        onSearchChange={vi.fn()}
+        onSectionOrderChange={vi.fn()}
+        onSaveStateChange={vi.fn()}
+        onToggleSectionEnabled={vi.fn()}
+        editableNodes={nodes}
+        activeSelection={
+          nodes[index]!.target as unknown as EditorSelectionDescriptor
+        }
+      />
+    </QueryClientProvider>
+  );
+  const { rerender, container } = render(panel(3));
+  const selected = () =>
+    container
+      .querySelector("[data-editor-tree-node-selected]")
+      ?.getAttribute("data-editor-tree-node-id");
+  expect(selected()).toBe("n3");
+  drawn.length = 0;
+  rerender(panel(20));
+  expect(selected()).toBe("n20");
+  expect(new Set(drawn)).toEqual(new Set(["n3", "n20"]));
 });

@@ -71,7 +71,7 @@ export function TailwindClassTokenInput({
       <div
         className={cn(
           "flex min-h-20 flex-wrap content-start gap-1.5 rounded-md border bg-background p-2 shadow-xs",
-          "focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]",
+          "focus-within:border-ring focus-within:ring-ring-halo focus-within:ring-[3px]",
           disabled && "cursor-not-allowed opacity-50",
         )}
         onClick={() => inputRef.current?.focus()}
@@ -106,7 +106,7 @@ export function TailwindClassTokenInput({
           aria-autocomplete="list"
           aria-expanded={showSuggestions}
           placeholder={tokens.length === 0 ? placeholder : "Add class…"}
-          className="h-6 min-w-32 flex-1 p-0 font-mono text-xs focus-visible:ring-0"
+          className="h-6 min-w-32 flex-1 p-0 font-mono text-xs focus-visible:outline-none focus-visible:ring-0"
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onChange={(event) => {

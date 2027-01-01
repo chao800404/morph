@@ -67,7 +67,7 @@ function NumberControl({
     <div
       className={cn(
         inspectorControlSurface,
-        "flex h-8 min-w-0 items-center gap-1 px-2 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50",
+        "flex h-8 min-w-0 items-center gap-1 px-2 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring-halo",
       )}
     >
       <span className="min-w-4 shrink-0 text-xs text-muted-foreground">

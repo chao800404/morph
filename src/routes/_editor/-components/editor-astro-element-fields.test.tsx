@@ -49,7 +49,9 @@ describe("EditorAstroElementFields", () => {
   it("says an element of a layout or component is shared", () => {
     show("src/layouts/Page.astro", "src/pages/index.astro");
     expect(
-      screen.getByText("Part of Page.astro. Changes apply wherever it is used."),
+      screen.getByText(
+        "Part of Page.astro. Changes apply wherever it is used.",
+      ),
     ).toBeTruthy();
   });
 
@@ -130,5 +132,64 @@ describe("EditorAstroElementFields", () => {
       name: "data-ga-event",
       value: "Sign_up",
     });
+  });
+});
+
+describe("a formatted text", () => {
+  const paragraph = {
+    ...element,
+    tag: "p",
+    start: 0,
+    end: 40,
+    texts: [{ value: "Read" }],
+    rich: { start: 3, end: 36, value: "Read <strong>this</strong>" },
+  } as unknown as AstroElement;
+  const strong = {
+    ...element,
+    tag: "strong",
+    start: 8,
+    end: 30,
+    texts: [{ value: "this" }],
+  } as unknown as AstroElement;
+  const showWith = (selected: AstroElement) =>
+    render(
+      <EditorAstroElementFields
+        value={
+          {
+            resetKey: "1",
+            filePath: "a.astro",
+            selection: { tagName: selected.tag, sourceLocation: "a.astro:1:1" },
+            element: selected,
+            unavailable: null,
+            onEdit: vi.fn(),
+            computed: [],
+            contents: [paragraph, strong].map((entry) => ({
+              id: entry.tag,
+              selected: entry === selected,
+              group: null,
+              filePath: "a.astro",
+              element: entry,
+              computed: [],
+              onEdit: vi.fn(),
+            })),
+          } as unknown as EditorAstroElement
+        }
+      />,
+    );
+
+  it("is one field, not one for each of its pieces", async () => {
+    showWith(paragraph);
+    const field = await screen.findByRole("textbox", { name: "Text" });
+    expect(field.textContent).toBe("Read this");
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  });
+
+  it("is its pieces where one of them was clicked", () => {
+    showWith(strong);
+    expect(
+      screen
+        .getAllByRole<HTMLInputElement>("textbox")
+        .map(({ value }) => value),
+    ).toEqual(["Read", "this"]);
   });
 });

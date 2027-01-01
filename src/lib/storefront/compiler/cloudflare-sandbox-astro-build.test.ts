@@ -318,9 +318,12 @@ describe("the Sandbox runner's native Astro build", () => {
     expect(build?.cwd).toBe("/workspace");
     expect(Object.keys(build?.env ?? {}).sort()).toEqual([
       "ASTRO_TELEMETRY_DISABLED",
+      "CLOUDFLARE_CF_FETCH_ENABLED",
       "CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH",
       "NODE_ENV",
       "NODE_OPTIONS",
+      "WRANGLER_HIDE_BANNER",
+      "WRANGLER_SEND_METRICS",
     ]);
     expect(build?.env?.NODE_OPTIONS).toBe(
       "--unhandled-rejections=strict --import=./.morph/native-build-hooks.mjs",

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { StorefrontCollectionItemSummaryDTO } from "@/lib/storefront/dto/storefront-collection.dto";
 import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
+import { richTextWords } from "@/lib/storefront/theme-content-values";
 import type { DashboardSearch } from "@/lib/validations/dashboard-search";
 import { CardWrapper } from "@/routes/_backend/dashboard/-components/card-wrapper";
 import {
@@ -78,6 +79,10 @@ function cellText(
       );
     case "number":
       return String(value);
+    case "richtext": {
+      const words = richTextWords(String(value));
+      return words.length > 80 ? `${words.slice(0, 80)}…` : words || "—";
+    }
     default: {
       const text = typeof value === "string" ? value : "";
       return text.length > 80 ? `${text.slice(0, 80)}…` : text || "—";
@@ -86,7 +91,13 @@ function cellText(
 }
 
 /** Fields short enough to read in a table: the first three of them. */
-const LISTED_FIELD_TYPES = new Set(["text", "number", "boolean", "select"]);
+const LISTED_FIELD_TYPES = new Set([
+  "text",
+  "number",
+  "boolean",
+  "select",
+  "date",
+]);
 
 function CollectionChooser({ unknown }: { unknown?: string }) {
   const query = useQuery(contentCollectionQueries.overview());

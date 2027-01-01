@@ -5,7 +5,7 @@ import { act, Children, cloneElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ts from "typescript";
 
 import { injectPreviewBindings } from "../ast/inject-preview-bindings";
@@ -14,14 +14,18 @@ import {
   elementOwnText,
   elementRenderPath,
   markComponentUses,
+  elementContents,
+  createTypedTexts,
   markComponentUsesAround,
 } from "./component-uses";
 import { resolvePageStandIn } from "./preview-dom";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as Record<string, unknown>).CSS ??= { escape: String };
 
 const PATH = "src/routes/index.tsx";
 const h = React.createElement;
+const LOC = "data-morph-loc";
 
 /** A UI kit as a package has it: nothing of it is the Theme's. */
 const kit = {
@@ -251,10 +255,34 @@ export default () => (
     expect(elementRenderPath(second)).toEqual([
       `${at(source, "<h2>")}@0`,
       `${at(source, "<article>")}@0`,
-      `${at(source, "<Card")}@1`,
+      `${at(source, "<Card")}@1#b`,
       `${at(source, "<main>")}@0`,
     ]);
     expect(elementOwnText(second)).toBe("b");
+  });
+
+  it("says where it stands now, however often the page was drawn", () => {
+    const row = (line: number, titles: string[]) =>
+      h(
+        "main",
+        { "data-morph-loc": `src/a.tsx:${line}:1` },
+        titles.map((title) =>
+          h("p", { key: title, "data-morph-loc": `src/a.tsx:${line + 1}:3` }),
+        ),
+      );
+    show(row(1, ["a", "b", "c"]));
+    const last = document.querySelectorAll("p")[2]!;
+    for (const [line, titles] of [
+      [5, ["a", "c"]],
+      [6, ["c", "a"]],
+      [7, ["a", "b", "c"]],
+    ] as const) {
+      act(() => root!.render(row(line, [...titles])));
+      expect(elementRenderPath(last)).toEqual([
+        `src/a.tsx:${line + 1}:3@${titles.indexOf("c" as never)}#c`,
+        `src/a.tsx:${line}:1@0`,
+      ]);
+    }
   });
 });
 
@@ -278,4 +306,259 @@ describe("a package's component in an .astro page", () => {
     expect(loc("button")).toBe(loc3);
     expect(loc("em")).toBeNull();
   });
+});
+
+describe("a typed text the page's code does not draw", () => {
+  let root: Root;
+  let typed: ReturnType<typeof createTypedTexts>;
+  beforeEach(() => {
+    document.body.innerHTML = "<div></div>";
+    root = createRoot(document.querySelector("div")!);
+    typed = createTypedTexts();
+  });
+  afterEach(() => act(() => root.unmount()));
+  // Whatever the code does to its data, React has what it drew of it.
+  const draw = (title: string, name: string) =>
+    act(() => root.render(h("p", null, h("b", null, title), "Hi ", name)));
+  const title = () => document.querySelector("b")!.firstChild as Text;
+  const name = () => document.querySelector("p")!.lastChild as Text;
+  const type = (node: Text, text: string) => {
+    const before = node.data;
+    node.data = text;
+    typed.put(node, before);
+  };
+  const ask = (text: string, replaced: string, selected?: Element) =>
+    typed.isUndrawn({ id: 1, text, replaced }, selected);
+
+  it("is put back", () => {
+    draw("A", "Ann");
+    type(title(), "Typed");
+    draw("A", "Ann");
+    expect(title().data).toBe("Typed");
+    expect(ask("Typed", "A")).toBe(true);
+    expect(title().data).toBe("A");
+    // Typed letter by letter.
+    type(name(), "Ty");
+    type(name(), "Typed");
+    expect(ask("Typed", "Ann")).toBe(true);
+    expect(name().data).toBe("Ann");
+  });
+
+  it("says how many other places changed with it", () => {
+    const page = (said: string) =>
+      act(() =>
+        root.render(
+          h("p", null, [
+            h("b", { key: 1 }, said),
+            h("i", { key: 2, title: said }, "x"),
+            h("u", { key: 3 }, `More on ${said}`),
+            h("s", { key: 4 }, "Shoes"),
+          ]),
+        ),
+      );
+    const changed = (text: string) =>
+      typed.changedWith({ id: 1, text, replaced: "Shoes" });
+    page("Shoes");
+    type(title(), "Bo");
+    type(title(), "Boots");
+    // Nothing was drawn yet.
+    expect(changed("Boots")).toBe(0);
+    page("Boots");
+    expect(changed("Boots")).toBe(2);
+    expect(ask("Boots", "Shoes")).toBe(false);
+  });
+
+  it("says that the address of its own link changed with it", () => {
+    const page = (said: string) =>
+      act(() =>
+        root.render(
+          h("p", null, h("a", { href: `/tags/${said.toLowerCase()}` }, h("b", null, said))),
+        ),
+      );
+    page("Shoes");
+    type(title(), "Boots & Co");
+    expect(
+      typed.changedWith({ id: 1, text: "Boots & Co", replaced: "Shoes" }),
+    ).toBe(0);
+    page("Boots & Co");
+    expect(
+      typed.changedWith({ id: 1, text: "Boots & Co", replaced: "Shoes" }),
+    ).toBe(1);
+  });
+
+  it("is put back to the last text drawn, not one before it", () => {
+    draw("A", "First");
+    draw("A", "Second");
+    type(name(), "Typed");
+    expect(ask("Typed", "Second")).toBe(true);
+    expect(name().data).toBe("Second");
+  });
+
+  it("is put back when it was emptied", () => {
+    draw("A", "Ann");
+    type(name(), "");
+    expect(ask("", "Ann")).toBe(true);
+    expect(name().data).toBe("Ann");
+    type(name(), "");
+    draw("A", "");
+    expect(ask("", "Ann")).toBe(false);
+  });
+
+  it("is left alone when it is drawn", () => {
+    draw("A", "Ann");
+    type(title(), "New");
+    draw("New", "Ann");
+    expect(ask("New", "A")).toBe(false);
+    expect(title().data).toBe("New");
+  });
+
+  it("is told from every text that was not typed", () => {
+    draw("A", "Open");
+    // Set by a script of the site, and it holds the letter that was typed.
+    name().data = "Saved";
+    type(title(), "a");
+    draw("a", "Open");
+    expect(ask("a", "A")).toBe(false);
+    expect(name().data).toBe("Saved");
+    // Nor is another write's text put back for this one.
+    type(title(), "Cat");
+    expect(ask("a", "A")).toBe(false);
+    expect(title().data).toBe("Cat");
+    expect(ask("Cat", "a")).toBe(true);
+  });
+
+  it("is missed where the page was drawn anew with the old one", () => {
+    const keyed = (key: string) =>
+      act(() => root.render(h("b", { key, [LOC]: "src/a.tsx:1:1" }, "A")));
+    keyed("1");
+    type(title(), "Typed");
+    keyed("2");
+    expect(ask("Typed", "A", document.querySelector("b")!)).toBe(false);
+    type(title(), "Typed");
+    act(() => root.render(h("i")));
+    act(() => root.render(h("b", { key: "2", [LOC]: "src/a.tsx:1:1" }, "A")));
+    expect(ask("Typed", "A", document.querySelector("b")!)).toBe(true);
+  });
+
+  describe("on a served page", () => {
+    const serve = (html: string) =>
+      typed.served(new DOMParser().parseFromString(html, "text/html"));
+
+    it("is compared with the page sent after it", () => {
+      document.body.innerHTML = "<h1>Hello World!</h1><i>Saved</i>";
+      const heading = document.querySelector("h1")!;
+      serve("<h1>Hello World!</h1><i>Open</i>");
+      type(heading.firstChild as Text, "Hello Typed!");
+      // The page from before says nothing of it.
+      expect(ask("Hello Typed!", "Hello World!")).toBe(false);
+      serve("<h1>Hello World!</h1><i>Open</i>");
+      expect(ask("Hello Typed!", "Hello World!")).toBe(true);
+      expect(document.body.textContent).toBe("Hello World!Saved");
+    });
+
+    it("is noticed when it was written to another item of the list", () => {
+      document.body.innerHTML = "<i>A</i><i>B</i>";
+      const [first, second] = document.querySelectorAll("i");
+      type(first!.firstChild as Text, "Typed");
+      second!.textContent = "Typed";
+      serve("<i>A</i><i>Typed</i>");
+      expect(ask("Typed", "A")).toBe(true);
+      expect(document.body.textContent).toBe("ATyped");
+    });
+
+    it("may be an empty one", () => {
+      document.body.innerHTML = "<i>A</i>";
+      const node = document.querySelector("i")!.firstChild as Text;
+      type(node, "");
+      serve("<i></i>");
+      expect(ask("", "A")).toBe(false);
+      node.data = "A";
+      type(node, "");
+      serve("<i>A</i>");
+      expect(ask("", "A")).toBe(true);
+      expect(node.data).toBe("A");
+    });
+  });
+});
+
+it("shows a text of a list's item with that item, not with all of them", () => {
+  const card = (title: string) =>
+    `<article data-morph-loc="src/a.tsx:3:3"><div data-morph-loc="src/a.tsx:4:5"><h2 data-morph-loc="src/a.tsx:5:7">${title}</h2><p data-morph-loc="src/a.tsx:6:7">About ${title}</p></div></article>`;
+  document.body.innerHTML = `<section data-morph-loc="src/a.tsx:1:1"><h1 data-morph-loc="src/a.tsx:2:3">All</h1>${card("One")}${card("Two")}</section>`;
+  const texts = (element: Element) =>
+    elementContents(element).map(({ text }) => text);
+  const [, second] = document.querySelectorAll("article");
+  expect(texts(second!.querySelector("p")!)).toEqual(["Two", "About Two"]);
+  expect(texts(second!)).toEqual(["Two", "About Two"]);
+  // Outside every item, the component as before.
+  expect(texts(document.querySelector("h1")!)).toHaveLength(5);
+});
+
+it("shows the only item a list has now alone, too", () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    root.render(
+      h("main", { [LOC]: "src/a.tsx:1:1" }, [
+        h("h1", { key: "t", [LOC]: "src/a.tsx:2:1" }, "Title"),
+        h("ul", { key: "u", [LOC]: "src/a.tsx:3:1" }, [
+          h("li", { key: "one", [LOC]: "src/a.tsx:4:1" }),
+        ]),
+      ]),
+    ),
+  );
+  expect(
+    elementContents(document.querySelector("li")!).map(({ at }) => at),
+  ).toEqual(["src/a.tsx:4:1"]);
+  act(() => root.unmount());
+});
+
+it("reads the paths of a long list in one look at it", () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const rows = Array.from({ length: 4000 }, (_, key) =>
+    h("i", { key, [LOC]: "src/a.tsx:2:1" }),
+  );
+  act(() => root.render(h("main", { [LOC]: "src/a.tsx:1:1" }, rows)));
+  const last = document.querySelector("i:last-child")!;
+  const key = Object.keys(last).find((name) => name.startsWith("__reactFiber$"))!;
+  const first = (last as unknown as Record<string, { return: { child: object } }>)[
+    key
+  ]!.return.child as { sibling: unknown };
+  const sibling = first.sibling;
+  let looks = 0;
+  Object.defineProperty(first, "sibling", {
+    configurable: true,
+    get: () => ((looks += 1), sibling),
+    set() {},
+  });
+  for (const row of document.querySelectorAll("i")) elementRenderPath(row);
+  expect(looks).toBeLessThan(5);
+  Object.defineProperty(first, "sibling", { value: sibling, writable: true });
+  act(() => root.unmount());
+});
+
+it("knows the one item of a list as React has it now", () => {
+  const Item = ({ foot }: { foot: boolean }) =>
+    h(
+      React.Fragment,
+      null,
+      h("div", { [LOC]: "src/a.tsx:4:1" }),
+      foot && h("i", { [LOC]: "src/a.tsx:6:1" }, "foot"),
+    );
+  const page = (foot: boolean) =>
+    h("section", { [LOC]: "src/a.tsx:1:1" }, [
+      h("h1", { key: "title", [LOC]: "src/a.tsx:2:1" }, "Title"),
+      [h(Item, { key: "one", foot })],
+    ]);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const seen = () =>
+    elementContents(host.querySelector("section > div")!).map(({ at }) => at);
+  act(() => root.render(page(false)));
+  // It has nothing of its own, and what stands around it is not the item's.
+  expect(seen()).toEqual([]);
+  // Now it is only a part of the item, which its first render does not say.
+  act(() => root.render(page(true)));
+  expect(seen()).toContain("src/a.tsx:6:1");
+  act(() => root.unmount());
+  host.remove();
 });

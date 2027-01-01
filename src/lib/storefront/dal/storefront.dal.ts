@@ -78,6 +78,42 @@ const EMPTY_DOCUMENT: StorefrontPageDocument = { version: 1, sections: [] };
 
 type StorefrontDb = Awaited<ReturnType<typeof getDb>>;
 
+/** The documents a new Theme starts with. */
+export const starterTemplateRows = (
+  themeId: string,
+  now: string,
+  ids: Readonly<{ home: string; product: string; layout: string }> = {
+    home: crypto.randomUUID(),
+    product: crypto.randomUUID(),
+    layout: crypto.randomUUID(),
+  },
+) => {
+  const row = { themeId, createdAt: now, updatedAt: now };
+  return [
+    {
+      ...row,
+      id: ids.home,
+      type: "index" as const,
+      name: "Default",
+      document: createDefaultStorefrontHomeDocument(),
+    },
+    {
+      ...row,
+      id: ids.product,
+      type: "product" as const,
+      name: "Default product",
+      document: EMPTY_DOCUMENT,
+    },
+    {
+      ...row,
+      id: ids.layout,
+      type: "layout" as const,
+      name: "Shell",
+      document: createDefaultStorefrontLayoutDocument(),
+    },
+  ];
+};
+
 type StarterHomeTemplate = {
   id: string;
   document: StorefrontPageDocument;
@@ -1680,15 +1716,13 @@ export const storefrontDal = {
     const themeId = isInitialStorefront
       ? DEFAULT_STOREFRONT_THEME_ID
       : crypto.randomUUID();
-    const homeTemplateId = isInitialStorefront
-      ? DEFAULT_HOME_TEMPLATE_ID
-      : crypto.randomUUID();
-    const productTemplateId = isInitialStorefront
-      ? DEFAULT_PRODUCT_TEMPLATE_ID
-      : crypto.randomUUID();
-    const layoutTemplateId = isInitialStorefront
-      ? DEFAULT_LAYOUT_TEMPLATE_ID
-      : crypto.randomUUID();
+    const templateIds = isInitialStorefront
+      ? {
+          home: DEFAULT_HOME_TEMPLATE_ID,
+          product: DEFAULT_PRODUCT_TEMPLATE_ID,
+          layout: DEFAULT_LAYOUT_TEMPLATE_ID,
+        }
+      : undefined;
     await db
       .insert(storefronts)
       .values({
@@ -1724,35 +1758,7 @@ export const storefrontDal = {
 
     await db
       .insert(storefrontThemeTemplates)
-      .values([
-        {
-          id: homeTemplateId,
-          themeId,
-          type: "index",
-          name: "Default",
-          document: createDefaultStorefrontHomeDocument(),
-          createdAt: now,
-          updatedAt: now,
-        },
-        {
-          id: productTemplateId,
-          themeId,
-          type: "product",
-          name: "Default product",
-          document: EMPTY_DOCUMENT,
-          createdAt: now,
-          updatedAt: now,
-        },
-        {
-          id: layoutTemplateId,
-          themeId,
-          type: "layout",
-          name: "Shell",
-          document: createDefaultStorefrontLayoutDocument(),
-          createdAt: now,
-          updatedAt: now,
-        },
-      ])
+      .values(starterTemplateRows(themeId, now, templateIds))
       .onConflictDoNothing();
 
     await db

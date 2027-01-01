@@ -7,7 +7,10 @@ import { parseJsonc } from "../../../../scripts/theme-runtime-wiring-scan.mjs";
 const { bindings, pending, dal, framework, ahead } = vi.hoisted(() => ({
   bindings: {} as Record<string, unknown>,
   pending: [] as Promise<unknown>[],
-  dal: { files: [] as { path: string; content: string }[] },
+  dal: {
+    files: [] as { path: string; content: string }[],
+    savedAt: null as string | null,
+  },
   framework: { value: "astro" as string | null },
   ahead: vi.fn(async (_input: { superseded(): Promise<boolean> }) => "stored"),
 }));
@@ -22,7 +25,10 @@ vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
       new Map(
         dal.files
           .filter(({ path }) => paths.includes(path))
-          .map(({ path, content }) => [path, { version: 1, content }]),
+          .map(({ path, content }) => [
+            path,
+            { version: 1, content, savedAt: dal.savedAt },
+          ]),
       ),
   },
 }));
@@ -45,6 +51,7 @@ import {
 } from "@/lib/storefront/compiler/theme-dependency-install.test-support";
 import type { ThemePackagesQueueMessage } from "./theme-build-queue";
 import {
+  readThemePackagesState,
   requestThemePackagesAhead,
   runThemePackagesAhead,
 } from "./theme-packages-ahead";
@@ -130,6 +137,62 @@ describe("installing a Theme's packages when its author stops changing them", ()
       .map(({ path, content }) => ({ path, content }));
     expect(await runThemePackagesAhead(await requested())).toBe("not-needed");
     expect(ahead).not.toHaveBeenCalled();
+  });
+
+  // An imported Start site is stored with no framework, as every early one.
+  it.each(["tanstack-start", null])(
+    "installs a Start site's own, recorded as %s",
+    async (recorded) => {
+      framework.value = recorded;
+      dal.files = startDependencyFixtureFiles().map(({ path, content }) => ({
+        path,
+        content,
+      }));
+      expect(await runThemePackagesAhead(await requested())).toBe("stored");
+    },
+  );
+
+  it("says whether the packages are stored, on their way, or neither", async () => {
+    const objects = new Map<string, string>();
+    bindings.R2_BUCKET = {
+      get: async (key: string) =>
+        objects.has(key)
+          ? { etag: "1", text: async () => objects.get(key)! }
+          : null,
+    };
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    const state = (key?: string) =>
+      readThemePackagesState(STOREFRONT, THEME, key);
+
+    // Just saved: queued, and no container has begun.
+    dal.savedAt = ago(5_000);
+    const first = await state();
+    expect(first.state).toBe("installing");
+    const key = first.installKey!;
+    dal.savedAt = ago(10 * 60_000);
+    expect(await state(key)).toEqual({ state: "missing", installKey: key });
+
+    const claim = `theme-deps/v1/${key}/installing`;
+    objects.set(claim, JSON.stringify({ owner: "a", at: Date.now() }));
+    expect((await state(key)).state).toBe("installing");
+    // An installer that died is not waited for.
+    objects.set(claim, JSON.stringify({ owner: "a", at: Date.now() - 61_000 }));
+    expect((await state(key)).state).toBe("missing");
+
+    objects.set(
+      `theme-deps/v1/${key}/manifest.json`,
+      JSON.stringify({ parts: [] }),
+    );
+    expect(await state()).toEqual({ state: "ready", installKey: key });
+    dal.savedAt = null;
+  });
+
+  it("says why packages are refused, before a preview has to", async () => {
+    edit("package-lock.json", "{}");
+    const state = await readThemePackagesState(STOREFRONT, THEME);
+    expect(state).toMatchObject({ state: "missing", installKey: null });
+    expect(state.refusal).toMatch(/package-lock\.json/);
+    expect(state.refusal).not.toMatch(/^[A-Z_]+:/);
   });
 
   it("sends nothing where Themes do not build with packages of their own", () => {

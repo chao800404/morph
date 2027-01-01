@@ -7,6 +7,8 @@ import {
   type EditableDescendantField,
   type SelectionKind,
 } from "./selection-taxonomy";
+import type { ElementContent } from "./component-uses";
+import { isPlainIcon, type IconChoice } from "./page-icons";
 import type { StorefrontPageDocument } from "@/db/storefront.schema";
 import type { JsonValue } from "@/db/json";
 import {
@@ -405,8 +407,42 @@ export type EditorToPreviewMessage =
       requestId: number;
     }
   | {
+      /** The text asked for is written in one place: it can be typed over. */
+      type: "morph:storefront-preview-begin-source-text";
+      requestId: number;
+    }
+  | {
+      /** What was typed was not written: the page shows the old text again. */
+      type: "morph:storefront-preview-restore-source-text";
+      requestId: number;
+    }
+  | {
+      /**
+       * A text of the source being typed in the Content panel: the page shows
+       * `value` where it says `text`, until the source is written. Null when
+       * it was not.
+       */
+      type: "morph:storefront-preview-draft-source-text";
+      text: string;
+      value: string | null;
+      /** Which of the selection's contents say it (`contentId`), if known. */
+      places?: readonly string[];
+    }
+  | {
       type: "morph:storefront-preview-request-selection-style";
       styleRevision?: number;
+      /** A text just written: whether the page's own code draws it now. */
+      written?: Readonly<{ id: number; text: string; replaced: string }>;
+    }
+  | {
+      /** Which icons the package has that `file` has one from. */
+      type: "morph:storefront-preview-request-icons";
+      requestId: number;
+      file: string;
+      module: string;
+      /** The icon that is there now. */
+      name: string;
+      query: string;
     }
   | {
       type: "morph:storefront-preview-set-selection-mode";
@@ -549,6 +585,29 @@ function isNullablePreviewBoundary(value: unknown): boolean {
   );
 }
 
+const isElementContents = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length <= 120 &&
+  value.every(
+    (entry) =>
+      isRecord(entry) &&
+      isBoundedString(entry.at, 400) &&
+      (entry.version === undefined || isBoundedString(entry.version, 16)) &&
+      isBoundedString(entry.tag, 100) &&
+      isBoundedString(entry.text, 2000) &&
+      Array.isArray(entry.path) &&
+      entry.path.length <= 32 &&
+      entry.path.every((step) => isBoundedString(step, 520)) &&
+      (entry.group === null || isSafeRevision(entry.group)) &&
+      (entry.empty === undefined || entry.empty === true) &&
+      (entry.hidden === undefined || entry.hidden === true) &&
+      (entry.language === undefined || isBoundedString(entry.language, 40)) &&
+      (entry.icon === undefined ||
+        (isBoundedString(entry.icon, 8_000) && isPlainIcon(entry.icon))) &&
+      (entry.graphic === undefined || entry.graphic === true) &&
+      (entry.selected === undefined || entry.selected === true),
+  );
+
 export type PreviewSelectionMessage = {
   type: "morph:storefront-preview-select-section";
   sectionId: string;
@@ -582,6 +641,14 @@ export type PreviewSelectionMessage = {
   renderPath?: readonly string[];
   /** The element's own text as the page shows it (`elementOwnText`). */
   ownText?: string | null;
+  /** The language the page says it is in there, its `lang`. */
+  language?: string;
+  /** The write asked about, when the page's code draws another text. */
+  undrawnWrite?: number;
+  /** The write asked about, when other places of the page changed with it. */
+  sharedWrite?: Readonly<{ id: number; places: number }>;
+  /** What is inside it, or around it in its component (`elementContents`). */
+  contents?: readonly ElementContent[];
   elementKey: string | null;
   fieldKey: string | null;
   field: string | null;
@@ -959,6 +1026,38 @@ export type PreviewToEditorMessage =
       type: "morph:storefront-preview-inline-text-refused";
       sectionId: string;
       fieldPath: string;
+    }
+  | {
+      /**
+       * The author wants to type over the selected element's text, which is
+       * no field. The editor looks for where the source holds it. Null when
+       * the element's text is in several pieces.
+       */
+      type: "morph:storefront-preview-request-source-text";
+      requestId: number;
+      text: string | null;
+    }
+  | {
+      /** Null when the page cannot say which icons there are. */
+      type: "morph:storefront-preview-icons";
+      requestId: number;
+      icons: readonly IconChoice[] | null;
+    }
+  | {
+      /** What was typed over the text `requestId` asked for. */
+      type: "morph:storefront-preview-commit-source-text";
+      requestId: number;
+      value: string;
+    }
+  | {
+      /**
+       * A button of the bar over the selection. The editor holds what is
+       * selected; `x` and `y` are where in the frame a comment on it goes.
+       */
+      type: "morph:storefront-preview-selection-action";
+      action: "comment" | "code";
+      x: number;
+      y: number;
     }
   | {
       type: "morph:storefront-preview-commit-sibling-reorder";
@@ -1646,10 +1745,64 @@ export function parseEditorToPreviewMessage(
         isSafeRevision(value.requestId)
         ? { type: value.type, commit: value.commit, requestId: value.requestId }
         : null;
+    case "morph:storefront-preview-begin-source-text":
+    case "morph:storefront-preview-restore-source-text":
+      return isSafeRevision(value.requestId)
+        ? { type: value.type, requestId: value.requestId }
+        : null;
+    case "morph:storefront-preview-draft-source-text":
+      return isBoundedString(value.text, 10_000) &&
+        (value.value === null || isBoundedString(value.value, 10_000)) &&
+        (value.places === undefined ||
+          (Array.isArray(value.places) &&
+            value.places.length <= 200 &&
+            value.places.every((place) => isBoundedString(place, 1_000))))
+        ? {
+            type: value.type,
+            text: value.text,
+            value: value.value,
+            ...(value.places ? { places: value.places as string[] } : {}),
+          }
+        : null;
+    case "morph:storefront-preview-request-icons":
+      return isSafeRevision(value.requestId) &&
+        isBoundedString(value.file, 400) &&
+        value.file.startsWith("src/") &&
+        isBoundedString(value.module, 200) &&
+        isBoundedString(value.name, 100) &&
+        isBoundedString(value.query, 100)
+        ? {
+            type: value.type,
+            requestId: value.requestId,
+            file: value.file,
+            module: value.module,
+            name: value.name,
+            query: value.query,
+          }
+        : null;
     case "morph:storefront-preview-request-selection-style":
-      return value.styleRevision === undefined ||
-        isSafeRevision(value.styleRevision)
-        ? { type: value.type, styleRevision: value.styleRevision }
+      return (value.styleRevision === undefined ||
+        isSafeRevision(value.styleRevision)) &&
+        (value.written === undefined ||
+          (isRecord(value.written) &&
+            isSafeRevision(value.written.id) &&
+            typeof value.written.text === "string" &&
+            value.written.text.length <= 10_000 &&
+            typeof value.written.replaced === "string" &&
+            value.written.replaced.length <= 10_000))
+        ? {
+            type: value.type,
+            styleRevision: value.styleRevision,
+            ...(isRecord(value.written)
+              ? {
+                  written: {
+                    id: value.written.id as number,
+                    text: value.written.text as string,
+                    replaced: value.written.replaced as string,
+                  },
+                }
+              : {}),
+          }
         : null;
     case "morph:storefront-preview-set-selection-mode":
       if (
@@ -2203,13 +2356,27 @@ export function parsePreviewToEditorMessage(
           (Array.isArray(value.renderPath) &&
             value.renderPath.length <= 32 &&
             value.renderPath.every(
-              (entry) => typeof entry === "string" && entry.length <= 420,
+              (entry) => typeof entry === "string" && entry.length <= 520,
             ))
         ) ||
         !(
           value.ownText === undefined ||
           isNullableBoundedString(value.ownText, 2000)
         ) ||
+        !(
+          value.language === undefined || isBoundedString(value.language, 40)
+        ) ||
+        !(
+          value.undrawnWrite === undefined ||
+          isSafeRevision(value.undrawnWrite)
+        ) ||
+        !(
+          value.sharedWrite === undefined ||
+          (isRecord(value.sharedWrite) &&
+            isSafeRevision(value.sharedWrite.id) &&
+            isSafeRevision(value.sharedWrite.places))
+        ) ||
+        !(value.contents === undefined || isElementContents(value.contents)) ||
         !isNullableBoundedString(value.elementKey, 200) ||
         !isNullableBoundedString(value.fieldKey, 200) ||
         !isNullableBoundedString(value.field, 200) ||
@@ -2263,6 +2430,23 @@ export function parsePreviewToEditorMessage(
         ...(typeof value.ownText === "string"
           ? { ownText: value.ownText }
           : {}),
+        ...(typeof value.language === "string"
+          ? { language: value.language }
+          : {}),
+        ...(typeof value.undrawnWrite === "number"
+          ? { undrawnWrite: value.undrawnWrite }
+          : {}),
+        ...(isRecord(value.sharedWrite)
+          ? {
+              sharedWrite: {
+                id: value.sharedWrite.id as number,
+                places: value.sharedWrite.places as number,
+              },
+            }
+          : {}),
+        ...(value.contents === undefined
+          ? {}
+          : { contents: value.contents as readonly ElementContent[] }),
         previewBoundary: isRecord(value.previewBoundary)
           ? {
               marker: (value.previewBoundary.marker as string | null) ?? null,
@@ -2347,6 +2531,47 @@ export function parsePreviewToEditorMessage(
             sectionId: value.sectionId,
             fieldPath: value.fieldPath,
           }
+        : null;
+    case "morph:storefront-preview-request-source-text":
+      return isSafeRevision(value.requestId) &&
+        (value.text === null || isBoundedString(value.text, 10_000))
+        ? { type: value.type, requestId: value.requestId, text: value.text }
+        : null;
+    case "morph:storefront-preview-icons":
+      return isSafeRevision(value.requestId) &&
+        (value.icons === null ||
+          (Array.isArray(value.icons) &&
+            value.icons.length <= 48 &&
+            value.icons.every(
+              (icon) =>
+                isRecord(icon) &&
+                typeof icon.name === "string" &&
+                /^[A-Z][A-Za-z0-9]{0,99}$/.test(icon.name) &&
+                isBoundedString(icon.markup, 8_000) &&
+                isPlainIcon(icon.markup),
+            )))
+        ? {
+            type: value.type,
+            requestId: value.requestId,
+            icons:
+              value.icons?.map(({ name, markup }: IconChoice) => ({
+                name,
+                markup,
+              })) ?? null,
+          }
+        : null;
+    case "morph:storefront-preview-commit-source-text":
+      return isSafeRevision(value.requestId) &&
+        isBoundedString(value.value, 10_000)
+        ? { type: value.type, requestId: value.requestId, value: value.value }
+        : null;
+    case "morph:storefront-preview-selection-action":
+      return (value.action === "comment" || value.action === "code") &&
+        typeof value.x === "number" &&
+        Number.isFinite(value.x) &&
+        typeof value.y === "number" &&
+        Number.isFinite(value.y)
+        ? { type: value.type, action: value.action, x: value.x, y: value.y }
         : null;
     case "morph:storefront-preview-commit-sibling-reorder":
       return isBoundedString(value.sectionId, 100) &&

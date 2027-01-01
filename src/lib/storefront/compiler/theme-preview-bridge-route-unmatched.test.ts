@@ -110,6 +110,7 @@ function preview(handed: ReturnType<typeof router>) {
     "withdrawAppliedPresentationAcks",
     "flushArrivedPresentationTokens",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = null;
     let hoveredItem = null;
     ${BRIDGE.slice(start, end)}

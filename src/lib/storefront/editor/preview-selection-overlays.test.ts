@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPreviewSelectionOverlays,
   isPreviewEditorUiMutation,
@@ -174,5 +174,160 @@ describe("telling the overlays' own changes from the Theme's", () => {
     const records = await recordsOf(() => document.body.appendChild(disguised));
     expect(records).toHaveLength(1);
     expect(isPreviewEditorUiMutation(records[0]!, overlays.owns)).toBe(false);
+  });
+});
+
+describe("the bar over the selection", () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  const at = (top: number, left = 10) => {
+    const element = document.createElement("h1");
+    document.body.appendChild(element);
+    element.getBoundingClientRect = () =>
+      ({
+        top,
+        left,
+        width: 100,
+        height: 60,
+        right: left + 100,
+        bottom: top + 60,
+      }) as DOMRect;
+    return {
+      enabled: true,
+      selected: {
+        element,
+        label: "Heading",
+        tagName: "h1",
+        kind: "heading" as never,
+      },
+      hovered: null,
+      selectedFrozen: false,
+      inlineEditing: false,
+    };
+  };
+  const button = (action: string) =>
+    document.querySelector<HTMLElement>(
+      `[data-storefront-editor-action="${action}"]`,
+    );
+
+  it("has no buttons unless they are asked for", () => {
+    createPreviewSelectionOverlays();
+    expect(button("comment")).toBeNull();
+  });
+
+  it("says which button was pressed, the icon in it included", () => {
+    const overlays = createPreviewSelectionOverlays({ actions: true });
+    expect(overlays.actionAt(button("comment")!.querySelector("path"))).toBe(
+      "comment",
+    );
+    expect(overlays.actionAt(button("code"))).toBe("code");
+    expect(overlays.actionAt(button("code")!.parentElement)).toBeNull();
+    expect(overlays.owns(button("code"))).toBe(true);
+  });
+
+  it("offers typing only on a text that can be typed over", () => {
+    const overlays = createPreviewSelectionOverlays({ actions: true });
+    overlays.position(at(200));
+    expect(button("text")!.style.display).toBe("none");
+    overlays.position({ ...at(200), textEditable: true });
+    expect(button("text")!.style.display).toBe("inline-grid");
+  });
+
+  it.each([
+    ["an empty cell that has a size of its own", 60, "0px", "63px"],
+    ["an emptied text with nothing but its padding left", 16, "8px", "123px"],
+    ["an emptied text with no width", 0, "0px", "123px"],
+  ])("goes around %s", (_, width, padding, drawn) => {
+    const overlays = createPreviewSelectionOverlays();
+    const state = at(200);
+    const cell = document.createElement("button");
+    cell.style.paddingLeft = padding;
+    cell.style.paddingRight = padding;
+    document.body.appendChild(cell);
+    cell.getBoundingClientRect = () =>
+      ({ top: 200, left: 10, width, height: 60 }) as DOMRect;
+    overlays.position({
+      ...state,
+      selected: { ...state.selected, element: cell, tagName: "button" },
+    });
+    expect(ringsInDocument()[0]!.style.width).toBe(drawn);
+  });
+
+  it("names an element once when its name is its tag", () => {
+    const overlays = createPreviewSelectionOverlays({ actions: true });
+    const tag = (label: string, tagName: string) => {
+      const state = at(200);
+      overlays.position({
+        ...state,
+        selected: { ...state.selected, label, tagName },
+      });
+      const shown = Array.from(document.querySelectorAll("span")).find(
+        ({ textContent }) => textContent === `<${tagName}>`,
+      )!;
+      return shown.style.display;
+    };
+    expect(tag("Img", "img")).toBe("none");
+    expect(tag("Main#main-content", "main")).toBe("none");
+    expect(tag("Heading", "h1")).toBe("");
+  });
+
+  it("stays in sight at the top and the right of the page", () => {
+    const overlays = createPreviewSelectionOverlays({ actions: true });
+    const bar = button("code")!.parentElement!;
+    overlays.position(at(200));
+    expect([bar.style.bottom, bar.style.left]).toEqual(["100%", "-2px"]);
+    overlays.position(at(4));
+    expect(bar.style.top).toBe("calc(100% + 6px)");
+    overlays.position(at(-120, window.innerWidth - 100));
+    expect([bar.style.bottom, bar.style.top]).toEqual(["auto", "125.5px"]);
+    // 240 wide and 4 from the edge, for an element that starts 100 from it.
+    expect(bar.style.left).toBe("-144.5px");
+  });
+
+  describe("on a canvas that cuts the page's sides off", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("stays in the part that can be seen, and follows it", () => {
+      const seen: Array<(rect: Partial<DOMRect>) => void> = [];
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          constructor(callback: (entries: unknown[]) => void) {
+            seen.push((intersectionRect) => callback([{ intersectionRect }]));
+          }
+          observe(element: Element) {
+            if (element === document.documentElement) looks += 1;
+          }
+          disconnect() {}
+        },
+      );
+      let looks = 0;
+      const overlays = createPreviewSelectionOverlays({ actions: true });
+      const bar = button("code")!.parentElement!;
+      const page = seen[0]!;
+      // The ring of an element at the page's left edge starts at -1.5.
+      overlays.position(at(0, 0));
+      page({ left: 105, top: 0, right: 900, width: 795 });
+      expect(bar.style.left).toBe("108.5px");
+      // Moved to where nothing is cut: back on the element.
+      page({ left: -1.5, top: 0, right: 900, width: 901 });
+      expect(bar.style.left).toBe("-2px");
+      // Cut at the top: under that edge, not under the page's.
+      page({ left: 105, top: 50, right: 900, width: 795 });
+      expect(bar.style.top).toBe("55.5px");
+      // Read while the canvas was still growing: asked again until it is done.
+      vi.useFakeTimers();
+      const asked = looks;
+      page({ left: 105, top: 50, right: 800, width: 695 });
+      vi.advanceTimersByTime(200);
+      expect(looks).toBe(asked + 1);
+      page({ left: 105, top: 50, right: 800, width: 695 });
+      vi.advanceTimersByTime(1_000);
+      expect(looks).toBe(asked + 1);
+      vi.useRealTimers();
+      // Out of sight altogether: it stays where it was.
+      page({ left: 0, top: 0, right: 0, width: 0 });
+      expect(bar.style.left).toBe("108.5px");
+    });
   });
 });
