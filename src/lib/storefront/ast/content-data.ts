@@ -134,21 +134,6 @@ type ContentFile = Readonly<{
   id: string | null;
 }>;
 
-const isNode = (value: unknown): value is Node =>
-  typeof value === "object" &&
-  value !== null &&
-  typeof (value as Node).type === "string";
-
-function* nodesIn(node: Node): Generator<Node> {
-  yield node;
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "loc" || key.endsWith("Comments")) continue;
-    for (const child of Array.isArray(value) ? value : [value]) {
-      if (isNode(child)) yield* nodesIn(child);
-    }
-  }
-}
-
 const nameOf = (key: Node | undefined): string | undefined =>
   key?.name ?? key?.value;
 
@@ -171,13 +156,31 @@ type Loader = Readonly<
  */
 function loaderOf(config: Node, collection: string): Loader | "folder" | null {
   const constants = new Map<string, Node>();
-  for (const node of nodesIn(config)) {
-    if (node.type === "VariableDeclarator" && node.init) {
-      constants.set(node.id.name, node.init);
+  // Those of the file itself: a function may have its own of the same name.
+  const program = config.type === "File" ? config.program : config;
+  for (const statement of program.body as Node[]) {
+    const declared =
+      statement.type === "ExportNamedDeclaration"
+        ? statement.declaration
+        : statement;
+    if (declared?.type !== "VariableDeclaration") continue;
+    for (const { id, init } of declared.declarations as Node[]) {
+      if (init && declared.kind === "const") constants.set(id.name, init);
     }
   }
   const held = (node: Node | undefined) =>
     node?.type === "Identifier" ? constants.get(node.name) : node;
+  // `./${FOLDER}` with a constant of the file in it is as plain.
+  const textOf = (node: Node | undefined, depth = 0): string | null => {
+    const at = held(node);
+    if (at?.type === "StringLiteral") return at.value;
+    if (at?.type !== "TemplateLiteral" || depth > 4) return null;
+    return (at.quasis as Node[]).reduce<string | null>((all, quasi, index) => {
+      const next = at.expressions[index] as Node | undefined;
+      const text = next ? textOf(next, depth + 1) : "";
+      return all === null || text === null ? null : all + quasi.value.cooked + text;
+    }, "");
+  };
   const collections = constants.get("collections");
   if (collections?.type !== "ObjectExpression") return null;
   const declared = property(collections, collection);
@@ -198,9 +201,8 @@ function loaderOf(config: Node, collection: string): Loader | "folder" | null {
   const [first, ...others] = loader.arguments as Node[];
   if (loader.callee.name === "file") {
     // Given how to read it, it may say anything.
-    return first?.type === "StringLiteral" && others.length === 0
-      ? { file: first.value }
-      : null;
+    const file = textOf(first);
+    return file !== null && others.length === 0 ? { file } : null;
   }
   if (
     loader.callee.name !== "glob" ||
@@ -215,12 +217,10 @@ function loaderOf(config: Node, collection: string): Loader | "folder" | null {
     pattern?.type === "ArrayExpression"
       ? (pattern.elements as (Node | null)[])
       : [pattern];
-  return (!base || base.type === "StringLiteral") &&
-    patterns.every((each) => each?.type === "StringLiteral")
-    ? {
-        base: base?.value ?? ".",
-        patterns: patterns.map((each) => each!.value as string),
-      }
+  const folder = base ? textOf(base) : ".";
+  const said = patterns.map((each) => textOf(each ?? undefined));
+  return folder !== null && said.every((each) => each !== null)
+    ? { base: folder, patterns: said as string[] }
     : null;
 }
 

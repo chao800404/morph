@@ -644,6 +644,8 @@ export type PreviewSelectionMessage = {
   language?: string;
   /** The write asked about, when the page's code draws another text. */
   undrawnWrite?: number;
+  /** The write asked about, when other places of the page changed with it. */
+  sharedWrite?: Readonly<{ id: number; places: number }>;
   /** What is inside it, or around it in its component (`elementContents`). */
   contents?: readonly ElementContent[];
   elementKey: string | null;
@@ -2367,6 +2369,12 @@ export function parsePreviewToEditorMessage(
           value.undrawnWrite === undefined ||
           isSafeRevision(value.undrawnWrite)
         ) ||
+        !(
+          value.sharedWrite === undefined ||
+          (isRecord(value.sharedWrite) &&
+            isSafeRevision(value.sharedWrite.id) &&
+            isSafeRevision(value.sharedWrite.places))
+        ) ||
         !(value.contents === undefined || isElementContents(value.contents)) ||
         !isNullableBoundedString(value.elementKey, 200) ||
         !isNullableBoundedString(value.fieldKey, 200) ||
@@ -2426,6 +2434,14 @@ export function parsePreviewToEditorMessage(
           : {}),
         ...(typeof value.undrawnWrite === "number"
           ? { undrawnWrite: value.undrawnWrite }
+          : {}),
+        ...(isRecord(value.sharedWrite)
+          ? {
+              sharedWrite: {
+                id: value.sharedWrite.id as number,
+                places: value.sharedWrite.places as number,
+              },
+            }
           : {}),
         ...(value.contents === undefined
           ? {}

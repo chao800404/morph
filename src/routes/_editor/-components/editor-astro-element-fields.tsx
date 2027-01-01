@@ -407,7 +407,8 @@ export function EditorAstroElementFields({
           data-astro-element-repeated
           className="text-xs text-muted-foreground"
         >
-          {rowActions
+          {/* A text of a row's own data is that row's; the element is not. */}
+          {rowActions || computed.some(({ origin }) => origin)
             ? "Part of a list. Style changes apply to every item."
             : "Part of a list. Changes apply to every item."}
         </p>

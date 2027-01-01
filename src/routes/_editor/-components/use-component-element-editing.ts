@@ -94,6 +94,7 @@ export function useComponentElementEditing(input: {
   );
   // What is read of the sources holds until one of them changes.
   const modules = useMemo<ModuleCache>(() => new Map(), [files]);
+  const paths = useMemo(() => files.map((file) => file.path), [files]);
   const computed = useMemo(() => {
     if (!path || !key || source === undefined) return [];
     return componentComputedTexts({
@@ -103,9 +104,10 @@ export function useComponentElementEditing(input: {
       renderPath: renderPath ?? [],
       shown,
       modules,
+      paths,
       language,
     });
-  }, [key, language, modules, path, renderPath, shown, source, sources]);
+  }, [key, language, modules, path, paths, renderPath, shown, source, sources]);
   const levels = useMemo(
     () =>
       path
@@ -133,6 +135,7 @@ export function useComponentElementEditing(input: {
                 read: readSource,
                 renderPath: renderPath ?? [],
                 shown,
+                paths,
                 language,
               }),
             ),

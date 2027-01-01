@@ -3,7 +3,8 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const warning = vi.hoisted(() => vi.fn());
-vi.mock("sonner", () => ({ toast: { warning, info: vi.fn() } }));
+const info = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({ toast: { warning, info } }));
 
 import {
   useWrittenTextCheck,
@@ -33,6 +34,7 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   vi.useRealTimers();
   warning.mockClear();
+  info.mockClear();
 });
 
 function setUp() {
@@ -164,4 +166,20 @@ it("leaves a file that has changed since as it is", () => {
   sources[PATH] = say("Hello", "2");
   warning.mock.calls[0]![1].action.onClick();
   expect(commit).not.toHaveBeenCalled();
+});
+
+it("says once that other places changed with a text, and can undo it", () => {
+  const { commit, ask, check, edit, wait } = setUp();
+  edit(write(say("Hi"), say("Hello"), "Hi", "Hello"));
+  check.confirmed();
+  wait();
+  const { id } = ask.mock.calls[0]![0];
+  check.shared(id, 2);
+  check.shared(id, 2);
+  expect(info).toHaveBeenCalledTimes(1);
+  expect(info.mock.calls[0]![0]).toBe("2 other places on this page changed too");
+  info.mock.calls[0]![1].action.onClick();
+  expect(commit).toHaveBeenCalledWith(
+    expect.objectContaining({ before: say("Hello"), after: say("Hi") }),
+  );
 });

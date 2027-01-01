@@ -83,6 +83,7 @@
  * script sub-requests from the compile of that same module.
  */
 
+import { astroTextTagNames } from "./astro-text-tags";
 import {
   ASTRO_HIDE_GUARD_VERSION,
   ASTRO_HIDE_PREVIEW_PLAN_PATH,
@@ -396,6 +397,7 @@ export function astroPreviewLocatePluginSource(
   const SKIPPED_ELEMENTS = new Set(["script", "style", "slot", "head"]);
   const fnv32 = ${astroPreviewSourceHash.toString()};
   const topLevelBindingNames = ${astroTopLevelBindingNames.toString()};
+  const textTagNames = ${astroTextTagNames.toString()};
   const packageBindingNames = ${astroPackageBindingNames.toString()};
   const boundaryCandidates = ${astroBoundaryCandidates.toString()};
   const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
@@ -523,6 +525,10 @@ export function astroPreviewLocatePluginSource(
     const packaged = packageBindingNames(
       (ast.frontmatter && ast.frontmatter.program && ast.frontmatter.program.body) || [],
     );
+    // A Tag that is a constant "h2" draws an element of this file.
+    const textTags = new Set(
+      textTagNames((ast.frontmatter && ast.frontmatter.program && ast.frontmatter.program.body) || []),
+    );
     const edits = [];
     const components = [];
     const uses = [];
@@ -550,7 +556,11 @@ export function astroPreviewLocatePluginSource(
           if (packaged.has(owner.name) && !insideHead && !attributeNamed(node, "slot")) {
             uses.push({ start: node.start, end: node.end, inChildren });
           }
-        } else if (name && name !== "member" && !SKIPPED_ELEMENTS.has(name) && !insideHead) {
+        }
+        if (
+          name && name !== "member" && !insideHead &&
+          (isComponent(name) ? textTags.has(name) : !SKIPPED_ELEMENTS.has(name))
+        ) {
           for (const attribute of node.openingElement.attributes || []) {
             if (attribute.type === "JSXAttribute" && attribute.name && RESERVED_ATTRIBUTES.has(attribute.name.name)) {
               let from = attribute.start;

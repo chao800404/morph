@@ -32,6 +32,14 @@ export type SourceTextDraft = Readonly<{
   owns(mutation: MutationRecord): boolean;
 }>;
 
+/**
+ * An emptied text keeps the height of its line. Chinese, Japanese and Korean
+ * are often drawn by another font, with a taller one: a space of theirs,
+ * which is not seen, is drawn by it as well.
+ */
+const lineOf = (text: string): string =>
+  /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(text) ? "\u3000" : "";
+
 const collapsed = (text: string) => text.replace(/\s+/g, " ").trim();
 
 export function createSourceTextDraft(
@@ -143,7 +151,7 @@ export function createSourceTextDraft(
         const before = node.data;
         node.data = entry.shown;
         onTyped(node, before);
-        hold(value.trim() ? null : node.parentElement);
+        hold(value.trim() ? null : node.parentElement, lineOf(own));
       }
       onShown();
     },

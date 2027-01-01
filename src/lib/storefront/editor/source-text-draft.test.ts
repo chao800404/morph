@@ -98,6 +98,13 @@ describe("createSourceTextDraft", () => {
     expect(element("h1").hasAttribute(line)).toBe(false);
   });
 
+  it("keeps the height the font of an emptied Chinese text has", () => {
+    const line = "data-storefront-editor-empty-text-line";
+    (element("h1").firstChild as Text).data = "選擇關卡";
+    createSourceTextDraft(() => {}).show(element("h1"), "選擇關卡", "");
+    expect(element("h1").getAttribute(line)).toBe("\u3000");
+  });
+
   it("loses the line when the emptying is taken back", () => {
     const draft = createSourceTextDraft(() => {});
     draft.show(element("h1"), "Choose a level", "");

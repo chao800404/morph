@@ -54,8 +54,36 @@ export function useWrittenTextCheck(input: {
     return () => timers.forEach(clearTimeout);
   }, []);
 
+  /** The texts other places were said to change with. */
+  const toldRef = useRef(new Set<string>());
+
   const isCurrent = ({ path }: Written) =>
     inputRef.current.readSource(path) === sourcesRef.current.get(path);
+
+  /** The button that takes a write back. */
+  const undoing = ({ path, before, after, label }: Written) => {
+    const canUndo = () => inputRef.current.readSource(path) === after;
+    // A later edit of the file would be undone with it.
+    if (!canUndo()) return {};
+    return {
+      action: {
+        label: "Undo",
+        onClick: () => {
+          if (!canUndo()) {
+            toast.info("This file has changed since. Undo it in Code.");
+            return;
+          }
+          inputRef.current.commit({
+            path,
+            before: after,
+            after: before,
+            label: `Undo ${label}`,
+            shown: false,
+          });
+        },
+      },
+    };
+  };
 
   /** Every edit of a source; those of a text are asked about. */
   const note = useCallback((edit: AstroSourceCommit) => {
@@ -126,35 +154,32 @@ export function useWrittenTextCheck(input: {
       (entry) => entry !== written,
     );
     if (!written || !isCurrent(written)) return;
-    const { path, before, after, label } = written;
-    const canUndo = () => inputRef.current.readSource(path) === after;
     toast.warning("The page still shows the old text", {
       description:
         "The site's code may set it after it is read. Undo the change, or edit it in Code.",
       duration: 15_000,
-      // A later edit of the file would be undone with it.
-      ...(canUndo()
-        ? {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                if (!canUndo()) {
-                  toast.info("This file has changed since. Undo it in Code.");
-                  return;
-                }
-                inputRef.current.commit({
-                  path,
-                  before: after,
-                  after: before,
-                  label: `Undo ${label}`,
-                  shown: false,
-                });
-              },
-            },
-          }
-        : {}),
+      ...undoing(written),
     });
   }, []);
 
-  return { note, confirmed, answered };
+  /** Which write changed other places of the page with it, said once. */
+  const shared = useCallback((id: number, places: number) => {
+    const written = writtenRef.current.find((entry) => entry.id === id);
+    if (!written || !isCurrent(written)) return;
+    const place = `${written.path}@${written.start}`;
+    if (toldRef.current.has(place)) return;
+    toldRef.current.add(place);
+    toast.info(
+      places === 1
+        ? "1 other place on this page changed too"
+        : `${places} other places on this page changed too`,
+      {
+        description: "They use the same text from the site's code.",
+        duration: 10_000,
+        ...undoing(written),
+      },
+    );
+  }, []);
+
+  return { note, confirmed, answered, shared };
 }

@@ -87,6 +87,18 @@ describe("elementContents", () => {
     ]);
   });
 
+  it("shows a card's piece with that card, not those beside it", () => {
+    show(`<main @home:1><h1 @home:2>Title</h1><nav @home:3>
+      <a @home:4 href="/a"><b @home:5>A</b><small @home:6>First</small></a>
+      <a @home:7 href="/b"><b @home:8>B</b><small @home:9>Second</small></a>
+    </nav></main>`);
+    expect(contentsOf("a + a b").map(({ text }) => text)).toEqual([
+      "",
+      "B",
+      "Second",
+    ]);
+  });
+
   it("lists a symbol that is all a card's picture is", () => {
     show(`<ul @home:1><article @home:2>
       <div @home:3 aria-hidden="true"><span @home:4>🐟</span><span @home:5>🐟</span></div>

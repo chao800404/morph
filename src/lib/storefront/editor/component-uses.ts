@@ -250,6 +250,47 @@ function servedTextAt(element: Element, served: Document): string | null {
 const wordsOf = (text: string) => text.replace(/\s+/g, " ").trim();
 const MAX_TYPED = 50;
 
+/** What a reader or a visitor is told by an attribute. */
+const SAID_BY =
+  "alt,title,aria-label,placeholder,value,href,content".split(",");
+
+/** Everything `element` says by itself, apart from `except`. */
+const saidBy = (element: Element, except: Text): string =>
+  wordsOf(
+    [
+      ...[...element.childNodes].flatMap((node) =>
+        node.nodeType === Node.TEXT_NODE && node !== except
+          ? [(node as Text).data]
+          : [],
+      ),
+      ...SAID_BY.map((name) => element.getAttribute(name) ?? ""),
+    ].join(" "),
+  );
+
+const linkOf = (node: Text) => {
+  const element = node.parentElement?.closest("a[href]");
+  return element ? { element, href: element.getAttribute("href") } : null;
+};
+
+/** One letter says nothing of where else it is from. */
+const MIN_ALIKE = 2;
+const MAX_ALIKE = 200;
+
+/** The elements that say `words` too, as they say it now. */
+function placesSaying(words: string, except: Text): Map<Element, string> {
+  const found = new Map<Element, string>();
+  if (words.length < MIN_ALIKE) return found;
+  for (const element of except.ownerDocument.querySelectorAll("body, body *")) {
+    if (found.size >= MAX_ALIKE) break;
+    if (/^(?:script|style|template|noscript)$/.test(element.localName)) {
+      continue;
+    }
+    const said = saidBy(element, except);
+    if (said.includes(words)) found.set(element, said);
+  }
+  return found;
+}
+
 /** One text written to the source, and the text it took the place of. */
 export type WrittenText = Readonly<{
   id: number;
@@ -270,6 +311,11 @@ export type TypedTexts = Readonly<{
    * any other text may be one that the site's own scripts have set.
    */
   isUndrawn(written: WrittenText, selected?: Element | null): boolean;
+  /**
+   * How many other elements that said the old text say the written one now:
+   * the page takes them from the same place. Asked before `isUndrawn`.
+   */
+  changedWith(written: WrittenText): number;
 }>;
 
 /** Keeps which texts of the page are typed ones, to ask what is drawn there. */
@@ -278,6 +324,10 @@ export function createTypedTexts(): TypedTexts {
     own: string;
     shown: string;
     at: string;
+    /** What else said the page's own text when it was typed over. */
+    alike: ReadonlyMap<Element, string>;
+    /** The link it is in, and where that led. */
+    link: Readonly<{ element: Element; href: string | null }> | null;
     /** How many pages had been served when it was typed. */
     pages: number;
   };
@@ -297,6 +347,9 @@ export function createTypedTexts(): TypedTexts {
         own: held?.shown === own ? held.own : own,
         shown: node.data,
         at: placeOf(node.parentElement),
+        alike:
+          held?.shown === own ? held.alike : placesSaying(wordsOf(own), node),
+        link: held?.shown === own ? held.link : linkOf(node),
         pages,
       });
       for (const [first] of typed) {
@@ -307,6 +360,31 @@ export function createTypedTexts(): TypedTexts {
     served(next) {
       pages += 1;
       page = next;
+    },
+    changedWith({ text }) {
+      const wanted = wordsOf(text);
+      const changed = new Set<Element>();
+      for (const [node, { shown, own, alike, link }] of typed) {
+        if (!node.isConnected || wordsOf(shown) !== wanted) continue;
+        // `/tags/shoes` made of the text `Shoes` leads elsewhere now.
+        if (
+          link?.element.isConnected &&
+          link.element.getAttribute("href") !== link.href
+        ) {
+          changed.add(link.element);
+        }
+        for (const [element, before] of alike) {
+          const said = saidBy(element, node);
+          if (
+            element.isConnected &&
+            said !== before &&
+            (wanted ? said.includes(wanted) : !said.includes(wordsOf(own)))
+          ) {
+            changed.add(element);
+          }
+        }
+      }
+      return changed.size;
     },
     isUndrawn({ text, replaced }, selected = null) {
       const [wanted, old] = [wordsOf(text), wordsOf(replaced)];
@@ -441,11 +519,22 @@ const isListItem = (element: Element): boolean => {
   );
 };
 
+/** Whether it stands beside others of its kind, as cards written one by one. */
+const isOneOfSeveral = (element: Element): boolean =>
+  [...(element.parentElement?.children ?? [])].some(
+    (other) =>
+      other !== element &&
+      other.localName === element.localName &&
+      (/^(?:a|button|li|article)$/.test(element.localName) ||
+        (element.className !== "" && other.className === element.className)),
+  );
+
 /**
  * The texts, links and pictures inside an element, in the page's order. For
  * one that holds nothing further, those of the component it is written in,
  * itself among them: the editor shows it with what stands around it. In an
- * item of a list that is the item, as it is when the item is selected.
+ * item of a list or a card among others that is the item, as it is when the
+ * item is selected.
  */
 export function elementContents(
   selected: Element,
@@ -484,7 +573,13 @@ export function elementContents(
       const from = fileAt(above);
       if (from === file) root = above;
       else if (from) break;
-      if (isListItem(above)) break;
+      if (
+        isListItem(above) ||
+        // A card, not the one text of a menu's entry.
+        (from === file && isOneOfSeveral(above) && read(above).length > 1)
+      ) {
+        break;
+      }
     }
     if (root !== selected) found = read(root);
   }

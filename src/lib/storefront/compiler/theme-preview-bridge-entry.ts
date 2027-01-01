@@ -1663,7 +1663,7 @@ function clearSelectionAttributes() {
   }
 }
 
-function sendSelectionReport(item, undrawnWrite) {
+function sendSelectionReport(item, undrawnWrite, sharedWrite) {
   if (!channel || !item?.sectionId) return;
   // A bridge that has not heard code-default-selection reports a proven
   // component default as the section it sits in: the whole report comes from
@@ -1716,6 +1716,7 @@ function sendSelectionReport(item, undrawnWrite) {
             ...pageLanguage(item.element),
             ownText: elementOwnText(item.element),
             ...(undrawnWrite === undefined ? {} : { undrawnWrite }),
+            ...(sharedWrite ? { sharedWrite } : {}),
             contents: elementContents(item.element, contentPlaces),
           }
         : {}),
@@ -3605,11 +3606,13 @@ if (channel) {
     if (message?.type === "morph:storefront-preview-request-selection-style") {
       if (selectedItem?.sectionId) {
         const { written } = message;
+        const places = written ? typedTexts.changedWith(written) : 0;
         sendSelectionReport(
           selectedItem,
           written && typedTexts.isUndrawn(written, selectedItem.element)
             ? written.id
             : undefined,
+          places > 0 ? { id: written.id, places } : undefined,
         );
       }
       return;

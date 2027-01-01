@@ -273,14 +273,14 @@ export function useSelectionContents(input: {
         continue;
       }
       const edited = edits.find((edit) => edit.id === id);
-      const shown =
+      const expected =
         edited &&
         (content.text === edited.before || content.text === edited.after)
           ? inputRef.current.readSource(edited.path) === edited.source
             ? edited.before
             : edited.after
           : content.text;
-      const computed = (
+      const textsSaying = (shown: string) =>
         isAstro
           ? astroComputedTexts({
               path,
@@ -299,9 +299,20 @@ export function useSelectionContents(input: {
               renderPath: content.path,
               shown,
               modules,
+              paths,
               language: content.language ?? language,
-            })
-      ).filter(({ origin }) => {
+            });
+      let shown = expected;
+      let texts = textsSaying(shown);
+      // Undone together with an edit of another text, the source is neither as
+      // it was before this one nor after it: then the page knows.
+      if (shown !== content.text && !texts.some(({ origin }) => origin)) {
+        const now = textsSaying(content.text);
+        if (now.some(({ origin }) => origin)) {
+          [shown, texts] = [content.text, now];
+        }
+      }
+      const computed = texts.filter(({ origin }) => {
         // One literal shown in several places is one field.
         if (!origin) return true;
         const literal = textPlaceId(origin);

@@ -11458,6 +11458,7 @@ export function VisualEditorShell({
     note: noteWrittenText,
     confirmed: writtenTextConfirmed,
     answered: writtenTextAnswered,
+    shared: writtenTextShared,
   } = useWrittenTextCheck({
     readSource: (path) =>
       useThemeWorkspaceStore
@@ -18768,6 +18769,8 @@ export function VisualEditorShell({
       if (message.type !== "morph:storefront-preview-select-section") return;
       if (message.undrawnWrite !== undefined) {
         writtenTextAnswered(message.undrawnWrite);
+      } else if (message.sharedWrite) {
+        writtenTextShared(message.sharedWrite.id, message.sharedWrite.places);
       }
       // Astro (L1.5a, docs/astro-theme-plan.md 3.6.2): a click only locates.
       // It opens the clicked element's source in Code, checked against the

@@ -320,6 +320,48 @@ describe("a typed text the page's code does not draw", () => {
     expect(name().data).toBe("Ann");
   });
 
+  it("says how many other places changed with it", () => {
+    const page = (said: string) =>
+      act(() =>
+        root.render(
+          h("p", null, [
+            h("b", { key: 1 }, said),
+            h("i", { key: 2, title: said }, "x"),
+            h("u", { key: 3 }, `More on ${said}`),
+            h("s", { key: 4 }, "Shoes"),
+          ]),
+        ),
+      );
+    const changed = (text: string) =>
+      typed.changedWith({ id: 1, text, replaced: "Shoes" });
+    page("Shoes");
+    type(title(), "Bo");
+    type(title(), "Boots");
+    // Nothing was drawn yet.
+    expect(changed("Boots")).toBe(0);
+    page("Boots");
+    expect(changed("Boots")).toBe(2);
+    expect(ask("Boots", "Shoes")).toBe(false);
+  });
+
+  it("says that the address of its own link changed with it", () => {
+    const page = (said: string) =>
+      act(() =>
+        root.render(
+          h("p", null, h("a", { href: `/tags/${said.toLowerCase()}` }, h("b", null, said))),
+        ),
+      );
+    page("Shoes");
+    type(title(), "Boots & Co");
+    expect(
+      typed.changedWith({ id: 1, text: "Boots & Co", replaced: "Shoes" }),
+    ).toBe(0);
+    page("Boots & Co");
+    expect(
+      typed.changedWith({ id: 1, text: "Boots & Co", replaced: "Shoes" }),
+    ).toBe(1);
+  });
+
   it("is put back to the last text drawn, not one before it", () => {
     draw("A", "First");
     draw("A", "Second");

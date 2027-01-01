@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -7,6 +14,7 @@ import type { ElementContent } from "@/lib/storefront/editor/component-uses";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import { EditorAstroElementFields } from "./editor-astro-element-fields";
 import { useComponentElementEditing } from "./use-component-element-editing";
+import { useSelectionContents } from "./use-selection-contents";
 
 afterEach(cleanup);
 
@@ -207,4 +215,47 @@ describe("the content of a selected container", () => {
     expect(clicked).toHaveLength(1);
     expect(clicked[0]!.querySelector("input")!.value).toBe("Niveaux");
   });
+});
+
+it("keeps both texts of a row editable when both edits are undone", () => {
+  let sources = { ...SOURCES };
+  const undo: (typeof sources)[] = [];
+  const drawn = { strong: "Niveaux", small: "80 jeux" } as Record<string, string>;
+  const view = renderHook(() =>
+    useSelectionContents({
+      contents: CONTENTS.map((entry) => ({
+        ...entry,
+        text: drawn[entry.tag] ?? entry.text,
+      })),
+      files: Object.entries(sources).map(([path, text]) => ({
+        path,
+        content: text,
+      })),
+      readSource: (path) => sources[path],
+      commit: ({ path, after }) => {
+        undo.push(sources);
+        sources = { ...sources, [path]: after };
+      },
+      onOpenInCode: () => {},
+    }),
+  );
+  const field = (tag: string) =>
+    view.result.current.find(({ element }) => element.tag === tag)!;
+  const said = () => ["strong", "small"].map((tag) => field(tag).computed[0]?.origin?.value);
+  const write = (tag: string, value: string) => {
+    act(() => field(tag).onEditComputed(field(tag).computed[0]!, value));
+    drawn[tag] = value;
+    view.rerender();
+  };
+  write("strong", "Un");
+  write("small", "Deux");
+  expect(said()).toEqual(["Un", "Deux"]);
+  sources = undo.pop()!;
+  drawn.small = "80 jeux";
+  view.rerender();
+  expect(said()).toEqual(["Un", "80 jeux"]);
+  sources = undo.pop()!;
+  drawn.strong = "Niveaux";
+  view.rerender();
+  expect(said()).toEqual(["Niveaux", "80 jeux"]);
 });
