@@ -67,6 +67,7 @@ export function themePreviewBridgeEntrySource(): string {
   elementRenderPath,
   elementContents,
   elementOwnText,
+  restoreUndrawnText,
   startPreviewHeightReporter,
   startViewportFrame,
   createPreviewSelectionOverlays,
@@ -1338,6 +1339,25 @@ function traceFrame(text) {
  */
 let pageStructureOwed = false;
 
+/** The items of lists whose contents the last structure report left out. */
+const unlistedCopies = new Set();
+
+/** The places in the source that drew an element, without its row. */
+function drawnByPath(element) {
+  return elementRenderPath(element)
+    .map((entry) => entry.slice(0, entry.lastIndexOf("@")))
+    .join("|");
+}
+
+/** Lists the item of a list that is selected, where another one was. */
+function listSelectedCopy(element) {
+  for (let around = element; around; around = around.parentElement) {
+    if (!unlistedCopies.has(around)) continue;
+    reportStructure();
+    return;
+  }
+}
+
 function reportStructure() {
   if (!channel) return;
   const epoch = syncFrameNavigationEpoch();
@@ -1345,6 +1365,13 @@ function reportStructure() {
   if (typeof markComponentUses === "function") markComponentUses();
   const nodes = collectPreviewEditableNodes(document, {
     routePath: appliedRoutePath,
+    ...(typeof drawnByPath === "function"
+      ? {
+          selected: selectedItem?.element,
+          drawnBy: drawnByPath,
+          unlisted: unlistedCopies,
+        }
+      : {}),
   });
   pageStructureOwed = nodes.length === 0 && appliedRoutePath === null;
   postPreviewToEditorMessage(
@@ -1624,12 +1651,13 @@ function clearSelectionAttributes() {
   }
 }
 
-function sendSelectionReport(item) {
+function sendSelectionReport(item, undrawnText) {
   if (!channel || !item?.sectionId) return;
   // A bridge that has not heard code-default-selection reports a proven
   // component default as the section it sits in: the whole report comes from
   // the section, so no field, path or descendant field leaks through.
   item = selectionForEditor(item, editorSupportsCodeDefault);
+  if (typeof listSelectedCopy === "function") listSelectedCopy(item.element);
   const styleOf = (element) =>
     element ? selectionStyleSnapshot(window.getComputedStyle(element)) : null;
 
@@ -1674,6 +1702,7 @@ function sendSelectionReport(item) {
         ? {
             renderPath: elementRenderPath(item.element),
             ownText: elementOwnText(item.element),
+            ...(undrawnText ? { undrawnText } : {}),
             contents: elementContents(item.element, contentPlaces),
           }
         : {}),
@@ -3548,7 +3577,17 @@ if (channel) {
     }
     if (message?.type === "morph:storefront-preview-request-selection-style") {
       if (selectedItem?.sectionId) {
-        sendSelectionReport(selectedItem);
+        const { writtenText } = message;
+        sendSelectionReport(
+          selectedItem,
+          writtenText &&
+            restoreUndrawnText(
+              [selectedItem.element, ...contentPlaces.values()],
+              writtenText,
+            )
+            ? writtenText
+            : undefined,
+        );
       }
       return;
     }

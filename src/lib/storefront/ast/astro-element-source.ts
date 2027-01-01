@@ -247,9 +247,17 @@ function jsxName(node: unknown): string {
 const isPlainTag = (tag: string) => /^[a-z][^.]*$/.test(tag);
 
 /** A list's own function: what it holds is drawn for each item. */
-const LOOP_METHODS = new Set(["map", "flatMap", "from"]);
+const LOOP_METHODS = new Set([
+  "map",
+  "flatMap",
+  "from",
+  "forEach",
+  "reduce",
+  "reduceRight",
+]);
 
 function isLoop(node: Node): boolean {
+  if (/^(?:For(?:Of|In)?|(?:Do)?While)Statement$/.test(node.type)) return true;
   if (
     node.type !== "CallExpression" &&
     node.type !== "OptionalCallExpression"

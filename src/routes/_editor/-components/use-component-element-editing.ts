@@ -10,7 +10,10 @@ import {
 import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
 import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
 import { componentLevels } from "@/lib/storefront/ast/component-fields";
-import { componentComputedTexts } from "@/lib/storefront/ast/text-origin";
+import {
+  componentComputedTexts,
+  mappedRows,
+} from "@/lib/storefront/ast/text-origin";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import type { EditorElementFieldsValue } from "./editor-astro-element-fields";
 import {
@@ -208,10 +211,23 @@ export function useComponentElementEditing(input: {
   );
   // The frame draws the page from the new source and says where the selected
   // element stands in it.
+  const mapped = useMemo(
+    () =>
+      path && key && element?.repeated !== false
+        ? mappedRows({
+            path,
+            key,
+            read: (from) => sources.get(from),
+            renderPath: renderPath ?? [],
+          })
+        : null,
+    [element, key, path, renderPath, sources],
+  );
   const items = useSourceItems({
     path,
     key,
     origins,
+    mapped,
     files,
     elementsOf,
     readSource,

@@ -66,6 +66,8 @@ export type AstroSourceCommit = Readonly<{
   label: string;
   /** The canvas already shows it, so the frame need not draw the page again. */
   shown: boolean;
+  /** The text written, where the source was read for its place. */
+  text?: string;
 }>;
 
 type Selected = Readonly<{

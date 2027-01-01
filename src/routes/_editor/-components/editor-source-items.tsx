@@ -10,6 +10,7 @@ import type { EditorSourceItems } from "./use-source-items";
 export function EditorSourceItemList({ value }: { value: EditorSourceItems }) {
   const { list, ready, onEdit } = value;
   const { items, current } = list;
+  const copies = items.some(({ copyable }) => copyable);
   return (
     <InspectorField label="Items">
       <SortableRows
@@ -32,17 +33,19 @@ export function EditorSourceItemList({ value }: { value: EditorSourceItems }) {
               <span className="min-w-0 flex-1 truncate" title={label}>
                 {label}
               </span>
-              <RowAction
-                label={
-                  copyable
-                    ? `Duplicate item ${index + 1}`
-                    : "This item can only be copied in Code"
-                }
-                disabled={!ready || !copyable}
-                onClick={() => onEdit({ type: "duplicate", index })}
-              >
-                <Copy />
-              </RowAction>
+              {copies ? (
+                <RowAction
+                  label={
+                    copyable
+                      ? `Duplicate item ${index + 1}`
+                      : "This item can only be copied in Code"
+                  }
+                  disabled={!ready || !copyable}
+                  onClick={() => onEdit({ type: "duplicate", index })}
+                >
+                  <Copy />
+                </RowAction>
+              ) : null}
               <RowAction
                 label={`Remove item ${index + 1}`}
                 disabled={!ready || items.length < 2}
@@ -54,6 +57,13 @@ export function EditorSourceItemList({ value }: { value: EditorSourceItems }) {
           );
         }}
       />
+      {copies ? null : (
+        <p className="text-xs text-muted-foreground">
+          {list.kind === "data"
+            ? "The text and picture of each item are set in code under its name. Add a new item in Code."
+            : "These items can only be copied in Code."}
+        </p>
+      )}
     </InspectorField>
   );
 }

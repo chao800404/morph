@@ -199,6 +199,7 @@ export {
   elementRenderPath,
   markComponentUses,
   markComponentUsesAround,
+  restoreUndrawnText,
 } from "./component-uses";
 export { appliedStyleRules } from "./preview-style-rules";
 export { startPreviewHeightReporter } from "./preview-height-reporter";

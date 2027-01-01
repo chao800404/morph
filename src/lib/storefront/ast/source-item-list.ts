@@ -14,6 +14,7 @@ import {
   type AstroElement,
 } from "./astro-element-source";
 import type { SourceList } from "./component-fields";
+import type { MappedRows, PlacedLiteral } from "./text-origin";
 import {
   editSourceList,
   isCopyableRow,
@@ -39,6 +40,8 @@ export type SourceItemList = Readonly<{
   items: readonly SourceItem[];
   /** The item the selection is in; null when it holds several. */
   current: number | null;
+  /** The selection is all that is drawn for the current item. */
+  whole?: boolean;
 }>;
 
 export type SourceItemEdit = Exclude<SourceListEdit, { type: "add" }>;
@@ -195,6 +198,47 @@ export function dataItemList(
       copyable: isCopyableRow(source, [row!.start, row!.end]),
     })),
     current: at < 0 ? null : at,
+  };
+}
+
+/**
+ * The list whose rows the selection is drawn for. A row that is only a name
+ * the code looks something up by, shown nowhere, has no copy: it would be the
+ * very same item twice. `places` are those of the texts shown.
+ */
+export function mappedItemList(
+  source: string,
+  { path, start, row, whole }: MappedRows,
+  places: readonly PlacedLiteral[],
+): SourceItemList | null {
+  const list = dataItemList(path, source, [start]);
+  if (!list || list.start !== start || (row !== null && !list.items[row])) {
+    return null;
+  }
+  const shown = places.filter(
+    (place) =>
+      place.path === path && place.start >= list.start && place.end <= list.end,
+  );
+  const isShown = shown.length > 0;
+  // Unless the page says which row it is, the texts it shows do.
+  const said = new Set(
+    shown.map((place) =>
+      list.items.findIndex(
+        ({ start, end }) => place.start >= start && place.end <= end,
+      ),
+    ),
+  );
+  const current = row ?? (said.size === 1 ? [...said][0]! : null);
+  return {
+    ...list,
+    items: list.items.map((item) => ({
+      ...item,
+      copyable:
+        item.copyable &&
+        (isShown || /^\{/.test(source.slice(item.start, item.end))),
+    })),
+    current,
+    whole: whole && current !== null,
   };
 }
 

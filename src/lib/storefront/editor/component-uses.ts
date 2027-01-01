@@ -37,7 +37,7 @@ type Fiber = {
 const isHost = (fiber: Fiber) =>
   fiber.tag === 5 || fiber.tag === 26 || fiber.tag === 27;
 
-function fiberOf(element: Element): Fiber | null {
+function fiberOf(element: Node): Fiber | null {
   for (const key of Object.keys(element)) {
     if (key.startsWith("__reactFiber$")) {
       return (element as unknown as Record<string, Fiber>)[key] ?? null;
@@ -200,6 +200,58 @@ const shownText = (text: string) =>
     .replace(/[ \t\r\n\f]+/g, " ")
     .trim()
     .slice(0, 2000);
+
+/** What React has in a text it drew; empty when that is not known. */
+function textsDrawn(node: Text): readonly string[] {
+  const fiber = fiberOf(node);
+  if (fiber) {
+    // The link may be to the tree before the last render.
+    return [fiber.memoizedProps, fiber.alternate?.memoizedProps].filter(
+      (said) => typeof said === "string",
+    );
+  }
+  const parent = node.parentElement;
+  const key =
+    parent &&
+    Object.keys(parent).find((name) => name.startsWith("__reactProps$"));
+  const children =
+    key &&
+    (parent as unknown as Record<string, { children?: unknown }>)[key]
+      ?.children;
+  return typeof children === "string" || typeof children === "number"
+    ? [String(children)]
+    : [];
+}
+
+/**
+ * Puts a typed text that the page's own code does not draw back to what it
+ * does, and says whether there was one. React leaves a text alone that is to
+ * it unchanged, so what was typed would stand there until the page is opened
+ * again, as if it had been written.
+ */
+export function restoreUndrawnText(
+  elements: Iterable<Element>,
+  typed: string,
+): boolean {
+  let found = false;
+  for (const element of new Set(elements)) {
+    for (const node of Array.from(element.childNodes)) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const text = node as Text;
+      if (!typed.trim() || shownText(text.data) !== shownText(typed)) continue;
+      const drawn = textsDrawn(text);
+      if (
+        drawn.length === 0 ||
+        drawn.some((said) => shownText(said) === shownText(typed))
+      ) {
+        continue;
+      }
+      text.data = drawn[0]!;
+      found = true;
+    }
+  }
+  return found;
+}
 
 /** One place inside the selected element that shows content. */
 export type ElementContent = Readonly<{

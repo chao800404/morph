@@ -305,6 +305,21 @@ export function EditorAstroElementFields({
         )
       : null) ?? entries.map((entry) => ({ entry }));
   const placesOf = contents[0]?.placesOf;
+  // Of an element that is a whole item, the item is moved and copied: its
+  // place in the source draws every item.
+  const { items } = value;
+  const row = items?.list.whole ? items.list.current : null;
+  const rowActions =
+    items && row !== null
+      ? {
+          up: row > 0,
+          down: row < items.list.items.length - 1,
+          copy: items.list.items[row]!.copyable,
+          // A list none of whose items can be copied has no button for it.
+          copies: items.list.items.some(({ copyable }) => copyable),
+          remove: items.list.items.length > 1,
+        }
+      : null;
   return (
     <SourceTextPlacesContext.Provider value={placesOf ?? NO_PLACES}>
     <section
@@ -322,29 +337,47 @@ export function EditorAstroElementFields({
         <div className="flex shrink-0 items-center">
           <ElementAction
             label="Move up"
-            disabled={!element?.before}
-            onClick={() => value.onEdit({ type: "move", direction: "up" })}
+            disabled={rowActions ? !rowActions.up : !element?.before}
+            onClick={() =>
+              rowActions
+                ? items!.onEdit({ type: "move", index: row!, to: row! - 1 })
+                : value.onEdit({ type: "move", direction: "up" })
+            }
           >
             <ArrowUp />
           </ElementAction>
           <ElementAction
             label="Move down"
-            disabled={!element?.after}
-            onClick={() => value.onEdit({ type: "move", direction: "down" })}
+            disabled={rowActions ? !rowActions.down : !element?.after}
+            onClick={() =>
+              rowActions
+                ? items!.onEdit({ type: "move", index: row!, to: row! + 1 })
+                : value.onEdit({ type: "move", direction: "down" })
+            }
           >
             <ArrowDown />
           </ElementAction>
-          <ElementAction
-            label="Duplicate element"
-            disabled={!value.canDuplicate}
-            onClick={() => value.onEdit({ type: "duplicate" })}
-          >
-            <Copy />
-          </ElementAction>
+          {rowActions && !rowActions.copies ? null : (
+            <ElementAction
+              label="Duplicate element"
+              disabled={rowActions ? !rowActions.copy : !value.canDuplicate}
+              onClick={() =>
+                rowActions
+                  ? items!.onEdit({ type: "duplicate", index: row! })
+                  : value.onEdit({ type: "duplicate" })
+              }
+            >
+              <Copy />
+            </ElementAction>
+          )}
           <ElementAction
             label="Delete element"
-            disabled={!element?.removable}
-            onClick={() => value.onEdit({ type: "remove" })}
+            disabled={rowActions ? !rowActions.remove : !element?.removable}
+            onClick={() =>
+              rowActions
+                ? items!.onEdit({ type: "remove", index: row! })
+                : value.onEdit({ type: "remove" })
+            }
           >
             <Trash2 />
           </ElementAction>
@@ -372,7 +405,9 @@ export function EditorAstroElementFields({
           data-astro-element-repeated
           className="text-xs text-muted-foreground"
         >
-          Part of a list. Changes apply to every item.
+          {rowActions
+            ? "Part of a list. Style changes apply to every item."
+            : "Part of a list. Changes apply to every item."}
         </p>
       ) : null}
       {value.items ? (

@@ -69,6 +69,58 @@ describe("a page without sections", () => {
     );
   });
 
+  it("lists one item of a list with what is in it: the selected one", () => {
+    document.body.innerHTML = LEVELS;
+    const unlisted = new Set<Element>();
+    const labels = (selected?: Element) =>
+      collectPreviewEditableNodes(document, {
+        routePath: "/levels",
+        selected,
+        // Each level is drawn by the same places.
+        drawnBy: () => "list",
+        unlisted,
+      })
+        .map(({ label }) => label)
+        .slice(5);
+    const [one, two] = document.querySelectorAll("button");
+    expect(labels()).toEqual(["Button ×2", "B"]);
+    expect(unlisted.has(two!)).toBe(true);
+    expect(labels(two!.querySelector("i")!)).toEqual(["Button ×2", "B", "I"]);
+    expect(unlisted.has(one!)).toBe(true);
+  });
+
+  it("counts what one item holds, not what all of them do", () => {
+    const cell = '<span data-morph-loc="src/a.tsx:9:9"></span>';
+    document.body.innerHTML = [1, 2]
+      .map(
+        (row) =>
+          `<article data-morph-loc="src/a.tsx:1:1"><div data-morph-loc="src/a.tsx:${row + 1}:1">${cell.repeat(3)}</div></article>`,
+      )
+      .join("");
+    expect(
+      collectPreviewEditableNodes(document, {
+        routePath: "/levels",
+        drawnBy: (element: Element) => element.closest("article") && "list",
+      } as never).map(({ label }) => label),
+    ).toEqual(["Article ×2", "Div", "Span ×3"]);
+  });
+
+  it("finds a row's element in the item that is selected", () => {
+    document.body.innerHTML = LEVELS;
+    const [, second] = document.querySelectorAll("b");
+    const target = {
+      sectionId: "/levels",
+      sourceLocation: "src/game/level-select-page.tsx:70:15",
+    };
+    expect(
+      findPreviewSelectionRestoreElement(
+        document.documentElement,
+        target,
+        second,
+      ),
+    ).toBe(second!.closest("button"));
+  });
+
   it("names each row by what a click on the same element is named", () => {
     for (const node of page(LEVELS)) {
       const element = findPreviewSelectionRestoreElement(

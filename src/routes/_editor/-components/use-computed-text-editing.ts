@@ -20,6 +20,7 @@ export function commitComputedText(
       after: string;
       label: string;
       shown: boolean;
+      text?: string;
     }) => unknown;
   }>,
 ): Readonly<{ before: string; after: string }> | null {
@@ -38,6 +39,7 @@ export function commitComputedText(
     after,
     label: `Text · ${origin.path.slice(origin.path.lastIndexOf("/") + 1)}`,
     shown: false,
+    text: value,
   });
   return { before, after };
 }

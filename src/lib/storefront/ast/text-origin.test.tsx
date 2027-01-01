@@ -11,14 +11,18 @@ import {
   elementRenderPath,
   markComponentUses,
 } from "../editor/component-uses";
+import { collectPreviewEditableNodes } from "../editor/preview-dom";
+import { readComponentElements } from "./component-element-source";
 import { injectPreviewBindings } from "./inject-preview-bindings";
 import {
   componentComputedTexts,
   holdsTextLiteral,
+  mappedRows,
   writeTextLiteral,
 } from "./text-origin";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as Record<string, unknown>).CSS ??= { escape: String };
 
 const kit = {
   Button: ({ children }: any) =>
@@ -296,4 +300,96 @@ describe("writing a text where it stands", () => {
     expect(holdsTextLiteral(`a = "c"`, literal)).toBe(false);
     expect(holdsTextLiteral(`a = b+c`, literal)).toBe(false);
   });
+});
+
+it("the tree lists the selected item of a list as it was drawn", () => {
+  page(`const KINDS = ["one", "two", "three"];
+const Cell = () => <span>x</span>;
+const Box = ({ children }) => <section>{children}</section>;
+function Visual({ kind }) {
+  if (kind === "one") return <div className="a"><Cell /><Cell /></div>;
+  if (kind === "two") return <div className="b"><Cell /><Cell /><Cell /></div>;
+  return <div className="c"><i>fish</i></div>;
+}
+export default () => (
+  <main>
+    <Box><h1>A</h1></Box>
+    <Box><p>B</p></Box>
+    <div>{KINDS.map((kind) => <article key={kind}><Visual kind={kind} /></article>)}</div>
+  </main>
+);`);
+  const tree = (selected?: Element | null) => {
+    const nodes = collectPreviewEditableNodes(document, {
+      routePath: "/",
+      selected,
+      drawnBy: (element) =>
+        elementRenderPath(element)
+          .map((entry) => entry.replace(/@\d+$/, ""))
+          .join("|"),
+    });
+    const depth = (id: string | null): number =>
+      id ? 1 + depth(nodes.find((node) => node.id === id)!.parentId) : 0;
+    return nodes.map(
+      ({ label, parentId }) => "-".repeat(depth(parentId)) + label,
+    );
+  };
+  // Two uses of one wrapper are not items of a list: all they hold is there.
+  const around = ["Main", "-Section ×2", "--H1", "--P", "-Div"];
+  expect(tree()).toEqual([
+    ...around,
+    "--Article ×3",
+    "---Div",
+    "----Span ×2",
+  ]);
+  expect(tree(document.querySelector(".b span"))).toEqual([
+    ...around,
+    "--Article ×3",
+    "---Div",
+    "----Span ×3",
+  ]);
+  expect(tree(document.querySelector(".c"))).toEqual([
+    ...around,
+    "--Article ×3",
+    "---Div",
+    "----I",
+  ]);
+});
+
+it.each([
+  ["a copied and sorted list", "{[...L].sort(byText).map((c) => CARD)}", ""],
+  ["Array.from", "{Array.from(L, (c) => CARD)}", ""],
+  ["reduce", "{L.reduce((all, c) => [...all, CARD], [])}", ""],
+  ["forEach", "{drawn}", "const drawn = []; L.forEach((c) => { drawn.push(CARD); });"],
+  ["for of", "{drawn}", "const drawn = []; for (const c of L) drawn.push(CARD);"],
+])("finds the texts and the list of %s", (_name, body, code) => {
+  const card = "<article key={c.t}><h2>{c.t}</h2></article>";
+  const source = `const L = [{ t: "Bb" }, { t: "Aa" }, { t: "Cc" }];
+const byText = (a, b) => (a.t < b.t ? -1 : 1);
+export default () => {
+  ${code.replace("CARD", card)}
+  return <ul>${body.replace("CARD", card)}</ul>;
+};`;
+  const of = page(source);
+  for (const [index, element] of [
+    ...document.querySelectorAll("h2"),
+  ].entries()) {
+    const said = element.textContent!;
+    expect(of("h2", index)).toMatchObject([
+      { path: HERE, start: source.indexOf(`"${said}"`) },
+    ]);
+  }
+  const [card1] = readComponentElements(source)!.filter(
+    ({ tag }) => tag === "article",
+  );
+  expect(card1!.repeated).toBe(true);
+  const rows = mappedRows({
+    path: HERE,
+    key: card1!.key,
+    read: () => source,
+    renderPath: [],
+  });
+  // The order a sorted list is drawn in is not the source's.
+  if (!body.includes("sort")) {
+    expect(rows).toMatchObject({ start: source.indexOf("[{"), whole: true });
+  }
 });

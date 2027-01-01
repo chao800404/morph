@@ -326,6 +326,13 @@ export class Resolver {
             node.operator === "||",
           );
         }
+        case "ArrayExpression": {
+          // `[...list]` has the same rows, as `list.slice()` does.
+          const [only, ...more] = node.elements as (Node | null)[];
+          return only?.type === "SpreadElement" && more.length === 0
+            ? this.evaluate(only.argument, module, above)
+            : [{ kind: "node", node, module, above }];
+        }
         case "CallExpression":
         case "OptionalCallExpression": {
           const { callee } = node;
@@ -623,8 +630,7 @@ export class Resolver {
             : this.bound(
                 params[index]!,
                 name,
-                () =>
-                  index === 0 ? this.argument(node!, module, above) : null,
+                () => this.argument(node!, index, module, above),
                 module,
                 above,
               );
@@ -634,6 +640,22 @@ export class Resolver {
         }
       } else if (/^For(?:Of|In)?Statement$|^CatchClause$/.test(node.type)) {
         const head = node.left ?? node.init ?? node.param;
+        const each =
+          node.type === "ForOfStatement" &&
+          head.kind === "const" &&
+          inside !== node.right
+            ? (head.declarations[0].id as Node)
+            : null;
+        if (each && bindsName(each, name)) {
+          const list = node.right as Node;
+          return this.bound(
+            each,
+            name,
+            () => this.step(this.evaluate(list, module, above), EACH),
+            module,
+            above,
+          );
+        }
         if (isNode(head) && declares(head, name)) return null;
       } else if (node.type === "BlockStatement" || node.type === "Program") {
         for (const statement of node.body as Node[]) {
@@ -747,22 +769,23 @@ export class Resolver {
     return null;
   }
 
-  /** The first argument a function of the source is called with. */
-  private argument(fn: Node, module: Module, above: RenderPath): Values {
-    const call = module.parents.get(fn);
-    if (
-      call &&
-      /^(?:Optional)?CallExpression$/.test(call.type) &&
-      call.arguments[0] === fn &&
-      /MemberExpression$/.test(call.callee.type) &&
-      !call.callee.computed &&
-      /^(?:map|flatMap)$/.test(call.callee.property.name)
-    ) {
-      const list = call.callee.object as Node;
-      const rows = this.evaluate(list, module, above);
-      const row = this.drawnRow(fn, list, module, above);
+  /** What a function of the source is called with. */
+  private argument(
+    fn: Node,
+    index: number,
+    module: Module,
+    above: RenderPath,
+  ): Values {
+    const each = iterated(fn, module);
+    if (each) {
+      if (index !== each.item) return null;
+      const rows = this.evaluate(each.list, module, above);
+      const row = each.inOrder
+        ? this.drawnRow(fn, each.list, module, above)
+        : null;
       return this.step(rows, row ?? EACH);
     }
+    if (index !== 0) return null;
     const use = this.usedAt(fn, above);
     return use && [use];
   }
@@ -789,6 +812,57 @@ export class Resolver {
       ) {
         return index;
       }
+    }
+    return null;
+  }
+
+  /**
+   * The list in the source whose rows the element, or a component around it,
+   * is drawn for. A list sorted or filtered first does not say its order.
+   */
+  mapped(
+    element: Node,
+    module: Module,
+    above: RenderPath,
+    /** The same, with the element itself where it is the use of a component. */
+    drawnBy: RenderPath = above,
+  ): MappedRows | null {
+    let fn = owningFunction(element, module);
+    let drawn = element;
+    while (fn) {
+      const each = forOfAround(drawn, fn, module) ?? iterated(fn, module);
+      if (each) {
+        const { list } = each;
+        const around = each.around ?? fn;
+        if (/CallExpression$/.test(unwrapped(list).type)) return null;
+        const values = this.evaluate(list, module, above)?.flatMap((value) =>
+          value.kind === "import" ? (this.follow(value) ?? [value]) : [value],
+        );
+        const only = values?.length === 1 ? values[0]! : null;
+        if (only?.kind !== "node" || only.node.type !== "ArrayExpression") {
+          return null;
+        }
+        return {
+          path: only.module.path,
+          start: only.node.start,
+          row: each.inOrder ? this.drawnRow(fn, list, module, drawnBy) : null,
+          whole: returnedBy(around, drawn, module),
+        };
+      }
+      const use = this.usedAt(fn, above);
+      if (use) {
+        // A component's outermost element is the whole of what it draws.
+        const whole = returnedBy(fn, drawn, module);
+        const found = this.mapped(
+          use.element,
+          use.module,
+          use.above,
+          above.slice(-use.above.length - 1),
+        );
+        return found && { ...found, whole: whole && found.whole };
+      }
+      drawn = fn;
+      fn = owningFunction(fn, module);
     }
     return null;
   }
@@ -1296,6 +1370,64 @@ function returnedBy(fn: Node, element: Node, module: Module): boolean {
   return node === fn;
 }
 
+type Iteration = Readonly<{
+  list: Node;
+  /** Which argument of the function is the row. */
+  item: number;
+  /** One thing is drawn for each row, in their order. */
+  inOrder: boolean;
+  /** The loop itself, where it is no function. */
+  around?: Node;
+}>;
+
+/** The list a function is called for each row of. */
+function iterated(fn: Node, module: Module): Iteration | null {
+  const call = module.parents.get(fn);
+  if (
+    !call ||
+    !/^(?:Optional)?CallExpression$/.test(call.type) ||
+    !/MemberExpression$/.test(call.callee.type) ||
+    call.callee.computed
+  ) {
+    return null;
+  }
+  const { object, property } = call.callee;
+  if (call.arguments[0] === fn) {
+    if (/^(?:map|flatMap)$/.test(property.name)) {
+      return { list: object, item: 0, inOrder: true };
+    }
+    if (property.name === "forEach") {
+      return { list: object, item: 0, inOrder: false };
+    }
+    if (/^reduce(?:Right)?$/.test(property.name)) {
+      return { list: object, item: 1, inOrder: false };
+    }
+  }
+  return call.arguments[1] === fn &&
+    property.name === "from" &&
+    object.name === "Array"
+    ? { list: call.arguments[0], item: 0, inOrder: true }
+    : null;
+}
+
+/** The `for … of` inside `fn` that a thing of the source is drawn in. */
+function forOfAround(
+  inner: Node,
+  fn: Node,
+  module: Module,
+): Iteration | null {
+  for (
+    let node = module.parents.get(inner);
+    node && node !== fn;
+    node = module.parents.get(node)
+  ) {
+    if (node.type === "ForOfStatement") {
+      return { list: node.right, item: 0, inOrder: false, around: node };
+    }
+  }
+  return null;
+}
+
 function bindsName(pattern: Node | null | undefined, name: string): boolean {
   if (!pattern) return false;
   switch (pattern.type) {
@@ -1686,6 +1818,37 @@ const described = (
     ...(!origin && candidates.length > 0 ? { candidates } : {}),
   };
 };
+
+/** The list whose rows an element is drawn for. */
+export type MappedRows = Readonly<{
+  path: string;
+  /** Where the list starts in its file. */
+  start: number;
+  /** The row that drew it; null when that is not known. */
+  row: number | null;
+  /** Whether the element is all that is drawn for a row. */
+  whole: boolean;
+}>;
+
+/** The list whose rows the element at `key` is drawn for, if one is written. */
+export function mappedRows(input: {
+  path: string;
+  key: string;
+  read: ReadFile;
+  renderPath: RenderPath;
+  modules?: ModuleCache;
+}): MappedRows | null {
+  const { path, read, renderPath } = input;
+  const resolver = new Resolver(read, undefined, input.modules);
+  const module = resolver.load(path);
+  const [line, column] = input.key.split(":").map(Number);
+  const element =
+    module &&
+    elementStartingAt(module, offsetAt(module.source, line!, column!));
+  return module && element
+    ? resolver.mapped(element, module, renderPath)
+    : null;
+}
 
 type ReadFile = (path: string) => string | undefined;
 

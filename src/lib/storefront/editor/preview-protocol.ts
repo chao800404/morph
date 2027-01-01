@@ -430,6 +430,8 @@ export type EditorToPreviewMessage =
   | {
       type: "morph:storefront-preview-request-selection-style";
       styleRevision?: number;
+      /** A text just written: whether the page's own code draws it now. */
+      writtenText?: string;
     }
   | {
       type: "morph:storefront-preview-set-selection-mode";
@@ -624,6 +626,8 @@ export type PreviewSelectionMessage = {
   renderPath?: readonly string[];
   /** The element's own text as the page shows it (`elementOwnText`). */
   ownText?: string | null;
+  /** The text asked about, when the page's code draws another one. */
+  undrawnText?: string;
   /** What is inside it, or around it in its component (`elementContents`). */
   contents?: readonly ElementContent[];
   elementKey: string | null;
@@ -1736,9 +1740,17 @@ export function parseEditorToPreviewMessage(
           }
         : null;
     case "morph:storefront-preview-request-selection-style":
-      return value.styleRevision === undefined ||
-        isSafeRevision(value.styleRevision)
-        ? { type: value.type, styleRevision: value.styleRevision }
+      return (value.styleRevision === undefined ||
+        isSafeRevision(value.styleRevision)) &&
+        (value.writtenText === undefined ||
+          isBoundedString(value.writtenText, 10_000))
+        ? {
+            type: value.type,
+            styleRevision: value.styleRevision,
+            ...(value.writtenText === undefined
+              ? {}
+              : { writtenText: value.writtenText }),
+          }
         : null;
     case "morph:storefront-preview-set-selection-mode":
       if (
@@ -2299,6 +2311,10 @@ export function parsePreviewToEditorMessage(
           value.ownText === undefined ||
           isNullableBoundedString(value.ownText, 2000)
         ) ||
+        !(
+          value.undrawnText === undefined ||
+          isBoundedString(value.undrawnText, 10_000)
+        ) ||
         !(value.contents === undefined || isElementContents(value.contents)) ||
         !isNullableBoundedString(value.elementKey, 200) ||
         !isNullableBoundedString(value.fieldKey, 200) ||
@@ -2352,6 +2368,9 @@ export function parsePreviewToEditorMessage(
           : {}),
         ...(typeof value.ownText === "string"
           ? { ownText: value.ownText }
+          : {}),
+        ...(typeof value.undrawnText === "string"
+          ? { undrawnText: value.undrawnText }
           : {}),
         ...(value.contents === undefined
           ? {}

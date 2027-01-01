@@ -791,6 +791,7 @@ import {
   useAstroElementEditing,
   type AstroSourceCommit,
 } from "./use-astro-element-editing";
+import { useWrittenTextCheck } from "./use-written-text-check";
 import { useComponentCssRules } from "./use-component-css-rules";
 import { affectedPagesReader } from "@/lib/storefront/editor/affected-pages";
 import type { PublishedContent } from "./editor-published-value";
@@ -11449,6 +11450,26 @@ export function VisualEditorShell({
       noteAstroContentBasisEvent(event);
     }
   }, [noteAstroContentBasisEvent, previewContentRefresh, previewServerAnswer]);
+  const commitSourceRef = useRef<(edit: AstroSourceCommit) => unknown>(
+    () => undefined,
+  );
+  const {
+    note: noteWrittenText,
+    confirmed: writtenTextConfirmed,
+    answered: writtenTextAnswered,
+  } = useWrittenTextCheck({
+    readSource: (path) =>
+      useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(context.storefront.id, context.theme.id)[path]
+        ?.localContent,
+    ask: (writtenText) =>
+      postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+        type: "morph:storefront-preview-request-selection-style",
+        writtenText,
+      }),
+    commit: (edit) => commitSourceRef.current(edit),
+  });
   const confirmPreviewStyleRevision = useCallback(
     (confirmation: { previewKey: string; styleRevision: number }) => {
       const initialPreviewSync = initialPreviewSyncRef.current;
@@ -11485,8 +11506,15 @@ export function VisualEditorShell({
         type: "morph:storefront-preview-request-selection-style",
         styleRevision: confirmation.styleRevision,
       });
+      if (confirmation.styleRevision === latestStyleRevisionRef.current) {
+        writtenTextConfirmed();
+      }
     },
-    [postEditorToPreviewMessage, currentContentSourceGeneration],
+    [
+      postEditorToPreviewMessage,
+      currentContentSourceGeneration,
+      writtenTextConfirmed,
+    ],
   );
   // Once per set of files: every keystroke re-sends them, and one notice
   // says everything the next hundred would.
@@ -16473,14 +16501,16 @@ export function VisualEditorShell({
    * already draws it, so the frame need not render the page again.
    */
   const commitThemeSourceEdit = useCallback(
-    ({
-      path: targetFilePath,
-      before: targetCurrentSource,
-      after: updatedContent,
-      label,
-      shown,
-    }: AstroSourceCommit): number => {
+    (edit: AstroSourceCommit): number => {
+      const {
+        path: targetFilePath,
+        before: targetCurrentSource,
+        after: updatedContent,
+        label,
+        shown,
+      } = edit;
       leaveGuard.noteInput();
+      noteWrittenText(edit);
       updateWorkspaceLocal(targetFilePath, updatedContent, workspaceScope);
 
       const previewFiles = effectiveThemeFiles.map((file) => ({
@@ -16669,6 +16699,7 @@ export function VisualEditorShell({
         .sort(),
     [themeFilesQuery.data?.binaryFiles],
   );
+  commitSourceRef.current = commitThemeSourceEdit;
   /**
    * Design's editing of an Astro Theme's own markup. Its element selection
    * stands beside the section Core confirmed (`astroDesignFocus`): a click may
@@ -18712,6 +18743,7 @@ export function VisualEditorShell({
         return;
       }
       if (message.type !== "morph:storefront-preview-select-section") return;
+      if (message.undrawnText) writtenTextAnswered(message.undrawnText);
       // Astro (L1.5a, docs/astro-theme-plan.md 3.6.2): a click only locates.
       // It opens the clicked element's source in Code, checked against the
       // file the editor holds; it is never a Design selection, and nothing is

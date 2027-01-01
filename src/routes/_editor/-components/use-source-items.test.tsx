@@ -33,6 +33,14 @@ const PAGE = "src/routes/index.tsx";
 const COPY = "src/copy.ts";
 const SOURCES: Record<string, string> = {
   [PAGE]: `import { CARDS } from "../copy";
+const KINDS: Kind[] = ["one", "two", "three"];
+function textOf(kind: Kind) {
+  switch (kind) {
+    case "one": return { title: "Uno" };
+    case "two": return { title: "Dos" };
+    case "three": return { title: "Tres" };
+  }
+}
 export function Home() {
   return (
     <main>
@@ -45,6 +53,14 @@ export function Home() {
       </ul>
       <p>Alpha</p>
       <p>Beta</p>
+      {KINDS.map((kind) => {
+        const text = textOf(kind);
+        return (
+          <article key={kind}>
+            <h3>{text.title}</h3>
+          </article>
+        );
+      })}
       <footer>End</footer>
     </main>
   );
@@ -68,12 +84,14 @@ function Panel({
   clicked,
   text,
   contents,
+  renderPath,
   published = false,
   show = () => {},
 }: {
   clicked: string;
   text: string;
   contents?: ElementContent[];
+  renderPath?: string[];
   published?: boolean;
   show?: (...said: unknown[]) => void;
 }) {
@@ -90,6 +108,7 @@ function Panel({
         sourceLocation: at(clicked),
         ownText: text,
         contents,
+        renderPath,
       }) as unknown as EditorSelectionDescriptor,
   );
   const commit = ({ path, after }: { path: string; after: string }) =>
@@ -170,6 +189,20 @@ describe("the list a selection is in", () => {
     expect(document.querySelector('[aria-current="true"]')).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Duplicate item 2" }));
     expect(source("copy")).toMatch(/"a"[\s\S]*"b"[\s\S]*"b-2"[\s\S]*"c"/);
+  });
+
+  it("is the names the code draws the items for", () => {
+    render(
+      <Panel clicked="<article" text="" renderPath={[`${at("<article")}@1`]} />,
+    );
+    expect(rows().slice(0, 3)).toEqual(["one", "two", "three"]);
+    expect(document.querySelector('[aria-current="true"]')?.textContent).toBe(
+      "two",
+    );
+    expect(screen.queryByRole("button", { name: /^Duplicate/ })).toBeNull();
+    expect(screen.getByText(/Add a new item in Code/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Move up" }));
+    expect(source("page")).toContain('["two", "one", "three"]');
   });
 
   it("is the elements of one kind written beside it", () => {

@@ -10,11 +10,13 @@ import {
   dataItemList,
   editItemList,
   elementItemList,
+  mappedItemList,
   type SourceItemEdit,
   type SourceItemList,
 } from "@/lib/storefront/ast/source-item-list";
 import type {
   ComputedText,
+  MappedRows,
   PlacedLiteral,
 } from "@/lib/storefront/ast/text-origin";
 import type { EditorContentEntry } from "./editor-astro-element-fields";
@@ -78,11 +80,16 @@ function findList(
     path: string;
     key: string;
     origins: readonly PlacedLiteral[];
+    mapped: MappedRows | null;
     sourceOf: (path: string) => string | undefined;
     elementsOf: (path: string) => readonly AstroElement[] | null;
   }>,
 ): SourceItemList | null {
-  const { path, key, origins, sourceOf, elementsOf } = input;
+  const { path, key, origins, mapped, sourceOf, elementsOf } = input;
+  const drawn = mapped ? sourceOf(mapped.path) : undefined;
+  const drawnRows =
+    drawn === undefined ? null : mappedItemList(drawn, mapped!, origins);
+  if (drawnRows) return drawnRows;
   const from = origins.find((origin) => !isMarkup(origin))?.path;
   const data = from === undefined ? undefined : sourceOf(from);
   const rows =
@@ -127,6 +134,8 @@ export function useSourceItems(input: {
   path: string | null | undefined;
   key: string | null | undefined;
   origins: readonly PlacedLiteral[];
+  /** The list the source draws the element for, if it says so. */
+  mapped?: MappedRows | null;
   files: readonly SourceFile[];
   /** Null while a file's elements are read. */
   elementsOf: (path: string) => readonly AstroElement[] | null;
@@ -143,17 +152,18 @@ export function useSourceItems(input: {
 }): EditorSourceItems | null {
   const inputRef = useRef(input);
   inputRef.current = input;
-  const { path, key, origins, files, elementsOf } = input;
+  const { path, key, origins, mapped = null, files, elementsOf } = input;
   const list = useMemo(() => {
     if (!path || !key) return null;
     return findList({
       path,
       key,
       origins,
+      mapped,
       sourceOf: (from) => files.find((file) => file.path === from)?.content,
       elementsOf,
     });
-  }, [elementsOf, files, key, origins, path]);
+  }, [elementsOf, files, key, mapped, origins, path]);
 
   // The same list, still, while the file an edit changed is read again.
   const isRead = Boolean(path && elementsOf(path));

@@ -14,6 +14,7 @@ import {
   elementOwnText,
   elementRenderPath,
   markComponentUses,
+  restoreUndrawnText,
   markComponentUsesAround,
 } from "./component-uses";
 import { resolvePageStandIn } from "./preview-dom";
@@ -278,4 +279,35 @@ describe("a package's component in an .astro page", () => {
     expect(loc("button")).toBe(loc3);
     expect(loc("em")).toBeNull();
   });
+});
+
+it("puts a typed text back that the page's code does not draw", () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  // Whatever the code does to its data, React has what it drew of it.
+  const draw = (title: string, name: string) =>
+    act(() => root.render(h("p", null, h("b", null, title), "Hi ", name)));
+  draw("A", "Ann");
+  const bold = host.querySelector("b")!;
+  const line = host.querySelector("p")!;
+  const title = bold.firstChild as Text;
+  const name = line.lastChild as Text;
+  title.data = "Typed";
+  draw("A", "Ann");
+  expect(title.data).toBe("Typed");
+  expect(restoreUndrawnText([bold], "Typed")).toBe(true);
+  expect(title.data).toBe("A");
+  name.data = "Typed";
+  expect(restoreUndrawnText([line], "Typed")).toBe(true);
+  expect(name.data).toBe("Ann");
+
+  // Drawn as typed, or changed by another script: left alone.
+  title.data = "New";
+  draw("New", "New");
+  expect(restoreUndrawnText([bold, line], "New")).toBe(false);
+  title.data = "Other";
+  expect(restoreUndrawnText([bold], "New")).toBe(false);
+  expect(title.data).toBe("Other");
+  act(() => root.unmount());
 });
