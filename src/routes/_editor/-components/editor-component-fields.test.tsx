@@ -13,6 +13,10 @@ vi.mock("./editor-media-field", () => ({
 }));
 
 const PATH = "src/pages/index.astro";
+const PAGES = [
+  { path: "/", label: "Home" },
+  { path: "/shop", label: "Shop" },
+];
 const written = (
   id: string,
   kind: "text" | "link",
@@ -97,7 +101,7 @@ function setup(): EditorComponentFieldsValue {
 it("shows the component that is given the clicked text first", () => {
   const value = setup();
   const { container } = render(
-    <EditorComponentFields value={value} pages={["/", "/shop"]} />,
+    <EditorComponentFields value={value} pages={PAGES} />,
   );
   expect(
     screen
@@ -143,14 +147,16 @@ it("moves, removes and adds a list's rows", () => {
 
 it("goes to the component inside, and offers its link the pages", () => {
   const value = setup();
-  const { container } = render(
-    <EditorComponentFields value={value} pages={["/", "/shop"]} />,
-  );
+  render(<EditorComponentFields value={value} pages={PAGES} />);
   fireEvent.click(screen.getByRole("button", { name: "PrimaryCTA" }));
-  expect(screen.getByRole("combobox", { name: "url" })).toBeTruthy();
-  expect(
-    [...container.querySelectorAll("option")].map((option) => option.value),
-  ).toEqual(["/", "/shop"]);
+  const link = screen.getByRole("combobox", { name: "url page" });
+  expect(link.textContent).toBe("Shop");
+  fireEvent.keyDown(link, { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name: "Home" }));
+  expect(value.onEdit).toHaveBeenCalledWith(0, "url", {
+    type: "value",
+    value: "/",
+  });
 });
 
 it("does not offer again what the element's own fields already are", () => {
@@ -164,4 +170,82 @@ it("does not offer again what the element's own fields already are", () => {
   );
   expect(screen.queryByRole("button", { name: "PrimaryCTA" })).toBeNull();
   expect(screen.getByRole("textbox", { name: "title" })).toBeTruthy();
+});
+
+it("edits a date, a number, a switch and a choice as what they are", () => {
+  const value = setup();
+  const literal = (id: string, kind: "number" | "boolean", now: string) =>
+    ({
+      id,
+      label: id,
+      path: PATH,
+      line: 1,
+      kind,
+      literal: { path: PATH, start: 0, end: now.length, value: now },
+    }) as const;
+  const text = (id: string, now: string) => {
+    const field = written(id, "text", now, 1);
+    if (!("text" in field)) throw new Error("no text");
+    return field.text;
+  };
+  const base = { path: PATH, line: 1 };
+  const fields: ComponentField[] = [
+    {
+      ...base,
+      id: "a",
+      label: "Starts",
+      kind: "date",
+      text: text("a", "2027-01-31"),
+    },
+    {
+      ...base,
+      id: "c",
+      label: "Side",
+      kind: "select",
+      text: text("c", "left"),
+      options: ["left", "right"],
+    },
+    literal("Rating", "number", "4"),
+    literal("Shown", "boolean", "true"),
+  ];
+  render(
+    <EditorComponentFields
+      value={{
+        ...value,
+        origins: [],
+        levels: [{ name: "Card", path: PATH, line: 1, fields }],
+      }}
+      pages={[]}
+    />,
+  );
+  const date = screen.getByLabelText<HTMLInputElement>("Starts");
+  expect(date.type).toBe("date");
+  fireEvent.change(date, { target: { value: "2027-02-01" } });
+  expect(value.onEdit).not.toHaveBeenCalled();
+  fireEvent.blur(date);
+  expect(value.onEdit).toHaveBeenLastCalledWith(0, "a", {
+    type: "value",
+    value: "2027-02-01",
+  });
+  const rating = screen.getByLabelText("Rating");
+  fireEvent.change(rating, { target: { value: "5" } });
+  fireEvent.blur(rating);
+  expect(value.onEdit).toHaveBeenLastCalledWith(0, "Rating", {
+    type: "literal",
+    value: 5,
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Shown" }));
+  expect(value.onEdit).toHaveBeenLastCalledWith(0, "Shown", {
+    type: "literal",
+    value: false,
+  });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Side" }), {
+    key: "Enter",
+  });
+  fireEvent.click(screen.getByRole("option", { name: "right" }));
+  expect(value.onEdit).toHaveBeenLastCalledWith(0, "c", {
+    type: "value",
+    value: "right",
+  });
+  expect(value.onEdit).toHaveBeenCalledTimes(4);
 });

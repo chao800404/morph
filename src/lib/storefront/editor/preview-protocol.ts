@@ -7,6 +7,7 @@ import {
   type EditableDescendantField,
   type SelectionKind,
 } from "./selection-taxonomy";
+import type { ElementContent } from "./component-uses";
 import type { StorefrontPageDocument } from "@/db/storefront.schema";
 import type { JsonValue } from "@/db/json";
 import {
@@ -405,6 +406,26 @@ export type EditorToPreviewMessage =
       requestId: number;
     }
   | {
+      /** The text asked for is written in one place: it can be typed over. */
+      type: "morph:storefront-preview-begin-source-text";
+      requestId: number;
+    }
+  | {
+      /** What was typed was not written: the page shows the old text again. */
+      type: "morph:storefront-preview-restore-source-text";
+      requestId: number;
+    }
+  | {
+      /**
+       * A text of the source being typed in the Content panel: the page shows
+       * `value` where it says `text`, until the source is written. Null when
+       * it was not.
+       */
+      type: "morph:storefront-preview-draft-source-text";
+      text: string;
+      value: string | null;
+    }
+  | {
       type: "morph:storefront-preview-request-selection-style";
       styleRevision?: number;
     }
@@ -549,6 +570,25 @@ function isNullablePreviewBoundary(value: unknown): boolean {
   );
 }
 
+const isElementContents = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length <= 120 &&
+  value.every(
+    (entry) =>
+      isRecord(entry) &&
+      isBoundedString(entry.at, 400) &&
+      (entry.version === undefined || isBoundedString(entry.version, 16)) &&
+      isBoundedString(entry.tag, 100) &&
+      isBoundedString(entry.text, 2000) &&
+      Array.isArray(entry.path) &&
+      entry.path.length <= 32 &&
+      entry.path.every((step) => isBoundedString(step, 420)) &&
+      (entry.group === null || isSafeRevision(entry.group)) &&
+      (entry.empty === undefined || entry.empty === true) &&
+      (entry.hidden === undefined || entry.hidden === true) &&
+      (entry.selected === undefined || entry.selected === true),
+  );
+
 export type PreviewSelectionMessage = {
   type: "morph:storefront-preview-select-section";
   sectionId: string;
@@ -582,6 +622,8 @@ export type PreviewSelectionMessage = {
   renderPath?: readonly string[];
   /** The element's own text as the page shows it (`elementOwnText`). */
   ownText?: string | null;
+  /** What is inside it, or around it in its component (`elementContents`). */
+  contents?: readonly ElementContent[];
   elementKey: string | null;
   fieldKey: string | null;
   field: string | null;
@@ -959,6 +1001,32 @@ export type PreviewToEditorMessage =
       type: "morph:storefront-preview-inline-text-refused";
       sectionId: string;
       fieldPath: string;
+    }
+  | {
+      /**
+       * The author wants to type over the selected element's text, which is
+       * no field. The editor looks for where the source holds it. Null when
+       * the element's text is in several pieces.
+       */
+      type: "morph:storefront-preview-request-source-text";
+      requestId: number;
+      text: string | null;
+    }
+  | {
+      /** What was typed over the text `requestId` asked for. */
+      type: "morph:storefront-preview-commit-source-text";
+      requestId: number;
+      value: string;
+    }
+  | {
+      /**
+       * A button of the bar over the selection. The editor holds what is
+       * selected; `x` and `y` are where in the frame a comment on it goes.
+       */
+      type: "morph:storefront-preview-selection-action";
+      action: "comment" | "code";
+      x: number;
+      y: number;
     }
   | {
       type: "morph:storefront-preview-commit-sibling-reorder";
@@ -1646,6 +1714,16 @@ export function parseEditorToPreviewMessage(
         isSafeRevision(value.requestId)
         ? { type: value.type, commit: value.commit, requestId: value.requestId }
         : null;
+    case "morph:storefront-preview-begin-source-text":
+    case "morph:storefront-preview-restore-source-text":
+      return isSafeRevision(value.requestId)
+        ? { type: value.type, requestId: value.requestId }
+        : null;
+    case "morph:storefront-preview-draft-source-text":
+      return isBoundedString(value.text, 10_000) &&
+        (value.value === null || isBoundedString(value.value, 10_000))
+        ? { type: value.type, text: value.text, value: value.value }
+        : null;
     case "morph:storefront-preview-request-selection-style":
       return value.styleRevision === undefined ||
         isSafeRevision(value.styleRevision)
@@ -2210,6 +2288,7 @@ export function parsePreviewToEditorMessage(
           value.ownText === undefined ||
           isNullableBoundedString(value.ownText, 2000)
         ) ||
+        !(value.contents === undefined || isElementContents(value.contents)) ||
         !isNullableBoundedString(value.elementKey, 200) ||
         !isNullableBoundedString(value.fieldKey, 200) ||
         !isNullableBoundedString(value.field, 200) ||
@@ -2263,6 +2342,9 @@ export function parsePreviewToEditorMessage(
         ...(typeof value.ownText === "string"
           ? { ownText: value.ownText }
           : {}),
+        ...(value.contents === undefined
+          ? {}
+          : { contents: value.contents as readonly ElementContent[] }),
         previewBoundary: isRecord(value.previewBoundary)
           ? {
               marker: (value.previewBoundary.marker as string | null) ?? null,
@@ -2347,6 +2429,24 @@ export function parsePreviewToEditorMessage(
             sectionId: value.sectionId,
             fieldPath: value.fieldPath,
           }
+        : null;
+    case "morph:storefront-preview-request-source-text":
+      return isSafeRevision(value.requestId) &&
+        (value.text === null || isBoundedString(value.text, 10_000))
+        ? { type: value.type, requestId: value.requestId, text: value.text }
+        : null;
+    case "morph:storefront-preview-commit-source-text":
+      return isSafeRevision(value.requestId) &&
+        isBoundedString(value.value, 10_000)
+        ? { type: value.type, requestId: value.requestId, value: value.value }
+        : null;
+    case "morph:storefront-preview-selection-action":
+      return (value.action === "comment" || value.action === "code") &&
+        typeof value.x === "number" &&
+        Number.isFinite(value.x) &&
+        typeof value.y === "number" &&
+        Number.isFinite(value.y)
+        ? { type: value.type, action: value.action, x: value.x, y: value.y }
         : null;
     case "morph:storefront-preview-commit-sibling-reorder":
       return isBoundedString(value.sectionId, 100) &&

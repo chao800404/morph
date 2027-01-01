@@ -1,3 +1,7 @@
+import {
+  ThemePreviewPlaceholderDesktop,
+  ThemePreviewPlaceholderMobile,
+} from "@/components/storefront/theme-preview-placeholder";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CardWrapper } from "@/routes/_backend/dashboard/-components/card-wrapper";
 import {
@@ -6,6 +10,7 @@ import {
 } from "@/routes/_backend/dashboard/-components/edit-card/edit-card";
 import { PageSplitLayout } from "@/routes/_backend/dashboard/-components/layout/page-split-layout";
 import { Store } from "lucide-react";
+import { CapturePlaceholder, PreviewFrames } from "./preview-frames";
 
 const websiteFields: EditCardField[] = Array.from(
   { length: 5 },
@@ -63,11 +68,22 @@ export default function OnlineStorePendingView() {
           </div>
         }
       >
-        <div className="relative border-t bg-muted/35 px-6 pt-10 sm:px-10">
-          <Skeleton className="mx-auto aspect-[16/7] min-h-44 w-full max-w-4xl rounded-t-xl sm:min-h-52" />
-          <Skeleton className="absolute bottom-0 right-10 hidden aspect-[4/5] w-[20%] min-w-36 rounded-t-xl sm:block" />
+        <div className="border-t bg-muted/35" aria-hidden="true">
+          <PreviewFrames
+            header
+            desktop={
+              <CapturePlaceholder>
+                <ThemePreviewPlaceholderDesktop className="size-full" />
+              </CapturePlaceholder>
+            }
+            mobile={
+              <CapturePlaceholder>
+                <ThemePreviewPlaceholderMobile className="size-full" />
+              </CapturePlaceholder>
+            }
+          />
         </div>
-        <div className="border-t bg-amber-500/8 px-5 py-3">
+        <div className="border-t border-amber-500/30 bg-amber-500/15 px-5 dark:border-amber-400/25 dark:bg-amber-400/25 py-3">
           <Skeleton className="h-4 w-96 max-w-full" />
         </div>
         <div className="flex items-end justify-between gap-4 border-t bg-component px-5 py-5">

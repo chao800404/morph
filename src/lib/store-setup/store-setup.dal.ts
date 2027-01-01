@@ -93,6 +93,21 @@ export const storeSetupDal = {
       );
   },
 
+  /** Shows the list again, whole: every task that was removed is back. */
+  async showList(): Promise<void> {
+    const db = await getDb();
+    await db
+      .update(stores)
+      .set({
+        setupStage: "checklist",
+        setupSkipped: [],
+        updatedAt: new Date().toISOString(),
+      })
+      .where(
+        and(eq(stores.id, DEFAULT_STORE_ID), eq(stores.setupStage, "done")),
+      );
+  },
+
   /** What the store already has, read in one statement. */
   async progress(salesChannelId: string | null) {
     const db = await getDb();

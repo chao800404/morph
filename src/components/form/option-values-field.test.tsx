@@ -126,3 +126,20 @@ describe("OptionValuesField without a selection handler", () => {
     expect(JSON.parse(hiddenValue(container))).toEqual(["trousers"]);
   });
 });
+
+it("replaces the one choice a single-choice field holds, and closes", () => {
+  const onSelectionChange = vi.fn();
+  const { container } = render(
+    <OptionValuesField
+      name="currency"
+      choices={CHOICES}
+      selectedIds={["shirt"]}
+      onSelectionChange={onSelectionChange}
+      maxSelected={1}
+    />,
+  );
+  openDropdown(container);
+  fireEvent.click(screen.getByRole("option", { name: "trousers" }));
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith(["trousers"]);
+  expect(screen.queryByRole("option")).toBeNull();
+});

@@ -161,6 +161,10 @@ import { InspectorSelectControl } from "./style-inspector/inspector-select-contr
 import { InspectorDisclosureField } from "./style-inspector/inspector-disclosure-field";
 import { InspectorControlRow } from "./style-inspector/inspector-control-row";
 import { InspectorBreakpointIndicator } from "./style-inspector/inspector-breakpoint-indicator";
+import {
+  ContentFieldControl,
+  hasPlainControl,
+} from "./content-fields/content-field-control";
 import { EditorMediaField } from "./editor-media-field";
 import {
   canStoreLibraryAsset,
@@ -1799,7 +1803,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
     definition.type === "text" ||
     definition.type === "textarea" ||
     definition.type === "url" ||
-    definition.type === "select";
+    definition.type === "select" ||
+    definition.type === "richtext" ||
+    definition.type === "color" ||
+    definition.type === "date";
   const unwritableContentFields =
     contentStore === "source"
       ? Object.entries(resolvedContentFields).filter(
@@ -4092,6 +4099,35 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                                       );
                                     }
                                     if (
+                                      hasPlainControl(rowDefinition) ||
+                                      rowDefinition.type === "boolean" ||
+                                      (rowDefinition.type === "select" &&
+                                        astroParity?.positionFields[
+                                          fieldKey
+                                        ] !== rowKey)
+                                    ) {
+                                      return (
+                                        <ContentFieldControl
+                                          key={rowKey}
+                                          name={rowKey}
+                                          definition={{
+                                            ...rowDefinition,
+                                            label: rowLabel,
+                                          }}
+                                          value={row?.[rowKey]}
+                                          disabled={disabled}
+                                          commitOnLeave
+                                          onChange={(next) =>
+                                            handleNestedFieldChange(
+                                              `${fieldKey}.${index}.${rowKey}`,
+                                              next ?? "",
+                                              rowSeed,
+                                            )
+                                          }
+                                        />
+                                      );
+                                    }
+                                    if (
                                       rowDefinition.type === "image" ||
                                       rowDefinition.type === "video"
                                     ) {
@@ -4359,6 +4395,22 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           );
                         }
 
+                        if (hasPlainControl(definition)) {
+                          return (
+                            <ContentFieldControl
+                              key={fieldKey}
+                              name={fieldKey}
+                              definition={{ ...definition, label }}
+                              value={value}
+                              disabled={disabled}
+                              commitOnLeave
+                              onChange={(next) =>
+                                handleFieldChange(fieldKey, next ?? "")
+                              }
+                            />
+                          );
+                        }
+
                         if (definition.type === "link") {
                           return (
                             <InspectorLinkField
@@ -4489,7 +4541,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                                   definition.type === "url" ? "url" : "text"
                                 }
                                 defaultValue={String(value ?? "")}
-                                maxLength={definition.maxLength}
+                                maxLength={
+                                  "maxLength" in definition
+                                    ? definition.maxLength
+                                    : undefined
+                                }
                                 onInput={(event) => {
                                   previewAndCommitTextValue(
                                     event.currentTarget.value,

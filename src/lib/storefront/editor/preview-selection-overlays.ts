@@ -5,6 +5,10 @@ import {
   selectionOverlayGeometry,
   type SelectionOverlayBounds,
 } from "./selection-overlay-geometry";
+import {
+  isEmptyTextElement,
+  PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE,
+} from "./preview-empty-text-layout";
 import type { SelectionKind } from "./selection-taxonomy";
 
 /**
@@ -41,13 +45,97 @@ export type PreviewOverlayState = Readonly<{
   selectedFrozen: boolean;
   /** Inline editing needs a little more room around the text it edits. */
   inlineEditing: boolean;
+  /** Whether the selected text can be typed over, which offers its button. */
+  textEditable?: boolean;
 }>;
+
+/** What the bar over the selection can do besides naming it. */
+export type PreviewSelectionAction = "text" | "comment" | "code";
+
+const ACTIONS: readonly Readonly<{
+  action: PreviewSelectionAction;
+  title: string;
+  /** Lucide's pencil, message-square and code, drawn without the Theme's styles. */
+  paths: readonly string[];
+}>[] = [
+  {
+    action: "text",
+    title: "Edit text (double-click)",
+    paths: [
+      "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
+      "m15 5 4 4",
+    ],
+  },
+  {
+    action: "comment",
+    title: "Comment",
+    paths: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
+  },
+  {
+    action: "code",
+    title: "Open in Code",
+    paths: ["m16 18 6-6-6-6", "m8 6-6 6 6 6"],
+  },
+];
+
+/** The bar's own height and the gap under it. */
+const ACTION_BAR_ROOM_PX = 38;
+/** About as wide as a bar gets, for before it has been drawn. */
+const ACTION_BAR_WIDTH_PX = 240;
+/** What a label keeps from the edge of what can be seen. */
+const LABEL_MARGIN_PX = 4;
+
+const actionButton = ({ action, title, paths }: (typeof ACTIONS)[number]) => {
+  const button = document.createElement("span");
+  button.dataset.storefrontEditorAction = action;
+  button.title = title;
+  Object.assign(button.style, {
+    display: "inline-grid",
+    placeItems: "center",
+    alignSelf: "center",
+    flex: "0 0 auto",
+    width: "26px",
+    height: "26px",
+    borderRadius: "5px",
+    color: "inherit",
+    cursor: "pointer",
+    pointerEvents: "auto",
+  });
+  button.addEventListener("pointerenter", () => {
+    button.style.background = "hsl(0 0% 100% / 0.12)";
+  });
+  button.addEventListener("pointerleave", () => {
+    button.style.background = "transparent";
+  });
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  Object.assign(icon.style, {
+    display: "block",
+    width: "14px",
+    height: "14px",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "2",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    pointerEvents: "none",
+  });
+  for (const shape of paths) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", shape);
+    icon.appendChild(path);
+  }
+  button.appendChild(icon);
+  return button;
+};
 
 export type PreviewSelectionOverlays = Readonly<{
   /** Exposed so the reorder gesture can be attached by whoever owns it. */
   dragHandle: HTMLElement;
   setDragHandle(visible: boolean, title?: string): void;
   position(state: PreviewOverlayState): void;
+  /** The action whose button `node` is, or is inside. */
+  actionAt(node: EventTarget | null): PreviewSelectionAction | null;
   /**
    * Whether `node` is one of these overlays or inside one, by identity —
    * never by a marker a Theme could put on its own elements.
@@ -85,7 +173,12 @@ export function isPreviewEditorUiMutation(
   return changed.length > 0 && changed.every((node) => owns(node));
 }
 
-export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
+export function createPreviewSelectionOverlays({
+  actions = false,
+}: {
+  /** Whether the bar offers its actions; whoever asks for them answers. */
+  actions?: boolean;
+} = {}): PreviewSelectionOverlays {
   // 1. Persistent Selected Overlay (Solid 2px border, Glow ring, Bold badge)
   const selectedOverlay = document.createElement("div");
   selectedOverlay.setAttribute("aria-hidden", "true");
@@ -161,6 +254,20 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
   selectedLabel.appendChild(selectedDragHandle);
   selectedLabel.appendChild(selectedLabelName);
   selectedLabel.appendChild(selectedLabelTag);
+  const actionButtons = actions ? ACTIONS.map(actionButton) : [];
+  if (actions) {
+    Object.assign(selectedLabel.style, {
+      alignItems: "center",
+      gap: "6px",
+      margin: "0 0 6px",
+      padding: "2px 3px 2px 10px",
+      borderRadius: "8px",
+      background: "hsl(240 4% 16%)",
+      boxShadow: "0 6px 20px hsl(0 0% 0% / 0.35)",
+      fontSize: "12px",
+    });
+    for (const button of actionButtons) selectedLabel.appendChild(button);
+  }
   selectedOverlay.appendChild(selectedLabel);
 
   document.body.appendChild(selectedOverlay);
@@ -222,7 +329,11 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
     item: PreviewOverlayItem,
   ) => {
     nameElement.textContent = item.label;
+    // "Img <img>" would say one thing twice.
+    const named = item.label.split(/[^\w-]/, 1)[0]!.toLowerCase();
     tagElement.textContent = `<${item.tagName}>`;
+    tagElement.style.display =
+      named === item.tagName.toLowerCase() ? "none" : "";
   };
 
   const owns = (node: Node | null) =>
@@ -232,8 +343,85 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
       selectedOverlay.contains(node) ||
       hoverOverlay.contains(node));
 
+  /**
+   * The part of the page that can be seen. The editor's canvas may be narrower
+   * than the page it holds and cut its sides off, which nothing measured
+   * inside the page tells; the browser does, clipping by every frame around.
+   */
+  let visible: { left: number; top: number; right: number } | null = null;
+  let barRing: SelectionOverlayBounds | null = null;
+  let hoverRing: SelectionOverlayBounds | null = null;
+  const pageObserver =
+    typeof IntersectionObserver === "undefined"
+      ? null
+      : new IntersectionObserver((entries) => {
+          const seen = entries.at(-1)!.intersectionRect;
+          // Nothing in sight: there is no better place than the last one.
+          if (seen.width <= 0) return;
+          if (
+            visible?.left === seen.left &&
+            visible.top === seen.top &&
+            visible.right === seen.right
+          ) {
+            return;
+          }
+          visible = { left: seen.left, top: seen.top, right: seen.right };
+          if (barRing) placeActionBar(barRing);
+          if (hoverRing) placeHoverLabel(hoverRing);
+        });
+  /** Asks again: an observer only speaks up by itself when a share changes. */
+  const lookAgain = () => {
+    pageObserver?.disconnect();
+    pageObserver?.observe(document.documentElement);
+  };
+  // The canvas moved or was zoomed over the bar.
+  const barObserver =
+    pageObserver && actions
+      ? new IntersectionObserver(lookAgain, {
+          threshold: [0, 0.25, 0.5, 0.75, 1],
+        })
+      : null;
+  barObserver?.observe(selectedLabel);
+
+  /** Over the element; without room there, under a low one or inside. */
+  const placeActionBar = (ring: SelectionOverlayBounds) => {
+    barRing = ring;
+    const top = visible?.top ?? 0;
+    const above = ring.top - top >= ACTION_BAR_ROOM_PX;
+    const below = !above && ring.top >= top && ring.height < 80;
+    selectedLabel.style.bottom = above ? "100%" : "auto";
+    selectedLabel.style.top = above
+      ? "auto"
+      : below
+        ? "calc(100% + 6px)"
+        : `${Math.max(4, top + 4 - ring.top)}px`;
+    // From the element's left edge, or as far along as keeps it all in sight.
+    const width = selectedLabel.offsetWidth || ACTION_BAR_WIDTH_PX;
+    const first = (visible?.left ?? 0) + LABEL_MARGIN_PX;
+    const last =
+      (visible?.right ?? window.innerWidth) - width - LABEL_MARGIN_PX;
+    const fits = ring.left >= (visible?.left ?? -Infinity) && ring.left <= last;
+    const left = fits ? ring.left : Math.max(first, Math.min(ring.left, last));
+    selectedLabel.style.left = `${left - ring.left - 2}px`;
+  };
+
+  const placeHoverLabel = (ring: SelectionOverlayBounds) => {
+    hoverRing = ring;
+    const hidden = visible ? visible.left + LABEL_MARGIN_PX - ring.left : 0;
+    hoverLabel.style.left = `${Math.max(0, hidden) - 1.5}px`;
+  };
+
   return {
     dragHandle: selectedDragHandle,
+    actionAt(node) {
+      const button = actionButtons.find(
+        (entry) => node instanceof Node && entry.contains(node),
+      );
+      return (
+        (button?.dataset.storefrontEditorAction as
+          PreviewSelectionAction | undefined) ?? null
+      );
+    },
     owns,
     setDragHandle(visible, title) {
       selectedDragHandle.style.display = visible ? "inline-grid" : "none";
@@ -251,6 +439,11 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
         hoverOverlay.style.display = "none";
         selectedOverlay.style.display = "none";
         return;
+      }
+      for (const button of actionButtons) {
+        if (button.dataset.storefrontEditorAction === "text") {
+          button.style.display = state.textEditable ? "inline-grid" : "none";
+        }
       }
 
       // Measure every target before mutating either overlay. Keeping the reads
@@ -283,15 +476,28 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
           content: element.textContent ?? "",
           inlineHeight: element.style.height,
           inlineMaxHeight: element.style.maxHeight,
+          isContentField: isEmptyTextElement(element),
         };
-        if (!isSelectionOverlayTextFallbackCandidate(candidate)) return bounds;
-        const computed = window.getComputedStyle(element);
-        return selectionOverlayGeometry({
-          ...candidate,
-          lineHeight: computed.lineHeight,
-          fontSize: computed.fontSize,
-          display: computed.display,
-        });
+        let drawn = bounds;
+        if (isSelectionOverlayTextFallbackCandidate(candidate)) {
+          const computed = window.getComputedStyle(element);
+          drawn = selectionOverlayGeometry({
+            ...candidate,
+            lineHeight: computed.lineHeight,
+            fontSize: computed.fontSize,
+            display: computed.display,
+          });
+        }
+        // Emptied, a text that is as wide as its words is no wider than a line.
+        return isEmptyTextElement(element) &&
+          !element.getAttribute(PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE)
+          ? {
+              left: drawn.left,
+              top: drawn.top,
+              width: Math.max(drawn.width, drawn.height * 2),
+              height: drawn.height,
+            }
+          : drawn;
       };
       const selectedBounds = resolveOverlayGeometry(
         state.selected,
@@ -321,6 +527,10 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
         selectedOverlay.style.width = `${ring.width}px`;
         selectedOverlay.style.height = `${ring.height}px`;
         updateOverlayLabel(selectedLabelName, selectedLabelTag, state.selected);
+        if (actions) {
+          placeActionBar(ring);
+          lookAgain();
+        }
       } else {
         selectedOverlay.style.display = "none";
       }
@@ -333,12 +543,15 @@ export function createPreviewSelectionOverlays(): PreviewSelectionOverlays {
         hoverOverlay.style.top = `${ring.top}px`;
         hoverOverlay.style.width = `${ring.width}px`;
         hoverOverlay.style.height = `${ring.height}px`;
+        placeHoverLabel(ring);
         updateOverlayLabel(hoverLabelName, hoverLabelTag, state.hovered);
       } else {
         hoverOverlay.style.display = "none";
       }
     },
     dispose() {
+      pageObserver?.disconnect();
+      barObserver?.disconnect();
       selectedOverlay.remove();
       hoverOverlay.remove();
     },

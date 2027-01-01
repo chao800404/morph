@@ -96,7 +96,7 @@ test.describe("a Live Preview frame that is slow to load", () => {
 
     const loading = page
       .getByRole("status")
-      .filter({ hasText: "Loading React preview…" });
+      .filter({ hasText: "Loading preview…" });
     try {
       await page
         .getByRole("button", { name: "Refresh preview", exact: true })
@@ -150,7 +150,7 @@ test.describe("a Live Preview frame that is slow to load", () => {
 
     await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
     await expect(
-      page.getByRole("status").filter({ hasText: "Loading React preview…" }),
+      page.getByRole("status").filter({ hasText: "Loading preview…" }),
     ).toBeVisible({ timeout: 180_000 });
 
     // One automatic reconnect, which stalls the same way, and then the

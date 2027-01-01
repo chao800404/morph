@@ -80,7 +80,7 @@ export function InspectorSelectControl({
         control={
           <InspectorSelectTrigger
             aria-label={ariaLabel}
-            className="h-7 min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
+            className="h-7 min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 shadow-none focus-visible:outline-none focus-visible:ring-0 dark:bg-transparent"
           >
             <span className="ml-auto min-w-0 truncate text-right">
               <SelectValue />

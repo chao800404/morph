@@ -105,7 +105,12 @@ export function r2ThemeDependencyArchiveStore(
       yields: claim.yields === true,
     };
   };
+  const stands = (at: unknown) =>
+    typeof at === "number" && Date.now() - at < THEME_INSTALL_CLAIM_TTL_MS;
   return {
+    async isInstalling(installKey) {
+      return stands((await readClaim(installKey))?.at);
+    },
     async claimInstall(installKey, owner, yields = false) {
       // Asked again where another write came between: the owner's own renewal
       // may be on the way, and losing to it is not losing the claim.
@@ -115,8 +120,7 @@ export function r2ThemeDependencyArchiveStore(
           standing &&
           standing.owner !== owner &&
           !(standing.yields && !yields) &&
-          typeof standing.at === "number" &&
-          Date.now() - standing.at < THEME_INSTALL_CLAIM_TTL_MS
+          stands(standing.at)
         ) {
           return false;
         }

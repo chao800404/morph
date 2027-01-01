@@ -18,11 +18,18 @@
  * reports come from a frame that runs Theme JavaScript, so they are trusted
  * only to make this wait, and only up to the overall limit.
  *
- * Time spent hidden does not count. A background tab's timers are throttled,
- * the page's heartbeat with them, so silence there says nothing about the
- * frame; on returning, the no-progress window starts over.
+ * In a background tab the wait goes on, with a longer window: the browser
+ * slows such a page and its heartbeat down, but both still arrive, so a page
+ * that is only slow can be told from one that stopped, and one that stopped is
+ * replaced before the author is back. On returning, a page that was quiet has
+ * a short while to go on. The overall limit counts only the time the editor
+ * could be seen.
  */
 export const PREVIEW_FRAME_NO_PROGRESS_MS = 45_000;
+/** The same in a background tab, whose timers may run once a minute only. */
+export const PREVIEW_FRAME_NO_PROGRESS_HIDDEN_MS = 90_000;
+/** What a page at the end of its window still gets when the author returns. */
+export const PREVIEW_FRAME_RETURN_GRACE_MS = 10_000;
 /**
  * A backstop, not a performance target: long enough that a page still
  * visibly loading is never cut off in normal use.
@@ -61,24 +68,33 @@ export function createPreviewFrameLoadWatchdog(options: {
   onExpire: (reason: PreviewFrameLoadExpiry) => void;
   visibility: PreviewFrameVisibility;
   noProgressMs?: number;
+  hiddenNoProgressMs?: number;
   limitMs?: number;
   now?: () => number;
 }): PreviewFrameLoadWatchdog {
   const noProgressMs = options.noProgressMs ?? PREVIEW_FRAME_NO_PROGRESS_MS;
   const limitMs = options.limitMs ?? PREVIEW_FRAME_LOAD_LIMIT_MS;
+  const hiddenNoProgressMs = Math.max(
+    noProgressMs,
+    options.hiddenNoProgressMs ?? PREVIEW_FRAME_NO_PROGRESS_HIDDEN_MS,
+  );
   const now = options.now ?? Date.now;
   const { visibility } = options;
 
-  // All in visible time: what has elapsed while the editor could be seen.
+  // What has elapsed while the editor could be seen.
   let visibleBefore = 0;
   let visibleSince: number | null = visibility.isHidden() ? null : now();
-  let lastProgressAt = 0;
+  /** When a page with nothing new to say is given up on. */
+  let quietUntil =
+    now() + (visibleSince === null ? hiddenNoProgressMs : noProgressMs);
   let heard = false;
   let reachedCount = 0;
   let resources = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let done = false;
 
+  const windowMs = () =>
+    visibleSince === null ? hiddenNoProgressMs : noProgressMs;
   const visibleNow = () =>
     visibleBefore + (visibleSince === null ? 0 : now() - visibleSince);
 
@@ -95,13 +111,16 @@ export function createPreviewFrameLoadWatchdog(options: {
 
   const check = () => {
     timer = null;
-    if (done || visibleSince === null) return;
-    const elapsed = visibleNow();
-    if (elapsed >= limitMs) {
+    if (done) return;
+    if (visibleNow() >= limitMs) {
       expire("too-slow");
       return;
     }
-    if (elapsed - lastProgressAt >= noProgressMs) {
+    const late = now() - quietUntil;
+    if (late >= hiddenNoProgressMs) {
+      // Later than any throttling: the computer slept, and the page with it.
+      quietUntil = now() + windowMs();
+    } else if (late >= 0) {
       expire(heard ? "stalled" : "unreachable");
       return;
     }
@@ -110,25 +129,30 @@ export function createPreviewFrameLoadWatchdog(options: {
 
   const schedule = () => {
     clearTimer();
-    if (done || visibleSince === null) return;
-    const elapsed = visibleNow();
-    const due = Math.min(lastProgressAt + noProgressMs, limitMs);
-    timer = setTimeout(check, Math.max(0, due - elapsed));
+    if (done) return;
+    const quietIn = quietUntil - now();
+    const due =
+      visibleSince === null
+        ? quietIn
+        : Math.min(quietIn, limitMs - visibleNow());
+    timer = setTimeout(check, Math.max(0, due));
   };
 
   const onVisibilityChange = () => {
     if (done) return;
     if (visibility.isHidden()) {
-      if (visibleSince !== null) {
-        visibleBefore += now() - visibleSince;
-        visibleSince = null;
-      }
-      clearTimer();
-      return;
+      if (visibleSince === null) return;
+      visibleBefore += now() - visibleSince;
+      visibleSince = null;
+      quietUntil += hiddenNoProgressMs - noProgressMs;
+    } else {
+      if (visibleSince !== null) return;
+      visibleSince = now();
+      quietUntil = Math.max(
+        quietUntil - (hiddenNoProgressMs - noProgressMs),
+        now() + Math.min(PREVIEW_FRAME_RETURN_GRACE_MS, noProgressMs),
+      );
     }
-    if (visibleSince !== null) return;
-    visibleSince = now();
-    lastProgressAt = visibleNow();
     schedule();
   };
 
@@ -154,7 +178,7 @@ export function createPreviewFrameLoadWatchdog(options: {
       reachedCount = Math.max(reachedCount, report.reached.length);
       resources = Math.max(resources, report.resources);
       if (!advanced) return;
-      lastProgressAt = visibleNow();
+      quietUntil = now() + windowMs();
       schedule();
     },
     dispose: stop,

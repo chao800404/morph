@@ -98,9 +98,10 @@ export const Dropzone = ({
         className={cn(
           fieldControlVariants({ variant }),
           "relative flex min-h-[140px] w-full cursor-pointer select-none flex-col items-center justify-center border-dashed p-4 text-center",
+          "hover:outline-1 hover:outline-dashed hover:-outline-offset-1 hover:outline-ring",
           "data-[error=true]:bg-destructive/5",
           isDragActive &&
-            "border-primary bg-primary/5 ring-2 ring-primary/20 dark:bg-primary/10",
+            "bg-primary/5 outline-1 outline-dashed -outline-offset-1 outline-ring ring-[3px] ring-ring-halo dark:bg-primary/10",
           className,
         )}
         {...getRootProps()}

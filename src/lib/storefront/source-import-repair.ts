@@ -10,6 +10,8 @@ import {
 export type SafeImportFix = {
   label: string;
   apply: () => Promise<Uint8Array>;
+  /** The result, where it draws the same and nobody needs to be asked. */
+  unasked?: Uint8Array;
 };
 
 // Only the literal declarations from known SVG exporters, before the root.
@@ -56,6 +58,7 @@ export function safeImportFix(
       return {
         label: "Remove the standard SVG DOCTYPE",
         apply: async () => cleaned,
+        unasked: cleaned,
       };
   }
   if (!/\.png$/i.test(path) || !themePublicBytesMatch("image.jpg", bytes))

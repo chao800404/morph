@@ -93,6 +93,7 @@ function startPreview(router: Router, search = "") {
     "withdrawAppliedPresentationAcks",
     "flushArrivedPresentationTokens",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = null;
     let hoveredItem = null;
     ${source}

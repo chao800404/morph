@@ -12,7 +12,7 @@ import { inspectorControlSurface } from "./inspector-control-surface";
 export const inspectorControlRowClassName = cn(
   inspectorControlSurface,
   "group/control-row flex h-8 w-full min-w-0 items-center gap-1 overflow-hidden px-2",
-  "focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]",
+  "focus-within:border-ring focus-within:ring-ring-halo focus-within:ring-[3px]",
 );
 
 type InspectorControlRowOwnProps<T extends ElementType> = {

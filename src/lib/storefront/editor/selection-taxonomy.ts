@@ -1,3 +1,4 @@
+import type { ElementContent } from "./component-uses";
 import type { InspectorOverride } from "./inspector-modules";
 import type { AppliedStyleReport } from "./preview-style-rules";
 
@@ -189,6 +190,8 @@ export type EditorSelectionDescriptor = {
   renderPath?: readonly string[];
   /** The element's own text as the page shows it; null when not said. */
   ownText?: string | null;
+  /** The texts, links and pictures in it, or around it in its component. */
+  contents?: readonly ElementContent[];
 };
 
 const TEXT_KINDS = new Set<SelectionKind>([

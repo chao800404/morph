@@ -65,3 +65,10 @@ export const leaveStoreSetup = createServerFn({ method: "POST" })
     await storeSetupDal.leave(input.data.stage);
     return ok("Closed", null);
   });
+
+export const showSetupList = createServerFn({ method: "POST" })
+  .middleware([commerceAdminMiddleware])
+  .handler(async () => {
+    await storeSetupDal.showList();
+    return ok("The setup list is back", null);
+  });

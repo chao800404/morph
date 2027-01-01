@@ -279,6 +279,7 @@ function preview(runtime: Runtime, router: RealRouter, hideHistory = false) {
     "requestAnimationFrame",
     "isContentRefreshPending",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = null;
     let hoveredItem = null;
     ${source}

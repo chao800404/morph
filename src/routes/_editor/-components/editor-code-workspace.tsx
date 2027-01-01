@@ -5031,7 +5031,7 @@ const EditorCodeWorkspaceContent = forwardRef<
             if (createJustStartedRef.current) return;
             if (!createMutation.isPending) setCreatingInFolder(null);
           }}
-          className="h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 font-mono text-[11px] outline-none focus:border-primary"
+          className="h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 font-mono text-[11px] outline-none focus:border-ring"
         />
       </div>
     );
@@ -5071,7 +5071,7 @@ const EditorCodeWorkspaceContent = forwardRef<
             setNewFolderName("");
           }
         }}
-        className="h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 font-mono text-[11px] outline-none focus:border-primary"
+        className="h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 font-mono text-[11px] outline-none focus:border-ring"
       />
     </div>
   );
@@ -5113,7 +5113,7 @@ const EditorCodeWorkspaceContent = forwardRef<
             }, 0);
           }
         }}
-        className="h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 font-mono text-[11px] outline-none focus:border-primary"
+        className="h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 font-mono text-[11px] outline-none focus:border-ring"
       />
     </div>
   );

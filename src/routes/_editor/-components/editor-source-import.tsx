@@ -30,6 +30,7 @@ import {
   type ReadyImport,
   zipEntries,
   checkImportFramework,
+  checkImportProject,
   detectImportFramework,
   type ImportFramework,
   refuseLegacyManifestReplace,
@@ -66,6 +67,8 @@ type Plan = ReadyImport & {
   detected?: ImportFramework;
   /** Whether the Theme is still to be recorded as Astro. */
   recordAstro?: boolean;
+  /** Why a preview and a build would refuse its packages. */
+  packageRefusal?: string | null;
 };
 
 type StagedSessionState = {
@@ -216,17 +219,31 @@ function isAuthOrPauseError(error: unknown): boolean {
 async function detectForTheme(
   scope: { storefrontId: string; themeId: string },
   files: ReadyImport["files"],
-): Promise<{ detected: ImportFramework; recordAstro: boolean }> {
+): Promise<Pick<Plan, "detected" | "recordAstro" | "packageRefusal">> {
   const detected = detectImportFramework(files);
   const target = await readImportTarget({ data: scope });
   if (!target.success) throw Error(target.message);
-  const { framework, astroAvailable } = target.data;
+  const { framework, astroAvailable, ownStartPackages } = target.data;
   // Recorded one way only, so what is recorded decides.
   if (framework !== null) checkImportFramework(framework, files);
   else if (detected === "astro" && !astroAvailable) {
     throw Error("Astro sites are not available on this deployment yet");
   }
-  return { detected, recordAstro: detected === "astro" && framework === null };
+  // Only here: it brings every lockfile reader with it. It is advice, so when
+  // it cannot be given the files still go on.
+  const packageRefusal = await import("@/lib/storefront/import-package-check")
+    .then((check) =>
+      check.importPackageRefusal(files, detected, ownStartPackages),
+    )
+    .catch((error: unknown) => {
+      console.error("The site's packages could not be checked:", error);
+      return null;
+    });
+  return {
+    detected,
+    recordAstro: detected === "astro" && framework === null,
+    packageRefusal,
+  };
 }
 
 /**
@@ -329,11 +346,13 @@ export function useSourceImport({
     paths: string[],
     options?: { keepDirectories?: boolean },
   ) {
+    if (detectFramework) await checkImportProject(entries);
     const next = await reviewImport(entries, setBusy, {
       mode: "large-site",
       ...(prefixes.length > 0 ? { excludePrefixes: prefixes } : {}),
       ...(paths.length > 0 ? { excludePaths: new Set(paths) } : {}),
     });
+    setFixed(next.fixed ?? []);
     if ("issues" in next) {
       setProblems(next);
       return;
@@ -430,11 +449,12 @@ export function useSourceImport({
       const unresolved = new Set(
         "issues" in next ? next.issues.map((i) => i.path) : [],
       );
-      setFixed(
-        problems.issues
+      setFixed((before) => [
+        ...before,
+        ...problems.issues
           .filter((i) => i.fix && !unresolved.has(i.path))
           .map((i) => i.path),
-      );
+      ]);
       if ("issues" in next) {
         setProblems(next);
         return;
@@ -973,9 +993,10 @@ export function useSourceImport({
     await finishImport(activePlan);
   }
 
-  async function submit() {
-    if (!plan || problems || busy || disabled) return;
-    if (plan.transport.manifestExceedsLimit) return;
+  /** Whether the files are now the site. When not, `error` says why. */
+  async function submit(): Promise<boolean> {
+    if (!plan || problems || busy || disabled) return false;
+    if (plan.transport.manifestExceedsLimit) return false;
     setError("");
     try {
       if (plan.recordAstro) {
@@ -1001,12 +1022,14 @@ export function useSourceImport({
       } else {
         await submitSmallSite(plan);
       }
+      return true;
     } catch (e) {
       setError(
         e instanceof Error
           ? e.message
           : "The import failed. Check the workspace again",
       );
+      return false;
     } finally {
       setBusy("");
     }
@@ -1020,6 +1043,13 @@ export function useSourceImport({
     Boolean(stagedSession) &&
     stagedSession?.fingerprint === plan?.fingerprint &&
     completedBatchCount > 0;
+
+  const guideNeedsPlan =
+    Boolean(plan) &&
+    (plan!.transport.manifestExceedsLimit ||
+      excludePrefixes.length > 0 ||
+      (plan!.excluded?.length ?? 0) > 0 ||
+      canResume);
 
   return {
     busy,
@@ -1037,9 +1067,14 @@ export function useSourceImport({
     inspectZip,
     inspectFolder,
     submit,
-    review: (
+    fixed,
+    excludePaths,
+    applySafeFixes,
+    toggleExcludePath: rawEntries ? toggleExcludePath : undefined,
+    // The guide shows the problems, the notes and the error in its own words.
+    review: detectFramework && !guideNeedsPlan ? null : (
       <>
-          {problems && (
+          {problems && !detectFramework && (
             <section className="space-y-3 text-sm" aria-label="Import issues">
               <p role="alert" className="font-medium">
                 {problems.issues.length}{" "}
@@ -1105,7 +1140,7 @@ export function useSourceImport({
               )}
             </section>
           )}
-          {fixed.length > 0 && (
+          {fixed.length > 0 && !detectFramework && (
             <details className="text-sm" open>
               <summary>
                 Fixed {fixed.length} {fixed.length === 1 ? "file" : "files"} in
@@ -1120,6 +1155,7 @@ export function useSourceImport({
           )}
           {plan && (
             <div className="space-y-2 text-sm">
+              {!detectFramework && (
               <p>
                 Import {plan.files.length}{" "}
                 {plan.files.length === 1 ? "file" : "files"},{" "}
@@ -1128,6 +1164,7 @@ export function useSourceImport({
                   .toLocaleString()}{" "}
                 bytes
               </p>
+              )}
               {!detectFramework && (
                 <p className="text-xs text-muted-foreground">
                 {plan.transport.mode === "staged-batch"
@@ -1135,7 +1172,11 @@ export function useSourceImport({
                   : "Transfer mode: fast single-request import."}
               </p>
               )}
-              {plan.textStoragePlan &&
+              {detectFramework && plan.transport.manifestExceedsLimit && (
+                <p role="alert">{plan.transport.reason}</p>
+              )}
+              {!detectFramework &&
+                plan.textStoragePlan &&
                 plan.textStoragePlan.textBlobPaths.size > 0 && (
                   <p className="text-muted-foreground">
                     Large-site storage: {plan.textStoragePlan.inlinePaths.size}{" "}
@@ -1226,14 +1267,13 @@ export function useSourceImport({
                     : ""}
                 </p>
               )}
-              {(
+              {!detectFramework && (
                 [
                   ["Skipped", plan.skipped],
                   ["Replaced", plan.replaced],
                   ["Removed", plan.removed],
                 ] as const
               )
-                .filter(([label]) => !detectFramework || label === "Skipped")
                 .map(([label, items]) => (
                 <details
                   key={label}
@@ -1252,12 +1292,12 @@ export function useSourceImport({
               ))}
             </div>
           )}
-          {busy && (
+          {busy && !detectFramework && (
             <p role="status" className="break-all text-sm">
               {busy}
             </p>
           )}
-          {error && (
+          {error && !detectFramework && (
             <p role="alert" className="break-all text-sm text-destructive">
               {error}
             </p>

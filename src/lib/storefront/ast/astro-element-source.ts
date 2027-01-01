@@ -29,6 +29,7 @@ import {
   astroPositionAt,
   type AstroProjection,
 } from "../source-language/astro-source-language";
+import { isInlineRichTextValue } from "@/lib/storefront/theme-content-values";
 import type { TextExpression } from "./text-origin";
 import type {
   ComponentElementMeta,
@@ -41,6 +42,13 @@ export const ASTRO_ELEMENT_ATTRIBUTES = [
   "href",
   "src",
   "alt",
+  // How a link opens and what it is called.
+  "target",
+  "rel",
+  "title",
+  "aria-label",
+  "download",
+  "datetime",
   // The event a click on it is counted as, by the Google tag.
   "data-ga-event",
 ] as const;
@@ -89,6 +97,11 @@ export type AstroElement = Readonly<{
     Record<AstroElementAttributeName, AstroElementAttribute>
   >;
   texts: readonly AstroElementText[];
+  /**
+   * All it holds, as one formatted text: words, bold, links and line breaks
+   * with nothing of the author's own on them. Only when it has any of these.
+   */
+  rich?: AstroElementText;
   /** Its texts that code says, and where from (`text-origin.ts`). */
   expressions?: readonly TextExpression[];
   /** Written once and rendered for every item of a list. */
@@ -110,6 +123,8 @@ export type AstroElementEdit =
       value: string | null;
     }>
   | Readonly<{ type: "text"; index: number; value: string }>
+  /** All of `rich`, in the form `isInlineRichTextValue` accepts. */
+  | Readonly<{ type: "content"; value: string }>
   | Readonly<{ type: "remove" }>
   | Readonly<{ type: "move"; direction: "up" | "down" }>;
 
@@ -250,6 +265,7 @@ const writtenName = (
 ): string => {
   if (!element.jsx) return name;
   if (name === "class") return "className";
+  if (name === "datetime") return "dateTime";
   return name === "href" && element.tag === "Link" ? "to" : name;
 };
 
@@ -263,6 +279,12 @@ export const NO_ASTRO_ATTRIBUTES: AstroElement["attributes"] = {
   href: ABSENT,
   src: ABSENT,
   alt: ABSENT,
+  target: ABSENT,
+  rel: ABSENT,
+  title: ABSENT,
+  "aria-label": ABSENT,
+  download: ABSENT,
+  datetime: ABSENT,
   "data-ga-event": ABSENT,
 };
 
@@ -300,6 +322,22 @@ function readAttributes(
     );
     if (!known) continue;
     const value = attribute.value;
+    // `download` alone is on; there is nothing between quotes to replace.
+    if (
+      known === "download" &&
+      value == null &&
+      read[known].state === "absent"
+    ) {
+      const end = attribute.end!;
+      read[known] = {
+        state: "literal",
+        nameStart: attribute.start!,
+        start: end,
+        end,
+        value: "",
+      };
+      continue;
+    }
     if (
       read[known].state !== "absent" ||
       !isNode(value) ||
@@ -360,6 +398,80 @@ function readTexts(
   }
   take(cursor, end);
   return texts;
+}
+
+const FORMATTED_TAGS = new Set([
+  ...["p", "li", "blockquote", "figcaption", "dd", "dt", "td", "th"],
+  ...["h1", "h2", "h3", "h4", "h5", "h6"],
+]);
+
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Text as the page has it: JSX drops the lines' own indentation. */
+function shownText(written: string, jsx: boolean): string {
+  if (!jsx) return written.replace(SPACE, " ");
+  const lines = written.split(/\r\n|\n|\r/);
+  return lines
+    .map((line, index) => {
+      let kept = line.replace(/\t/g, " ");
+      if (index > 0) kept = kept.replace(/^ +/, "");
+      if (index < lines.length - 1) kept = kept.replace(/ +$/, "");
+      return kept;
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The children as one formatted text; null when anything else is in them. */
+function formattedText(
+  source: string,
+  children: readonly Node[],
+  jsx: boolean,
+): string | null {
+  let formatted = "";
+  for (const child of children) {
+    if (child.type === "JSXText") {
+      const written = source.slice(child.start!, child.end!);
+      const text = written.includes("<!--")
+        ? null
+        : readAstroEntities(shownText(written, jsx));
+      if (text === null) return null;
+      formatted += escapeHtml(text);
+      continue;
+    }
+    if (child.type !== "JSXElement") return null;
+    const opening = child.openingElement as Node;
+    const tag = jsxName(opening.name);
+    let given = "";
+    for (const attribute of opening.attributes as Node[]) {
+      if (attribute.type !== "JSXAttribute") return null;
+      const name = jsxName(attribute.name);
+      const value = attribute.value;
+      if (
+        tag !== "a" ||
+        !/^(?:href|target|rel)$/.test(name) ||
+        !isNode(value) ||
+        value.type !== "StringLiteral"
+      ) {
+        return null;
+      }
+      const text = readAstroEntities(
+        source.slice(value.start! + 1, value.end! - 1),
+      );
+      if (text === null) return null;
+      given += ` ${name}="${escapeHtml(text).replace(/"/g, "&quot;")}"`;
+    }
+    if (tag === "br") {
+      formatted += "<br>";
+      continue;
+    }
+    const inner = formattedText(source, child.children as Node[], jsx);
+    if (inner === null) return null;
+    formatted += `<${tag}${given}>${inner}</${tag}>`;
+  }
+  // Another tag, or an address that is none, is not a formatted text's.
+  return isInlineRichTextValue(formatted) ? formatted : null;
 }
 
 /** Every element of the template, in source order. */
@@ -445,6 +557,16 @@ export function readElements(
           texts = [{ start: openingEnd, end: openingEnd, value: "" }];
         }
       }
+      let rich: AstroElementText | undefined;
+      if (
+        FORMATTED_TAGS.has(tag) &&
+        !contentReplaced &&
+        closing &&
+        children.some(({ type }) => type === "JSXElement")
+      ) {
+        const value = formattedText(source, children, jsx)?.trim();
+        if (value) rich = { start: openingEnd, end: closing.start!, value };
+      }
       elements.push({
         key: `${position.line}:${position.column + 1}`,
         ...kind,
@@ -456,6 +578,7 @@ export function readElements(
         selfClosing,
         attributes,
         texts,
+        ...(rich ? { rich } : {}),
         repeated: place.repeated,
         conditional: place.conditional,
         removable: place.siblings !== null,
@@ -757,6 +880,32 @@ export function editAstroElement(
   }
   if (edit.type === "text") {
     return editText(source, elements, element, edit.index, edit.value);
+  }
+  if (edit.type === "content") {
+    const { rich } = element;
+    if (!rich || !isInlineRichTextValue(edit.value)) {
+      return { ok: false, reason: "not-editable" };
+    }
+    const written = edit.value
+      .split(/(<[^>]*>)/)
+      .map((piece) =>
+        piece.startsWith("<")
+          ? element.jsx && piece === "<br>"
+            ? "<br />"
+            : piece
+          : escapeAstroText(readAstroEntities(piece) ?? piece),
+      )
+      .join("");
+    return {
+      ok: true,
+      source: replaced(source, {
+        start: rich.start,
+        end: rich.end,
+        text: written,
+      }),
+      elements: null,
+      key: element.key,
+    };
   }
   if (edit.type === "remove") {
     if (!element.removable) return { ok: false, reason: "not-editable" };

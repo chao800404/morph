@@ -18,7 +18,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
-import { getCountryCatalog } from "../countries";
+import { getCountryCatalog, isRetiredCountryCode } from "../countries";
 import type {
   RegionCountryDTO,
   RegionDTO,
@@ -232,7 +232,10 @@ export const regionDal = {
         ),
       )
       .orderBy(asc(regionCountries.name));
-    return rows.map(toRegionCountryDTO);
+    // Stores made before the catalogue left retired codes out still have them.
+    return rows
+      .filter((row) => row.regionId || !isRetiredCountryCode(row.iso2))
+      .map(toRegionCountryDTO);
   },
 
   async listEnabledPaymentProviders(): Promise<Array<{ id: string }>> {

@@ -109,10 +109,7 @@ async function open(page: Page) {
   // left edge sits under the Pages panel. A tablet width fits at 100% — and
   // still shows the menu, which the Header hides only below `sm`. Zooming out
   // instead would scale the frame, which the click helper does not map.
-  const unlock = page.getByRole("button", {
-    name: "Width locked (click to unlock)",
-  });
-  if (await unlock.isVisible().catch(() => false)) await unlock.click();
+  await page.getByRole("button", { name: /^Preview size/ }).click();
   await page
     .getByRole("button", { name: "Tablet preview, 768 pixels" })
     .click();

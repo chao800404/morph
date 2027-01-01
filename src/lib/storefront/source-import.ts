@@ -759,6 +759,8 @@ export type ReadyImport = {
   files: Planned[];
   skipped: string[];
   excluded?: Sized[];
+  /** Files changed in the import copy without asking. */
+  fixed?: string[];
   directoryBreakdown?: ImportDirectorySummary[];
   textStoragePlan?: TextStoragePlan;
 };
@@ -766,6 +768,7 @@ export type ImportProblems = {
   issues: ImportIssue[];
   skipped: string[];
   excluded?: Sized[];
+  fixed?: string[];
   repair: () => Promise<ReadyImport | ImportProblems>;
 };
 
@@ -817,6 +820,29 @@ function blobReader(blob: Blob) {
   return async () => new Uint8Array(await blob.arrayBuffer());
 }
 
+/** The one folder around the whole project, or "" when there is none. */
+function importWrapper(entries: readonly { path: string }[]): string {
+  const roots = new Set(
+    entries
+      .filter((e) => !e.path.startsWith("__MACOSX/") && e.path !== ".DS_Store")
+      .map((e) => (e.path.includes("/") ? e.path.split("/")[0]! : "")),
+  );
+  const root = roots.size === 1 ? [...roots][0]! : "";
+  // A wrapper can have a localized name. Never strip traversal or a local-only directory.
+  // A lone src/, public/ or migrations/ is the Theme's own directory, not a
+  // wrapper, unless it holds the project's package.json.
+  const strip =
+    root &&
+    (!THEME_TOP_LEVEL_DIRECTORIES.has(root) ||
+      entries.some((e) => e.path === root + "/package.json")) &&
+    root !== "." &&
+    root !== ".." &&
+    !/[\\:\0]/.test(root) &&
+    !excluded.test(root) &&
+    themeSyncPathExclusion(root) !== "local-only";
+  return strip ? root : "";
+}
+
 export async function reviewImport(
   entries: Entry[],
   progress?: (message: string) => void,
@@ -847,24 +873,7 @@ export async function reviewImport(
   const nulPreservedPaths = new Set<string>();
   const textEntriesForPlan: Array<{ path: string; size: number; content?: string }> = [];
   const otherPathsForPlan: string[] = [];
-  const roots = new Set(
-    entries
-      .filter((e) => !e.path.startsWith("__MACOSX/") && e.path !== ".DS_Store")
-      .map((e) => (e.path.includes("/") ? e.path.split("/")[0] : "")),
-  );
-  const root = roots.size === 1 ? [...roots][0] : "";
-  // A wrapper can have a localized name. Never strip traversal or a local-only directory.
-  // A lone src/, public/ or migrations/ is the Theme's own directory, not a
-  // wrapper, unless it holds the project's package.json.
-  const strip =
-    root &&
-    (!THEME_TOP_LEVEL_DIRECTORIES.has(root) ||
-      entries.some((e) => e.path === root + "/package.json")) &&
-    root !== "." &&
-    root !== ".." &&
-    !/[\\:\0]/.test(root) &&
-    !excluded.test(root) &&
-    themeSyncPathExclusion(root) !== "local-only";
+  const root = importWrapper(entries);
   let textBytes = 0,
     textCount = 0,
     binaryBytes = 0,
@@ -874,6 +883,7 @@ export async function reviewImport(
   const largestTexts: Sized[] = [];
   const largestBinaries: Sized[] = [];
   const issues: ImportIssue[] = [];
+  const fixed: string[] = [];
   const repairs: Array<{
     kind: "binary" | "text";
     issue: ImportIssue;
@@ -882,7 +892,7 @@ export async function reviewImport(
     action: SafeImportFix;
   }> = [];
   const normalizeEntryPath = (rawPath: string) =>
-    strip && rawPath.startsWith(root + "/")
+    root && rawPath.startsWith(root + "/")
       ? rawPath.slice(root.length + 1)
       : rawPath;
   const collectUniquePaths = (filterKind: "all" | "text"): string[] => {
@@ -1011,6 +1021,13 @@ export async function reviewImport(
       const check = checkThemePublicBytes(path, bytes);
       if (!check.ok) {
         const action = safeImportFix(path, bytes);
+        if (action?.unasked) {
+          // Only a declaration goes, so what was counted above still holds.
+          files[count - 1] = storedBinary(path, action.unasked, binaryBytes);
+          if (largeSite) otherPathsForPlan.push(path);
+          fixed.push(path);
+          continue;
+        }
         const issue = { path, message: check.message, fix: action?.label };
         issues.push(issue);
         if (action)
@@ -1103,6 +1120,7 @@ export async function reviewImport(
       files,
       skipped,
       ...(hasExplicitExclusions ? { excluded: excludedItems } : {}),
+      ...(fixed.length > 0 ? { fixed } : {}),
     };
     if (largeSite || nulPreservedPaths.size > 0) {
       const storagePlan = planTextStorageSplit(
@@ -1227,6 +1245,7 @@ export async function reviewImport(
     issues,
     skipped,
     ...(hasExplicitExclusions ? { excluded: excludedItems } : {}),
+    ...(fixed.length > 0 ? { fixed } : {}),
     repair: () => (result ??= repair()),
   };
 }
@@ -1324,8 +1343,88 @@ export function detectImportFramework(
   const start = deriveThemeSourceRouterFramework(files);
   if (start) return start;
   throw new SourceImportRefusal(
-    "Morph supports Astro and TanStack Start sites. These files have no astro.config, and no TanStack Start router (src/router.tsx and src/routes/__root.tsx) at the top of the project",
+    `${describeOtherProject(files)} Morph supports Astro and TanStack Start sites.`,
   );
+}
+
+/** By a dependency only that framework has; the first match names it. */
+const OTHER_FRAMEWORKS: readonly (readonly [string, string])[] = [
+  ["next", "Next.js"],
+  ["nuxt", "Nuxt"],
+  ["@sveltejs/kit", "SvelteKit"],
+  ["gatsby", "Gatsby"],
+  ["@remix-run/react", "Remix"],
+  ["@react-router/dev", "React Router"],
+  ["@solidjs/start", "SolidStart"],
+  ["@tanstack/solid-start", "TanStack Start for Solid"],
+  ["@angular/core", "Angular"],
+  ["@builder.io/qwik", "Qwik"],
+  ["vitepress", "VitePress"],
+  ["@docusaurus/core", "Docusaurus"],
+  ["@11ty/eleventy", "Eleventy"],
+  ["react-scripts", "Create React App"],
+];
+
+/** Why files that are neither framework were refused, in one sentence. */
+function describeOtherProject(
+  files: readonly { path: string; content?: string }[],
+): string {
+  const manifest = files.find((file) => file.path === "package.json");
+  let dependencies: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(manifest?.content ?? "{}") as {
+      dependencies?: object;
+      devDependencies?: object;
+    } | null;
+    dependencies = { ...parsed?.dependencies, ...parsed?.devDependencies };
+  } catch {
+    // Unreadable: named by its files below.
+  }
+  const other = OTHER_FRAMEWORKS.find(([name]) =>
+    Object.hasOwn(dependencies, name),
+  );
+  if (other) return `This is a project in another framework: ${other[1]}.`;
+  if (Object.hasOwn(dependencies, "astro")) {
+    return "This Astro project has no astro.config file at its top.";
+  }
+  if (Object.hasOwn(dependencies, "@tanstack/react-start")) {
+    return "This TanStack Start project needs src/router.tsx, src/routes/__root.tsx and @tanstack/react-router.";
+  }
+  const inside = files
+    .map(
+      ({ path }) =>
+        /^(.+)\/(?:astro\.config\.(?:mjs|js|ts|mts)|src\/routes\/__root\.tsx)$/.exec(
+          path,
+        )?.[1],
+    )
+    .find((folder) => folder);
+  if (inside) return `The site is in the folder ${inside}. Choose that folder.`;
+  return manifest
+    ? "This project is not an Astro or a TanStack Start site."
+    : "These files are not a website project: there is no package.json.";
+}
+
+/**
+ * Refuses files that are not a site Morph can run, from their names and
+ * `package.json` alone: before each file is read, and before any other finding
+ * about files that would be refused anyway.
+ */
+export async function checkImportProject(entries: readonly ImportEntry[]) {
+  const wrapper = importWrapper(entries);
+  const files = await Promise.all(
+    entries
+      .map((entry) => ({
+        entry,
+        path: wrapper ? entry.path.slice(wrapper.length + 1) : entry.path,
+      }))
+      .filter(({ path }) => !path.split("/").some((part) => excluded.test(part)))
+      .map(async ({ entry, path }) =>
+        path === "package.json"
+          ? { path, content: new TextDecoder().decode(await entry.read()) }
+          : { path },
+      ),
+  );
+  detectImportFramework(files);
 }
 
 export function checkImportFramework(

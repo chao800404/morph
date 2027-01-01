@@ -1160,8 +1160,13 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
     paths: readonly string[],
-  ): Promise<Map<string, { version: number; content: string }>> {
-    const saved = new Map<string, { version: number; content: string }>();
+  ): Promise<
+    Map<string, { version: number; content: string; savedAt: string | null }>
+  > {
+    const saved = new Map<
+      string,
+      { version: number; content: string; savedAt: string | null }
+    >();
     const unique = [...new Set(paths)];
     if (unique.length === 0) return saved;
     const db = await getDb();
@@ -1173,6 +1178,7 @@ export const storefrontThemeFileDal = {
           path: storefrontThemeFiles.path,
           version: storefrontThemeFiles.version,
           content: storefrontThemeFiles.content,
+          savedAt: storefrontThemeFiles.updatedAt,
         })
         .from(storefrontThemeFiles)
         .where(
@@ -1192,6 +1198,7 @@ export const storefrontThemeFileDal = {
         saved.set(row.path, {
           version: row.version ?? 1,
           content: row.content,
+          savedAt: row.savedAt,
         });
       }
     }

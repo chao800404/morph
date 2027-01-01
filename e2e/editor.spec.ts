@@ -60,7 +60,7 @@ test.describe("visual editor", () => {
     await page.keyboard.press("Alt+2");
     await expect(sections).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Control+b");
-    await expect(page.getByRole("button", { name: "Expand left panel" })).toBeVisible();
+    await expect(sections).toHaveAttribute("aria-pressed", "false");
     await page.keyboard.press("Control+b");
     await expect(sections).toHaveAttribute("aria-pressed", "true");
     expect(await inspector.evaluate((node, previous) => node === previous, original)).toBe(true);
@@ -154,7 +154,7 @@ test.describe("visual editor", () => {
             )
             .toBe(false);
         }
-        await expect(page.getByText("Loading React preview…")).toHaveCount(0, {
+        await expect(page.getByText("Loading preview…")).toHaveCount(0, {
           timeout: 45_000,
         });
         await expect(
@@ -188,7 +188,7 @@ test.describe("visual editor", () => {
       ).toBeAttached({
         timeout: 45_000,
       });
-      await expect(page.getByText("Loading React preview…")).toHaveCount(0, {
+      await expect(page.getByText("Loading preview…")).toHaveCount(0, {
         timeout: 45_000,
       });
       const sectionsBeforeAdd = await previewFrame(page)
@@ -342,7 +342,10 @@ test.describe("visual editor", () => {
       );
     await expect.poll(siteY).toBe(0);
 
+    const sizeMenu = page.getByRole("button", { name: /^Preview size/ });
+    await sizeMenu.click();
     await page.getByRole("button", { name: "Device", exact: true }).click();
+    await sizeMenu.click();
     await expect(viewport).toHaveAttribute("data-viewport-mode", "device");
     const before = await canvasY();
     await marginWheel();
@@ -355,7 +358,9 @@ test.describe("visual editor", () => {
       .not.toBe(wheeled);
     expect(await siteY(), "Device: the page is not scrolled from outside").toBe(0);
 
+    await sizeMenu.click();
     await page.getByRole("button", { name: "Canvas", exact: true }).click();
+    await sizeMenu.click();
     await expect(viewport).toHaveAttribute("data-viewport-mode", "canvas");
     // The canvas has no vertical offset while it mirrors the page: the
     // resize handles and size control are placed by it.

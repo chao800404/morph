@@ -47,6 +47,16 @@ export const themeSourceStore: ThemeSourceStore = {
     await packagesMayHaveChanged(storefrontId, themeId, [path]);
     return deleted;
   },
+  async commitStagedImportSession(args) {
+    const committed = await d1ThemeSourceStore.commitStagedImportSession!(args);
+    // It replaces the whole workspace, its package files included.
+    await packagesMayHaveChanged(
+      args.storefrontId,
+      args.themeId,
+      THEME_PACKAGE_FILE_PATHS,
+    );
+    return committed;
+  },
 };
 export const themeRevisionStore: ThemeRevisionStore = {
   ...d1ThemeRevisionStore,

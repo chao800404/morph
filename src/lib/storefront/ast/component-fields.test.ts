@@ -22,7 +22,9 @@ const said = (field: ComponentField): unknown =>
         ? `picture ${field.picture.specifier}`
         : field.kind === "code"
           ? `code ${field.value}`
-          : `${field.kind} ${field.text.origin!.value}`;
+          : "literal" in field
+            ? `${field.kind} ${field.literal.value}`
+            : `${field.kind} ${field.text.origin!.value}`;
 
 const PAGE = "src/routes/index.tsx";
 const page = `import hero from "@/images/hero.avif";
@@ -67,7 +69,7 @@ describe("the fields of a component's use", () => {
       picture: "picture @/images/hero.avif",
       photo: "image /a/b.webp",
       variant: "code big",
-      rating: "code 4",
+      rating: "number 4",
       cards: [
         { Id: "code a", Title: "text One", Tags: ["text x"] },
         { Id: "code b", Title: "text Two", Tags: [] },
@@ -78,6 +80,48 @@ describe("the fields of a component's use", () => {
       path: "src/data/cards.ts",
       line: 3,
       kind: "text",
+    });
+  });
+
+  it("are told apart by their type, or by their name and value together", () => {
+    const source = `import { Card } from "../ui/card";
+export default () => <Card tone="dark" side="left" accentColor="#ff0000" fontSize={18} code="#ff0000"
+  startDate="2027-01-31" part="2027-01-31" day="Next spring" opensAt="2027-01-31T09:30"
+  open={true} loud price={1_000} change={-2} />;
+`;
+    const [level] = componentLevels({
+      read: (path) =>
+        ({
+          [PAGE]: source,
+          "src/ui/card.tsx": `type Tone = "dark" | "light";
+type Props = { tone: Tone; side?: "top" | "bottom"; code: string };
+export function Card({ tone }: Props) { return <p>{tone}</p>; }
+`,
+        })[path],
+      renderPath: [`${PAGE}:${at(source, "<Card")}@0`],
+      origins: [],
+    });
+    expect(
+      Object.fromEntries(level!.fields.map((field) => [field.id, said(field)])),
+    ).toMatchObject({
+      tone: "select dark",
+      // Not one of the values the type lists: nothing to choose from.
+      side: "text left",
+      code: "code #ff0000",
+      startDate: "date 2027-01-31",
+      part: "text 2027-01-31",
+      day: "text Next spring",
+      opensAt: "datetime 2027-01-31T09:30",
+      open: "boolean true",
+      price: "code 1000",
+      change: "number -2",
+    });
+    // The Style panel is where a colour or a font size is changed.
+    const ids = level!.fields.map(({ id }) => id);
+    expect(ids).not.toContain("accentColor");
+    expect(ids).not.toContain("fontSize");
+    expect(level!.fields.find(({ id }) => id === "tone")).toMatchObject({
+      options: ["dark", "light"],
     });
   });
 
@@ -165,6 +209,33 @@ export const copy = (lang) => tables[lang];`,
     ]);
     // Which language is shown is not known.
     expect(levels([])).toEqual([]);
+  });
+
+  it("are chosen from what the Props of the .astro file list", () => {
+    const uses = new Map([
+      [
+        "src/pages/index.astro",
+        [use("Hero", 5, { align: literal("left", 10) })],
+      ],
+    ]);
+    const [level] = astroComponentLevels({
+      path: "src/ui/Hero.astro",
+      start: 0,
+      read: (path) =>
+        path === "src/ui/Hero.astro"
+          ? `---
+interface Props { align: "left" | "right" }
+if (!Astro.props.align) return;
+---
+<h1/>`
+          : readAstro(path),
+      uses,
+      origins: [],
+    });
+    expect(level!.fields[0]).toMatchObject({
+      kind: "select",
+      options: ["left", "right"],
+    });
   });
 
   it("are of the one use the clicked text names, where there are two", () => {

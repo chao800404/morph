@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createSourceTextDraft } from "./source-text-draft";
+
+const element = (selector: string) => document.querySelector(selector)!;
+
+describe("createSourceTextDraft", () => {
+  beforeEach(() => {
+    document.body.innerHTML =
+      "<div><h1>\n  Choose a level\n</h1><p>Play</p></div><p>Play</p>";
+  });
+
+  it("shows what is typed in the page's own node, its spacing kept", () => {
+    const shown = vi.fn();
+    const draft = createSourceTextDraft(shown);
+    const node = element("h1").firstChild as Text;
+    draft.show(element("h1"), "Choose a level", "Pick");
+    draft.show(element("h1"), "Choose a level", "Pick $& one");
+    expect(element("h1").firstChild).toBe(node);
+    expect(node.data).toBe("\n  Pick $& one\n");
+    expect(shown).toHaveBeenCalledTimes(2);
+    draft.show(element("h1"), "Choose a level", null);
+    expect(node.data).toBe("\n  Choose a level\n");
+  });
+
+  it("comes back from an emptied field", () => {
+    const draft = createSourceTextDraft(() => {});
+    draft.show(element("h1"), "Choose a level", "");
+    draft.show(element("h1"), "Choose a level", "Again");
+    expect(element("h1").textContent?.trim()).toBe("Again");
+  });
+
+  it("finds a text beside the selection, the nearest one", () => {
+    createSourceTextDraft(() => {}).show(element("h1"), "Play", "Start");
+    expect(
+      Array.from(document.querySelectorAll("p"), (p) => p.textContent),
+    ).toEqual(["Start", "Play"]);
+  });
+
+  it("changes nothing when the text stands in several places", () => {
+    createSourceTextDraft(() => {}).show(document.body, "Play", "Start");
+    expect(document.body.textContent).not.toContain("Start");
+  });
+
+  it("leaves a text rendered since alone", () => {
+    const draft = createSourceTextDraft(() => {});
+    draft.show(element("h1"), "Choose a level", "Pick");
+    (element("h1").firstChild as Text).data = "Rendered";
+    draft.show(element("h1"), "Choose a level", null);
+    expect(element("h1").textContent).toBe("Rendered");
+  });
+
+  it("keeps a line for an emptied text until it says something again", () => {
+    const line = "data-storefront-editor-empty-text-line";
+    const draft = createSourceTextDraft(() => {});
+    draft.show(element("h1"), "Choose a level", "");
+    expect(element("h1").getAttribute(line)).toBe("");
+    // Written by now: the source says nothing either, and it is filled again.
+    draft.show(element("div"), "", "Again");
+    expect(element("h1").getAttribute(line)).toBe("Again");
+    draft.show(element("div"), "", null);
+    expect(element("h1").getAttribute(line)).toBe("");
+    (element("h1").firstChild as Text).data = "Rendered";
+    draft.hold(null);
+    expect(element("h1").hasAttribute(line)).toBe(false);
+  });
+
+  it("loses the line when the emptying is taken back", () => {
+    const draft = createSourceTextDraft(() => {});
+    draft.show(element("h1"), "Choose a level", "");
+    draft.show(element("h1"), "Choose a level", null);
+    expect(element("h1").getAttributeNames()).toEqual([]);
+    expect(element("h1").textContent?.trim()).toBe("Choose a level");
+  });
+});

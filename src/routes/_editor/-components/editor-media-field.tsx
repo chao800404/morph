@@ -26,6 +26,7 @@ export function EditorMediaField({
   altText,
   onAltPreview,
   onAltChange,
+  previewUrl,
   onChange,
 }: {
   label: string;
@@ -39,6 +40,8 @@ export function EditorMediaField({
   altText?: string;
   onAltPreview?: (value: string) => void;
   onAltChange?: (value: string) => void;
+  /** Where to show it from, when its address is one of the site's own. */
+  previewUrl?: string;
   onChange: (value: ThemeMediaValue) => void;
 }) {
   const normalized = normalizeThemeMediaValue(value, mediaType);
@@ -62,7 +65,7 @@ export function EditorMediaField({
       className={cn(
         "w-full min-w-0 space-y-2 rounded-lg border p-1.5 transition-all",
         isFocused
-          ? "border-primary/40 bg-primary/5 ring-1 ring-primary/30"
+          ? "border-ring bg-primary/5 ring-1 ring-ring-halo"
           : "bg-muted/20",
       )}
     >
@@ -165,13 +168,13 @@ export function EditorMediaField({
         {normalized.url ? (
           mediaType === "image" ? (
             <img
-              src={normalized.url}
+              src={previewUrl ?? normalized.url}
               alt=""
               className="size-full object-contain p-1.5"
             />
           ) : (
             <video
-              src={normalized.url}
+              src={previewUrl ?? normalized.url}
               className="size-full object-contain"
               controls
               muted

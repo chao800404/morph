@@ -193,7 +193,7 @@ export type ChoiceCardIcon = (typeof CHOICE_CARD_ICONS)[number];
 
 export type ChoiceCardsFormField = FormFieldBase & {
   type: "choice-cards";
-  /** With an icon on every option the cards stand side by side. */
+  /** An option with an icon is a tile of the icon and the label only. */
   options: Array<
     SelectOption & {
       description?: string;

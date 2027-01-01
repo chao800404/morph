@@ -63,6 +63,8 @@ export const inspectorContentCardClassName =
  * CMS value. Provided by the panel that decides where the edit is written.
  */
 export const InspectorCodeDefaultContext = createContext<string | null>(null);
+/** Said once for a whole list of fields, by `InspectorCodeDefaultBadge`. */
+export const InspectorCodeDefaultSaidContext = createContext(false);
 
 /** One surface for a simple text/number/boolean content field. */
 const inspectorContentFieldClassName =
@@ -145,6 +147,64 @@ function LinkDestinationKindSwitch({
   );
 }
 
+/** What a link leads to, each given in its own way. */
+type LinkKind = "page" | "url" | "email" | "phone" | "section";
+const LINK_KINDS: readonly LinkKind[] = [
+  "page",
+  "url",
+  "email",
+  "phone",
+  "section",
+];
+const LINK_KIND_LABELS: Readonly<Record<LinkKind, string>> = {
+  page: "This store",
+  url: "External URL",
+  email: "Email",
+  phone: "Phone",
+  section: "Section",
+};
+const LINK_INPUT_NAMES: Readonly<Record<LinkKind, string>> = {
+  page: "page",
+  url: "path or URL",
+  email: "email address",
+  phone: "phone number",
+  section: "section id",
+};
+const LINK_PLACEHOLDERS: Readonly<Record<LinkKind, string>> = {
+  page: "",
+  url: "/about or https://example.com",
+  email: "hello@example.com",
+  phone: "+886 2 1234 5678",
+  section: "contact",
+};
+const LINK_PREFIXES: Readonly<Partial<Record<LinkKind, string>>> = {
+  email: "mailto:",
+  phone: "tel:",
+  section: "#",
+};
+
+const linkKindOf = (href: string): LinkKind => {
+  const address = href.trim();
+  if (/^mailto:/i.test(address)) return "email";
+  if (/^tel:/i.test(address)) return "phone";
+  if (address.startsWith("#")) return "section";
+  return isExternalThemeLink(address) ? "url" : "page";
+};
+
+/** An address as its own kind of input shows it, and back. */
+const addressText = (kind: LinkKind, href: string) =>
+  href.trim().slice(LINK_PREFIXES[kind]?.length ?? 0);
+const addressOf = (kind: LinkKind, typed: string) => {
+  const prefix = LINK_PREFIXES[kind];
+  if (!prefix) return typed;
+  let address = typed.trim();
+  if (address.toLowerCase().startsWith(prefix)) {
+    address = address.slice(prefix.length);
+  }
+  if (kind === "phone") address = address.replace(/[\s()-]/g, "");
+  return address ? prefix + address : "";
+};
+
 /**
  * Editor for one `type: "link"` content field.
  *
@@ -187,23 +247,26 @@ export function InspectorLinkField({
   onSwitchBinding?: (target: "router" | "anchor") => void;
 }) {
   const isExternal = isExternalThemeLink(value.href);
-  const inferredMode: "internal" | "external" = isExternal
-    ? "external"
-    : "internal";
-  // `unknown` is possible while a source file is missing or has syntax the
-  // lightweight AST scanner cannot parse. Keep the previous control in that
-  // case instead of silently changing a user's editor workflow.
-  const [fallbackMode, setFallbackMode] = useState<"internal" | "external">(
-    inferredMode,
-  );
-  const mode =
+  // What the author chose before giving an address of that kind; what the
+  // address itself is otherwise.
+  const [chosen, setChosen] = useState<{
+    href: string;
+    kind: LinkKind;
+  } | null>(null);
+  const inferred = linkKindOf(value.href);
+  const kind: LinkKind =
     binding === "router"
-      ? "internal"
-      : binding === "anchor"
-        ? "external"
-        : fallbackMode;
+      ? "page"
+      : chosen?.href === value.href
+        ? chosen.kind
+        : inferred === "page" && binding === "anchor"
+          ? "url"
+          : inferred;
   const showDestination = destinationOverride === undefined;
-  const showModeToggle = binding === "unknown";
+  // A plain `<a>` takes any address, a page's own path among them, as typed.
+  const kinds = LINK_KINDS.filter(
+    (entry) => entry !== "page" || binding === "unknown",
+  );
   const patch = (changes: Partial<ThemeLinkValue>) =>
     onChange({ ...value, ...changes });
 
@@ -212,7 +275,7 @@ export function InspectorLinkField({
       className={cn(
         inspectorContentCardClassName,
         isFocused
-          ? "border-primary/40 bg-primary/5 ring-1 ring-primary/30"
+          ? "border-ring bg-primary/5 ring-1 ring-ring-halo"
           : "bg-muted/20",
       )}
     >
@@ -221,26 +284,40 @@ export function InspectorLinkField({
           <Link className="size-3 text-muted-foreground" />
           <span>{label}</span>
         </span>
-        {showDestination && showModeToggle ? (
-          <InspectorSegmentedSwitch
-            value={mode}
-            options={[
-              { id: "internal", label: "This store" },
-              { id: "external", label: "External URL" },
-            ]}
-            disabled={disabled}
-            ariaLabel="Link destination mode"
-            onChange={(next) =>
-              setFallbackMode(next as "internal" | "external")
-            }
-          />
-        ) : showDestination && onSwitchBinding ? (
-          <LinkDestinationKindSwitch
-            binding={binding}
-            disabled={disabled}
-            onSwitch={onSwitchBinding}
-          />
-        ) : null}
+        <div className="flex min-w-0 items-center gap-1">
+          {showDestination && binding !== "router" ? (
+            <Select
+              value={kind}
+              onValueChange={(next) =>
+                setChosen({ href: value.href, kind: next as LinkKind })
+              }
+              disabled={disabled}
+            >
+              <InspectorSelectTrigger
+                className="h-7 w-auto min-w-0"
+                aria-label={`${label} type`}
+              >
+                <SelectValue />
+              </InspectorSelectTrigger>
+              <InspectorSelectContent>
+                {kinds.map((entry) => (
+                  <InspectorSelectItem key={entry} value={entry}>
+                    {entry === "url" && binding === "anchor"
+                      ? "Path or URL"
+                      : LINK_KIND_LABELS[entry]}
+                  </InspectorSelectItem>
+                ))}
+              </InspectorSelectContent>
+            </Select>
+          ) : null}
+          {showDestination && onSwitchBinding ? (
+            <LinkDestinationKindSwitch
+              binding={binding}
+              disabled={disabled}
+              onSwitch={onSwitchBinding}
+            />
+          ) : null}
+        </div>
       </div>
 
       {labelControl}
@@ -254,7 +331,7 @@ export function InspectorLinkField({
 
       {!showDestination ? (
         destinationOverride
-      ) : mode === "internal" ? (
+      ) : kind === "page" ? (
         <Select
           value={
             pages.some((page) => page.path === value.href) ? value.href : ""
@@ -262,7 +339,10 @@ export function InspectorLinkField({
           onValueChange={(next) => patch({ href: next })}
           disabled={disabled || pages.length === 0}
         >
-          <InspectorSelectTrigger className="h-7 w-full">
+          <InspectorSelectTrigger
+            className="h-7 w-full"
+            aria-label={`${label} page`}
+          >
             <SelectValue
               placeholder={
                 pages.length === 0 ? "No pages yet" : "Choose a page"
@@ -279,12 +359,33 @@ export function InspectorLinkField({
         </Select>
       ) : (
         <Input
-          defaultValue={value.href}
-          onBlur={(event) => patch({ href: event.currentTarget.value })}
+          // An address set from outside, as by Undo, is the one shown.
+          key={`${kind}:${value.href}`}
+          defaultValue={
+            kind === inferred || (kind === "url" && inferred === "page")
+              ? addressText(kind, value.href)
+              : ""
+          }
+          onBlur={(event) => {
+            const typed = event.currentTarget.value;
+            // Another kind was looked at, and nothing written for it.
+            const same =
+              kind === inferred || (kind === "url" && inferred === "page");
+            if (!typed && !same) return;
+            patch({ href: addressOf(kind, typed) });
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.currentTarget.blur();
+            }
+          }}
           disabled={disabled}
-          placeholder="/about or https://example.com"
+          placeholder={LINK_PLACEHOLDERS[kind]}
+          inputMode={
+            kind === "email" ? "email" : kind === "phone" ? "tel" : undefined
+          }
           className="h-7 text-xs font-mono"
-          aria-label={`${label} path or URL`}
+          aria-label={`${label} ${LINK_INPUT_NAMES[kind]}`}
         />
       )}
 
@@ -334,6 +435,7 @@ export function InspectorLinkField({
                 Tooltip
               </label>
               <Input
+                key={value.title ?? ""}
                 defaultValue={value.title ?? ""}
                 onBlur={(event) => patch({ title: event.currentTarget.value })}
                 disabled={disabled}
@@ -358,6 +460,7 @@ export function InspectorLinkField({
               Accessible name
             </label>
             <Input
+              key={value.ariaLabel ?? ""}
               defaultValue={value.ariaLabel ?? ""}
               onBlur={(event) =>
                 patch({ ariaLabel: event.currentTarget.value })
@@ -400,6 +503,18 @@ export function InspectorLinkField({
   );
 }
 
+export function InspectorCodeDefaultBadge({ file }: { file: string }) {
+  return (
+    <span
+      data-slot="inspector-code-default-badge"
+      title={`Saved into ${file}. Every place that renders this component without a value of its own shows it. It is not this page's content.`}
+      className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+    >
+      Component code default
+    </span>
+  );
+}
+
 export function InspectorField({
   label,
   isFocused = false,
@@ -413,6 +528,7 @@ export function InspectorField({
   children: React.ReactNode;
 }) {
   const codeDefaultFile = useContext(InspectorCodeDefaultContext);
+  const isSaid = useContext(InspectorCodeDefaultSaidContext);
   const labelText = (
     <label
       className={cn(
@@ -426,16 +542,10 @@ export function InspectorField({
   );
   // A code default edits the component for every place that renders it
   // without a value of its own; it is not this page's content.
-  const labelElement = codeDefaultFile ? (
+  const labelElement = codeDefaultFile && !isSaid ? (
     <div className="flex flex-wrap items-center justify-between gap-1">
       {labelText}
-      <span
-        data-slot="inspector-code-default-badge"
-        title={`Saved into ${codeDefaultFile}. Every place that renders this component without a value of its own shows it. It is not this page's content.`}
-        className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[10px] font-medium text-amber-700 dark:text-amber-300"
-      >
-        Component code default
-      </span>
+      <InspectorCodeDefaultBadge file={codeDefaultFile} />
     </div>
   ) : (
     labelText
@@ -447,7 +557,7 @@ export function InspectorField({
       className={cn(
         inspectorContentFieldClassName,
         isFocused
-          ? "border-primary/40 bg-primary/5 ring-1 ring-primary/30"
+          ? "border-ring bg-primary/5 ring-1 ring-ring-halo"
           : "bg-muted/20",
       )}
     >

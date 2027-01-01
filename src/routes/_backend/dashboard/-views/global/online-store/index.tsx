@@ -1,5 +1,9 @@
 import { Button } from "@/components/ui/button";
 import {
+  ThemePreviewDraftDesktop,
+  ThemePreviewDraftMobile,
+} from "@/components/storefront/theme-preview-draft";
+import {
   ThemePreviewPlaceholderDesktop,
   ThemePreviewPlaceholderMobile,
 } from "@/components/storefront/theme-preview-placeholder";
@@ -20,6 +24,7 @@ import { ResourceLinkCard } from "@/routes/_backend/dashboard/-components/resour
 import { findCollection } from "@/lib/config/navigation";
 import { viewPreloader } from "@/lib/config/lazy-view";
 import { salesChannelTypeLabel } from "@/lib/sales-channel/types";
+import { packageRefusalNotice } from "@/lib/storefront/package-refusal-notice";
 import { getConfig } from "@/server/get-config";
 import { recaptureStorefront } from "@/server/storefront/storefronts.serverFn";
 import { storefrontQueries } from "@queries/storefront.queries";
@@ -29,53 +34,19 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   Camera,
   CircleCheck,
+  CircleDashed,
   ExternalLink,
+  LoaderCircle,
   LockKeyhole,
   MoreHorizontal,
-  ShoppingBag,
   Store,
+  TriangleAlert,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import OnlineStorePendingView from "./online-store-pending";
-
-const PreviewHeader = ({ compact = false }: { compact?: boolean }) => (
-  <div className="flex h-10 items-center justify-between border-b border-border/70 bg-background/95 px-3 text-foreground">
-    <div className="flex items-center gap-2.5">
-      <span className="font-serif text-[11px] font-semibold tracking-tight">
-        morph
-      </span>
-      {!compact ? (
-        <div className="flex items-center gap-2 text-[6px] text-muted-foreground">
-          <span>Shop</span>
-          <span>Journal</span>
-          <span>About</span>
-        </div>
-      ) : null}
-    </div>
-    <div className="flex items-center gap-1.5 text-muted-foreground">
-      <span className="size-2 rounded-full border" />
-      <ShoppingBag className="size-2.5" />
-    </div>
-  </div>
-);
-
-/**
- * The stand-in is a wireframe rather than a photograph. The photograph it
- * replaces showed a ceramics shop that was never the user's, and at a glance it
- * read as their storefront. A flat drawing cannot be mistaken for a capture.
- */
-const CapturePlaceholder = ({ children }: { children: ReactNode }) => (
-  <div className="absolute inset-0 flex items-center justify-center bg-muted/40">
-    {children}
-  </div>
-);
+import { CapturePlaceholder, PreviewFrames } from "./preview-frames";
+import { SiteExternalAssets } from "./site-external-assets";
 
 const RECAPTURE_POLL_MS = 5_000;
 /** The queue's delay, an ordinary session and a WebGL one, at their longest. */
@@ -86,49 +57,55 @@ const StorefrontPreview = ({
   themeId,
   releaseId,
   capturedAt,
+  preparing,
+  building,
 }: {
+  /** Both frames draw a page, as long as there is no captured picture. */
+  building: boolean;
+  /** The editor has nothing to show yet, so the picture does not open it. */
+  preparing: boolean;
   storefrontId?: string;
   themeId?: string;
   releaseId?: string;
   capturedAt?: string;
 }) => {
+  const Desktop = building
+    ? ThemePreviewDraftDesktop
+    : ThemePreviewPlaceholderDesktop;
+  const Mobile = building
+    ? ThemePreviewDraftMobile
+    : ThemePreviewPlaceholderMobile;
   const preview = (
-    <div className="relative mx-auto flex min-h-0 w-full max-w-4xl origin-bottom transform-gpu items-end justify-center overflow-hidden px-4 pt-8 transition-transform duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] will-change-transform [backface-visibility:hidden] group-hover:scale-[1.015] group-focus-visible:scale-[1.015] motion-reduce:transition-none motion-reduce:group-hover:scale-100 motion-reduce:group-focus-visible:scale-100 sm:px-10 sm:pt-10">
-      <div className="w-full overflow-hidden rounded-t-xl border border-border/80 bg-background shadow-[0_18px_50px_-24px_rgba(0,0,0,0.35)]">
-        {capturedAt ? null : <PreviewHeader />}
-        <div className="relative flex aspect-[16/7] min-h-44 items-end overflow-hidden bg-muted sm:min-h-52">
-          <ThemeCaptureImage
-            releaseId={releaseId}
-            capturedAt={capturedAt}
-            viewport="desktop"
-            placeholder={
-              <CapturePlaceholder>
-                <ThemePreviewPlaceholderDesktop className="size-full" />
-              </CapturePlaceholder>
-            }
-          />
-        </div>
-      </div>
-
-      <div className="absolute bottom-0 right-4 hidden w-[24%] min-w-36 overflow-hidden rounded-t-xl border border-border bg-background shadow-[0_18px_45px_-20px_rgba(0,0,0,0.45)] sm:block lg:right-10">
-        {capturedAt ? null : <PreviewHeader compact />}
-        <div className="relative flex aspect-[4/5] items-end overflow-hidden bg-muted">
-          <ThemeCaptureImage
-            releaseId={releaseId}
-            capturedAt={capturedAt}
-            viewport="mobile"
-            placeholder={
-              <CapturePlaceholder>
-                <ThemePreviewPlaceholderMobile className="size-full" />
-              </CapturePlaceholder>
-            }
-          />
-        </div>
-      </div>
-    </div>
+    <PreviewFrames
+      header={!capturedAt}
+      desktop={
+        <ThemeCaptureImage
+          releaseId={releaseId}
+          capturedAt={capturedAt}
+          viewport="desktop"
+          placeholder={
+            <CapturePlaceholder>
+              <Desktop className="size-full" />
+            </CapturePlaceholder>
+          }
+        />
+      }
+      mobile={
+        <ThemeCaptureImage
+          releaseId={releaseId}
+          capturedAt={capturedAt}
+          viewport="mobile"
+          placeholder={
+            <CapturePlaceholder>
+              <Mobile className="size-full" />
+            </CapturePlaceholder>
+          }
+        />
+      }
+    />
   );
 
-  if (!storefrontId || !themeId) return preview;
+  if (!storefrontId || !themeId || preparing) return preview;
 
   return (
     <Link
@@ -155,6 +132,23 @@ export default function OnlineStoreOverview() {
     refetchInterval: replacing === undefined ? false : RECAPTURE_POLL_MS,
   });
   const storefront = query.data?.success ? query.data.data : null;
+  const themeId = storefront?.activeThemeId;
+  const packagesQuery = useQuery({
+    ...storefrontQueries.packages(storefront?.id ?? "", themeId ?? ""),
+    enabled: Boolean(storefront && themeId),
+  });
+  const packages = packagesQuery.data;
+  const refusal =
+    packages?.success && packages.data.refusal
+      ? packageRefusalNotice(packages.data.refusal)
+      : null;
+  const [savingAssets, setSavingAssets] = useState(false);
+  const preparing =
+    savingAssets ||
+    (packages?.success === true && packages.data.state === "installing");
+  // Closed as well until the first answer, so it never opens for a moment.
+  const editorClosed =
+    preparing || (packagesQuery.isLoading && packagesQuery.failureCount === 0);
   const capturedAt = storefront?.activeReleaseCapturedAt ?? null;
   if (replacing !== undefined && replacing !== capturedAt) {
     setReplacing(undefined);
@@ -352,15 +346,17 @@ export default function OnlineStoreOverview() {
       >
         <div className="overflow-hidden border-t bg-muted/35">
           <StorefrontPreview
+            preparing={editorClosed}
+            building={preparing}
             storefrontId={storefront?.id}
             themeId={storefront?.activeThemeId ?? undefined}
             releaseId={storefront?.activeReleaseId ?? undefined}
             capturedAt={capturedAt ?? undefined}
           />
 
-          <div className="flex flex-col gap-3 border-t border-border/70 bg-amber-500/8 px-5 py-3 text-amber-950 dark:text-amber-100 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 border-t border-amber-500/30 bg-amber-500/15 px-5 py-3 text-amber-950 dark:border-amber-400/25 dark:bg-amber-400/25 dark:text-amber-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2 text-sm">
-              <LockKeyhole className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <LockKeyhole className="size-4 shrink-0 text-amber-600 dark:text-amber-300" />
               <span>
                 {storefront?.preferences.accessMode === "public"
                   ? "Storefront is publicly accessible."
@@ -380,6 +376,33 @@ export default function OnlineStoreOverview() {
             </Button>
           </div>
 
+          {/* Told here, before a preview that can only fail. The code stays
+              reachable: that is where it is put right. */}
+          {refusal ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 border-t border-border/70 px-5 py-4 text-sm"
+            >
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+              <div className="min-w-0 space-y-1">
+                <p className="font-medium text-foreground">{refusal.title}</p>
+                <p className="break-words text-xs text-muted-foreground">
+                  {refusal.detail}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Asked once, before the first preview needs them. A published
+              site's builds have them already. */}
+          {storefront && themeId && !storefront.activeReleaseId ? (
+            <SiteExternalAssets
+              storefrontId={storefront.id}
+              themeId={themeId}
+              onBusyChange={setSavingAssets}
+            />
+          ) : null}
+
           <div className="flex flex-col gap-5 bg-component px-5 py-5 sm:flex-row sm:items-end sm:justify-between">
             <div className="space-y-2">
               <div>
@@ -391,8 +414,24 @@ export default function OnlineStoreOverview() {
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <CircleCheck className="size-3.5 text-primary" />
-                <span>Published</span>
+                {preparing ? (
+                  <>
+                    <LoaderCircle className="size-3.5 animate-spin" />
+                    <span role="status">
+                      Preparing your site… This can take a few minutes.
+                    </span>
+                  </>
+                ) : storefront?.activeReleaseId ? (
+                  <>
+                    <CircleCheck className="size-3.5 text-primary" />
+                    <span>Published</span>
+                  </>
+                ) : (
+                  <>
+                    <CircleDashed className="size-3.5" />
+                    <span>Not published</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <Link
                   to="/dashboard/$slug"
@@ -404,7 +443,7 @@ export default function OnlineStoreOverview() {
               </div>
             </div>
             <div className="flex items-center gap-2">
-              {storefront?.activeThemeId ? (
+              {storefront?.activeThemeId && !editorClosed ? (
                 <Button variant="cardHeader" size="xs" asChild>
                   <Link
                     to="/store/$storefrontId/themes/$themeId/editor"

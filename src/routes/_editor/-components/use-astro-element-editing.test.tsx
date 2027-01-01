@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AstroElement } from "@/lib/storefront/ast/astro-element-source";
+import {
+  NO_ASTRO_ATTRIBUTES,
+  type AstroElement,
+} from "@/lib/storefront/ast/astro-element-source";
 import { astroPreviewSourceHash } from "@/lib/storefront/theme-framework/astro-preview-locate";
 import type { AppliedStyleReport } from "@/lib/storefront/editor/preview-style-rules";
 import type { PreviewSelectionReport } from "./use-preview-selection";
@@ -17,12 +20,10 @@ vi.mock("@/server/storefront/storefront-themes.serverFn", () => ({
 }));
 
 const { useAstroElementEditing } = await import("./use-astro-element-editing");
-const { storefrontThemeQueries } = await import(
-  "../-queries/storefront-theme.queries"
-);
+const { storefrontThemeQueries } =
+  await import("../-queries/storefront-theme.queries");
 
 const PATH = "src/pages/index.astro";
-const absent = { state: "absent" } as const;
 
 /** `<p …>Hi</p>` at the start of a file, as the parser reads it. */
 const paragraph = (
@@ -37,12 +38,7 @@ const paragraph = (
   end: opening + 6,
   selfClosing: false,
   attributes: {
-    class: absent,
-    style: absent,
-    href: absent,
-    src: absent,
-    alt: absent,
-    "data-ga-event": absent,
+    ...NO_ASTRO_ATTRIBUTES,
     ...attributes,
   },
   texts: [{ start: opening, end: opening + 2, value: "Hi" }],
@@ -397,4 +393,98 @@ it("edits a prop's text in the page that gives it", async () => {
   view.rerender();
   expect(files[0]!.content).toContain('<Card title="Longer title" />');
   await waitFor(() => expect(value()).toBe("Longer title"));
+});
+
+describe("the content inside an element of an Astro page", () => {
+  const CARD = "src/components/Card.astro";
+  const card = "<p>Hi</p>";
+
+  it("is edited in the file each piece is in, again before the page is drawn", async () => {
+    readElements.mockResolvedValue({
+      success: true,
+      message: "",
+      data: { elements: [paragraph()], uses: [] },
+    });
+    let files = [
+      { path: PATH, content: `<p>Hi</p><Card />` },
+      { path: CARD, content: card },
+    ];
+    const contents = [
+      { path: PATH, source: files[0]!.content, selected: true as const },
+      { path: CARD, source: card },
+    ].map(({ path, source, ...rest }) => ({
+      at: `${path}:1:1`,
+      version: astroPreviewSourceHash(source),
+      tag: "p",
+      text: "Hi",
+      path: [],
+      group: null,
+      ...rest,
+    }));
+    const client = new QueryClient();
+    const view = renderHook(
+      () =>
+        useAstroElementEditing({
+          storefrontId: "s",
+          themeId: "t",
+          pagePath: PATH,
+          files,
+          readSource: (path) =>
+            files.find((file) => file.path === path)?.content,
+          viewport: "desktop",
+          commit: ({ path, after }) => {
+            files = files.map((file) =>
+              file.path === path ? { path, content: after } : file,
+            );
+          },
+          postStyle: vi.fn(),
+          resetStyle: vi.fn(),
+          onOpenInCode: vi.fn(),
+          pictures: [],
+          onDeselected: vi.fn(),
+        }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    act(
+      () =>
+        void view.result.current.select({
+          sectionId: `source:${PATH}`,
+          sourceFilePath: PATH,
+          sourceLocation: `${PATH}:1:1`,
+          sourceVersion: contents[0]!.version,
+          tagName: "p",
+          className: "",
+          kind: "paragraph",
+          styleRevision: 0,
+          ownText: "Hi",
+          contents,
+        } as unknown as PreviewSelectionReport),
+    );
+    const entries = () => view.result.current.inspector!.contents!;
+    await waitFor(() => expect(entries()).toHaveLength(2));
+    expect(
+      entries().map(({ filePath, selected }) => [filePath, selected]),
+    ).toEqual([
+      [PATH, true],
+      [CARD, false],
+    ]);
+    for (const value of ["Hello", "Welcome"]) {
+      act(() => {
+        entries()[1]!.onEdit({ type: "text", index: 0, value });
+        view.rerender();
+      });
+      await waitFor(() =>
+        expect(entries()[1]!.element.texts[0]!.value).toBe(value),
+      );
+      expect(files).toEqual([
+        { path: PATH, content: `<p>Hi</p><Card />` },
+        { path: CARD, content: `<p>${value}</p>` },
+      ]);
+    }
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
 });

@@ -48,6 +48,7 @@ export function themePreviewBridgeEntrySource(): string {
   previewBoundaryNonce,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
+  onDisabledControlPress,
   PREVIEW_SOURCE_SECTION_PREFIX,
   previewSectionSelector,
   previewSourceIdentityReport,
@@ -64,6 +65,7 @@ export function themePreviewBridgeEntrySource(): string {
   markComponentUses,
   markComponentUsesAround,
   elementRenderPath,
+  elementContents,
   elementOwnText,
   startPreviewHeightReporter,
   startViewportFrame,
@@ -72,6 +74,10 @@ export function themePreviewBridgeEntrySource(): string {
   createSelectionStylePreview,
   selectionStylePreviewNeedsOverlayUpdate,
   createInlineTextEditor,
+  isInlineTextSelectionKind,
+  soleTextOf,
+  createSourceTextDraft,
+  planServedPagePatch,
   getFieldPathValue,
   setFieldPathValue,
   isCompatibleReorderTarget,
@@ -663,7 +669,9 @@ let selectedSectionId = null;
 let appliedRoutePath = null;
 
 const selectionStylePreview = createSelectionStylePreview();
-const overlays = channel ? createPreviewSelectionOverlays() : null;
+const overlays = channel
+  ? createPreviewSelectionOverlays({ actions: true })
+  : null;
 
 /** The editor's finish request being answered, while finish runs. */
 let answeringFinishRequest = null;
@@ -716,6 +724,84 @@ const inlineEditor = createInlineTextEditor({
   },
 });
 
+/** The newest text asked for, and how to put back what was typed over it. */
+let sourceTextRequest = null;
+let sourceTextRequestId = 0;
+let restoreSourceText = null;
+
+const isFieldItem = (item) =>
+  Boolean(item.fieldKey || item.fieldPath || item.descendantFields.length);
+
+/** Whether the bar offers typing: one text, of a field or of the source. */
+const offersText = (item) =>
+  soleTextOf(item.element) !== null &&
+  (!isFieldItem(item) ||
+    (item.descendantFields.length === 0 &&
+      isInlineTextSelectionKind(selectionKindOf(item))));
+
+/**
+ * Typing over the selected text: a field's here, by what the page was
+ * rendered from; any other's once the editor has found it in the source.
+ */
+function editSelectedText(item) {
+  if (isFieldItem(item)) {
+    return inlineEditor.begin(
+      { ...item, kind: selectionKindOf(item) },
+      { selectionEnabled },
+    );
+  }
+  if (!channel) return false;
+  const sole = soleTextOf(item.element);
+  const holdsText = Array.from(item.element.childNodes).some(
+    (node) => node.nodeType === 3 && node.data.trim(),
+  );
+  if (!sole && !holdsText) return false;
+  const text = sole ? sole.data.trim() : null;
+  sourceTextRequestId += 1;
+  sourceTextRequest = {
+    id: sourceTextRequestId,
+    element: item.element,
+    text,
+  };
+  postPreviewToEditorMessage(
+    {
+      type: "morph:storefront-preview-request-source-text",
+      requestId: sourceTextRequestId,
+      text,
+    },
+    channel,
+  );
+  return true;
+}
+
+function beginSourceText(requestId) {
+  const asked = sourceTextRequest;
+  if (asked?.id !== requestId || !selectionEnabled || !asked.text) return;
+  // Another selection since: the author has moved on.
+  if (selectedItem?.element !== asked.element) return;
+  inlineEditor.beginSourceText(asked.element, asked.text, (value, restore) => {
+    if (!value) sourceTextDraft.hold(asked.element);
+    restoreSourceText = {
+      id: requestId,
+      restore: () => {
+        restore();
+        sourceTextDraft.hold(null);
+      },
+    };
+    postPreviewToEditorMessage(
+      {
+        type: "morph:storefront-preview-commit-source-text",
+        requestId,
+        value,
+      },
+      channel,
+    );
+  });
+}
+
+// A text being typed in the Content panel, shown where the page says it.
+const sourceTextDraft = createSourceTextDraft(() => drawOverlays());
+
 const toOverlayItem = (item) =>
   item
     ? {
@@ -749,6 +835,7 @@ function drawOverlays() {
     hovered: toOverlayItem(hoveredItem),
     selectedFrozen: false,
     inlineEditing: false,
+    textEditable: Boolean(selectedItem && offersText(selectedItem)),
   });
 }
 
@@ -1242,12 +1329,22 @@ function traceFrame(text) {
   console.info("[preview-frame] frame " + text + " doc=" + doc);
 }
 
+/**
+ * A structure report found nothing to list while no route was applied: a page
+ * without sections is listed under its route, so it is owed one more once the
+ * route is.
+ */
+let pageStructureOwed = false;
+
 function reportStructure() {
   if (!channel) return;
   const epoch = syncFrameNavigationEpoch();
   const routePath = currentRoutePattern();
   if (typeof markComponentUses === "function") markComponentUses();
-  const nodes = collectPreviewEditableNodes(document);
+  const nodes = collectPreviewEditableNodes(document, {
+    routePath: appliedRoutePath,
+  });
+  pageStructureOwed = nodes.length === 0 && appliedRoutePath === null;
   postPreviewToEditorMessage(
     {
       type: "morph:storefront-preview-structure",
@@ -1306,6 +1403,7 @@ function answerRouteRequest(routeRequestId, routePath, status, unmatched) {
     },
     channel,
   );
+  if (pageStructureOwed && appliedRoutePath !== null) scheduleStructureReport();
 }
 
 /**
@@ -1574,6 +1672,7 @@ function sendSelectionReport(item) {
         ? {
             renderPath: elementRenderPath(item.element),
             ownText: elementOwnText(item.element),
+            contents: elementContents(item.element),
           }
         : {}),
       isSection: item.element === item.section,
@@ -1650,7 +1749,12 @@ function restoreSelectedTarget(target) {
     !section &&
     target.sectionId === appliedRoutePath &&
     selectedItem?.sectionId === target.sectionId &&
-    selectedItem.element?.isConnected
+    selectedItem.element?.isConnected &&
+    // Everything on such a page has the route as its section: only the place
+    // in the source, now or when it was selected, says it is the same element.
+    (!target.sourceLocation ||
+      selectedItem.sourceLocation === target.sourceLocation ||
+      selectedItem.element.dataset.morphLoc === target.sourceLocation)
   ) {
     selectedItem.element.setAttribute("data-storefront-editor-selected", "true");
     syncDragHandle();
@@ -1785,6 +1889,8 @@ function reportSelection(target) {
   selectionStylePreview.clear();
   selectedItem = item;
   selectedSectionId = item.sectionId;
+  // Something may be edited now: what to compare its page with afterwards.
+  if (typeof keepServedPage === "function") keepServedPage();
   lastRestoreTarget = {
     sectionId: item.sectionId,
     sourceLocation: item.element.dataset.morphLoc ?? undefined,
@@ -2182,6 +2288,7 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
       );
     }
     stage = "apply-native-hmr";
+    const reloads = [];
     for (const entry of entries) {
       if (
         !Number.isSafeInteger(entry?.sequence) ||
@@ -2195,7 +2302,14 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
       if (entry.payload.type === "prune" && Array.isArray(entry.payload.paths)) {
         for (const path of entry.payload.paths) prunedFixedPagePaths.delete(path);
       }
+      if (entry.payload.type === "full-reload" && documentNavigation) {
+        reloads.push(entry.payload);
+        continue;
+      }
       await applyPayload(entry.payload);
+    }
+    if (reloads.length > 0 && !(await patchServedPage(reloads))) {
+      await applyPayload(reloads.at(-1));
     }
     if (pendingStyleRevision === styleRevision) {
       previewHmrWrites = writes;
@@ -2415,12 +2529,135 @@ if (documentNavigation) {
   previewHmrApplyQueue = applyWritesSinceServed(servedWritesReport()).catch(() => {});
 }
 
+/**
+ * This page as the server last sent it: what the page it sends after a write
+ * is compared with (\`planServedPagePatch\`), so a server-rendered page is
+ * brought up to date instead of loaded again. Read once something is
+ * selected, and thrown away unless it is surely the page that is shown.
+ */
+let servedPage = null;
+let servedPageRead = null;
+/** The content stamp of the page patched in; undefined until one was. */
+let patchedContentStamp;
+const ASTRO_SCRIPT = /[?&]astro&type=script/;
+
+async function readServedPage(withScripts) {
+  const response = await fetch(location.href, {
+    cache: "no-store",
+    headers: { accept: "text/html" },
+  });
+  if (
+    !response.ok ||
+    response.redirected ||
+    !(response.headers.get("content-type") || "").includes("text/html")
+  ) {
+    return null;
+  }
+  const timing = response.headers.get("server-timing") || "";
+  const stamp = (name) =>
+    new RegExp("(?:^|,) *" + name + ';desc="?([^",;]+)').exec(timing)?.[1] ?? null;
+  const page = new DOMParser().parseFromString(await response.text(), "text/html");
+  const scripts = withScripts ? await readAstroScripts(page) : null;
+  return {
+    page,
+    scripts,
+    instance: stamp(PREVIEW_SERVED_INSTANCE_TIMING),
+    content: stamp(PREVIEW_SERVED_CONTENT_TIMING),
+  };
+}
+
+/** What the page's own scripts say. Their address stays when they change. */
+async function readAstroScripts(page) {
+  const addresses = [...page.querySelectorAll("script[src]")]
+    .map((script) => script.getAttribute("src"))
+    .filter((address) => ASTRO_SCRIPT.test(address));
+  const texts = await Promise.all(
+    addresses.map(async (address) => {
+      const response = await fetch(address, { cache: "no-store" });
+      return response.ok
+        ? (await response.text()).replace(/\\/\\/# sourceMappingURL=.*/g, "")
+        : "";
+    }),
+  );
+  return JSON.stringify([addresses, texts]);
+}
+
+function keepServedPage() {
+  if (!documentNavigation || servedPage || servedPageRead) return;
+  servedPageRead = (async () => {
+    await previewHmrApplyQueue;
+    const shown = previewHmrWrites.affecting;
+    const read = await readServedPage(true);
+    const response = await fetch(
+      "/__morph-theme-preview__/_morph/hmr?cursor=1",
+      { cache: "no-store" },
+    );
+    // Written to meanwhile: it may say what this page does not show yet.
+    const now = response.ok ? previewHmrWritesOf(await response.json()) : null;
+    if (
+      read &&
+      now?.affecting === shown &&
+      previewHmrWrites.affecting === shown
+    ) {
+      servedPage = read;
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      servedPageRead = null;
+    });
+}
+
+/**
+ * Brings this document up to date with what was written. False when that is
+ * not possible, and the document is then loaded again, as Vite asked.
+ */
+async function patchServedPage(reloads) {
+  try {
+    await servedPageRead;
+    const before = servedPage;
+    if (!before) return false;
+    // Code the browser runs changed: only loading it again runs it.
+    const triggers = reloads.flatMap(({ triggeredBy }) =>
+      triggeredBy ? [triggeredBy] : [],
+    );
+    if (triggers.some((file) => !/\\.(?:astro|mdx?|html)$/.test(file))) {
+      return false;
+    }
+    const after = await readServedPage(true);
+    if (
+      !after ||
+      after.instance !== before.instance ||
+      after.scripts !== before.scripts
+    ) {
+      return false;
+    }
+    const apply = planServedPagePatch(before.page, after.page, document);
+    if (!apply) return false;
+    apply();
+    servedPage = after;
+    patchedContentStamp = after.content;
+    console.info("[preview-hmr] outcome=patched-in-place");
+    return true;
+  } catch (err) {
+    console.info(
+      "[preview-hmr] outcome=patch-failed error=" + describePreviewApplyError(err),
+    );
+    return false;
+  }
+}
+
 // Which content snapshot this document was rendered from (option B): the
 // \`morph-content\` stamp of its own navigation response, which the Astro
 // preview's Worker fixes before the page renders. Read, never trusted: the
 // editor accepts a basis ack only when it equals what Core confirmed.
 function servedContentReport() {
   try {
+    if (typeof patchedContentStamp !== "undefined") {
+      return previewServedContentFromEntries([
+        { kind: "navigation", content: patchedContentStamp },
+      ]);
+    }
     return previewServedContentFromEntries(
       performance.getEntriesByType("navigation").map((entry) => ({
         kind: "navigation",
@@ -2632,7 +2869,10 @@ if (channel) {
           (mutation) => !isPreviewEditorUiMutation(mutation, overlays.owns),
         )
       : allMutations;
-    if (mutations.length === 0) return;
+    // Nor is a text still being typed: reporting it would have the editor look
+    // in the source for words that are not there yet.
+    if (mutations.every(sourceTextDraft.owns)) return;
+    sourceTextDraft.hold(null);
     if (
       mutations.some(
         (mutation) =>
@@ -2694,16 +2934,9 @@ if (channel) {
       if (!selectionEnabled) return;
       const item = selectableAt(event.target);
       if (!item?.sectionId) return;
-      // L1.5a (docs/astro-theme-plan.md 3.6.2.2): a source-located
-      // selection only locates. Editing text in place would write the
-      // author's source, which this round does not open.
-      if (item.sectionId.startsWith(PREVIEW_SOURCE_SECTION_PREFIX)) return;
-      if (
-        inlineEditor.begin(
-          { ...item, kind: selectionKindOf(item) },
-          { selectionEnabled },
-        )
-      ) {
+      if (overlays?.owns(event.target)) return;
+      if (inlineEditor.editingElement()?.contains(event.target)) return;
+      if (editSelectedText(item)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -2711,29 +2944,53 @@ if (channel) {
     { capture: true },
   );
 
-  window.addEventListener(
-    "click",
-    (event) => {
-      if (!selectionEnabled) return;
-      // A click inside the text being edited is the caret moving, not a new
-      // selection: taking it would end the edit on the first click.
-      const editing = inlineEditor.editingElement();
-      if (
-        editing &&
-        event.target instanceof Node &&
-        editing.contains(event.target)
-      ) {
-        return;
-      }
-      inlineEditor.finish(true);
-      // Capture and stop, so a Theme's own link or handler cannot make an
-      // element unselectable. What a click means is the editor's to decide.
-      event.preventDefault();
-      event.stopPropagation();
-      reportSelection(event.target);
-    },
-    { capture: true },
-  );
+  const takeClick = (event) => {
+    if (!selectionEnabled) return;
+    // A click inside the text being edited is the caret moving, not a new
+    // selection: taking it would end the edit on the first click.
+    const editing = inlineEditor.editingElement();
+    if (
+      editing &&
+      event.target instanceof Node &&
+      editing.contains(event.target)
+    ) {
+      return;
+    }
+    inlineEditor.finish(true);
+    // Capture and stop, so a Theme's own link or handler cannot make an
+    // element unselectable. What a click means is the editor's to decide.
+    event.preventDefault();
+    event.stopPropagation();
+    const action = overlays?.actionAt(event.target);
+    if (action === "text") {
+      if (selectedItem?.element.isConnected) editSelectedText(selectedItem);
+      return;
+    }
+    if (action) {
+      const element = selectedItem?.element;
+      if (!element?.isConnected || !channel) return;
+      const { left, top, width, height } = element.getBoundingClientRect();
+      const inside = (at, size) => Math.min(size - 1, Math.max(0, at));
+      postPreviewToEditorMessage(
+        {
+          type: "morph:storefront-preview-selection-action",
+          action,
+          x: inside(left + width / 2, window.innerWidth),
+          y: inside(top + height / 2, window.innerHeight),
+        },
+        channel,
+      );
+      return;
+    }
+    // The rest of the bar only names the selection.
+    if (overlays?.owns(event.target)) return;
+    reportSelection(event.target);
+  };
+  window.addEventListener("click", takeClick, { capture: true });
+  // A page that loads again under an edit still hands over what was typed.
+  window.addEventListener("beforeunload", () => inlineEditor.finish(true));
+  // Browsers send none for a disabled control, which is selected all the same.
+  onDisabledControlPress(window, takeClick);
 
   // Pointer rather than mouse, so a pen or touch highlights the same way.
   window.addEventListener(
@@ -2757,6 +3014,11 @@ if (channel) {
   const editorStyle = document.createElement("style");
   editorStyle.dataset.storefrontEditorSelection = "true";
   editorStyle.textContent = \`
+    /* What the site shows as not clickable can be selected all the same. */
+    html[data-storefront-editor-selection-enabled] :disabled,
+    html[data-storefront-editor-selection-enabled] :disabled *,
+    html[data-storefront-editor-selection-enabled] [aria-disabled="true"],
+    html[data-storefront-editor-selection-enabled] [aria-disabled="true"] *,
     html[data-storefront-editor-selection-enabled] [data-storefront-section-id],
     html[data-storefront-editor-selection-enabled] [data-storefront-component] {
       cursor: pointer !important;
@@ -2787,6 +3049,12 @@ if (channel) {
     }
     [${PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE}]::before {
       content: "\\\\00a0";
+    }
+    [${PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE}]:not([${PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE}=""])::before {
+      content: attr(${PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE});
+    }
+    [data-storefront-editor-inline-editing="true"]:empty::before {
+      content: "\\\\200b";
     }
     [${PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE}][data-storefront-editor-inline-editing="true"]::before {
       content: none;
@@ -3039,6 +3307,23 @@ if (channel) {
         inlineEditor.finish(message.commit);
       } finally {
         answeringFinishRequest = null;
+      }
+    }
+    if (message?.type === "morph:storefront-preview-begin-source-text") {
+      beginSourceText(message.requestId);
+    }
+    if (message?.type === "morph:storefront-preview-draft-source-text") {
+      sourceTextDraft.show(
+        selectedItem?.element ?? null,
+        message.text,
+        message.value,
+      );
+      return;
+    }
+    if (message?.type === "morph:storefront-preview-restore-source-text") {
+      if (restoreSourceText?.id === message.requestId) {
+        restoreSourceText.restore();
+        restoreSourceText = null;
       }
     }
     if (message?.type === "morph:storefront-preview-update-theme-files") {

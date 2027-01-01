@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
-import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import type {
   PreviewEditableNode,
   PreviewSelectionRestoreTarget,
@@ -91,21 +90,10 @@ describe("EditorControls", () => {
       },
       templates: [{ id: "index-1", type: "index", name: "Home" }],
     } as unknown as StorefrontThemeEditorDTO;
-    const search = {
-      template: "index",
-      templateId: "index-1",
-      viewport: "desktop",
-    } as StorefrontThemeEditorSearch;
-
     render(
       <QueryClientProvider client={client}>
         <EditorControls
           context={context}
-          search={search}
-          onSearchChange={vi.fn()}
-          onRouteIntent={vi.fn()}
-          onPrefetchRoute={vi.fn()}
-          themeRoutes={[]}
           isSelectionMode={false}
           onSelectionModeChange={vi.fn()}
           spacingOverlayMode="off"
@@ -114,7 +102,7 @@ describe("EditorControls", () => {
           onOpenPreviewTab={vi.fn()}
           isCommentMode={false}
           onCommentModeChange={vi.fn()}
-          onRefresh={vi.fn()}
+          zoom={<input aria-label="Canvas zoom percentage" />}
         />
       </QueryClientProvider>,
     );
@@ -133,6 +121,7 @@ describe("EditorControls", () => {
     expect(
       screen.getByRole("button", { name: "Open preview in new tab" }),
     ).toBeTruthy();
+    expect(screen.getByLabelText("Canvas zoom percentage")).toBeTruthy();
   });
 });
 

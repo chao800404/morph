@@ -76,7 +76,9 @@ export type SandboxToolchainSession = {
  *   while the archive is being stored (`openSecondReader`), never end before.
  */
 export const THEME_INSTALL_ENVIRONMENT_KEYS = [
+  "ASTRO_TELEMETRY_DISABLED",
   "CI",
+  "CLOUDFLARE_CF_FETCH_ENABLED",
   "HOME",
   "NPM_CONFIG_AUDIT",
   "NPM_CONFIG_CACHE",
@@ -84,6 +86,7 @@ export const THEME_INSTALL_ENVIRONMENT_KEYS = [
   "NPM_CONFIG_GLOBALCONFIG",
   "NPM_CONFIG_UPDATE_NOTIFIER",
   "NPM_CONFIG_USERCONFIG",
+  "WRANGLER_SEND_METRICS",
 ] as const;
 
 /** The whole environment an install or a root script is given. */
@@ -91,7 +94,10 @@ export function themeInstallEnvironment(
   root: string,
 ): Record<(typeof THEME_INSTALL_ENVIRONMENT_KEYS)[number], string> {
   return {
+    // The tools' own reports and lookups, not anything the site asked for.
+    ASTRO_TELEMETRY_DISABLED: "1",
     CI: "true",
+    CLOUDFLARE_CF_FETCH_ENABLED: "false",
     HOME: `${root}/.home`,
     NPM_CONFIG_AUDIT: "false",
     NPM_CONFIG_CACHE: `${root}/.npm-cache`,
@@ -100,6 +106,7 @@ export function themeInstallEnvironment(
     NPM_CONFIG_GLOBALCONFIG: "/nonexistent/morph-no-global-npmrc",
     NPM_CONFIG_UPDATE_NOTIFIER: "false",
     NPM_CONFIG_USERCONFIG: "/dev/null",
+    WRANGLER_SEND_METRICS: "false",
   };
 }
 
@@ -220,6 +227,8 @@ export type ThemeDependencyArchiveStore = {
     manifest: ThemeDependencyArchiveManifest,
     replace?: Readonly<{ etag: string }>,
   ): Promise<ThemeDependencyStoredManifest>;
+  /** Whether someone says now that they are installing this key. */
+  isInstalling?(installKey: string): Promise<boolean>;
   /**
    * Says that `owner` is installing this key now; said again, that it still
    * is. False while another says so. What is said lapses by itself

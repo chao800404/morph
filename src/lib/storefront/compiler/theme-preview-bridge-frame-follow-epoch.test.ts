@@ -93,6 +93,7 @@ function clientPreview(router: ReturnType<typeof memoryRouter>) {
     "withdrawAppliedPresentationAcks",
     "postedTypes",
     `let appliedRoutePath = null;
+    const scheduleStructureReport = () => {};
     let selectedItem = null;
     let hoveredItem = null;
     ${source}

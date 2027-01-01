@@ -199,7 +199,7 @@ import {
 import { EditorAgentSidebar } from "./editor-agent-sidebar";
 import { EditorCommentsSidebar } from "./editor-comments-sidebar";
 import { EditorPanelRail, type RailPanel } from "./editor-panel-rail";
-import { EditorPagesSearch } from "./editor-pages-search";
+import { EditorPageBar } from "./editor-page-bar";
 import { usePanelResize } from "./use-panel-resize";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -279,30 +279,21 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   AppWindow,
-  ArrowLeft,
   CheckCircle2,
-  ChevronDown,
   CircleAlert,
   Code2,
   ExternalLink,
   History,
   Layers,
-  Frame,
   Layout,
-  MonitorSmartphone,
   LoaderCircle,
   Square,
-  Lock,
   MessageCircle,
-  Monitor,
   MousePointer2,
   Play,
   Redo2,
   Ruler,
-  Smartphone,
-  Tablet,
   Undo2,
-  Unlock,
 } from "lucide-react";
 import {
   lazy,
@@ -468,6 +459,7 @@ import {
   themePackagesNoticeReason,
   type PackagesBuildOutcome,
 } from "./preview-packages-not-installed-notice";
+import { PreviewExternalHostsNotice } from "./preview-external-hosts-notice";
 import {
   PreviewClientOnlyNotice,
   previewClientOnlyNoticeContent,
@@ -515,6 +507,7 @@ import {
   type PreviewStaleProbe,
 } from "@/lib/storefront/editor/preview-stale-probe";
 import {
+  getThemePackagesState,
   applyThemePreviewFiles,
   confirmThemePreviewContent,
   startThemePreviewServer,
@@ -602,7 +595,10 @@ import {
   type SectionPresentationAckRejection,
   type SectionPresentationTraceScope,
 } from "@/lib/storefront/editor/section-presentation-trace";
-import { splitPageRoots } from "@/lib/storefront/editor/page-structure";
+import {
+  keepSamePreviewStructure,
+  splitPageRoots,
+} from "@/lib/storefront/editor/page-structure";
 import { resolveEditorSectionModel } from "@/lib/storefront/editor/editor-section-model";
 import {
   observeGenerationsAfterPublish,
@@ -666,7 +662,6 @@ import {
   resolveCodeSelectionTarget,
   resolveSourceLocatedTarget,
 } from "./editor-code-selection";
-import { EditorPathNavigator } from "./editor-path-navigator";
 import { EditorReleaseHistoryDialog } from "./editor-release-history";
 import { planNewThemePage } from "@/lib/storefront/compiler/theme-page-scaffold";
 import {
@@ -798,6 +793,8 @@ import {
 } from "./use-astro-element-editing";
 import { useComponentCssRules } from "./use-component-css-rules";
 import { useComponentElementEditing } from "./use-component-element-editing";
+import { useCanvasTextEditing } from "./use-canvas-text-editing";
+import { useSourceTextDrafts } from "./use-source-text-drafts";
 import type { SheetStyleResult } from "@/lib/storefront/ast/sheet-element-style";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
@@ -1570,6 +1567,21 @@ const previewDefaultHeights = {
   mobile: 844,
 } as const;
 
+const previewDeviceSizes = {
+  desktop: {
+    width: previewDefaultWidths.desktop,
+    height: previewDefaultHeights.desktop,
+  },
+  tablet: {
+    width: previewDefaultWidths.tablet,
+    height: previewDefaultHeights.tablet,
+  },
+  mobile: {
+    width: previewDefaultWidths.mobile,
+    height: previewDefaultHeights.mobile,
+  },
+};
+
 /** How long the preview may take to end an open inline edit when asked. */
 const INLINE_EDIT_FINISH_TIMEOUT_MS = 2_000;
 /** Settling time before re-measuring, so a burst of edits measures once. */
@@ -1675,6 +1687,7 @@ const PAGE_ADD_PREVIEW_SHIELD_MESSAGE =
 const PAGE_ADD_SHIELDED_FRAME_MESSAGES: ReadonlySet<string> = new Set([
   "morph:storefront-preview-select-section",
   "morph:storefront-preview-commit-inline-text",
+  "morph:storefront-preview-request-source-text",
   "morph:storefront-preview-commit-array-item-reorder",
   "morph:storefront-preview-commit-section-reorder",
   "morph:storefront-preview-commit-sibling-reorder",
@@ -1744,12 +1757,6 @@ const LEFT_PANEL_STYLE: React.CSSProperties = {
 const RIGHT_PANEL_STYLE: React.CSSProperties = {
   width: `var(${RIGHT_PANEL_WIDTH_VARIABLE})`,
 };
-
-const viewportOptions = [
-  { value: "desktop", label: "Desktop", icon: Monitor },
-  { value: "tablet", label: "Tablet", icon: Tablet },
-  { value: "mobile", label: "Mobile", icon: Smartphone },
-] as const;
 
 /** Whether a press on the canvas landed on an interactive control within it. */
 /** A text field of the editor's own chrome (not the preview's). */
@@ -2245,6 +2252,12 @@ export function VisualEditorShell({
       ? read.registry
       : { valid: false, routes: [], diagnostics: [] };
   }, [context.theme.framework, effectiveThemeFiles]);
+  // One list for as long as the registry is: a new one on every render would
+  // render the page and section lists again each time.
+  const themePageRoutes = useMemo(
+    () => themeRouteRegistry.routes.filter((route) => route.kind === "route"),
+    [themeRouteRegistry],
+  );
   /**
    * The dynamic page a concrete address is of, on an Astro Theme
    * (collections v1 PR 3): `/works/a` of `src/pages/works/[slug].astro`.
@@ -7857,9 +7870,6 @@ export function VisualEditorShell({
     previewContentSize?.key === previewKey
       ? previewContentSize.height
       : previewDefaultHeights[search.viewport];
-  const ActiveViewportIcon =
-    viewportOptions.find((option) => option.value === search.viewport)?.icon ??
-    Monitor;
 
   const [editorMode, setEditorMode] = useState<"design" | "code">("design");
   // Read by callbacks that must not be rebuilt on every mode change.
@@ -8429,6 +8439,10 @@ export function VisualEditorShell({
   const requestPreviewContentSync = useCallback(() => {
     previewContentSyncRef.current?.requestSync();
   }, []);
+  /** What a button of the bar over the canvas selection does; set below. */
+  const selectionActionRef = useRef<
+    (action: "comment" | "code", x: number, y: number) => void
+  >(() => {});
   const handleJumpToCodeRef = useRef(handleJumpToCode);
   handleJumpToCodeRef.current = handleJumpToCode;
   /**
@@ -8752,10 +8766,14 @@ export function VisualEditorShell({
     });
   }, [activeTemplate, astroBindingView, context.theme.framework, pageTemplateId]);
   // For the page's content list: on Astro only Core's view says which stored
-  // sections the page renders, and null is a page with no Document of its own.
+  // sections the page renders, and null is a page with no Document of its own
+  // or one Core has not confirmed: an imported site's still holds the
+  // template's sections, which it never shows.
   const sectionsNotOnPage = useMemo(() => {
     if (context.theme.framework !== "astro") return undefined;
-    if (!astroPageSections) return null;
+    if (!astroPageSections || astroBindingView?.status.kind !== "confirmed") {
+      return null;
+    }
     return new Set(
       astroPageSections
         .filter(
@@ -8764,7 +8782,7 @@ export function VisualEditorShell({
         )
         .map((section) => section.id),
     );
-  }, [astroPageSections, context.theme.framework]);
+  }, [astroBindingView, astroPageSections, context.theme.framework]);
   // A new view or a stored visibility moved: the visibility bases follow.
   useEffect(() => {
     issueAstroVisibilityBasesRef.current();
@@ -12083,6 +12101,12 @@ export function VisualEditorShell({
   // phases, so reaching the second does not restart its clock. The timeouts
   // above stay the backstop. Only a server-confirmed "stale" acts, through
   // the same bounded recovery as every other failure.
+  const previewFrameProgressRef = useRef<{
+    key: string;
+    reached: readonly string[];
+    resources: number;
+    elapsedMs: number;
+  } | null>(null);
   const previewProbeKey =
     previewLifecycle.key &&
     (previewLifecycle.phase === "loading-frame" ||
@@ -12096,11 +12120,27 @@ export function VisualEditorShell({
       probe: async () => {
         const previewOrigin = previewSourceOriginRef.current;
         if (!previewOrigin) return "unknown";
+        const { phase } = previewLifecycleDispatchedRef.current.state;
+        const progress =
+          previewFrameProgressRef.current?.key === key
+            ? previewFrameProgressRef.current
+            : null;
         const result = await probeThemePreviewAddress({
           data: {
             storefrontId: context.storefront.id,
             themeId: context.theme.id,
             previewOrigin,
+            ...(phase === "loading-frame" || phase === "syncing-source"
+              ? {
+                  waiting: {
+                    phase,
+                    visible: document.visibilityState !== "hidden",
+                    reached: [...(progress?.reached ?? [])],
+                    resources: progress?.resources ?? 0,
+                    elapsedMs: progress?.elapsedMs ?? 0,
+                  },
+                }
+              : {}),
           },
         }).catch((error: unknown) => {
           reportEditorReadFailure(
@@ -16144,6 +16184,20 @@ export function VisualEditorShell({
     [],
   );
 
+  const checkThemePackages = useCallback(
+    async (installKey?: string) => {
+      const answer = await getThemePackagesState({
+        data: {
+          storefrontId: context.storefront.id,
+          themeId: context.theme.id,
+          installKey,
+        },
+      });
+      return answer.success ? answer.data : null;
+    },
+    [context.storefront.id, context.theme.id],
+  );
+
   /**
    * The build a Theme with a new or changed lockfile needs before its Live
    * Preview can start (`PreviewPackagesNotInstalledNotice`): of the source
@@ -16692,6 +16746,40 @@ export function VisualEditorShell({
       setActiveComputedStyleRevision(0);
     },
   });
+  const canvasText = useCanvasTextEditing({
+    fields: isImmutableBuildPreview
+      ? null
+      : (astroElementEditing.inspector ?? pageElement),
+    waits: context.theme.framework === "astro",
+    readSource: (path) =>
+      useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        path
+      ]?.localContent ??
+      effectiveThemeFilesRef.current.find((file) => file.path === path)
+        ?.content,
+    post: (message) =>
+      postEditorToPreviewMessage(
+        previewIframeRef.current?.contentWindow,
+        message,
+      ),
+  });
+  const sourceTextDrafts = useSourceTextDrafts({
+    readFiles: () =>
+      Object.values(
+        useThemeWorkspaceStore
+          .getState()
+          .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId),
+      ).map((file) => file?.localContent ?? ""),
+    post: (message) =>
+      postEditorToPreviewMessage(
+        previewIframeRef.current?.contentWindow,
+        message,
+      ),
+  });
+  const canvasTextRef = useRef(canvasText);
+  canvasTextRef.current = canvasText;
 
   const handleUpdateThemeFileStyle = useCallback(
     (
@@ -17283,6 +17371,12 @@ export function VisualEditorShell({
         ) {
           previewCompileRecoveryRef.current.noteDocumentStarted(previewKey);
         }
+        previewFrameProgressRef.current = {
+          key: previewKey,
+          reached: message.reached,
+          resources: message.resources,
+          elapsedMs: message.elapsedMs,
+        };
         // Only the watchdog for this frame may be kept waiting by it.
         const loading = previewFrameLoadWatchdogRef.current;
         if (loading?.key === previewKey) loading.watchdog.progress(message);
@@ -17836,6 +17930,17 @@ export function VisualEditorShell({
         return;
       }
 
+      if (message.type === "morph:storefront-preview-request-source-text") {
+        if (refuseOtherPageEdit()) return;
+        canvasTextRef.current.request(message.requestId, message.text);
+        return;
+      }
+
+      if (message.type === "morph:storefront-preview-commit-source-text") {
+        canvasTextRef.current.commit(message.requestId, message.value);
+        return;
+      }
+
       if (message.type === "morph:storefront-preview-inline-text-editing") {
         reportInlineEdit(message.editing);
         return;
@@ -17849,6 +17954,11 @@ export function VisualEditorShell({
           ),
           { id: "inline-text-refused" },
         );
+        return;
+      }
+
+      if (message.type === "morph:storefront-preview-selection-action") {
+        selectionActionRef.current(message.action, message.x, message.y);
         return;
       }
 
@@ -18318,11 +18428,16 @@ export function VisualEditorShell({
           }
           return;
         }
-        setPreviewStructure({
+        const reported = {
           key: previewKey,
           routePath: search.routePath ?? "/",
           nodes: message.nodes,
-        });
+        };
+        // Reports repeat on every DOM commit; most say nothing new, and one
+        // that does not must not render the editor again.
+        setPreviewStructure((current) =>
+          keepSamePreviewStructure(current, reported),
+        );
         {
           const traceScope = presentationTraceScopeFields(
             presentationTraceScope(),
@@ -18880,6 +18995,7 @@ export function VisualEditorShell({
         styleRules: message.styleRules ?? null,
         renderPath: message.renderPath,
         ownText: message.ownText ?? null,
+        contents: message.contents,
       });
       setActiveComputedStyleRevision(message.styleRevision);
 
@@ -19334,6 +19450,18 @@ export function VisualEditorShell({
       previewStructure,
       search.section,
     ],
+  );
+
+  const contentTreeNodes =
+    previewStructure?.key === previewKey ? previewStructure.nodes : null;
+  const contentTree = useMemo(
+    () =>
+      contentTreeNodes && {
+        nodes: contentTreeNodes,
+        onSelect: ({ target }: Pick<PreviewEditableNode, "target">) =>
+          handleEditableNodeSelect(target, "field-row"),
+      },
+    [contentTreeNodes, handleEditableNodeSelect],
   );
 
   const handleDetachSection = useCallback(
@@ -26124,6 +26252,31 @@ export function VisualEditorShell({
     setRailExpanded(true);
   }
 
+  selectionActionRef.current = (action, x, y) => {
+    if (action === "code") {
+      const { inspector } = astroElementEditing;
+      if (inspector) inspector.onOpenInCode();
+      else handleOpenSelectedCode();
+      return;
+    }
+    const height = viewportLayout.height || previewFrameHeight;
+    const left = (x / previewWidthRef.current) * 100;
+    // Asked before the panel opens, while the page is as it was clicked.
+    if (viewportSession.active) {
+      viewportSession.sample(x, y, (top, anchor) =>
+        setDraftCommentPin({ x: left, y: top, anchor }),
+      );
+    }
+    selectRail("comments");
+    setActiveCommentThreadId(null);
+    if (!viewportSession.active) {
+      setDraftCommentPin({
+        x: Math.max(2, Math.min(98, left)),
+        y: Math.max(2, Math.min(98, (y / height) * 100)),
+      });
+    }
+  };
+
   const handleResizePointerDown = useCallback(
     (edge: "left" | "right") => (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return;
@@ -26293,257 +26446,42 @@ export function VisualEditorShell({
       // dev tools mount as a sibling of the app, and an accessibility check
       // that cannot tell them apart reports faults nobody here can fix.
       data-morph-editor
-      className="grid h-svh min-h-0 grid-rows-[3.5rem_auto_minmax(0,1fr)] bg-background"
+      className="grid h-svh min-h-0 grid-rows-[2.75rem_auto_minmax(0,1fr)] bg-background"
     >
-      {/* Keep the canvas controls in a dedicated auto-sized center track with
-          equal flexible gutters. The storefront name stays left and the save
-          and publish actions stay right without shifting the center controls. */}
+      {/* Keep the page and its size in a dedicated auto-sized center track with
+          equal flexible gutters. The logo and the mode switch stay left and
+          the save and publish actions stay right without shifting it. */}
       <header
         inert={editorLock !== null}
-        className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 border-b bg-component px-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-4"
+        className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 border-b bg-component pr-3 pl-3 md:pl-0 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:pr-4"
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Button variant="ghost" size="icon" asChild>
-            <Link
-              to="/dashboard/$slug"
-              params={{ slug: "online-store" }}
-              aria-label="Back to Online Store"
-            >
-              <ArrowLeft />
-            </Link>
-          </Button>
-          <div className="min-w-0 max-lg:hidden">
-            <p className="truncate text-sm font-medium">
-              {context.storefront.name}
-            </p>
-            <p className="truncate text-xs text-muted-foreground">
-              {context.theme.name} theme
-            </p>
-          </div>
-          {editorMode === "design" && !editorLock && (
-            <EditorPagesSearch
-              currentPath={search.routePath || "/"}
-              routes={themeRouteRegistry.routes.filter(
-                (route) =>
-                  route.kind === "route" &&
-                  !isThemeEndpointRoute(route) &&
-                  !(documentNavigation && route.dynamic) &&
-                  !pendingPageMutations.some(
-                    (m) =>
-                      m.kind === "deleting" && m.sourcePath === route.sourcePath,
-                  ),
-              )}
-              onOpenRoute={handleOpenThemeRoute}
-              onPrefetchRoute={handlePrefetchThemeRoute}
-            />
-          )}
-        </div>
-        <div className="flex items-center gap-2 justify-self-center">
-          <div className="flex h-9 items-center rounded-lg border bg-popover p-1 text-popover-foreground shadow-sm">
-            {viewportLayout.active && (
-              <div role="group" aria-label="Preview mode" className="flex items-center border-r pr-1">
-                {(["canvas","device"] as const).map(mode => (
-                  <Button
-                    key={mode}
-                    type="button"
-                    size="icon"
-                    className="size-7"
-                    variant={
-                      viewportCanvas.mode === mode ? "toolbarActive" : "ghost"
-                    }
-                    aria-label={mode === "canvas" ? "Canvas" : "Device"}
-                    aria-pressed={viewportCanvas.mode === mode}
-                    onClick={() => viewportCanvas.setMode(mode)}
-                    title={
-                      mode === "canvas"
-                        ? viewportLayout.root === "element"
-                          ? "Canvas: scrolls the page's main content area"
-                          : "Canvas: scrolls the whole page"
-                        : "Device: the page scrolls inside its own frame"
-                    }
-                  >
-                    {mode === "canvas" ? (
-                      <Frame className="size-3.5" />
-                    ) : (
-                      <MonitorSmartphone className="size-3.5" />
-                    )}
-                  </Button>
-                ))}
-              </div>
-            )}
-            <div
-              role="group"
-              aria-label="Canvas zoom"
-              className="flex shrink-0 items-center"
-            >
-              <ScrubbableNumberInput
-                value={Math.round(canvasTransform.scale * 100)}
-                min={MIN_CANVAS_SCALE * 100}
-                max={MAX_CANVAS_SCALE * 100}
-                step={1}
-                scrubPixelsPerStep={2}
-                suffix="%"
-                ariaLabel="Canvas zoom percentage"
-                // Both, and the same function: the canvas already batches
-                // through `scheduleCanvasTransform`, so a drag following the
-                // pointer and a drag committing on release are the same call
-                // here. Stated rather than left to a fallback.
-                onValuePreview={(value) =>
-                  scheduleCanvasTransform((current) => ({
-                    ...current,
-                    scale: clampCanvasScale(value / 100),
-                  }))
-                }
-                onValueChange={(value) =>
-                  scheduleCanvasTransform((current) => ({
-                    ...current,
-                    scale: clampCanvasScale(value / 100),
-                  }))
-                }
-                className="h-7 shrink-0"
-                inputClassName="h-7 w-[4ch] rounded-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:ring-0"
-              />
-            </div>
-            <Separator orientation="vertical" className="mx-1 h-5" />
-            <PreviewSizeControl
-              width={previewWidth}
-              height={previewFrameHeight}
-              scale={canvasTransform.scale}
-              onWidthPreview={updatePreviewWidth}
-              onWidthChange={applyPreviewWidth}
-              isWidthLocked={isWidthLocked}
-            />
-            <Separator orientation="vertical" className="mx-1 h-5" />
-            <div
-              role="group"
-              aria-label="Preview device"
-              // Collapses into the dropdown below a wide viewport. At 1024 the
-              // expanded row plus the mode switch is wider than the middle
-              // column can be, and the overflow lands on the buttons beside it.
-              className="hidden items-center gap-0.5 2xl:flex"
-            >
-              {viewportOptions.map(({ value, label, icon: Icon }) => (
-                <Button
-                  key={value}
-                  type="button"
-                  variant={
-                    search.viewport === value ? "toolbarActive" : "ghost"
-                  }
-                  size="icon"
-                  disabled={isWidthLocked}
-                  className="size-7"
-                  aria-label={`${label} preview, ${previewDefaultWidths[value]} pixels`}
-                  aria-pressed={search.viewport === value}
-                  title={
-                    isWidthLocked
-                      ? "Width is locked to current comment group (Click lock icon to unlock)"
-                      : `${label} · ${previewDefaultWidths[value]} px`
-                  }
-                  onClick={() => handleViewportChange(value)}
-                >
-                  <Icon className="size-3.5" />
-                </Button>
-              ))}
-              <Separator orientation="vertical" className="mx-0.5 h-4" />
-              <Button
-                type="button"
-                variant={isWidthLocked ? "toolbarActive" : "ghost"}
-                size="icon"
-                className="size-7"
-                aria-label={
-                  isWidthLocked
-                    ? "Width locked (click to unlock)"
-                    : "Width unlocked (click to lock)"
-                }
-                aria-pressed={isWidthLocked}
-                title={
-                  isWidthLocked
-                    ? "Width is locked (Click to unlock device & width controls)"
-                    : "Width is unlocked (Click to lock width to current size)"
-                }
-                onClick={() => setIsWidthLocked((prev) => !prev)}
+          {/* As wide as the panel rail below, its border included, so the logo
+              sits on the same centre line as the rail's buttons. */}
+          <div className="flex shrink-0 justify-center md:w-12 md:border-r md:border-transparent">
+            <Button variant="ghost" size="icon" asChild>
+              <Link
+                to="/dashboard/$slug"
+                params={{ slug: "online-store" }}
+                aria-label="Back to Online Store"
+                title="Back to Online Store"
               >
-                {isWidthLocked ? (
-                  <Lock className="size-3.5 text-primary" />
-                ) : (
-                  <Unlock className="size-3.5 text-muted-foreground" />
-                )}
-              </Button>
-            </div>
-            <div className="flex items-center gap-0.5 2xl:hidden">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={isWidthLocked}
-                    className="h-7 shrink-0 gap-1.5 px-2 shadow-none"
-                    aria-label={`Preview device: ${search.viewport}`}
-                    title={
-                      isWidthLocked
-                        ? "Width is locked to current comment group"
-                        : undefined
-                    }
-                  >
-                    <ActiveViewportIcon className="size-3.5" />
-                    <ChevronDown className="size-3 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-44">
-                  <DropdownMenuLabel className="text-xs text-muted-foreground">
-                    Preview device
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuRadioGroup
-                    value={search.viewport}
-                    onValueChange={(value) => {
-                      const viewport = viewportOptions.find(
-                        (option) => option.value === value,
-                      );
-                      if (viewport) handleViewportChange(viewport.value);
-                    }}
-                  >
-                    {viewportOptions.map(({ value, label, icon: Icon }) => (
-                      <DropdownMenuRadioItem key={value} value={value}>
-                        <Icon />
-                        <span>{label}</span>
-                        <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
-                          {previewDefaultWidths[value]} px
-                        </span>
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <Button
-                type="button"
-                variant={isWidthLocked ? "toolbarActive" : "ghost"}
-                size="icon"
-                className="size-7 shrink-0"
-                aria-label={isWidthLocked ? "Width locked" : "Width unlocked"}
-                title={
-                  isWidthLocked
-                    ? "Click to unlock width"
-                    : "Click to lock width"
-                }
-                onClick={() => setIsWidthLocked((prev) => !prev)}
-              >
-                {isWidthLocked ? (
-                  <Lock className="size-3.5 text-primary" />
-                ) : (
-                  <Unlock className="size-3.5 text-muted-foreground" />
-                )}
-              </Button>
-            </div>
+                <img
+                  src="/static/logo.svg"
+                  alt=""
+                  className="size-6"
+                  draggable={false}
+                />
+              </Link>
+            </Button>
           </div>
-
           {/* Design | Code Mode Segment Switcher */}
-          <div className="flex h-9 items-center rounded-lg border bg-popover p-1 text-popover-foreground shadow-sm max-md:hidden">
+          <div className="flex h-8 items-center rounded-lg border bg-popover p-[3px] text-popover-foreground shadow-sm max-md:hidden">
             <Button
               type="button"
               variant={editorMode === "design" ? "toolbarActive" : "ghost"}
               size="icon"
-              className="size-7"
+              className="size-6"
               aria-label="Design"
               title="Design"
               onClick={handleSwitchToDesign}
@@ -26554,7 +26492,7 @@ export function VisualEditorShell({
               type="button"
               variant={editorMode === "code" ? "toolbarActive" : "ghost"}
               size="icon"
-              className="size-7"
+              className="size-6"
               aria-label="Code"
               title="Code"
               onPointerEnter={handlePreloadCodeWorkspace}
@@ -26564,6 +26502,57 @@ export function VisualEditorShell({
               <Code2 className="size-3.5" />
             </Button>
           </div>
+        </div>
+        <div className="flex min-w-0 items-center justify-self-center">
+          {editorMode === "design" && !editorLock ? (
+            <EditorPageBar
+              context={context}
+              search={search}
+              onSearchChange={onSearchChange}
+              onRouteIntent={handleRouteIntent}
+              onPrefetchRoute={handlePrefetchThemeRoute}
+              onRefresh={retryLivePreview}
+              themeRoutes={themeRouteRegistry.routes.filter(
+                (route) =>
+                  route.kind === "route" &&
+                  // The navigator only opens; a pattern has no address (D3).
+                  !(documentNavigation && route.dynamic) &&
+                  !pendingPageMutations.some(
+                    (m) =>
+                      m.kind === "deleting" && m.sourcePath === route.sourcePath,
+                  ),
+              )}
+              deviceMenu={{
+                device: search.viewport,
+                sizes: previewDeviceSizes,
+                width: previewWidth,
+                isWidthLocked,
+                onWidthLockedChange: setIsWidthLocked,
+                onDeviceChange: handleViewportChange,
+                isHeldByComments: isCommentMode,
+                sizeControl: (
+                  <PreviewSizeControl
+                    width={previewWidth}
+                    height={previewFrameHeight}
+                    scale={canvasTransform.scale}
+                    onWidthPreview={updatePreviewWidth}
+                    onWidthChange={applyPreviewWidth}
+                    isWidthLocked={isWidthLocked}
+                  />
+                ),
+                scrolling: viewportLayout.active
+                  ? {
+                      mode: viewportCanvas.mode,
+                      canvasHint:
+                        viewportLayout.root === "element"
+                          ? "Canvas: scrolls the page's main content area"
+                          : "Canvas: scrolls the whole page",
+                      onChange: viewportCanvas.setMode,
+                    }
+                  : undefined,
+              }}
+            />
+          ) : null}
         </div>
         <div className="flex min-w-0 items-center gap-1 justify-self-end">
           {(() => {
@@ -26637,7 +26626,7 @@ export function VisualEditorShell({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 shrink-0 px-2 text-xs"
+                    className="h-6 shrink-0 px-2 text-xs"
                     onClick={() => void resolveContentConflicts()}
                     title="Save your changes on top of the version someone else saved. Your edits stay; every other field comes from the latest version."
                   >
@@ -26652,7 +26641,7 @@ export function VisualEditorShell({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 shrink-0 px-2 text-xs"
+                    className="h-6 shrink-0 px-2 text-xs"
                     onClick={() => void retryFailedContent()}
                     title="Check unanswered saves and send only fields whose source version is still current."
                   >
@@ -26678,7 +26667,7 @@ export function VisualEditorShell({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 shrink-0 px-2 text-xs"
+                    className="h-6 shrink-0 px-2 text-xs"
                     disabled={discarding}
                     onClick={() => setSectionDiscardOpen(true)}
                     title={`Discard all of your unsaved changes to ${sectionDiscardScopes
@@ -26739,6 +26728,7 @@ export function VisualEditorShell({
           <Button
             variant="ghost"
             size="icon"
+            className="size-6"
             disabled={!historyState.canUndo || pageAddShielded}
             onClick={history.undo}
             aria-label="Undo"
@@ -26751,11 +26741,12 @@ export function VisualEditorShell({
               historyState.undoLabel ? `Undo ${historyState.undoLabel}` : "Undo"
             }
           >
-            <Undo2 />
+            <Undo2 className="size-3.5" />
           </Button>
           <Button
             variant="ghost"
             size="icon"
+            className="size-6"
             disabled={!historyState.canRedo || pageAddShielded}
             onClick={history.redo}
             aria-label="Redo"
@@ -26764,7 +26755,7 @@ export function VisualEditorShell({
               historyState.redoLabel ? `Redo ${historyState.redoLabel}` : "Redo"
             }
           >
-            <Redo2 />
+            <Redo2 className="size-3.5" />
           </Button>
           {/*
             A toggle between the interpreted preview and the compiled artifact.
@@ -26777,7 +26768,7 @@ export function VisualEditorShell({
               type="button"
               variant={previewMode === "build" ? "toolbarActive" : "ghost"}
               size="xs"
-              className="gap-1 px-2.5 text-xs font-medium max-sm:hidden"
+              className="h-6 gap-1 px-2 text-xs font-medium max-sm:hidden"
               aria-pressed={previewMode === "build"}
               aria-label="Show the compiled build instead of the live preview"
               onClick={() =>
@@ -26798,7 +26789,7 @@ export function VisualEditorShell({
             type="button"
             variant="outline"
             size="icon"
-            className="max-sm:hidden"
+            className="size-6 max-sm:hidden"
             onClick={() => setIsReleaseHistoryOpen(true)}
             aria-label="Release history"
             title="Review published releases and switch production to one of them"
@@ -26831,7 +26822,7 @@ export function VisualEditorShell({
             // without depending on the title that changes with it.
             data-editor-build-action
             data-build-pending={isOwnBuildPending ? "true" : "false"}
-            className="group max-sm:hidden"
+            className="group size-6 max-sm:hidden"
             aria-label={
               isOwnBuildPending ? "Cancel the running build" : "Build the theme"
             }
@@ -26882,7 +26873,7 @@ export function VisualEditorShell({
                 type="button"
                 variant="form"
                 size="xs"
-                className="gap-1.5"
+                className="h-6 gap-1.5 px-2 text-xs"
                 aria-busy={publishMutation.isPending || isPublishBuilding}
                 data-publish-pending={
                   publishMutation.isPending || isPublishBuilding
@@ -27510,8 +27501,10 @@ export function VisualEditorShell({
               <p>No active template</p>
             ))}
           {railPanel === "settings" && (
-            <div className="flex h-full flex-col gap-3 border-r bg-component p-3">
-              <h2>Settings</h2>
+            <div className="flex h-full flex-col gap-3 border-r bg-component px-4 py-3">
+              <h2 className="-mx-4 border-b px-4 pb-3 text-sm font-medium">
+                Settings
+              </h2>
               <Button
                 variant="outline"
                 onClick={leftPanelResize.handlers.onDoubleClick}
@@ -27562,9 +27555,7 @@ export function VisualEditorShell({
             }
             activeSelection={editableSelection}
             onSelectEditableNode={handleEditableNodeSelect}
-            themeRoutes={themeRouteRegistry.routes.filter(
-              (route) => route.kind === "route",
-            )}
+            themeRoutes={themePageRoutes}
             dynamicRoutesNotOpenable={documentNavigation}
             onPrefetchThemeRoute={handlePrefetchThemeRoute}
             onOpenThemeRoute={handleOpenThemeRoute}
@@ -28198,6 +28189,23 @@ export function VisualEditorShell({
               </div>
             ) : null}
 
+            {previewLifecycle.phase !== "paused" &&
+            !(
+              previewLifecycle.phase === "failed" &&
+              isThemePackagesNotInstalled(previewServer.data)
+            ) ? (
+              // After a failure too: a refused host is often why it failed.
+              <PreviewExternalHostsNotice
+                belowAlert={previewLifecycle.phase === "failed"}
+                loading={
+                  previewLifecycle.phase !== "failed" &&
+                  previewLifecycle.phase !== "ready" &&
+                  previewLifecycle.phase !== "theme-error"
+                }
+                onReload={retryLivePreview}
+              />
+            ) : null}
+
             {previewLifecycle.phase === "theme-error" &&
             previewLifecycle.compileFailure ? (
               <PreviewCompileErrorAlert
@@ -28218,6 +28226,7 @@ export function VisualEditorShell({
                   "not-installed"
                 }
                 building={isBuildPending}
+                onCheck={checkThemePackages}
                 onBuild={buildToInstallThemePackages}
                 onRestart={retryLivePreview}
               />
@@ -28282,16 +28291,6 @@ export function VisualEditorShell({
 
           <EditorControls
             context={context}
-            search={search}
-            onSearchChange={onSearchChange}
-            onRouteIntent={handleRouteIntent}
-            onPrefetchRoute={handlePrefetchThemeRoute}
-            themeRoutes={themeRouteRegistry.routes.filter(
-              (route) =>
-                route.kind === "route" &&
-                // The navigator only opens; a pattern has no address (D3).
-                !(documentNavigation && route.dynamic),
-            )}
             isSelectionMode={isSelectionMode}
             onSelectionModeChange={(enabled) => {
               autoEnabledSelectionForStylesRef.current = false;
@@ -28310,7 +28309,41 @@ export function VisualEditorShell({
             }
             isCommentMode={isCommentMode}
             onCommentModeChange={changeCommentMode}
-            onRefresh={retryLivePreview}
+            zoom={
+            <div
+              role="group"
+              aria-label="Canvas zoom"
+              className="flex shrink-0 items-center"
+            >
+              <ScrubbableNumberInput
+                value={Math.round(canvasTransform.scale * 100)}
+                min={MIN_CANVAS_SCALE * 100}
+                max={MAX_CANVAS_SCALE * 100}
+                step={1}
+                scrubPixelsPerStep={2}
+                suffix="%"
+                ariaLabel="Canvas zoom percentage"
+                // Both, and the same function: the canvas already batches
+                // through `scheduleCanvasTransform`, so a drag following the
+                // pointer and a drag committing on release are the same call
+                // here. Stated rather than left to a fallback.
+                onValuePreview={(value) =>
+                  scheduleCanvasTransform((current) => ({
+                    ...current,
+                    scale: clampCanvasScale(value / 100),
+                  }))
+                }
+                onValueChange={(value) =>
+                  scheduleCanvasTransform((current) => ({
+                    ...current,
+                    scale: clampCanvasScale(value / 100),
+                  }))
+                }
+                className="h-6 shrink-0 text-xs"
+                inputClassName="h-6 w-[4ch] rounded-none border-0 bg-transparent p-0 text-xs md:text-xs shadow-none focus-visible:border-0 focus-visible:outline-none focus-visible:ring-0"
+              />
+            </div>
+            }
           />
         </main>
 
@@ -28344,6 +28377,8 @@ export function VisualEditorShell({
           }}
         >
           <EditorAssistantPanel
+            sourceTextDrafts={sourceTextDrafts}
+            contentTree={contentTree}
           contentResetEpoch={contentResetEpoch}
           sectionsNotOnPage={sectionsNotOnPage}
           sharedSectionIds={sectionModel.sharedSectionIds}
@@ -28403,6 +28438,7 @@ export function VisualEditorShell({
           context={routeBackedContext}
           search={search}
           themeFiles={effectiveThemeFiles}
+          binaryFiles={themeFilesQuery.data?.binaryFiles}
           selection={editableSelection}
           listWriteStatuses={(() => {
             // An Astro section's lists are the confirmed selection's (D2).
@@ -28563,8 +28599,8 @@ function PreviewSizeControl({
         ariaLabel="Preview width in pixels"
         onValuePreview={(value) => onWidthPreview(clampPreviewWidth(value))}
         onValueChange={(value) => onWidthChange(clampPreviewWidth(value))}
-        className="h-7 shrink-0"
-        inputClassName="h-7 w-[5ch] rounded-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:border-0 focus-visible:ring-0"
+        className="h-6 shrink-0 text-xs"
+        inputClassName="h-6 w-[5ch] rounded-none border-0 bg-transparent p-0 text-xs md:text-xs shadow-none focus-visible:border-0 focus-visible:outline-none focus-visible:ring-0"
       />
       <span className="sr-only capitalize">
         {resolvePreviewViewport(width)} breakpoint
@@ -28597,11 +28633,6 @@ const editorCompactRadioItemClassName =
 
 export function EditorControls({
   context,
-  search,
-  onSearchChange,
-  onRouteIntent,
-  onPrefetchRoute,
-  themeRoutes,
   isSelectionMode,
   onSelectionModeChange,
   spacingOverlayMode,
@@ -28610,14 +28641,9 @@ export function EditorControls({
   onOpenPreviewTab,
   isCommentMode,
   onCommentModeChange,
-  onRefresh,
+  zoom,
 }: {
   context: StorefrontThemeEditorDTO;
-  search: StorefrontThemeEditorSearch;
-  onSearchChange: (next: Partial<StorefrontThemeEditorSearch>) => void;
-  onRouteIntent: (routePath?: string) => void;
-  onPrefetchRoute: (route: ThemeRouteRecord) => void;
-  themeRoutes: readonly ThemeRouteRecord[];
   isSelectionMode: boolean;
   onSelectionModeChange: (enabled: boolean) => void;
   spacingOverlayMode: PreviewSpacingOverlayMode;
@@ -28628,7 +28654,8 @@ export function EditorControls({
   onOpenPreviewTab: (() => void) | null;
   isCommentMode: boolean;
   onCommentModeChange: (enabled: boolean) => void;
-  onRefresh: () => void;
+  /** How large the page is drawn. */
+  zoom?: React.ReactNode;
 }) {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-5 z-40 flex justify-center px-3">
@@ -28757,16 +28784,12 @@ export function EditorControls({
             Admin
           </EditorToolbarMode>
         </EditorToolbarGroup>
-        <Separator orientation="vertical" className="mx-1 h-5" />
-        <EditorPathNavigator
-          context={context}
-          search={search}
-          onSearchChange={onSearchChange}
-          onRouteIntent={onRouteIntent}
-          onPrefetchRoute={onPrefetchRoute}
-          onRefresh={onRefresh}
-          themeRoutes={themeRoutes}
-        />
+        {zoom ? (
+          <>
+            <Separator orientation="vertical" className="mx-1 h-5" />
+            {zoom}
+          </>
+        ) : null}
       </EditorToolbar>
     </div>
   );

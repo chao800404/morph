@@ -92,7 +92,7 @@ describe("parseCollectionsDeclaration", () => {
         },
         news: {
           label: "News",
-          fields: { body: { type: "richtext" } },
+          fields: { body: { type: "markdown" } },
         },
       };
     `);

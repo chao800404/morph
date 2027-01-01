@@ -83,6 +83,7 @@ import {
   PREVIEW_EDITABLE_NODE_SELECTOR,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
+  onDisabledControlPress,
   previewSectionSelector,
   resolvePreviewSelectionRestoreElement,
   resolveSelectable,
@@ -509,8 +510,13 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
     const style = document.createElement("style");
     style.dataset.storefrontEditorSelection = "true";
     style.textContent = `
-      html[data-storefront-editor-selection-enabled="true"] [data-storefront-section-id],
-      html[data-storefront-editor-selection-enabled="true"] [data-storefront-component] {
+      /* What the site shows as not clickable can be selected all the same. */
+      html[data-storefront-editor-selection-enabled] :disabled,
+      html[data-storefront-editor-selection-enabled] :disabled *,
+      html[data-storefront-editor-selection-enabled] [aria-disabled="true"],
+      html[data-storefront-editor-selection-enabled] [aria-disabled="true"] *,
+      html[data-storefront-editor-selection-enabled] [data-storefront-section-id],
+      html[data-storefront-editor-selection-enabled] [data-storefront-component] {
         cursor: pointer !important;
       }
       [data-storefront-editor-drag-handle="true"] {
@@ -2002,6 +2008,7 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
     document.addEventListener("pointercancel", finishPanGesture, true);
     document.addEventListener("pointerleave", handlePointerLeave, true);
     document.addEventListener("click", handleClick, true);
+    const stopDisabledPresses = onDisabledControlPress(document, handleClick);
     document.addEventListener("dblclick", handleDoubleClick, true);
     document.addEventListener("dragstart", handleDragStart, true);
     document.addEventListener("dragover", handleDragOver, true);
@@ -2110,6 +2117,7 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
       document.removeEventListener("pointercancel", finishPanGesture, true);
       document.removeEventListener("pointerleave", handlePointerLeave, true);
       document.removeEventListener("click", handleClick, true);
+      stopDisabledPresses();
       document.removeEventListener("dblclick", handleDoubleClick, true);
       document.removeEventListener("dragstart", handleDragStart, true);
       document.removeEventListener("dragover", handleDragOver, true);

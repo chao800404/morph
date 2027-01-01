@@ -34,6 +34,7 @@
   --color-tile-shadow: var(--tile-shadow);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-ring-halo: var(--ring-halo);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -124,7 +125,8 @@
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.92 0.004 286.32);
-  --ring: oklch(0.705 0.015 286.067);
+  --ring: rgb(37 99 235);
+  --ring-halo: rgb(37 99 235 / 0.2);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -138,7 +140,7 @@
   --sidebar-accent: oklch(0.967 0.001 286.375);
   --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
   --sidebar-border: oklch(0.92 0.004 286.32);
-  --sidebar-ring: oklch(0.705 0.015 286.067);
+  --sidebar-ring: rgb(37 99 235);
   --form-buttons: oklch(0.141 0.005 285.823);
   --toolbar-active: oklch(0.955 0.002 286.3);
   --toolbar-active-foreground: oklch(0.21 0.006 285.885);
@@ -204,7 +206,8 @@
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.552 0.016 285.938);
+  --ring: rgb(96 165 250);
+  --ring-halo: rgb(59 130 246 / 0.25);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -217,7 +220,7 @@
   --sidebar-accent: oklch(0.274 0.006 286.033);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.552 0.016 285.938);
+  --sidebar-ring: rgb(96 165 250);
   --tile-border: oklch(26.8% 0.007 34.298);
   --tile-shadow: oklch(14.7% 0.004 49.25 / 30%);
   --resource-link-shadow:
@@ -337,5 +340,108 @@ body {
     text-decoration-thickness: 1.5px !important;
     text-underline-offset: 2px;
     cursor: pointer !important;
+  }
+}
+
+/* A site being prepared: `theme-preview-draft.tsx`. One light passes and the
+   dashed draft becomes the finished layout; the next one clears it again. */
+.site-draft {
+  position: relative;
+  overflow: hidden;
+  --site-draft-time: 7s;
+  background-color: var(--muted);
+  background-image: radial-gradient(
+    color-mix(in srgb, currentColor 13%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
+  background-position: center;
+}
+.site-draft-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The window slides over the drawing, which slides back by as much: it stays
+   where it is and only its visible part changes. */
+.site-draft-window {
+  overflow: hidden;
+  animation: site-draft-window var(--site-draft-time) infinite;
+}
+/* On its own paper, so no dash or dot shows through what is finished. */
+.site-draft-done {
+  background: var(--muted);
+  animation: site-draft-done var(--site-draft-time) infinite;
+}
+.site-draft-light {
+  border-right: 1px solid rgb(147 197 253 / 0.7);
+  background: linear-gradient(
+    to left,
+    rgb(96 165 250 / 0.2),
+    rgb(96 165 250 / 0.05) 9%,
+    transparent 24%
+  );
+  animation: site-draft-light var(--site-draft-time) infinite;
+}
+.site-draft-window,
+.site-draft-done,
+.site-draft-light {
+  animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1);
+}
+@keyframes site-draft-window {
+  0% {
+    transform: translateX(-100%);
+  }
+  42%,
+  56% {
+    transform: translateX(0);
+  }
+  98%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+@keyframes site-draft-done {
+  0% {
+    transform: translateX(100%);
+  }
+  42%,
+  56% {
+    transform: translateX(0);
+  }
+  98%,
+  100% {
+    transform: translateX(-100%);
+  }
+}
+@keyframes site-draft-light {
+  0%,
+  56% {
+    transform: translateX(-100%);
+    opacity: 1;
+  }
+  42%,
+  98% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  45%,
+  100% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+  45.01% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-draft-window,
+  .site-draft-done {
+    animation: none;
+  }
+  .site-draft-light {
+    display: none;
   }
 }

@@ -40,7 +40,24 @@ export const finishStoreSetupInputSchema = z.discriminatedUnion(
       siteFramework: z.enum(SITE_FRAMEWORKS),
       commerceEnabled: z.literal(true),
       currencyCode: currencyCodeSchema,
-      countryCode: countryCodeSchema,
+      countryCodes: z.array(countryCodeSchema).min(1).max(250),
+      /**
+       * Each country pays in its own currency, with a Region for each; else
+       * all of them pay in the store's.
+       */
+      localCurrencies: z.boolean(),
+      /** Only the countries the store collects tax in. */
+      taxes: z
+        .array(
+          z.object({
+            countryCode: countryCodeSchema,
+            name: z.string().trim().min(1).max(200),
+            rate: z.number().min(0).max(100),
+            /** The prices already have it in them; else it is added. */
+            includedInPrice: z.boolean(),
+          }),
+        )
+        .max(100),
     }),
   ],
 );
@@ -77,10 +94,13 @@ export function setupTasks(
   const ids: SetupTaskId[] = [
     ...(setup.siteSource === "api"
       ? (["api-key"] as const)
-      : (["publish", "domain"] as const)),
+      : (["publish"] as const)),
+    // Without these nothing can be sold.
     ...(setup.commerceEnabled
-      ? (["region", "product", "location", "shipping", "tax", "order"] as const)
+      ? (["region", "product", "location", "shipping", "order"] as const)
       : []),
+    ...(setup.siteSource === "api" ? [] : (["domain"] as const)),
+    ...(setup.commerceEnabled ? (["tax"] as const) : []),
     "staff",
     ...(setup.siteSource === "api" ? [] : (["google"] as const)),
   ];

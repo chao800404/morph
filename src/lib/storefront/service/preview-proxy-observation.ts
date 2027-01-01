@@ -77,6 +77,32 @@ export async function readPreviewErrorCode(
   }
 }
 
+/** A request still without an answer after this long is recorded then. */
+export const PENDING_PREVIEW_REQUEST_MS = 10_000;
+
+/**
+ * Records a request that got no answer yet. One that never gets any has no
+ * response to observe, and a page waiting for it would leave no trace of
+ * which file it waits for. Returns what to call once it is answered.
+ */
+export function watchPendingPreviewRequest(request: Request): () => void {
+  const url = new URL(request.url);
+  // Held open on purpose until there is an update to tell.
+  if (url.pathname.endsWith("/_morph/hmr")) return () => {};
+  const timer = setTimeout(() => {
+    const route = previewRouteFromHostname(url.hostname);
+    logPreviewServerEvent("proxy", {
+      kind: "pending",
+      previewId: route?.sandboxId ?? null,
+      port: route?.port ?? null,
+      method: request.method,
+      path: url.pathname.slice(0, MAX_PATH_LENGTH),
+      waitedMs: PENDING_PREVIEW_REQUEST_MS,
+    });
+  }, PENDING_PREVIEW_REQUEST_MS);
+  return () => clearTimeout(timer);
+}
+
 const lastStateLookupAt = new Map<string, number>();
 
 /**

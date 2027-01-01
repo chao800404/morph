@@ -20,7 +20,7 @@ export const createSurface = {
    * dark mode, never both.
    */
   header:
-    "dark:shadow-elevation-modal-header overflow-hidden h-fit border-b-[0.5px] border-ring/20 rounded-t-lg relative z-30 dark:border-none",
+    "dark:shadow-elevation-modal-header overflow-hidden h-fit border-b-[0.5px] border-zinc-400/20 rounded-t-lg relative z-30 dark:border-none",
 
   /** Default padding for a header holding a title. */
   headerPadding: "px-4 py-2",
@@ -33,5 +33,5 @@ export const createSurface = {
 
   /** Bottom bar holding the submit actions. */
   footer:
-    "bg-component h-fit border-ring/80 border-t-[0.5px] px-4 py-4 rounded-b-lg relative z-30 dark:shadow-elevation-modal dark:border-border/30",
+    "bg-component h-fit border-zinc-400/80 border-t-[0.5px] px-4 py-4 rounded-b-lg relative z-30 dark:shadow-elevation-modal dark:border-border/30",
 } as const;

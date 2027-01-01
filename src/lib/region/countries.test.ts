@@ -55,3 +55,10 @@ describe("getCountryCatalog", () => {
     expect(findCountry(" tw ")?.iso2).toBe("tw");
   });
 });
+
+it("lists each country once, and finds it by a code it no longer has", () => {
+  const names = getCountryCatalog().map((country) => country.name);
+  expect(new Set(names).size).toBe(names.length);
+  expect(findCountry("fr")?.name).toBe("France");
+  expect(findCountry("uk")?.iso2).toBe("gb");
+});

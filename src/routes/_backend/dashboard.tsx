@@ -29,6 +29,7 @@ import { storeSetupQueries } from "./dashboard/-queries/store-setup.queries";
 // Not lazy: the server draws it, and a chunk that is still on its way when the
 // page hydrates makes React take it away again until it arrives.
 import SetupGuide from "./dashboard/-views/setup/setup-guide";
+import { SetupChecklist } from "./dashboard/-views/setup/setup-checklist";
 import { DashboardAdapters } from "./dashboard/-components/dashboard-component-adapters";
 
 const EditDialog = lazy(() =>
@@ -89,6 +90,8 @@ function RouteComponent() {
   const isSettings = pathname.startsWith("/dashboard/settings");
   const setupResult = useQuery(storeSetupQueries.current()).data;
   const setup = setupResult?.success ? setupResult.data : null;
+  const showsSetupList =
+    setup?.stage === "checklist" && session.user.role === "admin";
   const rawSideData = useMemo(() => {
     const groups = isSettings
       ? config.collections.settings
@@ -240,10 +243,17 @@ function RouteComponent() {
               */}
               <div
                 id="dashboard-scroll-container"
-                className="h-full min-h-0 overflow-y-auto p-4 max-lg:h-auto"
+                className={cn(
+                  "h-full min-h-0 overflow-y-auto p-4 max-lg:h-auto",
+                  // So the end of a page can be scrolled clear of the list.
+                  showsSetupList && "pb-20",
+                )}
               >
                 <Outlet />
               </div>
+              {showsSetupList ? (
+                <SetupChecklist source={setup.siteSource} pathname={pathname} />
+              ) : null}
               <Toaster />
             </div>
           </SidebarInset>

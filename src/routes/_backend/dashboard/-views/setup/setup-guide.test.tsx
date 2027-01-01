@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { finish, leave } = vi.hoisted(() => ({
+const { finish, leave, upload } = vi.hoisted(() => ({
+  upload: vi.fn(),
   finish: vi.fn(),
   leave: vi.fn(),
 }));
@@ -41,12 +42,24 @@ vi.mock("@queries/region.queries", () => ({
 
 // Its own test covers the upload; here only what the guide does with it.
 vi.mock("./setup-source-import", () => ({
-  default: ({ onStatus }: { onStatus: (status: string) => void }) => (
-    <>
-      <button onClick={() => onStatus("ready")}>choose files</button>
-      <button onClick={() => onStatus("empty")}>remove files</button>
-    </>
-  ),
+  default: function Files({
+    onStatus,
+    upload: slot,
+  }: {
+    onStatus: (status: object) => void;
+    upload: { current: unknown };
+  }) {
+    slot.current = upload;
+    const say = (state: string) => () =>
+      onStatus({ state, name: "site.zip", progress: "" });
+    return (
+      <>
+        <button onClick={say("ready")}>choose files</button>
+        <button onClick={say("blocked")}>choose bad files</button>
+        <button onClick={say("empty")}>remove files</button>
+      </>
+    );
+  },
 }));
 
 import { storeSetupQueries } from "@queries/store-setup.queries";
@@ -77,6 +90,7 @@ const typeName = (value: string) =>
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   finish.mockReset().mockResolvedValue({ success: true, message: "Saved" });
+  upload.mockReset().mockResolvedValue(true);
   leave.mockReset().mockResolvedValue({ success: true, message: "Closed" });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(storeSetupQueries.current().queryKey, {
@@ -134,10 +148,12 @@ it("asks a shop for its country, and a site for nothing more", async () => {
   await press(button("Continue"));
   await press(button("Finish"));
   expect(finish).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("Choose where your store is");
   expect(document.body.textContent).toContain("Choose a country");
 
   await press(document.querySelector('[role="switch"]')!);
-  expect(document.body.textContent).not.toContain("Country you sell to");
+  expect(document.body.textContent).not.toContain("Store location");
+  expect(document.body.textContent).not.toContain("Countries you sell to");
   await press(button("Finish"));
   expect(finish).toHaveBeenCalledWith({
     data: {
@@ -159,7 +175,9 @@ it("lets the template's framework be chosen, for a shop as well", async () => {
   await press(card("Import my own code")!);
   expect(card("Astro")).toBeUndefined();
   await press(card("Start from the Morph template")!);
+  expect(document.body.textContent).not.toContain("not ready yet");
   await press(card("Astro")!);
+  expect(document.body.textContent).toContain("not ready yet");
   await press(button("Continue"));
   expect(
     document.querySelector('[role="switch"]')!.getAttribute("aria-checked"),
@@ -179,8 +197,9 @@ it("stays open with the reason when the save is refused", async () => {
   expect(button("Finish").disabled).toBe(false);
 });
 
-const chosenCurrency = () =>
-  document.querySelector<HTMLInputElement>('input[name="currencyCode"]')?.value;
+const chosen = (field: string) =>
+  document.querySelector<HTMLInputElement>(`input[name="${field}"]`)?.value;
+const chosenCurrency = () => chosen("currencyCode");
 const choose = async (field: string, option: string) => {
   const box = document
     .querySelector(`input[name="${field}"]`)!
@@ -191,10 +210,11 @@ const choose = async (field: string, option: string) => {
       (entry) => entry.textContent?.trim() === option,
     )!,
   );
-  await press(box);
+  // A list that takes several stays open.
+  if (box.getAttribute("aria-expanded") === "true") await press(box);
 };
 
-it("offers the country's currency, and keeps one chosen by hand", async () => {
+it("follows the store's location, and sells to several countries", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -207,23 +227,89 @@ it("offers the country's currency, and keeps one chosen by hand", async () => {
   await typeName("Shop");
   await press(button("Continue"));
   expect(chosenCurrency()).toBe('["twd"]');
-  await choose("countryCode", "Japan");
-  expect(chosenCurrency()).toBe('["jpy"]');
-
-  await press(document.querySelector('[aria-label^="Remove JPY"]')!);
-  expect(chosenCurrency()).toBe("[]");
-  await choose("currencyCode", "TWD — New Taiwan Dollar");
-  await press(document.querySelector('[aria-label="Remove Japan"]')!);
-  await choose("countryCode", "Japan");
+  // Where it sells says nothing about the money it is run in.
+  await choose("countryCodes", "United States");
   expect(chosenCurrency()).toBe('["twd"]');
+  await choose("countryCodes", "United States");
+  await choose("storeCountry", "Taiwan");
+  expect(chosen("countryCodes")).toBe('["tw"]');
+  // Corrected: Taiwan was only there as the store's own country.
+  await choose("storeCountry", "Japan");
+  expect(chosen("countryCodes")).toBe('["jp"]');
+  expect(chosenCurrency()).toBe('["jpy"]');
+  expect(document.body.textContent).not.toContain("own currency");
+  await choose("countryCodes", "France");
+  expect(chosenCurrency()).toBe('["jpy"]');
+  expect(document.body.textContent).toContain("every country pay in JPY");
+  const toggle = (label: string) =>
+    [...document.querySelectorAll('[role="switch"], [role="checkbox"]')].find(
+      (entry) =>
+        (
+          entry.getAttribute("aria-label") ??
+          entry.closest("label")?.textContent
+        )?.startsWith(label),
+    )!;
+  await press(document.querySelectorAll('[role="switch"]')[1]!);
+  // Nowhere until it is turned on, and then from the country's own rate.
+  const included = (country: string) =>
+    toggle(`Tax included in prices in ${country}`);
+  expect(included("Japan")).toBeUndefined();
+  expect(document.body.textContent).not.toMatch(/VAT|A price of 100/);
+  await press(toggle("Collect tax in Japan"));
+  await press(toggle("Collect tax in France"));
+  // What is usual there, and each country on its own.
+  expect(included("Japan").getAttribute("aria-checked")).toBe("true");
+  expect(document.body.textContent).not.toContain("at checkout");
+  await press(included("France"));
+  expect(document.body.textContent).toContain("becomes 120 at checkout");
+  expect(document.body.textContent).toContain("stays 100, tax included");
+  expect(included("Japan").getAttribute("aria-checked")).toBe("true");
+  expect(document.body.textContent).toContain("pay in EUR, JPY");
+
+  await choose("currencyCode", "TWD — New Taiwan Dollar");
+  expect(chosenCurrency()).toBe('["twd"]');
+  await press(button("Finish"));
+  expect(finish.mock.calls[0]![0].data).toMatchObject({
+    currencyCode: "twd",
+    countryCodes: ["fr", "jp"],
+    localCurrencies: true,
+    taxes: [
+      { countryCode: "fr", rate: 20, includedInPrice: false },
+      { countryCode: "jp", rate: 10, includedInPrice: true },
+    ],
+  });
 });
 
-it("does not leave chosen files behind without uploading them", async () => {
+const importSite = async (files: string) => {
   await typeName("Shop");
   await press(card("Import my own code")!);
-  await vi.waitFor(() => expect(button("choose files")).toBeDefined());
-  await press(button("choose files"));
+  await vi.waitFor(() => expect(button(files)).toBeDefined());
+  await press(button(files));
   await press(button("Continue"));
+};
+
+it("uploads the chosen files with the last button, before it saves", async () => {
+  await importSite("choose files");
+  expect(upload).not.toHaveBeenCalled();
+  await press(document.querySelector('[role="switch"]')!);
+  await press(button("Finish"));
+  expect(upload).toHaveBeenCalledOnce();
+  expect(upload.mock.invocationCallOrder[0]).toBeLessThan(
+    finish.mock.invocationCallOrder[0]!,
+  );
+});
+
+it("goes back to the files, saving nothing, when the upload fails", async () => {
+  upload.mockResolvedValue(false);
+  await importSite("choose files");
+  await press(document.querySelector('[role="switch"]')!);
+  await press(button("Finish"));
+  expect(finish).not.toHaveBeenCalled();
+  expect(button("Continue")).toBeDefined();
+});
+
+it("does not go on with files that cannot be uploaded", async () => {
+  await importSite("choose bad files");
   expect(button("Finish")).toBeUndefined();
   await press(button("remove files"));
   await press(button("Continue"));

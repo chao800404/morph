@@ -241,7 +241,7 @@ const svgBody =
 const svgFile = (name: string, content: string) =>
   file("public/" + name + ".svg", new TextEncoder().encode(content));
 
-it("reviews every file once and fixes only recognized SVG declarations", async () => {
+it("removes an SVG's recognized declaration by itself, and says which files", async () => {
   const { reviewImport } = await import("./source-import");
   const inputs = [
     file("index.ts"),
@@ -250,15 +250,10 @@ it("reviews every file once and fixes only recognized SVG declarations", async (
   ];
   const reads = inputs.map((entry) => vi.spyOn(entry, "read"));
   const review = await reviewImport(inputs);
-  if (!("issues" in review)) throw Error("expected issues");
-  expect(review.issues.map((issue) => issue.path)).toEqual([
-    "public/one.svg",
-    "public/two.svg",
-  ]);
-  const fixed = await review.repair();
-  if (!("files" in fixed)) throw Error("expected repairs");
-  expect(fixed.files.map((f) => f.path)).toEqual(inputs.map((f) => f.path));
-  for (const f of fixed.files)
+  if (!("files" in review)) throw Error("unexpected issues");
+  expect(review.fixed).toEqual(["public/one.svg", "public/two.svg"]);
+  expect(review.files.map((f) => f.path)).toEqual(inputs.map((f) => f.path));
+  for (const f of review.files)
     if ("read" in f)
       expect(new TextDecoder().decode(await f.read())).toBe(svgBody);
   for (const read of reads) expect(read).toHaveBeenCalledTimes(1);
@@ -281,10 +276,9 @@ it("never returns a partial import after collecting unsafe files and fixing safe
     file("src/bad.png", new Uint8Array([255, 216, 255, 224, 0, 16])),
   ]);
   if (!("issues" in review)) throw Error("unexpected pass");
-  expect(review.issues).toHaveLength(6);
-  expect(review.issues.filter((i) => i.fix).map((i) => i.path)).toEqual([
-    "public/clean.svg",
-  ]);
+  expect(review.fixed).toEqual(["public/clean.svg"]);
+  expect(review.issues).toHaveLength(5);
+  expect(review.issues.filter((i) => i.fix)).toEqual([]);
   const repaired = await review.repair();
   expect(repaired).not.toHaveProperty("files");
   if ("issues" in repaired) expect(repaired.issues).toHaveLength(5);

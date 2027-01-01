@@ -31,7 +31,7 @@ export function EditorAgentSidebar({
       aria-label="AI assistant"
       className="flex h-full min-w-0 flex-col border-r bg-component"
     >
-      <header className="flex items-center border-b p-2">
+      <header className="flex items-center border-b py-2 pr-2 pl-4">
         <h2 className="mr-auto text-sm font-medium">AI assistant</h2>
         <Button
           variant="ghost"
@@ -66,7 +66,7 @@ export function EditorAgentSidebar({
             rows={2}
             disabled
             placeholder="Ask Agent to design or edit storefront..."
-            className="min-h-14 resize-none border-0 bg-transparent px-1 py-1 shadow-none focus-visible:ring-0"
+            className="min-h-14 resize-none border-0 bg-transparent px-1 py-1 shadow-none focus-visible:outline-none focus-visible:ring-0"
           />
           <div className="mt-1 flex items-center justify-between">
             <Button

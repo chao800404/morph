@@ -39,7 +39,6 @@ import {
   DASHBOARD_PRODUCT_CARD_TRANSFORMS,
   selectDashboardProductCards,
 } from "./dashboard-home.config";
-import { SetupChecklist } from "./setup-checklist";
 import { SiteTraffic } from "./site-traffic";
 import { StorefrontHomePreview } from "./storefront-home-preview";
 
@@ -288,8 +287,6 @@ export default function DashboardHome() {
           </DropdownMenuContent>
         </DropdownMenu>
       </section>
-
-      <SetupChecklist />
 
       <SiteTraffic />
 

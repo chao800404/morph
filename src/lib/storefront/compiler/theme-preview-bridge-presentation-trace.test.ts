@@ -156,6 +156,7 @@ describe("the bridge's [preview-frame] lines", () => {
       "syncFrameNavigationEpoch",
       "currentRoutePattern",
       "documentPreviewIdentity",
+      "appliedRoutePath",
       `${cutFunction("traceFrame")}\n${cutFunction("reportStructure")}\nreturn reportStructure;`,
     );
     const report = build(
@@ -167,6 +168,7 @@ describe("the bridge's [preview-frame] lines", () => {
       () => epoch,
       () => "/",
       () => DOCUMENT_ID,
+      "/",
     ) as () => void;
     return {
       lines,

@@ -5,9 +5,9 @@ import {
   MessagesSquare,
   Settings2,
   Sparkles,
-  PanelLeft,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const items = [
   ["pages", "Pages", FileText, "1"],
@@ -36,6 +36,7 @@ export function ignoreEditorShortcut(event: KeyboardEvent) {
     )
   );
 }
+/** What the left panel shows. The one that is open closes it when pressed. */
 export function EditorPanelRail({
   active,
   enabled,
@@ -80,7 +81,7 @@ export function EditorPanelRail({
   return (
     <nav
       aria-label="Editor panels"
-      className="flex w-12 shrink-0 flex-col items-center gap-2 border-r bg-component py-2 max-md:hidden"
+      className="flex w-12 shrink-0 flex-col items-center gap-3 border-r bg-component py-2 max-md:hidden"
       onKeyDown={(e) => {
         if (
           !["ArrowUp", "ArrowDown"].includes(e.key) ||
@@ -97,26 +98,24 @@ export function EditorPanelRail({
         ]?.focus();
       }}
     >
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label={expanded ? "Collapse left panel" : "Expand left panel"}
-        aria-expanded={expanded}
-        title="Toggle panel (Ctrl/Cmd+B)"
-        onClick={onToggle}
-      >
-        <PanelLeft />
-      </Button>
       {items.map(([id, name, Icon, key]) => (
         <Button
           type="button"
           key={id}
-          variant={expanded && active === id ? "secondary" : "ghost"}
+          variant={expanded && active === id ? "toolbarActive" : "ghost"}
           size="icon"
-          title={name + " (Alt+" + key.toUpperCase() + ")"}
+          title={
+            expanded && active === id
+              ? `Close ${name} (Ctrl/Cmd+B)`
+              : `${name} (Alt+${key.toUpperCase()})`
+          }
           aria-label={name}
           aria-pressed={expanded && active === id}
-          className={id === "settings" ? "mt-auto" : undefined}
+          className={cn(
+            !(expanded && active === id) &&
+              "text-muted-foreground hover:text-foreground",
+            id === "settings" && "mt-auto",
+          )}
           onClick={() =>
             active === id && expanded ? onToggle() : onSelect(id)
           }

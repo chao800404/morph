@@ -1,3 +1,5 @@
+import { isEmptyTextElement } from "./preview-empty-text-layout";
+
 /**
  * Where in the Theme's source a component that is not the Theme's own drew an
  * element.
@@ -198,3 +200,139 @@ const shownText = (text: string) =>
     .replace(/[ \t\r\n\f]+/g, " ")
     .trim()
     .slice(0, 2000);
+
+/** One place inside the selected element that shows content. */
+export type ElementContent = Readonly<{
+  /** `file:line:column`, and the version of the file it belongs to. */
+  at: string;
+  version?: string;
+  tag: string;
+  /** Its own text as the page shows it. */
+  text: string;
+  /** What drew it (`elementRenderPath`). */
+  path: readonly string[];
+  /** Which card, link or button it is in, when it is in one. */
+  group: number | null;
+  /** It is there for a text and says none: one may have been taken away. */
+  empty?: true;
+  /** A picture or a film that cannot be seen on the page at the moment. */
+  hidden?: true;
+  selected?: true;
+}>;
+
+/** Of any tag when React was given an empty string to draw. */
+const isEmptyText = (element: Element): boolean =>
+  isEmptyTextElement(element) ||
+  (element.childNodes.length === 0 &&
+    (fiberOf(element)?.memoizedProps as { children?: unknown } | undefined)
+      ?.children === "");
+
+const isUnseen = (element: Element): boolean => {
+  const view = element.ownerDocument.defaultView;
+  if (!view) return false;
+  if (view.getComputedStyle(element).visibility === "hidden") return true;
+  for (let at: Element | null = element; at; at = at.parentElement) {
+    const { display, opacity } = view.getComputedStyle(at);
+    if (display === "none" || (opacity !== "" && Number(opacity) === 0)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const MAX_CONTENTS = 120;
+const SECTION = "[data-storefront-section-id],[data-morph-section]";
+const MEDIA = /^(?:img|video|source|iframe)$/;
+const fileAt = (element: Element) =>
+  element.getAttribute(LOCATION)?.replace(/:\d+:\d+$/, "") ?? null;
+
+/**
+ * The texts, links and pictures inside an element, in the page's order. For
+ * one that holds nothing further, those of the component it is written in,
+ * itself among them: the editor shows it with what stands around it.
+ */
+export function elementContents(selected: Element): ElementContent[] {
+  const section = selected.closest(SECTION);
+  const read = (root: Element): readonly (readonly [Element, string])[] =>
+    [root, ...root.querySelectorAll(`[${LOCATION}]`)].flatMap((element) => {
+      if (
+        !element.hasAttribute(LOCATION) ||
+        element.closest(SECTION) !== section ||
+        element.parentElement?.closest("svg")
+      ) {
+        return [];
+      }
+      const text = elementOwnText(element);
+      const media = MEDIA.test(element.localName);
+      const empty = isEmptyText(element);
+      if (!text && !media && !empty && element.localName !== "a") return [];
+      // Decoration says nothing to a reader; a picture may still be changed.
+      // Letters are read on the page even when hidden from a screen reader:
+      // a title drawn letter by letter is.
+      const hidden =
+        media || empty || /[\p{L}\p{N}]/u.test(text)
+          ? null
+          : element.closest('[aria-hidden="true"]');
+      return hidden && !hidden.contains(selected) && root.contains(hidden)
+        ? []
+        : [[element, text] as const];
+    });
+
+  let root = selected;
+  let found = read(root);
+  if (!found.some(([element]) => element !== selected)) {
+    const file = fileAt(selected);
+    for (
+      let above = selected.parentElement;
+      file && above && above.closest(SECTION) === section;
+      above = above.parentElement
+    ) {
+      const from = fileAt(above);
+      if (from === file) root = above;
+      else if (from) break;
+    }
+    if (root !== selected) found = read(root);
+  }
+
+  const groups: Element[] = [];
+  const groupOf = (element: Element): number | null => {
+    let group: Element | null = null;
+    for (
+      let above: Element | null = element;
+      above && above !== root;
+      above = above.parentElement
+    ) {
+      if (
+        /^(?:a|button|li|article)$/.test(above.localName) ||
+        // The pieces of a heading, not a heading that is one text.
+        (above !== element && /^h[1-6]$/.test(above.localName))
+      ) {
+        group = above;
+      }
+    }
+    if (!group) return null;
+    if (!groups.includes(group)) groups.push(group);
+    return groups.indexOf(group);
+  };
+  const at = found.findIndex(([element]) => element === selected);
+  const from = Math.max(
+    0,
+    Math.min(at - MAX_CONTENTS / 2, found.length - MAX_CONTENTS),
+  );
+  return found.slice(from, from + MAX_CONTENTS).map(([element, text]) => {
+    const version = element.getAttribute(`${LOCATION}-v`);
+    return {
+      at: element.getAttribute(LOCATION)!,
+      ...(version ? { version } : {}),
+      tag: element.localName,
+      text,
+      path: elementRenderPath(element),
+      group: groupOf(element),
+      ...(isEmptyText(element) ? { empty: true as const } : {}),
+      ...(/^(?:img|video)$/.test(element.localName) && isUnseen(element)
+        ? { hidden: true as const }
+        : {}),
+      ...(element === selected ? { selected: true as const } : {}),
+    };
+  });
+}

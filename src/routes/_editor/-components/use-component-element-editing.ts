@@ -17,6 +17,7 @@ import {
   useComponentFieldEditing,
 } from "./use-component-field-editing";
 import { useComputedTextEditing } from "./use-computed-text-editing";
+import { useSelectionContents } from "./use-selection-contents";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
@@ -80,7 +81,7 @@ export function useComponentElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const renderPath = selection?.renderPath;
-  const contents = useMemo(
+  const sources = useMemo(
     () => new Map(files.map((file) => [file.path, file.content])),
     [files],
   );
@@ -89,21 +90,21 @@ export function useComponentElementEditing(input: {
     return componentComputedTexts({
       path,
       key,
-      read: (from) => contents.get(from),
+      read: (from) => sources.get(from),
       renderPath: renderPath ?? [],
       shown,
     });
-  }, [contents, key, path, renderPath, shown, source]);
+  }, [key, path, renderPath, shown, source, sources]);
   const levels = useMemo(
     () =>
       path
         ? componentLevels({
-            read: (from) => contents.get(from),
+            read: (from) => sources.get(from),
             renderPath: renderPath ?? [],
             origins: originsOf(computed),
           })
         : [],
-    [computed, contents, path, renderPath],
+    [computed, path, renderPath, sources],
   );
   const { readSource } = input;
   const components = useComponentFieldEditing({
@@ -125,7 +126,7 @@ export function useComponentElementEditing(input: {
             ),
           })
         : null,
-    drawn: (from) => contents.get(from),
+    drawn: (from) => sources.get(from),
     readSource,
     commit: input.commit,
     onEditComputed,
@@ -160,7 +161,7 @@ export function useComponentElementEditing(input: {
             ? "Delete"
             : edit.type === "move"
               ? "Move"
-              : edit.type === "text"
+              : edit.type === "text" || edit.type === "content"
                 ? "Text ·"
                 : `${edit.name} ·`
         } <${tag}>`,
@@ -176,6 +177,14 @@ export function useComponentElementEditing(input: {
     const [line, column] = key.split(":").map(Number);
     inputRef.current.onOpenInCode(path, line!, column!);
   }, [key, path]);
+
+  const contents = useSelectionContents({
+    contents: place ? selection?.contents : undefined,
+    files,
+    readSource,
+    commit: input.commit,
+    onOpenInCode: input.onOpenInCode,
+  });
 
   return useMemo(() => {
     if (!path || !key || !selection) return null;
@@ -195,11 +204,13 @@ export function useComponentElementEditing(input: {
       onEditComputed,
       onOpenComputed,
       components,
+      contents,
       onOpenInCode,
     };
   }, [
     components,
     computed,
+    contents,
     elements,
     key,
     onEdit,

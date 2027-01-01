@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   THEME_DEPS_INTEGRITY_MISMATCH,
   THEME_DEPS_NOT_INSTALLED,
@@ -202,5 +202,59 @@ describe("the notice", () => {
     expect((button() as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button());
     expect(onBuild).not.toHaveBeenCalled();
+  });
+
+  describe("while the packages are installed without a build", () => {
+    const show = (states: string[], key: string) => {
+      const onCheck = vi.fn(async (_key?: string) => ({
+        state: (states.length > 1 ? states.shift() : states[0]) as "ready",
+        installKey: key,
+      }));
+      const onRestart = vi.fn();
+      const view = () =>
+        render(
+          <PreviewPackagesNotInstalledNotice
+            building={false}
+            onCheck={onCheck}
+            onBuild={async () => "succeeded"}
+            onRestart={onRestart}
+          />,
+        );
+      return { onCheck, onRestart, view, ...view() };
+    };
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("says so, asks for nothing, and starts the preview when they are there", async () => {
+      const { onCheck, onRestart } = show(["installing", "installing", "ready"], "k1");
+      await pass(0);
+      expect(screen.getByRole("status").textContent).toContain("Installing your site");
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(onRestart).not.toHaveBeenCalled();
+      await pass(8_000);
+      expect(onRestart).toHaveBeenCalledTimes(1);
+      // Later questions name the set, so no source is read again.
+      expect(onCheck.mock.calls.map(([key]) => key)).toEqual([undefined, "k1", "k1"]);
+      await pass(60_000);
+      expect(onRestart).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers the button when nobody is installing them", async () => {
+      show(["installing", "missing"], "k2");
+      await pass(4_000);
+      expect(button().textContent).toContain("Install packages and start preview");
+    });
+
+    it("does not start a preview over and over for a set it already started for", async () => {
+      const first = show(["ready"], "k3");
+      await pass(0);
+      expect(first.onRestart).toHaveBeenCalledTimes(1);
+      first.unmount();
+      first.view();
+      await pass(0);
+      expect(first.onRestart).toHaveBeenCalledTimes(1);
+      expect(button().textContent).toContain("Install packages");
+    });
   });
 });

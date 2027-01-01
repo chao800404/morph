@@ -22,11 +22,16 @@ import {
   type ComputedText,
   type PlacedLiteral,
 } from "@/lib/storefront/ast/text-origin";
+import {
+  isDateTimeValue,
+  isDateValue,
+} from "@/lib/storefront/theme-content-values";
 import { sanitizeThemeLinkHref } from "@/lib/storefront/theme-link";
 import { isSafeThemeMediaUrl } from "@/lib/storefront/theme-media";
 
 export type ComponentFieldEdit =
   | Readonly<{ type: "value"; value: string }>
+  | Readonly<{ type: "literal"; value: number | boolean }>
   /** Another picture of the Theme's own files, by its path. */
   | Readonly<{ type: "picture"; path: string }>
   | SourceListEdit;
@@ -83,9 +88,11 @@ const placeOf = (
     ? field.text.origin
     : field.kind === "picture"
       ? field.picture
-      : field.kind === "list"
-        ? field.list
-        : null;
+      : "literal" in field
+        ? field.literal
+        : field.kind === "list"
+          ? field.list
+          : null;
 
 /**
  * Whether the field the newest source has is the one that was shown: the same
@@ -207,12 +214,21 @@ function write(held: Held, field: ComponentField, edit: ComponentFieldEdit) {
     if (!("text" in field) || !field.text.origin) return;
     const { origin } = field.text;
     const value = field.kind === "text" ? edit.value : edit.value.trim();
-    if (value.trim() === "") {
-      toast.info("Remove this value in Code.");
+    const isCleared = field.kind === "text" && value.trim() === "";
+    if (value.trim() === "" && !isCleared) {
+      toast.info("This value cannot be empty, so it was not changed.");
+      return;
+    }
+    if (
+      (field.kind === "date" && !isDateValue(value)) ||
+      (field.kind === "datetime" && !isDateTimeValue(value)) ||
+      (field.kind === "select" && !field.options.includes(value))
+    ) {
+      toast.warning("This value cannot be used here.");
       return;
     }
     // Whatever the prop is called, the component may link to it.
-    if (field.kind !== "image" && !sanitizeThemeLinkHref(value)) {
+    if (!isCleared && field.kind !== "image" && !sanitizeThemeLinkHref(value)) {
       toast.warning("This address cannot be used as a link.");
       return;
     }
@@ -251,11 +267,20 @@ function write(held: Held, field: ComponentField, edit: ComponentFieldEdit) {
       ? field.list?.path
       : field.kind === "picture"
         ? field.picture.path
-        : undefined;
+        : "literal" in field
+          ? field.literal.path
+          : undefined;
   const before = path === undefined ? undefined : held.readSource(path);
   if (path === undefined || before === undefined) return;
   let after: string | null = null;
-  if (edit.type === "picture") {
+  if (edit.type === "literal") {
+    if (!("literal" in field) || typeof edit.value !== field.kind) return;
+    const { start, end, value } = field.literal;
+    after =
+      before.slice(start, end) === value
+        ? before.slice(0, start) + String(edit.value) + before.slice(end)
+        : null;
+  } else if (edit.type === "picture") {
     if (field.kind !== "picture") return;
     const { start, end, specifier } = field.picture;
     const quote = before[start]!;
@@ -284,7 +309,7 @@ function write(held: Held, field: ComponentField, edit: ComponentFieldEdit) {
     path,
     before,
     after,
-    label: `${{ picture: "Image", add: "Add", remove: "Remove", move: "Move" }[edit.type]} · ${field.label}`,
+    label: `${{ literal: "Edit", picture: "Image", add: "Add", remove: "Remove", move: "Move" }[edit.type]} · ${field.label}`,
     shown: false,
   });
 }

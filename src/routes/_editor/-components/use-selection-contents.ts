@@ -1,0 +1,280 @@
+import { useCallback, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import {
+  editAstroElement,
+  findAstroElement,
+  type AstroElement,
+  type AstroElementEdit,
+} from "@/lib/storefront/ast/astro-element-source";
+import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
+import {
+  astroComputedTexts,
+  componentComputedTexts,
+  type ComponentUses,
+  type ComputedText,
+  type ModuleCache,
+} from "@/lib/storefront/ast/text-origin";
+import type { ElementContent } from "@/lib/storefront/editor/component-uses";
+import type { EditorContentEntry } from "./editor-astro-element-fields";
+import { commitComputedText } from "./use-computed-text-editing";
+
+type SourceFile = Readonly<{ path: string; content: string }>;
+
+type Commit = (edit: {
+  path: string;
+  before: string;
+  after: string;
+  label: string;
+  shown: boolean;
+}) => unknown;
+
+/** What the server read of a page's `.astro` files. */
+export type AstroContents = Readonly<{
+  /** Where the frame's place is in the current source; null while unknown. */
+  keyOf: (content: ElementContent) => string | null;
+  elementsOf: (path: string) => readonly AstroElement[] | null;
+  uses: ComponentUses | undefined;
+  onEdit: (
+    path: string,
+    key: string,
+    shown: AstroElement,
+    edit: AstroElementEdit,
+  ) => void;
+}>;
+
+const MAX_EDITS = 50;
+
+const placeOf = (at: string) => {
+  const match = /^(.+):(\d+:\d+)$/.exec(at);
+  return match ? { path: match[1]!, key: match[2]! } : null;
+};
+
+/** Whether what an edit would replace is what its field showed. */
+export function isSameElement(
+  shown: AstroElement,
+  now: AstroElement | null | undefined,
+  edit: AstroElementEdit,
+): boolean {
+  if (!now || now.tag !== shown.tag) return false;
+  if (edit.type === "text") {
+    return now.texts[edit.index]?.value === shown.texts[edit.index]?.value;
+  }
+  if (edit.type === "content") return now.rich?.value === shown.rich?.value;
+  if (edit.type !== "attribute") return true;
+  const [one, other] = [shown.attributes[edit.name], now.attributes[edit.name]];
+  return (
+    one.state === other.state &&
+    (one.state !== "literal" ||
+      other.state !== "literal" ||
+      one.value === other.value)
+  );
+}
+
+/**
+ * Every text, link and picture inside the selection, or around it in its
+ * component, as fields. The preview says which there are and what each shows;
+ * the source, read here, says what can be changed and where it is written.
+ */
+export function useSelectionContents(input: {
+  contents: readonly ElementContent[] | undefined;
+  files: readonly SourceFile[];
+  readSource: (path: string) => string | undefined;
+  commit: Commit;
+  onOpenInCode: (path: string, line: number, column: number) => void;
+  astro?: AstroContents;
+}): readonly EditorContentEntry[] {
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const { contents, files, astro } = input;
+  // Until the canvas shows an edit it says the text from before; `source` is
+  // the file as it was then, which an Undo brings back.
+  const [edits, setEdits] = useState<
+    readonly Readonly<{
+      id: string;
+      before: string;
+      after: string;
+      path: string;
+      source: string;
+    }>[]
+  >([]);
+
+  const onEditComputed = useCallback(
+    (id: string, shown: string, text: ComputedText, value: string) => {
+      const written = commitComputedText(text, value, inputRef.current);
+      if (!written) return;
+      setEdits((current) =>
+        [
+          ...current.filter((edit) => edit.id !== id),
+          {
+            id,
+            before: shown,
+            after: shown.replace(text.origin!.value, () => value),
+            path: text.origin!.path,
+            source: written.before,
+          },
+        ].slice(-MAX_EDITS),
+      );
+    },
+    [],
+  );
+
+  const onEditComponent = useCallback(
+    (
+      path: string,
+      key: string,
+      shown: AstroElement,
+      edit: AstroElementEdit,
+    ) => {
+      const before = inputRef.current.readSource(path);
+      const held = before === undefined ? null : readComponentElements(before);
+      const now = held && findAstroElement(held, key);
+      const result =
+        held && isSameElement(shown, now, edit)
+          ? editAstroElement(before!, held, key, edit)
+          : null;
+      if (!result?.ok) {
+        toast.warning("This content has changed. Select it again.");
+        return;
+      }
+      if (result.source === before) return;
+      inputRef.current.commit({
+        path,
+        before: before!,
+        after: result.source,
+        label: `${edit.type === "attribute" ? edit.name : "Text"} · <${shown.tag}>`,
+        shown: false,
+      });
+    },
+    [],
+  );
+
+  const lastRef = useRef<{
+    of: string;
+    entries: readonly EditorContentEntry[];
+  } | null>(null);
+  return useMemo(() => {
+    if (!contents?.length) return [];
+    const sources = new Map(files.map((file) => [file.path, file.content]));
+    const read = (path: string) => sources.get(path);
+    const modules: ModuleCache = new Map();
+    const components = new Map<string, readonly AstroElement[] | null>();
+    const seen = new Map<string, number>();
+    const offered = new Set<string>();
+    const entries: EditorContentEntry[] = [];
+    const of = contents.find(({ selected }) => selected)?.at ?? contents[0]!.at;
+    for (const content of contents) {
+      const nth = seen.get(content.at) ?? 0;
+      seen.set(content.at, nth + 1);
+      const id = `${content.at}#${nth}`;
+      const place = placeOf(content.at);
+      if (!place) continue;
+      const { path } = place;
+      const isAstro = path.endsWith(".astro");
+      let key: string | null = place.key;
+      let elements: readonly AstroElement[] | null;
+      if (isAstro) {
+        key = astro?.keyOf(content) ?? null;
+        elements = astro?.elementsOf(path) ?? null;
+        // The file is read again after an edit: what was shown stays.
+        if (key === null || elements === null) {
+          if (lastRef.current?.of === of) return lastRef.current.entries;
+          continue;
+        }
+      } else {
+        if (!components.has(path)) {
+          const source = read(path);
+          components.set(
+            path,
+            source === undefined ? null : readComponentElements(source),
+          );
+        }
+        elements = components.get(path) ?? null;
+      }
+      const element = findAstroElement(elements ?? [], key);
+      if (
+        !element ||
+        // A plain tag is what the page shows; a component draws another.
+        (/^[a-z][\w-]*$/.test(element.tag) && element.tag !== content.tag)
+      ) {
+        continue;
+      }
+      const edited = edits.find((edit) => edit.id === id);
+      const shown =
+        edited &&
+        (content.text === edited.before || content.text === edited.after)
+          ? inputRef.current.readSource(edited.path) === edited.source
+            ? edited.before
+            : edited.after
+          : content.text;
+      const computed = (
+        isAstro
+          ? astroComputedTexts({
+              path,
+              expressions: element.expressions ?? [],
+              read,
+              uses: astro?.uses,
+              shown,
+              modules,
+            })
+          : componentComputedTexts({
+              path,
+              key,
+              read,
+              renderPath: content.path,
+              shown,
+              modules,
+            })
+      ).filter(({ origin }) => {
+        // One literal shown in several places is one field.
+        if (!origin) return true;
+        const literal = `${origin.path}:${origin.start}`;
+        if (offered.has(literal) && !content.selected) return false;
+        offered.add(literal);
+        return true;
+      });
+      const own = `${path}:${key}`;
+      const repeats = offered.has(own) && !content.selected;
+      offered.add(own);
+      const elementKey = key;
+      entries.push({
+        id,
+        selected: content.selected === true,
+        group: content.group,
+        ...(content.empty ? { empty: true as const } : {}),
+        ...(content.hidden ? { hidden: true as const } : {}),
+        filePath: path,
+        element: repeats
+          ? {
+              ...element,
+              texts: [],
+              rich: undefined,
+              attributes: NOTHING_OF(element),
+            }
+          : element,
+        computed,
+        onEdit: (edit) =>
+          isAstro
+            ? inputRef.current.astro?.onEdit(path, elementKey, element, edit)
+            : onEditComponent(path, elementKey, element, edit),
+        onEditComputed: (text, value) => onEditComputed(id, shown, text, value),
+        onOpenComputed: (text) =>
+          text.origin
+            ? inputRef.current.onOpenInCode(
+                text.origin.path,
+                text.origin.line,
+                1,
+              )
+            : inputRef.current.onOpenInCode(path, text.line, text.column),
+      });
+    }
+    lastRef.current = { of, entries };
+    return entries;
+  }, [astro, contents, edits, files, onEditComponent, onEditComputed]);
+}
+
+/** A row's literals are its list's: they are offered with the first row. */
+const NOTHING_OF = (element: AstroElement): AstroElement["attributes"] =>
+  Object.fromEntries(
+    Object.keys(element.attributes).map((name) => [name, { state: "absent" }]),
+  ) as unknown as AstroElement["attributes"];

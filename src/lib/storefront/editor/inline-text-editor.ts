@@ -40,11 +40,47 @@ export type InlineTextCommit = Readonly<{
   originalValue: string;
 }>;
 
+/** The one text an element holds beside pictures; null when it is not one. */
+export function soleTextOf(element: HTMLElement): Text | null {
+  if (UNTYPEABLE_TAGS.has(element.tagName)) return null;
+  let sole: Text | null = null;
+  for (const node of Array.from(element.childNodes)) {
+    if (!node.textContent?.trim() || node.nodeType === 8) continue;
+    if (node.nodeType !== 3 || sole) return null;
+    sole = node as Text;
+  }
+  return sole;
+}
+
+const UNTYPEABLE_TAGS = new Set([
+  "HTML",
+  "BODY",
+  "INPUT",
+  "TEXTAREA",
+  "SELECT",
+  "OPTION",
+  "SCRIPT",
+  "STYLE",
+  "IFRAME",
+]);
+
 export type InlineTextEditor = Readonly<{
   /** Returns false when this element is not something that can be typed into. */
   begin(
     target: InlineEditTarget,
     options: { selectionEnabled: boolean },
+  ): boolean;
+  /**
+   * Types over a text the Theme's source holds, once the editor has found
+   * where it is written. False when the page no longer shows `text`.
+   * `onText` is given what was typed, also when a render took the element
+   * away: the text belongs to the source, not to that rendering. The page
+   * keeps showing it; the function returned to `onText` puts it back.
+   */
+  beginSourceText(
+    element: HTMLElement,
+    text: string,
+    onText: (value: string, restore: () => void) => void,
   ): boolean;
   finish(commit: boolean): void;
   /** The element being edited, so a caller can leave its own handling alone. */
@@ -99,6 +135,10 @@ export function createInlineTextEditor({
     previousSpellcheck: string | null;
     isComposing: boolean;
     abortController: AbortController;
+    source: {
+      node: Text;
+      onText: (value: string, restore: () => void) => void;
+    } | null;
   } | null = null;
 
   /**
@@ -146,6 +186,10 @@ export function createInlineTextEditor({
     // framework's: putting the old nodes back would hide it, and what was
     // typed belongs to a rendering that no longer exists. Nothing is saved.
     if (!edit.element.isConnected) {
+      const typed = editableElementText(edit.element).trim();
+      if (edit.source && typed && typed !== edit.originalValue.trim()) {
+        edit.source.onText(typed, () => {});
+      }
       onLayoutChanged();
       onEditingChange?.(false);
       return;
@@ -180,6 +224,20 @@ export function createInlineTextEditor({
       edit.element.setAttribute("spellcheck", edit.previousSpellcheck);
     }
 
+    if (edit.source && commit) {
+      const { node, onText } = edit.source;
+      const typed = value.trim();
+      const before = node.data;
+      if (typed !== edit.originalValue.trim()) {
+        // Its own node, so the framework still owns it and draws over it.
+        const after = before.replace(before.trim(), () => typed);
+        node.data = after;
+        onText(typed, () => {
+          if (node.data === after) node.data = before;
+          onLayoutChanged();
+        });
+      }
+    }
     onLayoutChanged();
     if (
       commit &&
@@ -213,6 +271,11 @@ export function createInlineTextEditor({
   };
 
   const normalizeEditableElement = (element: HTMLElement) => {
+    // An icon beside the text stays while it is typed.
+    if (inlineTextEdit?.originalChildren.some((node) => node.nodeType === 1)) {
+      onLayoutChanged();
+      return;
+    }
     const raw = plainText(element);
     const value = normalizeInlineTextEditValue(raw);
     // The persisted contract is text, never the markup a browser invents
@@ -268,6 +331,37 @@ export function createInlineTextEditor({
       return false;
     }
 
+    open(item, null);
+    return true;
+  };
+
+  const beginSourceText: InlineTextEditor["beginSourceText"] = (
+    element,
+    text,
+    onText,
+  ) => {
+    const node = element.isConnected ? soleTextOf(element) : null;
+    if (!node || node.data.trim() !== text) return false;
+    if (inlineTextEdit?.element === element) return true;
+    open(
+      {
+        element,
+        kind: "text",
+        section: null,
+        sectionId: null,
+        fieldKey: null,
+        fieldPath: null,
+        descendantFields: [],
+      },
+      { node, onText },
+    );
+    return true;
+  };
+
+  const open = (
+    item: InlineEditTarget,
+    source: NonNullable<typeof inlineTextEdit>["source"],
+  ) => {
     finish(false);
     const element = item.element;
     const originalValue = editableElementText(element);
@@ -287,6 +381,7 @@ export function createInlineTextEditor({
       previousSpellcheck: element.getAttribute("spellcheck"),
       isComposing: false,
       abortController,
+      source,
     };
 
     element.setAttribute("data-storefront-editor-inline-editing", "true");
@@ -313,9 +408,25 @@ export function createInlineTextEditor({
       { signal: abortController.signal },
     );
     for (const eventName of ["pointerdown", "click", "dblclick"] as const) {
-      element.addEventListener(eventName, (event) => event.stopPropagation(), {
-        signal: abortController.signal,
-      });
+      element.addEventListener(
+        eventName,
+        (event) => {
+          event.stopPropagation();
+          // A link around or under the text is not followed.
+          if (eventName === "click") event.preventDefault();
+        },
+        { signal: abortController.signal },
+      );
+    }
+    // A button takes the space bar for a press.
+    if (element.closest("button")) {
+      element.addEventListener(
+        "keyup",
+        (event) => {
+          if (event.key === " ") event.preventDefault();
+        },
+        { signal: abortController.signal },
+      );
     }
     element.addEventListener(
       "keydown",
@@ -334,6 +445,16 @@ export function createInlineTextEditor({
         ) {
           event.preventDefault();
           finish(true);
+          return;
+        }
+        if (
+          event.key === " " &&
+          !event.isComposing &&
+          element.closest("button")
+        ) {
+          event.preventDefault();
+          insertPlainTextAtSelection(" ");
+          onLayoutChanged();
         }
       },
       { capture: true, signal: abortController.signal },
@@ -381,15 +502,15 @@ export function createInlineTextEditor({
     element.focus({ preventScroll: true });
     const selection = window.getSelection();
     const range = document.createRange();
-    range.selectNodeContents(element);
+    range.selectNodeContents(source?.node ?? element);
     selection?.removeAllRanges();
     selection?.addRange(range);
     onLayoutChanged();
     onEditingChange?.(true);
-    return true;
   };
   return {
     begin,
+    beginSourceText,
     finish,
     editingElement: () => inlineTextEdit?.element ?? null,
     isComposing: () => inlineTextEdit?.isComposing ?? false,

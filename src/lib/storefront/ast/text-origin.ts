@@ -127,6 +127,9 @@ export type Module = Readonly<{
 }>;
 
 /** The uses and rows above an element, inside out: `src/a.tsx:3:5@0`. */
+/** The parsed sources, by path. */
+export type ModuleCache = Map<string, Module | null>;
+
 export type RenderPath = readonly string[];
 
 export type Value = Readonly<{ branches?: readonly string[] }> & Known;
@@ -234,13 +237,14 @@ const PICTURE = /\.(?:avif|gif|jpe?g|png|svg|webp)(?:\?[^/]*)?$/i;
 export const namesPicture = (address: string) => PICTURE.test(address);
 
 export class Resolver {
-  private readonly modules = new Map<string, Module | null>();
   private depth = 0;
 
   constructor(
     /** Null within one file: what it imports is answered as a reference. */
     private readonly read: ((path: string) => string | undefined) | null,
     private readonly uses: ComponentUses = new Map(),
+    /** Given to read many texts of the same sources without parsing again. */
+    private readonly modules: ModuleCache = new Map(),
   ) {}
 
   /** Some use gives a value that could not be read. */
@@ -1113,6 +1117,42 @@ export class Resolver {
     return found;
   }
 
+  /** The file a component is written in, and its name there. */
+  componentSource(
+    from: string,
+    specifier: string,
+    name: string,
+    hops = 0,
+  ): Readonly<{ path: string; source: string; name?: string }> | null {
+    if (!this.read || hops > 8) return null;
+    const path = resolveThemeImport(
+      from,
+      specifier,
+      (candidate) => this.read?.(candidate) !== undefined,
+      this.aliases,
+    );
+    if (!path) return null;
+    if (path.endsWith(".astro")) {
+      const source = this.read(path);
+      return source !== undefined && name === "default"
+        ? { path, source }
+        : null;
+    }
+    const module = this.load(path);
+    const found = module && exportOf(module, name);
+    if (!module || !found) return null;
+    if (found.kind === "from") {
+      return this.componentSource(path, found.specifier, found.name, hops + 1);
+    }
+    return {
+      path,
+      source: module.source,
+      ...(name === "default"
+        ? {}
+        : { name: found.kind === "local" ? found.name : name }),
+    };
+  }
+
   /** The `.astro` file an import names, through a file that exports it on. */
   componentAt(
     from: string,
@@ -1577,6 +1617,16 @@ function shownLiteral<Literal extends PlacedLiteral>(
   partial = false,
 ): Literal | null {
   if (!literals || (partial && shown === null)) return null;
+  // Emptied, a text is still where it was written, to be filled again.
+  const empty = literals.filter(({ value }) => value === "");
+  const places = new Set(literals.map(({ path, start }) => `${path}:${start}`));
+  if (shown === "" ? empty.length > 0 : places.size === 1 && !partial) {
+    const at = new Map(empty.map((entry) => [`${entry.path}:${entry.start}`, entry]));
+    if (shown === "" || at.size === 1) {
+      return at.size === 1 ? [...at.values()][0]! : null;
+    }
+  }
+  if (shown === "") return null;
   const distinct = [
     ...new Map(
       literals
@@ -1626,11 +1676,11 @@ export function componentComputedTexts(input: {
   renderPath: RenderPath;
   /** The element's own text as the page shows it; null when not said. */
   shown: string | null;
+  /** Shared by the calls for one state of the sources. */
+  modules?: ModuleCache;
 }): ComputedText[] {
   const { path, read, renderPath, shown } = input;
-  // Nothing of its own is shown: what an expression says is an element.
-  if (shown === "") return [];
-  const resolver = new Resolver(read);
+  const resolver = new Resolver(read, undefined, input.modules);
   const module = resolver.load(path);
   const [line, column] = input.key.split(":").map(Number);
   const element =
@@ -1638,7 +1688,7 @@ export function componentComputedTexts(input: {
     elementStartingAt(module, offsetAt(module.source, line!, column!));
   if (!module || !element) return [];
   const texts = textExpressions(element as unknown as { children: unknown });
-  return [
+  const found = [
     ...texts.map((expression) =>
       described(
         module.source,
@@ -1664,6 +1714,8 @@ export function componentComputedTexts(input: {
       )
       .filter(({ origin }) => isShownProp(origin, shown)),
   ];
+  // Where nothing is shown, only what was emptied is a text.
+  return shown === "" ? found.filter(({ origin }) => origin) : found;
 }
 
 /** The computed texts of an `.astro` element, from what the server read. */
@@ -1674,13 +1726,13 @@ export function astroComputedTexts(input: {
   /** The uses of components in the files of the page. */
   uses?: ComponentUses;
   shown: string | null;
+  modules?: ModuleCache;
 }): ComputedText[] {
   const { path, expressions, read, uses, shown } = input;
-  if (shown === "") return [];
   const source = read(path);
   if (source === undefined) return [];
-  return expressions.flatMap((expression) => {
-    const resolver = new Resolver(read, uses);
+  const found = expressions.flatMap((expression) => {
+    const resolver = new Resolver(read, uses, input.modules);
     const literals = resolver.literals(
       resolver.fromReferences(expression.references, unparsed(path)),
     );
@@ -1689,6 +1741,7 @@ export function astroComputedTexts(input: {
       ? []
       : [described(source, expression, origin, read)];
   });
+  return shown === "" ? found.filter(({ origin }) => origin) : found;
 }
 
 /** `source` with the text a literal says replaced, in the way it is written. */
@@ -1701,7 +1754,8 @@ export function writeTextLiteral(
   const quote = written[0]!;
   const text =
     literal.kind === "jsx"
-      ? escapeAstroText(value)
+      ? // Nothing between the tags would give the component nothing.
+        escapeAstroText(value) || '{""}'
       : literal.kind === "attribute"
         ? `"${escapeAstroAttribute(value)}"`
         : literal.kind === "json"

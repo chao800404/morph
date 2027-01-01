@@ -24,9 +24,15 @@ export const readImportTarget = createServerFn({ method: "GET" })
     const { storefrontId, themeId } = data.data;
     const theme = await storefrontThemeDal.readFramework(storefrontId, themeId);
     if (!theme) return fail("The theme was not found");
+    const { nativeStartBuildEnabled } = await import(
+      "@/lib/storefront/service/theme-build-service.factory"
+    );
     return ok("Import target read", {
       framework: theme.framework,
       astroAvailable: astroThemesEnabled(
+        env as unknown as Record<string, unknown>,
+      ),
+      ownStartPackages: nativeStartBuildEnabled(
         env as unknown as Record<string, unknown>,
       ),
     });

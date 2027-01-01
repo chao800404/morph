@@ -45,7 +45,10 @@ describe("resolveThemeContentSlot", () => {
     expect(resolveThemeContentSlot(inherited, "hero")).toEqual({});
     expect(resolveThemeContentSlot({}, "constructor")).toEqual({});
     expect(
-      resolveThemeContentSlot({ constructor: { heading: "Own" } }, "constructor"),
+      resolveThemeContentSlot(
+        { constructor: { heading: "Own" } },
+        "constructor",
+      ),
     ).toEqual({ heading: "Own" });
   });
 
@@ -62,9 +65,9 @@ describe("resolveThemeContentSlot", () => {
   });
 
   it("ignores a stored value that is not an object", () => {
-    expect(
-      resolveThemeContentSlot({ hero: "oops" as never }, "hero"),
-    ).toEqual({});
+    expect(resolveThemeContentSlot({ hero: "oops" as never }, "hero")).toEqual(
+      {},
+    );
     expect(resolveThemeContentSlot({ hero: [] as never }, "hero")).toEqual({});
   });
 });

@@ -73,6 +73,21 @@ describe("the page picker with no source routes read", () => {
     });
   });
 
+  it("opens from the keyboard, and leaves text being composed alone", () => {
+    render(
+      <EditorPathNavigator
+        context={context}
+        search={search}
+        onSearchChange={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true, isComposing: true });
+    expect(screen.queryByPlaceholderText(/Search path/)).toBeNull();
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    expect(screen.getByPlaceholderText(/Search path/)).toBeTruthy();
+  });
+
   it("allows the route trigger to shrink inside narrow toolbars without shrinking the refresh button", () => {
     render(
       <EditorPathNavigator

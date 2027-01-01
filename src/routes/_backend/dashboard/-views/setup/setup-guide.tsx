@@ -1,11 +1,17 @@
 import { createSurface } from "@/components/dialog/create-surface";
+import { UploadFileRow } from "@/components/upload/upload-file-row";
 import { DialogFooterActions } from "@/components/dialog/dialog-footer-actions";
 import { RouteFullscreenSurface } from "@/components/dialog/route-fullscreen-surface";
 import { useCloseOnEscape } from "@/components/dialog/route-modal-close";
 import { FieldsRenderer } from "@/components/form/fields-renderer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  countriesByCurrency,
+  countryCurrency,
+} from "@/lib/region/country-currency";
 import { getCountryCatalog } from "@/lib/region/countries";
+import { suggestedTaxRate } from "@/lib/tax/suggested-tax-rate";
 import type { SiteFramework, SiteSource } from "@/lib/store-setup/store-setup";
 import { cn } from "@/lib/utils";
 import type { FormField, FormFieldValue } from "@/lib/validations/form";
@@ -16,11 +22,11 @@ import {
 import { currencyQueries } from "@queries/currency.queries";
 import { regionQueries } from "@queries/region.queries";
 import { storeSetupQueries } from "@queries/store-setup.queries";
+import { SetupTaxes, taxRateOf, type TaxDraft } from "./setup-taxes";
 import type { ImportedSource, SourceImportStatus } from "./setup-source-import";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import countryToCurrency from "country-to-currency";
 import { CheckCircle2, CircleDashed } from "lucide-react";
-import { lazy, Suspense, useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 // Only for a site that is imported: it brings the ZIP reader and the checks.
@@ -33,9 +39,13 @@ type Draft = {
   siteSource: SiteSource;
   siteFramework: SiteFramework;
   commerceEnabled: boolean;
-  /** Null once cleared; until touched, the country's, then the store's own. */
+  /** Where the store is. Not saved: it fills in the answers below. */
+  storeCountry: string | null;
+  /** Null once cleared; until touched, the store's own country's. */
   currencyCode?: string | null;
-  countryCode: string | null;
+  countryCodes: string[];
+  localCurrencies: boolean;
+  taxes: TaxDraft;
 };
 
 const SOURCES: { value: SiteSource; label: string; description: string }[] = [
@@ -62,31 +72,28 @@ const FRAMEWORKS: {
   value: SiteFramework;
   label: string;
   icon: SiteFramework;
-  description: string;
+  /** Shown below the tiles for the one that is chosen. */
+  about: string;
 }[] = [
   {
     value: "tanstack-start",
     label: "TanStack Start",
     icon: "tanstack-start",
-    description: "One React app: pages share the cart, sign-in and filters.",
+    about: "One React app: pages share the cart, sign-in and filters.",
   },
   {
     value: "astro",
     label: "Astro",
     icon: "astro",
-    description:
-      "Little JavaScript: only parts such as the cart run it. The template is not ready yet; your choice is saved.",
+    about:
+      "Pages send little JavaScript; only parts such as the cart run it. The Morph template for Astro is not ready yet, and your choice is saved.",
   },
 ];
 
-/** Empty for a place the list does not know. */
-const currencyOf = (iso2: string): string =>
-  Object.entries(countryToCurrency).find(
-    ([country]) => country === iso2.toUpperCase(),
-  )?.[1] ?? "";
-
-const first = (value: FormFieldValue | File[]) =>
-  Array.isArray(value) && typeof value[0] === "string" ? value[0] : null;
+const strings = (value: FormFieldValue | File[]) =>
+  Array.isArray(value)
+    ? value.filter((entry) => typeof entry === "string")
+    : [];
 
 /** The first questions, once, after the first administrator registers. */
 export default function SetupGuide() {
@@ -99,9 +106,16 @@ export default function SetupGuide() {
     siteSource: "template",
     siteFramework: "tanstack-start",
     commerceEnabled: true,
-    countryCode: null,
+    storeCountry: null,
+    countryCodes: [],
+    localCurrencies: false,
+    taxes: {},
   });
-  const [importStatus, setImportStatus] = useState<SourceImportStatus>("empty");
+  const [importStatus, setImportStatus] = useState<SourceImportStatus | null>(
+    null,
+  );
+  const upload = useRef<(() => Promise<boolean>) | null>(null);
+  const reading = importStatus?.state === "busy";
   const [imported, setImported] = useState<ImportedSource | null>(null);
   const store = useQuery(currencyQueries.store()).data;
   const available = useQuery(currencyQueries.available()).data;
@@ -114,9 +128,7 @@ export default function SetupGuide() {
     [],
   );
 
-  const local = draft.countryCode
-    ? currencyOf(draft.countryCode).toLowerCase()
-    : null;
+  const local = draft.storeCountry ? countryCurrency(draft.storeCountry) : null;
   const suggested =
     available?.success && available.data.some(({ code }) => code === local)
       ? local
@@ -126,9 +138,28 @@ export default function SetupGuide() {
         : null;
   const currencyCode =
     draft.currencyCode === undefined ? suggested : draft.currencyCode;
+  /** What the countries pay in at home, when it is not all the store's. */
+  const localCodes = currencyCode
+    ? [...countriesByCurrency(draft.countryCodes, currencyCode, true).keys()]
+    : [];
+  const foreign = localCodes.some((code) => code !== currencyCode);
+  /** A country taken out of the list keeps what was typed, and is not sent. */
+  const taxes = draft.countryCodes.flatMap((countryCode) => {
+    const typed = draft.taxes[countryCode];
+    return typed === undefined
+      ? []
+      : [
+          {
+            countryCode,
+            name: suggestedTaxRate(countryCode).name,
+            rate: taxRateOf(typed.rate),
+            includedInPrice: typed.includedInPrice,
+          },
+        ];
+  });
 
   const close = useCallback(() => {
-    if (pending || importStatus === "busy") return;
+    if (pending || reading) return;
     // Closed at once; the store only has to remember not to open it again.
     queryClient.setQueryData(storeSetupQueries.current().queryKey, (current) =>
       current?.success
@@ -140,19 +171,19 @@ export default function SetupGuide() {
         if (!result.success) toast.error(result.message);
       })
       .catch(() => toast.error("Could not save that you closed the guide"));
-  }, [pending, importStatus, queryClient]);
+  }, [pending, reading, queryClient]);
   useCloseOnEscape(close);
 
   const nameMissing = draft.name.trim() === "";
   const goTo = (next: 0 | 1) => {
+    if (pending || reading) return;
     if (next === 1 && nameMissing) {
       setShowIssues(true);
       return;
     }
     if (next === 1 && draft.siteSource === "import") {
-      if (importStatus === "busy") return;
-      if (importStatus === "ready") {
-        toast.error("Upload the files you chose, or remove them", {
+      if (importStatus?.state === "blocked") {
+        toast.error("Fix the files you chose, or remove them", {
           position: "top-center",
         });
         return;
@@ -168,13 +199,33 @@ export default function SetupGuide() {
       setStep(0);
       return;
     }
-    if (draft.commerceEnabled && (!currencyCode || !draft.countryCode)) {
+    const rated = taxes.flatMap(({ rate, ...tax }) =>
+      rate === null ? [] : [{ ...tax, rate }],
+    );
+    if (
+      draft.commerceEnabled &&
+      (!draft.storeCountry ||
+        !currencyCode ||
+        draft.countryCodes.length === 0 ||
+        rated.length < taxes.length)
+    ) {
       setShowIssues(true);
       return;
     }
     setPending(true);
     try {
       const { name, siteSource, siteFramework } = draft;
+      // First, while the guide is still open to say what went wrong. Once
+      // uploaded, another try only saves the answers.
+      if (siteSource === "import" && importStatus?.state === "ready") {
+        if (!(await upload.current?.())) {
+          toast.error("Your site could not be uploaded", {
+            position: "top-center",
+          });
+          setStep(0);
+          return;
+        }
+      }
       const result = await finishStoreSetup({
         data: draft.commerceEnabled
           ? {
@@ -183,7 +234,9 @@ export default function SetupGuide() {
               siteFramework,
               commerceEnabled: true,
               currencyCode,
-              countryCode: draft.countryCode,
+              countryCodes: draft.countryCodes,
+              localCurrencies: foreign && draft.localCurrencies,
+              taxes: rated,
             }
           : { name, siteSource, siteFramework, commerceEnabled: false },
       });
@@ -225,10 +278,28 @@ export default function SetupGuide() {
         return { ...current, commerceEnabled: value };
       }
       if (name === "currencyCode") {
-        return { ...current, currencyCode: first(value) };
+        return { ...current, currencyCode: strings(value)[0] ?? null };
       }
-      if (name === "countryCode") {
-        return { ...current, countryCode: first(value) };
+      if (name === "storeCountry") {
+        const storeCountry = strings(value)[0] ?? null;
+        // It sells at home; a corrected home takes the place of the last one.
+        const sold = new Set(current.countryCodes);
+        if (current.storeCountry) sold.delete(current.storeCountry);
+        if (storeCountry) sold.add(storeCountry);
+        return {
+          ...current,
+          storeCountry,
+          currencyCode: undefined,
+          countryCodes: countries
+            .map(({ id }) => id)
+            .filter((code) => sold.has(code)),
+        };
+      }
+      if (name === "countryCodes") {
+        return { ...current, countryCodes: strings(value) };
+      }
+      if (name === "localCurrencies" && typeof value === "boolean") {
+        return { ...current, localCurrencies: value };
       }
       return current;
     });
@@ -263,9 +334,13 @@ export default function SetupGuide() {
           {
             type: "tip",
             name: "siteFrameworkTip",
-            label: "Good to know",
-            description:
-              "Both can run a shop or a content site. The site's code is written in the one you choose, so it is hard to change later.",
+            label: FRAMEWORKS.find(
+              (entry) => entry.value === draft.siteFramework,
+            )?.label,
+            description: `${
+              FRAMEWORKS.find((entry) => entry.value === draft.siteFramework)
+                ?.about
+            } Both can run a shop or a content site. It is hard to change later.`,
           },
         ] satisfies FormField[])
       : []),
@@ -283,22 +358,39 @@ export default function SetupGuide() {
       ? ([
           {
             type: "option-values",
-            name: "countryCode",
-            label: "Country you sell to",
+            name: "storeCountry",
+            label: "Store location",
             description:
-              "Saved as your first Region. Add more in Settings > Regions.",
+              "The country your business is in. It sets the currency and the first country you sell to.",
             choices: countries,
             maxSelected: 1,
             searchPlaceholder: "Search countries",
-            value: draft.countryCode ? [draft.countryCode] : [],
+            value: draft.storeCountry ? [draft.storeCountry] : [],
             error:
-              showIssues && !draft.countryCode ? "Choose a country" : undefined,
+              showIssues && !draft.storeCountry
+                ? "Choose where your store is"
+                : undefined,
+          },
+          {
+            type: "option-values",
+            name: "countryCodes",
+            label: "Countries you sell to",
+            description:
+              "Saved as your Regions. Change them in Settings > Regions.",
+            choices: countries,
+            searchPlaceholder: "Search countries",
+            value: draft.countryCodes,
+            error:
+              showIssues && draft.countryCodes.length === 0
+                ? "Choose a country"
+                : undefined,
           },
           {
             type: "option-values",
             name: "currencyCode",
-            label: "Currency",
-            description: "Follows the country. Choose another if you need to.",
+            label: "Store currency",
+            description:
+              "Your main currency. It follows your store location, and comes first when you set prices and create orders.",
             choices: available?.success
               ? available.data.map((currency) => ({
                   id: currency.code,
@@ -311,6 +403,23 @@ export default function SetupGuide() {
             error:
               showIssues && !currencyCode ? "Choose a currency" : undefined,
           },
+          ...(foreign && currencyCode
+            ? ([
+                {
+                  type: "switch",
+                  name: "localCurrencies",
+                  label: "Sell in each country's own currency",
+                  description: draft.localCurrencies
+                    ? `Customers pay in ${localCodes
+                        .map((code) => code.toUpperCase())
+                        .join(
+                          ", ",
+                        )}. Set the prices of each product in each of them: they are not converted.`
+                    : `Off: customers in every country pay in ${currencyCode.toUpperCase()}.`,
+                  value: draft.localCurrencies,
+                },
+              ] satisfies FormField[])
+            : []),
         ] satisfies FormField[])
       : []),
   ];
@@ -353,7 +462,7 @@ export default function SetupGuide() {
         footer={
           <DialogFooterActions
             isSheet={false}
-            isLoading={pending || importStatus === "busy"}
+            isLoading={pending || reading}
             onCancel={close}
             submitLabel={isLastStep ? "Finish" : "Continue"}
             onSubmit={isLastStep ? () => void submit() : () => goTo(1)}
@@ -361,7 +470,13 @@ export default function SetupGuide() {
         }
       >
         {STEPS.map((label, index) => (
-          <TabsContent key={label} value={String(index)} className="m-0 h-full">
+          <TabsContent
+            key={label}
+            value={String(index)}
+            // Kept while the next step is open: it holds the chosen files.
+            forceMount={index === 0 ? true : undefined}
+            className="m-0 h-full data-[state=inactive]:hidden"
+          >
             <div
               className={cn(
                 createSurface.content,
@@ -380,8 +495,28 @@ export default function SetupGuide() {
                     imported={imported}
                     onImported={setImported}
                     onStatus={setImportStatus}
+                    upload={upload}
                   />
                 </Suspense>
+              ) : null}
+              {index === 1 &&
+              draft.commerceEnabled &&
+              draft.countryCodes.length > 0 ? (
+                <SetupTaxes
+                  countryCodes={draft.countryCodes}
+                  taxes={draft.taxes}
+                  onTaxes={(next) =>
+                    setDraft((current) => ({ ...current, taxes: next }))
+                  }
+                  showIssues={showIssues}
+                />
+              ) : null}
+              {index === 1 && pending && reading ? (
+                <UploadFileRow
+                  name={importStatus.name}
+                  detail={importStatus.progress}
+                  status="busy"
+                />
               ) : null}
             </div>
           </TabsContent>

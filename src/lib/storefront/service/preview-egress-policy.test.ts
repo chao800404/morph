@@ -64,6 +64,7 @@ describe("the Live Preview's outbound refusal", () => {
       containerId: "c1",
       method: "POST",
       destination: "https://api.example.com:8443",
+      reason: "UNAVAILABLE",
     });
   });
 

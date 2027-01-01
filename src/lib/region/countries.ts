@@ -35,6 +35,21 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
  */
 const NON_COUNTRIES = new Set(["EU", "EZ", "UN", "QO", "XA", "XB", "ZZ"]);
 
+/**
+ * The code a country has now. ICU still names the retired ones (`FX`, `UK`,
+ * `YU`) after the country they became, which would list it twice.
+ */
+const currentCode = (code: string): string => {
+  try {
+    return new Intl.Locale(`und-${code}`).region ?? code;
+  } catch {
+    return code;
+  }
+};
+
+export const isRetiredCountryCode = (iso2: string): boolean =>
+  currentCode(iso2.toUpperCase()) !== iso2.toUpperCase();
+
 let cache: CountryDefinition[] | null = null;
 
 export const getCountryCatalog = (
@@ -51,7 +66,7 @@ export const getCountryCatalog = (
   for (const first of ALPHABET) {
     for (const second of ALPHABET) {
       const code = `${first}${second}`;
-      if (NON_COUNTRIES.has(code)) continue;
+      if (NON_COUNTRIES.has(code) || isRetiredCountryCode(code)) continue;
 
       const name = names.of(code);
       // `fallback: "code"` returns the input untouched for an unknown region,
@@ -76,7 +91,8 @@ export const resetCountryCatalog = (): void => {
   cache = null;
 };
 
-export const findCountry = (iso2: string): CountryDefinition | undefined =>
-  getCountryCatalog().find(
-    (country) => country.iso2 === iso2.trim().toLowerCase(),
-  );
+/** Also by a retired code, which an older Region may still hold. */
+export const findCountry = (iso2: string): CountryDefinition | undefined => {
+  const code = currentCode(iso2.trim().toUpperCase()).toLowerCase();
+  return getCountryCatalog().find((country) => country.iso2 === code);
+};

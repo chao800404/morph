@@ -17,6 +17,7 @@ import { currencyDal } from "@/lib/currency/dal/currency.dal";
 import { regionDal } from "@/lib/region/dal/region.dal";
 import { regionWriteService } from "@/lib/region/service/region-write.service";
 import { openMigratedD1 } from "@/lib/test-utils/real-d1";
+import type { FinishStoreSetupInput } from "./store-setup";
 import { storeSetupDal } from "./store-setup.dal";
 import { finishStoreSetup, readSetupTasks } from "./store-setup.service";
 
@@ -38,6 +39,8 @@ beforeEach(async () => {
     [
       "UPDATE region_countries SET region_id = NULL",
       "DELETE FROM regions",
+      "DELETE FROM tax_rates",
+      "DELETE FROM tax_regions",
       "DELETE FROM store_supported_currencies",
       "DELETE FROM stores",
     ].map((sql) => harness.d1.prepare(sql)),
@@ -53,8 +56,10 @@ const shop = {
   siteFramework: "astro",
   commerceEnabled: true,
   currencyCode: "jpy",
-  countryCode: "jp",
-} as const;
+  countryCodes: ["jp"],
+  localCurrencies: false,
+  taxes: [],
+} satisfies FinishStoreSetupInput;
 
 describe("a store from before the guide", () => {
   it("is not asked anything, and keeps its shop", async () => {
@@ -80,6 +85,11 @@ describe("a new store", () => {
     expect((await storeSetupDal.read()).stage).toBe("checklist");
     await storeSetupDal.leave("checklist");
     expect((await storeSetupDal.read()).stage).toBe("done");
+    // Closed for good by mistake: Settings brings it back, whole.
+    await storeSetupDal.setTaskSkipped("google", true);
+    await storeSetupDal.showList();
+    expect((await storeSetupDal.read()).stage).toBe("checklist");
+    expect((await storeSetupDal.taskSettings()).skipped).toEqual([]);
     // Nothing was decided for them.
     expect(await regionsMade()).toEqual([]);
   });
@@ -106,6 +116,99 @@ describe("a new store", () => {
     const tasks = await readSetupTasks();
     expect(tasks.find((task) => task.id === "region")?.done).toBe(true);
     expect(tasks.find((task) => task.id === "product")?.done).toBe(false);
+  });
+
+  it("sells to several countries in one currency, or in their own", async () => {
+    const countryCodes = ["tw", "jp", "fr", "de"];
+    await storeSetupDal.begin();
+    await finishStoreSetup({ ...shop, currencyCode: "twd", countryCodes });
+    expect(await regionsMade()).toEqual([
+      { name: "TWD countries", currency_code: "twd" },
+    ]);
+
+    await harness.d1.batch(
+      [
+        "UPDATE region_countries SET region_id = NULL",
+        "DELETE FROM regions",
+      ].map((sql) => harness.d1.prepare(sql)),
+    );
+    await finishStoreSetup({
+      ...shop,
+      currencyCode: "twd",
+      countryCodes,
+      localCurrencies: true,
+    });
+    const regions = await regionsMade();
+    expect(regions).toHaveLength(3);
+    expect(regions).toEqual(
+      expect.arrayContaining([
+        { name: "Taiwan", currency_code: "twd" },
+        { name: "Japan", currency_code: "jpy" },
+        { name: "France, Germany", currency_code: "eur" },
+      ]),
+    );
+    const { supportedCurrencies } = await currencyDal.getStoreSettings();
+    expect(supportedCurrencies.map((currency) => currency.code)).toEqual(
+      expect.arrayContaining(["twd", "jpy", "eur"]),
+    );
+    expect(
+      supportedCurrencies.filter((c) => c.isDefault).map((c) => c.code),
+    ).toEqual(["twd"]);
+  });
+
+  it("collects tax only where it is turned on, once", async () => {
+    const input = {
+      ...shop,
+      countryCodes: ["tw", "jp"],
+      taxes: [
+        { countryCode: "tw", name: "VAT", rate: 5, includedInPrice: true },
+      ],
+    };
+    await storeSetupDal.begin();
+    await finishStoreSetup(input);
+    await finishStoreSetup(input);
+    expect(
+      await all(
+        "SELECT r.country_code, t.name, t.rate, t.is_default FROM tax_regions r JOIN tax_rates t ON t.tax_region_id = r.id",
+      ),
+    ).toEqual([{ country_code: "tw", name: "VAT", rate: 5, is_default: 1 }]);
+    expect(await all("SELECT is_tax_inclusive FROM regions")).toEqual([
+      { is_tax_inclusive: 1 },
+    ]);
+    await expect(
+      finishStoreSetup({ ...input, countryCodes: ["jp"] }),
+    ).rejects.toThrow("only for the countries you sell to");
+  });
+
+  it("has tax in the prices of one country and not of another", async () => {
+    await storeSetupDal.begin();
+    await finishStoreSetup({
+      ...shop,
+      currencyCode: "twd",
+      countryCodes: ["tw", "fr", "de", "es", "us"],
+      localCurrencies: true,
+      taxes: [
+        { countryCode: "tw", name: "VAT", rate: 5, includedInPrice: true },
+        { countryCode: "fr", name: "VAT", rate: 20, includedInPrice: true },
+        { countryCode: "de", name: "VAT", rate: 19, includedInPrice: false },
+      ],
+    });
+    expect(
+      await all(
+        "SELECT name, currency_code, is_tax_inclusive FROM regions ORDER BY name",
+      ),
+    ).toEqual([
+      // Spain collects no tax, and stays with the first that pays in euro.
+      { name: "France, Spain", currency_code: "eur", is_tax_inclusive: 1 },
+      { name: "Germany", currency_code: "eur", is_tax_inclusive: 0 },
+      { name: "Taiwan", currency_code: "twd", is_tax_inclusive: 1 },
+      { name: "United States", currency_code: "usd", is_tax_inclusive: 0 },
+    ]);
+    // Settings > Store shows the same.
+    const { supportedCurrencies } = await currencyDal.getStoreSettings();
+    expect(
+      supportedCurrencies.filter((c) => c.isTaxInclusive).map((c) => c.code),
+    ).toEqual(["twd"]);
   });
 
   it("turns the shop off without making a Region", async () => {
@@ -161,8 +264,8 @@ describe("a new store", () => {
   it("refuses a country that does not exist before it saves anything", async () => {
     await storeSetupDal.begin();
     await expect(
-      finishStoreSetup({ ...shop, countryCode: "zz" }),
-    ).rejects.toThrow("Choose a country from the list");
+      finishStoreSetup({ ...shop, countryCodes: ["jp", "zz"] }),
+    ).rejects.toThrow("Choose countries from the list");
     expect((await currencyDal.getStoreSettings()).storeName).toBe(
       "Morph store",
     );

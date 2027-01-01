@@ -1,7 +1,19 @@
-import { ArrowDown, ArrowUp, Code2, Trash2 } from "lucide-react";
-import { useId, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type {
@@ -17,17 +29,58 @@ import type { ComputedText } from "@/lib/storefront/ast/text-origin";
 import type { AppliedStyleSource } from "@/lib/storefront/ast/applied-style-source";
 import type { AppliedStyleRule } from "@/lib/storefront/editor/preview-style-rules";
 import type { ParsedComponentMeta } from "@/lib/storefront/ast/theme-ast-transformer";
+import {
+  outlineContents,
+  type OutlineGroup,
+  type OutlineItem,
+  type OutlineNode,
+} from "@/lib/storefront/editor/content-outline";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
+import {
+  isDateTimeValue,
+  isDateValue,
+} from "@/lib/storefront/theme-content-values";
+import type { ThemeLinkValue } from "@/lib/storefront/theme-link";
 import { cn } from "@/lib/utils";
+import { useSourceTextField } from "./use-source-text-drafts";
 import {
   componentFieldsHold,
   EditorComponentFields,
 } from "./editor-component-fields";
 import type { EditorComponentFieldsValue } from "./use-component-field-editing";
+import { DateControl, RichTextControl } from "./content-fields/value-fields";
+import {
+  InspectorCodeDefaultBadge,
+  InspectorCodeDefaultSaidContext,
+  type InternalLinkPage,
+} from "./content-fields/content-field-controls";
+import { editableNodeIcon } from "./editor-node-icon";
+import {
+  SourceLinkField,
+  SourceMediaField,
+} from "./editor-source-value-fields";
 import {
   InspectorCodeDefaultContext,
   InspectorField,
 } from "./editor-style-inspector";
+
+/** One element's content among what the selection shows. */
+export type EditorContentEntry = Readonly<{
+  id: string;
+  selected: boolean;
+  /** Which card, link or button it is in. */
+  group: number | null;
+  /** It says nothing now, and a text may be given to it again. */
+  empty?: true;
+  /** A picture the page does not show at the moment. */
+  hidden?: true;
+  filePath: string;
+  element: AstroElement;
+  computed: readonly ComputedText[];
+  onEdit: (edit: AstroElementEdit) => void;
+  onEditComputed: (text: ComputedText, value: string) => void;
+  onOpenComputed: (text: ComputedText) => void;
+}>;
 
 /**
  * An element of an Astro Theme's own source, selected on the canvas. Its
@@ -58,6 +111,8 @@ export type EditorAstroElement = Readonly<{
   onOpenComputed: (text: ComputedText) => void;
   /** What the components around it are given; null when nothing is. */
   components: EditorComponentFieldsValue | null;
+  /** What is inside it, or around it in its component, itself among them. */
+  contents?: readonly EditorContentEntry[];
   onPreviewStyle: (
     styles: Record<string, string>,
     targetElement: string,
@@ -83,8 +138,15 @@ export type EditorElementFieldsValue = Pick<
   | "onEditComputed"
   | "onOpenComputed"
   | "components"
+  | "contents"
   | "onOpenInCode"
 >;
+
+/** The Sections tree, whose names and order the contents are shown under. */
+export type EditorContentTree = Readonly<{
+  nodes: readonly OutlineNode[];
+  onSelect: (node: OutlineNode) => void;
+}>;
 
 const ATTRIBUTE_FIELDS: Readonly<
   Record<string, readonly (readonly [AstroElementAttributeName, string])[]>
@@ -97,6 +159,7 @@ const ATTRIBUTE_FIELDS: Readonly<
   video: [["src", "Video"]],
   source: [["src", "Source"]],
   iframe: [["src", "Address"]],
+  time: [["datetime", "Date"]],
 };
 
 const CLICK_EVENT: readonly [AstroElementAttributeName, string] = [
@@ -110,17 +173,19 @@ export function EditorAstroElementFields({
   linkPages,
   showComponents = true,
   tracksClicks = false,
+  tree = null,
   className,
 }: {
   value: EditorElementFieldsValue;
   /** The page's own file. An element of any other one is a shared part. */
   pagePath?: string | null;
   /** The Theme's pages, offered for a link. */
-  linkPages?: readonly string[];
+  linkPages?: readonly InternalLinkPage[];
   /** False beside a section whose fields already say the same. */
   showComponents?: boolean;
   /** Whether the site has the Google tag, which counts named clicks. */
   tracksClicks?: boolean;
+  tree?: EditorContentTree | null;
   className?: string;
 }) {
   const { element } = value;
@@ -128,9 +193,7 @@ export function EditorAstroElementFields({
   const tag = element ? (element.renders ?? element.tag) : "";
   const attributes = [
     ...(ATTRIBUTE_FIELDS[tag] ?? []),
-    ...(tracksClicks && (tag === "a" || tag === "button")
-      ? [CLICK_EVENT]
-      : []),
+    ...(tracksClicks && (tag === "a" || tag === "button") ? [CLICK_EVENT] : []),
   ];
   const texts = element?.texts ?? [];
   const components = showComponents ? value.components : null;
@@ -139,7 +202,78 @@ export function EditorAstroElementFields({
         ({ origin }) => !componentFieldsHold(components, origin),
       )
     : [];
-  const count = texts.length + computed.length;
+  const count = texts.length + computed.length + (element?.rich ? 1 : 0);
+  // Everything the selection holds, or its component when it is one piece of
+  // it; what the components' own form below offers is not offered twice.
+  const contents = element ? (value.contents ?? []) : [];
+  // The pieces of a formatted text are edited in it, unless one was clicked.
+  const formatted = contents.filter(
+    ({ element: whole, filePath }) =>
+      whole.rich &&
+      !contents.some(
+        (other) =>
+          other.selected &&
+          other.filePath === filePath &&
+          isInside(other.element, whole),
+      ),
+  );
+  const entries = contents.flatMap((entry) => {
+    if (
+      formatted.some(
+        (whole) =>
+          whole.filePath === entry.filePath &&
+          isInside(entry.element, whole.element),
+      )
+    ) {
+      return [];
+    }
+    const pieces = entry.element.rich && !formatted.includes(entry);
+    const own = entry.selected
+      ? {
+          ...entry,
+          element: element!,
+          onEdit: value.onEdit,
+          onEditComputed: value.onEditComputed,
+          onOpenComputed: value.onOpenComputed,
+        }
+      : pieces
+        ? { ...entry, element: { ...entry.element, rich: undefined } }
+        : entry;
+    const shown = {
+      entry: own,
+      computed: entry.selected
+        ? computed
+        : entry.computed.filter(
+            ({ origin }) => !componentFieldsHold(components, origin),
+          ),
+      attributes: entry.selected
+        ? attributes
+        : (
+            ATTRIBUTE_FIELDS[entry.element.renders ?? entry.element.tag] ?? []
+          ).filter(
+            ([name]) => entry.element.attributes[name].state === "literal",
+          ),
+    };
+    return shown.computed.length +
+      shown.attributes.length +
+      (own.element.rich ? 1 : 0) +
+      own.element.texts.filter(
+        (text) => entry.selected || entry.empty || text.value,
+      ).length >
+      0
+      ? [shown]
+      : [];
+  });
+  const hasList = entries.some(({ entry }) => !entry.selected);
+  const outline: readonly OutlineItem<ShownContent>[] =
+    (hasList && tree
+      ? outlineContents(
+          entries,
+          ({ entry }) => entry.id.replace(/#\d+$/, ""),
+          tree.nodes,
+          value.selection.sourceLocation,
+        )
+      : null) ?? entries.map((entry) => ({ entry }));
   return (
     <section
       data-astro-element={value.selection.sourceLocation ?? ""}
@@ -201,64 +335,33 @@ export function EditorAstroElementFields({
       {element ? (
         <InspectorCodeDefaultContext.Provider value={value.filePath}>
           <div key={value.resetKey} className="space-y-3">
-            {texts.map((text, index) => (
-              <LiteralField
-                key={`text-${index}`}
-                name={`text-${index}`}
-                label={count > 1 ? `Text ${index + 1}` : "Text"}
-                value={text.value}
-                multiline={text.value.length > 40}
-                onCommit={(next) =>
-                  value.onEdit({ type: "text", index, value: next })
-                }
+            {hasList ? null : (
+              <ElementFields
+                entry={value as OwnFields}
+                computed={computed}
+                attributes={attributes}
+                pages={linkPages}
               />
-            ))}
-            {computed.map((text, index) => (
-              <ComputedTextField
-                key={`computed-${index}`}
-                name={`computed-${index}`}
-                label={
-                  count > 1 ? `Text ${texts.length + index + 1}` : "Text"
-                }
-                text={text}
-                filePath={value.filePath}
-                onCommit={(next) => value.onEditComputed(text, next)}
-                onOpen={() => value.onOpenComputed(text)}
-              />
-            ))}
-            {attributes.map(([name, label]) => {
-              const attribute = element.attributes[name];
-              return attribute.state === "dynamic" ? (
-                <p
-                  key={name}
-                  data-astro-element-code-controlled={name}
-                  className="text-xs text-muted-foreground"
-                >
-                  {label}: Controlled in code
-                </p>
-              ) : (
-                <LiteralField
-                  key={name}
-                  name={name}
-                  label={label}
-                  value={attribute.state === "literal" ? attribute.value : ""}
-                  onCommit={(next) =>
-                    value.onEdit({
-                      type: "attribute",
-                      name,
-                      value:
-                        name === CLICK_EVENT_ATTRIBUTE
-                          ? asEventName(next) || null
-                          : next,
-                    })
-                  }
-                />
-              );
-            })}
-            {count === 0 && attributes.length === 0 && !components ? (
+            )}
+            {!hasList &&
+            count === 0 &&
+            attributes.length === 0 &&
+            !components ? (
               <p className="text-xs text-muted-foreground">
                 No text of its own. Select an element inside it, or use Styles.
               </p>
+            ) : null}
+            {hasList ? (
+              <InspectorCodeDefaultSaidContext.Provider value={true}>
+                <div className="flex justify-end">
+                  <InspectorCodeDefaultBadge file={value.filePath} />
+                </div>
+                <ContentOutline
+                  items={outline}
+                  pages={linkPages}
+                  onSelect={tree?.onSelect}
+                />
+              </InspectorCodeDefaultSaidContext.Provider>
             ) : null}
           </div>
         </InspectorCodeDefaultContext.Provider>
@@ -285,6 +388,423 @@ export function EditorAstroElementFields({
     </section>
   );
 }
+
+const isInside = (inner: AstroElement, outer: AstroElement) =>
+  inner.start > outer.start && inner.end < outer.end;
+
+type OwnFields = Pick<
+  EditorContentEntry,
+  "filePath" | "onEdit" | "onEditComputed" | "onOpenComputed"
+> &
+  Readonly<{ element: AstroElement; empty?: true }>;
+
+type ShownContent = Readonly<{
+  entry: EditorContentEntry;
+  computed: readonly ComputedText[];
+  attributes: readonly (readonly [AstroElementAttributeName, string])[];
+}>;
+
+type ContentBlock = Readonly<{
+  group: number | null;
+  entries: ShownContent[];
+}>;
+
+/** The contents as the Sections tree has them; fields between its groups. */
+function ContentOutline({
+  items,
+  pages,
+  onSelect,
+}: {
+  items: readonly OutlineItem<ShownContent>[];
+  pages?: readonly InternalLinkPage[];
+  onSelect?: (node: OutlineNode) => void;
+}) {
+  // A card's, link's or button's fields stand together.
+  const parts = items.reduce<(ContentBlock | OutlineGroup<ShownContent>)[]>(
+    (held, item) => {
+      const last = held.at(-1);
+      if (!("entry" in item)) held.push(item);
+      else if (
+        last &&
+        "entries" in last &&
+        last.group !== null &&
+        last.group === item.entry.entry.group
+      ) {
+        last.entries.push(item.entry);
+      } else {
+        held.push({ group: item.entry.entry.group, entries: [item.entry] });
+      }
+      return held;
+    },
+    [],
+  );
+  return parts.map((part) => {
+    if ("node" in part) {
+      return (
+        <ContentGroup
+          key={part.node.id}
+          group={part}
+          pages={pages}
+          onSelect={onSelect}
+        />
+      );
+    }
+    const { entries } = part;
+    return (
+      <div
+        key={entries[0]!.entry.id}
+        data-content-block
+        className={cn(
+          isLettered(entries) ? "grid grid-cols-4 gap-2" : "space-y-3",
+          entries.length > 1 && parts.length > 1 && "rounded-md border p-2",
+        )}
+      >
+        {entries.map((shown) => (
+          <ContentEntry key={shown.entry.id} {...shown} pages={pages} />
+        ))}
+      </div>
+    );
+  });
+}
+
+/** The texts of a group, in their order. */
+const textsOf = (items: readonly OutlineItem<ShownContent>[]): string[] =>
+  items.flatMap((item) =>
+    "entry" in item
+      ? [
+          ...item.entry.entry.element.texts.map(({ value }) => value),
+          ...item.entry.computed.map(({ origin }) => origin?.value ?? ""),
+        ].filter(Boolean)
+      : textsOf(item.items),
+  );
+
+/** What a group says first, to tell one link from the next. */
+function firstText(items: readonly OutlineItem<ShownContent>[]): string {
+  const texts = textsOf(items);
+  // A title drawn letter by letter is said whole.
+  const end = texts.findIndex((text) => [...text].length > 2);
+  const letters = end < 0 ? texts : texts.slice(0, end);
+  return letters.length > 2 ? letters.join("") : (texts[0] ?? "");
+}
+
+function ContentGroup({
+  group,
+  pages,
+  onSelect,
+}: {
+  group: OutlineGroup<ShownContent>;
+  pages?: readonly InternalLinkPage[];
+  onSelect?: (node: OutlineNode) => void;
+}) {
+  const { node, items } = group;
+  const [open, setOpen] = useState(group.open);
+  const { component: Icon } = editableNodeIcon(node);
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      data-content-group={node.id}
+      className="rounded-md border"
+    >
+      <div className="flex h-8 items-center">
+        <CollapsibleTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={`${open ? "Collapse" : "Expand"} ${node.label}`}
+            className="size-7 shrink-0 text-muted-foreground"
+          >
+            {open ? <ChevronDown /> : <ChevronRight />}
+          </Button>
+        </CollapsibleTrigger>
+        <button
+          type="button"
+          title={`Select ${node.label}`}
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-2 text-left text-xs"
+          onClick={() => (onSelect ? onSelect(node) : setOpen(!open))}
+        >
+          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="shrink-0 font-medium">{node.label}</span>
+          <span className="min-w-0 truncate text-muted-foreground">
+            {firstText(items)}
+          </span>
+        </button>
+      </div>
+      <CollapsibleContent className="space-y-3 border-t p-2">
+        <ContentOutline items={items} pages={pages} onSelect={onSelect} />
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** A title drawn letter by letter: its fields fit side by side. */
+const isLettered = (entries: readonly ShownContent[]) =>
+  entries.length > 2 &&
+  entries.every(
+    ({ entry: { element }, computed, attributes }) =>
+      computed.length === 0 &&
+      attributes.length === 0 &&
+      element.texts.length === 1 &&
+      [...element.texts[0]!.value.trim()].length <= 2,
+  );
+
+function ContentEntry({
+  entry,
+  computed,
+  attributes,
+  pages,
+}: ShownContent & { pages?: readonly InternalLinkPage[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const { selected } = entry;
+  useEffect(() => {
+    if (selected) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
+  return (
+    <div
+      ref={ref}
+      data-content-entry={entry.id}
+      data-clicked={selected || undefined}
+      className={cn(
+        "space-y-3",
+        selected && "rounded-md bg-blue-500/10 p-2 ring-1 ring-blue-500/50",
+      )}
+    >
+      {entry.hidden ? (
+        <p className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">
+            {literalOf(entry.element, "src").split("/").at(-1)}
+          </span>
+          <span className="shrink-0">Hidden right now</span>
+        </p>
+      ) : null}
+      <ElementFields
+        entry={entry}
+        computed={computed}
+        attributes={attributes}
+        pages={pages}
+        label={textLabel(entry.element.renders ?? entry.element.tag)}
+        compact={!selected}
+      />
+    </div>
+  );
+}
+
+const textLabel = (tag: string) =>
+  /^h[1-6]$/.test(tag) ? "Heading" : tag === "button" ? "Button" : "Text";
+
+/** An element's own texts, and its link or picture. */
+function ElementFields({
+  entry,
+  computed,
+  attributes,
+  pages = [],
+  label: textName = "Text",
+  compact = false,
+}: {
+  entry: OwnFields;
+  computed: readonly ComputedText[];
+  attributes: ShownContent["attributes"];
+  pages?: readonly InternalLinkPage[];
+  label?: string;
+  /** Without where each text is written, among many. */
+  compact?: boolean;
+}) {
+  const { element, filePath, onEdit, onEditComputed, onOpenComputed } = entry;
+  // An element with no text offers one when it is the selection or shows none.
+  const texts =
+    compact && !entry.empty
+      ? element.texts.filter(({ value }) => value !== "")
+      : element.texts;
+  const count = texts.length + computed.length;
+  if (element.rich) {
+    return (
+      <InspectorField label={textName}>
+        <RichTextControl
+          name="content"
+          label={textName}
+          value={element.rich.value}
+          inline
+          commitOnLeave
+          onChange={(value) => onEdit({ type: "content", value })}
+        />
+      </InspectorField>
+    );
+  }
+  return (
+    <>
+      {texts.map((text, index) => (
+        <LiteralField
+          key={`text-${index}`}
+          name={`text-${index}`}
+          label={count > 1 ? `${textName} ${index + 1}` : textName}
+          value={text.value}
+          multiline={text.value.length > 40}
+          onCommit={(next) => onEdit({ type: "text", index, value: next })}
+        />
+      ))}
+      {computed.map((text, index) => (
+        <ComputedTextField
+          key={`computed-${index}`}
+          name={`computed-${index}`}
+          label={
+            count > 1 ? `${textName} ${texts.length + index + 1}` : textName
+          }
+          text={text}
+          compact={compact}
+          filePath={filePath}
+          onCommit={(next) => onEditComputed(text, next)}
+          onOpen={() => onOpenComputed(text)}
+        />
+      ))}
+      {attributes.map(([name, label]) => {
+        const attribute = element.attributes[name];
+        const { alt } = element.attributes;
+        const tag = element.renders ?? element.tag;
+        const media = tag === "img" || tag === "video";
+        const write = (changed: AstroElementAttributeName, to: string | null) =>
+          onEdit({ type: "attribute", name: changed, value: to });
+        // A picture's field has its alt text in it.
+        if (
+          name === "alt" &&
+          media &&
+          element.attributes.src.state !== "dynamic" &&
+          alt.state !== "dynamic"
+        ) {
+          return null;
+        }
+        if (name === "href" && attribute.state !== "dynamic") {
+          return (
+            <div key={name} data-astro-element-field={name}>
+              <SourceLinkField
+                label={label}
+                value={linkOf(element)}
+                pages={pages}
+                inStoreOnly={element.tag === "Link"}
+                showTarget={
+                  !compact && element.attributes.target.state !== "dynamic"
+                }
+                showAdvancedOptions={
+                  !compact &&
+                  LINK_DETAILS.every(
+                    (detail) => element.attributes[detail].state !== "dynamic",
+                  )
+                }
+                onChange={(changes) => {
+                  // One control changes one thing: one attribute, one Undo.
+                  if (changes.href !== undefined) write("href", changes.href);
+                  else if (changes.target !== undefined)
+                    write(
+                      "target",
+                      changes.target === "_blank" ? "_blank" : null,
+                    );
+                  else if (changes.title !== undefined)
+                    write("title", changes.title || null);
+                  else if (changes.ariaLabel !== undefined)
+                    write("aria-label", changes.ariaLabel || null);
+                  else if (changes.download !== undefined)
+                    write("download", changes.download ? "" : null);
+                  else if (changes.nofollow !== undefined) {
+                    const rel = relOf(element).filter(
+                      (token) => token.toLowerCase() !== "nofollow",
+                    );
+                    if (changes.nofollow) rel.push("nofollow");
+                    write("rel", rel.join(" ") || null);
+                  }
+                }}
+              />
+            </div>
+          );
+        }
+        if (name === "src" && media && attribute.state !== "dynamic") {
+          return (
+            <div key={name} data-astro-element-field={name}>
+              <SourceMediaField
+                label={label}
+                mediaType={tag === "video" ? "video" : "image"}
+                value={literalOf(element, name)}
+                altText={literalOf(element, "alt")}
+                onAltChange={
+                  tag === "img" && alt.state !== "dynamic"
+                    ? (next) => write("alt", next)
+                    : undefined
+                }
+                onChange={(next) => write(name, next)}
+              />
+            </div>
+          );
+        }
+        if (
+          name === "datetime" &&
+          attribute.state === "literal" &&
+          (isDateValue(attribute.value) || isDateTimeValue(attribute.value))
+        ) {
+          return (
+            <InspectorField key={name} label={label}>
+              <DateControl
+                name={name}
+                label={label}
+                value={attribute.value}
+                time={isDateTimeValue(attribute.value)}
+                commitOnLeave
+                onChange={(next) => {
+                  if (next) write(name, next);
+                }}
+              />
+            </InspectorField>
+          );
+        }
+        return attribute.state === "dynamic" ? (
+          <p
+            key={name}
+            data-astro-element-code-controlled={name}
+            className="text-xs text-muted-foreground"
+          >
+            {label}: Controlled in code
+          </p>
+        ) : (
+          <LiteralField
+            key={name}
+            name={name}
+            label={label}
+            value={attribute.state === "literal" ? attribute.value : ""}
+            shown={false}
+            onCommit={(next) =>
+              onEdit({
+                type: "attribute",
+                name,
+                value:
+                  name === CLICK_EVENT_ATTRIBUTE
+                    ? asEventName(next) || null
+                    : next,
+              })
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
+
+const LINK_DETAILS = ["rel", "title", "aria-label", "download"] as const;
+
+const literalOf = (element: AstroElement, name: AstroElementAttributeName) => {
+  const attribute = element.attributes[name];
+  return attribute.state === "literal" ? attribute.value : "";
+};
+
+const relOf = (element: AstroElement) =>
+  literalOf(element, "rel").split(/\s+/).filter(Boolean);
+
+/** A link's attributes as the link control reads them. */
+const linkOf = (element: AstroElement): ThemeLinkValue => ({
+  href: literalOf(element, "href"),
+  target: literalOf(element, "target") === "_blank" ? "_blank" : "_self",
+  nofollow: relOf(element).some((token) => token.toLowerCase() === "nofollow"),
+  title: literalOf(element, "title"),
+  ariaLabel: literalOf(element, "aria-label"),
+  download: element.attributes.download.state === "literal",
+});
 
 function ElementAction({
   label,
@@ -321,6 +841,7 @@ function ComputedTextField({
   label,
   text,
   filePath,
+  compact,
   onCommit,
   onOpen,
 }: {
@@ -328,6 +849,7 @@ function ComputedTextField({
   label: string;
   text: ComputedText;
   filePath: string;
+  compact: boolean;
   onCommit: (value: string) => void;
   onOpen: () => void;
 }) {
@@ -345,55 +867,51 @@ function ComputedTextField({
           onCommit={onCommit}
         />
       ) : null}
-      <div className="flex items-center justify-between gap-2">
-        <p
-          data-astro-element-computed={name}
-          className="min-w-0 truncate text-xs text-muted-foreground"
-          title={`${text.expression} · ${path}`}
-        >
-          {origin
-            ? `Written in ${place}`
-            : `${label}: Controlled in code, ${place}`}
-        </p>
-        <ElementAction label={`Open ${place} in Code`} onClick={onOpen}>
-          <Code2 />
-        </ElementAction>
-      </div>
+      {compact && origin ? null : (
+        <div className="flex items-center justify-between gap-2">
+          <p
+            data-astro-element-computed={name}
+            className="min-w-0 truncate text-xs text-muted-foreground"
+            title={`${text.expression} · ${path}`}
+          >
+            {origin
+              ? `Written in ${place}`
+              : `${label}: Controlled in code, ${place}`}
+          </p>
+          <ElementAction label={`Open ${place} in Code`} onClick={onOpen}>
+            <Code2 />
+          </ElementAction>
+        </div>
+      )}
     </div>
   );
 }
 
-/** Written when the author leaves it: one change in the file, one Undo. */
 function LiteralField({
   name,
   label,
   value,
   multiline = false,
+  shown = true,
   onCommit,
 }: {
   name: string;
   label: string;
   value: string;
   multiline?: boolean;
+  /** False for an attribute, which the page does not say as text. */
+  shown?: boolean;
   onCommit: (value: string) => void;
 }) {
   const id = useId();
-  const [draft, setDraft] = useState(value);
-  const [shown, setShown] = useState(value);
-  // Undo, or an edit made in Code: the source is what the field shows.
-  if (shown !== value) {
-    setShown(value);
-    setDraft(value);
-  }
-  const commit = () => {
-    if (draft !== value) onCommit(draft);
-  };
+  const field = useSourceTextField({ value, onCommit, shown });
   const shared = {
     id,
     "aria-label": label,
     "data-astro-element-field": name,
-    value: draft,
-    onBlur: commit,
+    value: field.draft,
+    placeholder: shown ? "Empty" : undefined,
+    onBlur: field.commit,
     className: "text-xs",
   };
   return (
@@ -402,15 +920,20 @@ function LiteralField({
         <Textarea
           {...shared}
           rows={3}
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={(event) => field.change(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") field.cancel();
+          }}
         />
       ) : (
         <Input
           {...shared}
-          onChange={(event) => setDraft(event.currentTarget.value)}
+          onChange={(event) => field.change(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) {
               event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              field.cancel();
             }
           }}
           className="h-7 text-xs"

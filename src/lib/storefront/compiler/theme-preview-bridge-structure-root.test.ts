@@ -45,6 +45,7 @@ function structureWatcher() {
     "document",
     "MutationObserver",
     "inlineEditor",
+    "sourceTextDraft",
     "overlays",
     "isPreviewEditorUiMutation",
     "scheduleStructureReport",
@@ -59,6 +60,7 @@ function structureWatcher() {
     document,
     MutationObserver,
     { editingElement: () => null, finish: () => {} },
+    { owns: () => false, hold: () => {} },
     null,
     () => false,
     () => {

@@ -104,9 +104,7 @@ describe("reading the elements of an .astro source", () => {
       );
     }
     expect(elements.map((element) => element.tag)).toEqual(
-      "main h1 p br b a img Card li span em aside div div section".split(
-        " ",
-      ),
+      "main h1 p br b a img Card li span em aside div div section".split(" "),
     );
   });
 
@@ -238,6 +236,35 @@ describe("changing one element", () => {
     expect(
       await edit(PAGE, "p", { type: "text", index: 1, value: "later" }),
     ).toMatchObject({ source: PAGE.replace("/>after <b>", "/>later <b>") });
+  });
+
+  it("reads and writes a formatted text whole, and only when it is plain", async () => {
+    const source =
+      '<p>Read <strong>this</strong>\n  and <a href="/b">that</a> &amp; go.</p>';
+    expect(byTag(await read(source), "p").rich?.value).toBe(
+      'Read <strong>this</strong> and <a href="/b">that</a> &amp; go.',
+    );
+    expect(
+      await edit(source, "p", {
+        type: "content",
+        value: "A <em>new</em> {one} &lt;ok&gt;<br>",
+      }),
+    ).toMatchObject({
+      ok: true,
+      source: "<p>A <em>new</em> &#123;one&#125; &lt;ok&gt;<br></p>",
+    });
+    for (const other of [
+      "<p>Only words</p>",
+      '<p>A <strong class="x">b</strong></p>',
+      "<p>A <span>b</span></p>",
+      "<p>A <strong>{b}</strong></p>",
+      '<p>A <a href="javascript:x">b</a></p>',
+      "<div>A <strong>b</strong></div>",
+    ]) {
+      expect(
+        byTag(await read(other), other.slice(1, other.indexOf(">"))).rich,
+      ).toBeUndefined();
+    }
   });
 
   it("keeps the view right across lines, astral characters and CRLF", async () => {
@@ -513,8 +540,15 @@ const { rows, heading = "Rows" } = Astro.props;
       shown,
     });
   };
-  const written = ({ origin }: { origin: { path: string; start: number; end: number } | null }) =>
-    origin && [origin.path, files[origin.path]!.slice(origin.start, origin.end)];
+  const written = ({
+    origin,
+  }: {
+    origin: { path: string; start: number; end: number } | null;
+  }) =>
+    origin && [
+      origin.path,
+      files[origin.path]!.slice(origin.start, origin.end),
+    ];
 
   it("is found at the use, through the site's own import names", async () => {
     const hero = "src/ui/Hero.astro";
@@ -563,7 +597,9 @@ const { rows, heading = "Rows" } = Astro.props;
 
   it("is taken only whole where a spread may give another value", async () => {
     const hero = "src/ui/Hero.astro";
-    expect((await computed(hero, "h1", "New: Tools & parts"))[0]!.origin).toBeNull();
+    expect(
+      (await computed(hero, "h1", "New: Tools & parts"))[0]!.origin,
+    ).toBeNull();
   });
 
   it("is found in a copy table a function answers with", async () => {

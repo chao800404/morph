@@ -1014,9 +1014,15 @@ const note = "Written by code";
 
     // 4. A link.
     await select("link", "a");
-    await expect(field("href")).toHaveValue("/contact");
-    await field("href").fill("/about");
-    await field("href").press("Enter");
+    await expect(
+      field("href").getByRole("combobox", { name: "Link page" }),
+    ).toHaveText("/contact");
+    await field("href").getByRole("combobox", { name: "Link type" }).click();
+    await page.getByRole("option", { name: "External URL" }).click();
+    const address = field("href").getByLabel("Link path or URL");
+    await expect(address).toHaveValue("/contact");
+    await address.fill("/about");
+    await address.blur();
     expected = expected.replace('href="/contact"', 'href="/about"');
     await stored(expected, "only the link changed");
     await expect

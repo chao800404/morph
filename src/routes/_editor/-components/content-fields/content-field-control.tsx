@@ -29,6 +29,13 @@ import {
   inspectorFieldHintClassName,
 } from "./content-field-controls";
 import { useInvalidFields } from "./use-invalid-fields";
+import {
+  ColorControl,
+  DateControl,
+  RichTextControl,
+  SliderControl,
+} from "./value-fields";
+import { InspectorSegmentedSwitch } from "../style-inspector/inspector-segmented-switch";
 
 const NUMBER_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 
@@ -74,6 +81,7 @@ function NumberFieldInput({
   label,
   value,
   disabled,
+  commitOnLeave,
   onChange,
   onValidityChange,
 }: {
@@ -81,6 +89,7 @@ function NumberFieldInput({
   label: string;
   value: number | undefined;
   disabled: boolean;
+  commitOnLeave: boolean;
   onChange: (next: number | undefined) => void;
   onValidityChange?: (valid: boolean) => void;
 }) {
@@ -116,12 +125,15 @@ function NumberFieldInput({
           const next = event.currentTarget.value;
           setText(next);
           setLeft(false);
-          onChange(numberOfText(next));
+          if (!commitOnLeave) onChange(numberOfText(next));
         }}
         onBlur={() => {
           setLeft(true);
           // Settled only when it is a number; anything else stays as typed.
           if (!invalid) setText(textOfNumber(numberOfText(text)));
+          if (commitOnLeave && !invalid && numberOfText(text) !== value) {
+            onChange(numberOfText(text));
+          }
         }}
         disabled={disabled}
         aria-label={label}
@@ -152,9 +164,10 @@ function NumberFieldInput({
  * selection, a preview or a source file, which is what lets the admin's
  * collection item form use it.
  *
- * The Design inspector does not go through it yet: there each type's control
- * is wired to the selected element, the canvas focus and the source binding,
- * and a repeated field to its row editor.
+ * The Design inspector goes through it for the types that need no more than
+ * their value (a formatted text, a colour, a date, a slider, buttons), with
+ * `commitOnLeave`. Its other controls are wired to the selected element, the
+ * canvas focus and the source binding, and a repeated field to its rows.
  *
  * `undefined` reported by `onChange` means the field is cleared.
  *
@@ -167,9 +180,12 @@ export function ContentFieldControl({
   definition,
   value,
   disabled = false,
+  commitOnLeave = false,
   onChange,
   onValidityChange,
 }: {
+  /** Each report is written: once per edit, not at every key. */
+  commitOnLeave?: boolean;
   /** The field's key; the label when the declaration gives none. */
   name: string;
   definition: ThemeContentFieldDefinition;
@@ -215,7 +231,68 @@ export function ContentFieldControl({
           {hint}
         </InspectorField>
       );
+    case "richtext":
+      return (
+        <InspectorField label={label}>
+          <RichTextControl
+            name={name}
+            label={label}
+            value={typeof value === "string" ? value : ""}
+            inline={definition.inline}
+            disabled={disabled}
+            commitOnLeave={commitOnLeave}
+            onChange={onChange}
+          />
+          {hint}
+        </InspectorField>
+      );
+    case "color":
+      return (
+        <InspectorField label={label}>
+          <div data-content-field={name}>
+            <ColorControl
+              label={label}
+              value={typeof value === "string" ? value : ""}
+              disabled={disabled}
+              onChange={onChange}
+            />
+          </div>
+          {hint}
+        </InspectorField>
+      );
+    case "date":
+      return (
+        <InspectorField label={label}>
+          <DateControl
+            name={name}
+            label={label}
+            value={typeof value === "string" ? value : ""}
+            time={definition.time}
+            disabled={disabled}
+            commitOnLeave={commitOnLeave}
+            onChange={onChange}
+          />
+          {hint}
+        </InspectorField>
+      );
     case "number":
+      if (definition.display === "slider") {
+        return (
+          <InspectorField label={label}>
+            <SliderControl
+              name={name}
+              label={label}
+              value={typeof value === "number" ? value : undefined}
+              min={definition.min!}
+              max={definition.max!}
+              step={definition.step}
+              disabled={disabled}
+              onChange={onChange}
+            />
+            {hint}
+          </InspectorField>
+        );
+      }
       return (
         <InspectorField label={label}>
           <NumberFieldInput
@@ -223,6 +300,7 @@ export function ContentFieldControl({
             label={label}
             value={typeof value === "number" ? value : undefined}
             disabled={disabled}
+            commitOnLeave={commitOnLeave}
             onChange={onChange}
             onValidityChange={onValidityChange}
           />
@@ -248,6 +326,26 @@ export function ContentFieldControl({
         definition.options.some((option) => option.value === value)
           ? value
           : "";
+      if (definition.display === "buttons") {
+        return (
+          <InspectorField label={label}>
+            <div data-content-field={name}>
+              <InspectorSegmentedSwitch
+                value={current}
+                options={definition.options.map((option) => ({
+                  id: option.value,
+                  label: option.label,
+                }))}
+                ariaLabel={label}
+                disabled={disabled}
+                onChange={onChange}
+                className="h-auto min-h-7 w-full flex-wrap [&>button]:flex-1"
+              />
+            </div>
+            {hint}
+          </InspectorField>
+        );
+      }
       return (
         <InspectorField label={label}>
           <Select value={current} onValueChange={onChange} disabled={disabled}>
@@ -311,6 +409,7 @@ export function ContentFieldControl({
           disabled={disabled}
           onChange={onChange}
           onValidityChange={onValidityChange}
+          commitOnLeave={commitOnLeave}
         />
       );
   }
@@ -328,10 +427,12 @@ function RepeatedField({
   definition,
   value,
   disabled,
+  commitOnLeave,
   onChange,
   onValidityChange,
 }: {
   name: string;
+  commitOnLeave: boolean;
   definition: ThemeArrayContentFieldDefinition;
   value: unknown;
   disabled: boolean;
@@ -437,6 +538,7 @@ function RepeatedField({
                   definition={field}
                   value={row[key]}
                   disabled={disabled}
+                  commitOnLeave={commitOnLeave}
                   onChange={(next) =>
                     onChange(
                       rows.map((other, at) => {
@@ -479,3 +581,16 @@ function RepeatedField({
     </InspectorField>
   );
 }
+
+/**
+ * Whether a field is no more than its value to the Design inspector, which
+ * then draws it with `ContentFieldControl`.
+ */
+export const hasPlainControl = (
+  definition: ThemeContentFieldDefinition,
+): boolean =>
+  definition.type === "richtext" ||
+  definition.type === "color" ||
+  definition.type === "date" ||
+  (definition.type === "number" && definition.display === "slider") ||
+  (definition.type === "select" && definition.display === "buttons");

@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPreviewFrameLoadWatchdog,
   PREVIEW_FRAME_LOAD_LIMIT_MS,
+  PREVIEW_FRAME_NO_PROGRESS_HIDDEN_MS,
   PREVIEW_FRAME_NO_PROGRESS_MS,
+  PREVIEW_FRAME_RETURN_GRACE_MS,
   type PreviewFrameLoadExpiry,
 } from "./preview-frame-load-watchdog";
 
@@ -105,7 +107,7 @@ describe("the preview frame load watchdog", () => {
   it("gives up at the overall limit on a frame that never stops trickling", () => {
     const frame = start();
     frame.report();
-    for (let elapsed = 0; elapsed < PREVIEW_FRAME_LOAD_LIMIT_MS; ) {
+    for (let elapsed = 0; elapsed < PREVIEW_FRAME_LOAD_LIMIT_MS;) {
       vi.advanceTimersByTime(10_000);
       elapsed += 10_000;
       if (frame.expired.length === 0) frame.report(1);
@@ -134,50 +136,29 @@ describe("the preview frame load watchdog", () => {
   });
 
   describe("in a background tab", () => {
-    it("does not count hidden time, however long, against the frame", () => {
+    it("gives up on a page that stopped, after a longer window", () => {
       const frame = start();
       frame.report();
-      vi.advanceTimersByTime(40_000);
       frame.tab.set(true);
-      // Throttled timers: the page's heartbeat may not arrive at all.
-      vi.advanceTimersByTime(10 * 60_000);
-      expect(frame.expired).toEqual([]);
-    });
-
-    it("starts the no-progress window over on returning", () => {
-      const frame = start();
-      frame.report();
-      vi.advanceTimersByTime(40_000);
-      frame.tab.set(true);
-      vi.advanceTimersByTime(60_000);
-      frame.tab.set(false);
-      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_MS - 1);
+      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_HIDDEN_MS - 1);
       expect(frame.expired).toEqual([]);
       vi.advanceTimersByTime(1);
       expect(frame.expired).toEqual(["stalled"]);
     });
 
-    it("counts only visible time toward the overall limit", () => {
+    it("keeps waiting, however long, for a slowed page that still goes on", () => {
       const frame = start();
       frame.report();
-      const half = PREVIEW_FRAME_LOAD_LIMIT_MS / 2;
-      for (let elapsed = 0; elapsed < half; elapsed += 10_000) {
-        vi.advanceTimersByTime(10_000);
-        frame.report(1);
-      }
       frame.tab.set(true);
-      vi.advanceTimersByTime(PREVIEW_FRAME_LOAD_LIMIT_MS);
-      frame.tab.set(false);
-      for (let elapsed = 0; elapsed < half - 10_000; elapsed += 10_000) {
-        vi.advanceTimersByTime(10_000);
+      // Throttled: one report a minute.
+      for (let minute = 0; minute < 10; minute += 1) {
+        vi.advanceTimersByTime(60_000);
         frame.report(1);
       }
       expect(frame.expired).toEqual([]);
-      vi.advanceTimersByTime(10_000);
-      expect(frame.expired).toEqual(["too-slow"]);
     });
 
-    it("waits for the tab to be seen when it starts hidden", () => {
+    it("waits as long for a page that starts hidden", () => {
       const tab = fakeVisibility();
       tab.set(true);
       const expired: PreviewFrameLoadExpiry[] = [];
@@ -185,11 +166,79 @@ describe("the preview frame load watchdog", () => {
         visibility: tab.visibility,
         onExpire: (reason) => expired.push(reason),
       });
-      vi.advanceTimersByTime(10 * 60_000);
+      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_HIDDEN_MS - 1);
       expect(expired).toEqual([]);
-      tab.set(false);
-      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_MS);
+      vi.advanceTimersByTime(1);
       expect(expired).toEqual(["unreachable"]);
+    });
+
+    it("gives a quiet page only a short while more on returning", () => {
+      const frame = start();
+      frame.report();
+      frame.tab.set(true);
+      vi.advanceTimersByTime(60_000);
+      frame.tab.set(false);
+      vi.advanceTimersByTime(PREVIEW_FRAME_RETURN_GRACE_MS - 1);
+      expect(frame.expired).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(frame.expired).toEqual(["stalled"]);
+    });
+
+    it("starts the whole window over once the returned page goes on", () => {
+      const frame = start();
+      frame.report();
+      frame.tab.set(true);
+      vi.advanceTimersByTime(60_000);
+      frame.tab.set(false);
+      vi.advanceTimersByTime(5_000);
+      frame.report(1);
+      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_MS - 1);
+      expect(frame.expired).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(frame.expired).toEqual(["stalled"]);
+    });
+
+    it("does not lengthen the wait by looking away and back", () => {
+      const frame = start();
+      frame.report();
+      vi.advanceTimersByTime(20_000);
+      frame.tab.set(true);
+      vi.advanceTimersByTime(1_000);
+      frame.tab.set(false);
+      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_MS - 21_000);
+      expect(frame.expired).toEqual(["stalled"]);
+    });
+
+    it("does not blame the page for the time the computer slept", () => {
+      const frame = start();
+      frame.report();
+      frame.tab.set(true);
+      vi.advanceTimersByTime(30_000);
+      vi.setSystemTime(Date.now() + 60 * 60_000);
+      vi.advanceTimersByTime(60_000);
+      expect(frame.expired).toEqual([]);
+      vi.advanceTimersByTime(PREVIEW_FRAME_NO_PROGRESS_HIDDEN_MS);
+      expect(frame.expired).toEqual(["stalled"]);
+    });
+
+    it("counts only visible time toward the overall limit", () => {
+      const frame = start();
+      const run = (ms: number) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 10_000) {
+          vi.advanceTimersByTime(10_000);
+          frame.report(1);
+        }
+      };
+      frame.report();
+      const half = PREVIEW_FRAME_LOAD_LIMIT_MS / 2;
+      run(half);
+      frame.tab.set(true);
+      run(PREVIEW_FRAME_LOAD_LIMIT_MS);
+      frame.tab.set(false);
+      run(half - 10_000);
+      expect(frame.expired).toEqual([]);
+      vi.advanceTimersByTime(10_000);
+      expect(frame.expired).toEqual(["too-slow"]);
     });
   });
 });

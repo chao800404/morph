@@ -406,7 +406,7 @@ export function astroCollectionSchemasSource(
   const scalar = (type) =>
     type === "number" ? z.number()
       : type === "boolean" ? z.boolean()
-        : type === "text" || type === "textarea" || type === "url" || type === "select" ? z.string()
+        : type === "text" || type === "textarea" || type === "url" || type === "select" || type === "richtext" || type === "color" || type === "date" ? z.string()
           : z.unknown();
   const loose = (shape) => (z.looseObject ? z.looseObject(shape) : z.object(shape).passthrough());
   const fieldsOf = (fields) => {

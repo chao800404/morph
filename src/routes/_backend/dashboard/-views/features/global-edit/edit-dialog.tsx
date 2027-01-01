@@ -172,7 +172,7 @@ export const EditDialog = () => {
                   <>
                     <ScrollArea
                       className={cn(
-                        "w-full border-b flex-1 min-h-0 relative z-20 bg-component border-ring/20",
+                        "w-full border-b flex-1 min-h-0 relative z-20 bg-component border-zinc-400/20 dark:border-zinc-500/20",
                         "dark:shadow-elevation-modal dark:border-border/30",
                       )}
                     >
