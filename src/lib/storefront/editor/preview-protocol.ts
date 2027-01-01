@@ -432,6 +432,8 @@ export type EditorToPreviewMessage =
       styleRevision?: number;
       /** A text just written: whether the page's own code draws it now. */
       writtenText?: string;
+      /** The text it was written over. */
+      replacedText?: string;
     }
   | {
       type: "morph:storefront-preview-set-selection-mode";
@@ -1743,13 +1745,19 @@ export function parseEditorToPreviewMessage(
       return (value.styleRevision === undefined ||
         isSafeRevision(value.styleRevision)) &&
         (value.writtenText === undefined ||
-          isBoundedString(value.writtenText, 10_000))
+          (typeof value.writtenText === "string" &&
+            value.writtenText.length <= 10_000 &&
+            typeof value.replacedText === "string" &&
+            value.replacedText.length <= 10_000))
         ? {
             type: value.type,
             styleRevision: value.styleRevision,
             ...(value.writtenText === undefined
               ? {}
-              : { writtenText: value.writtenText }),
+              : {
+                  writtenText: value.writtenText as string,
+                  replacedText: value.replacedText as string,
+                }),
           }
         : null;
     case "morph:storefront-preview-set-selection-mode":
@@ -2313,7 +2321,8 @@ export function parsePreviewToEditorMessage(
         ) ||
         !(
           value.undrawnText === undefined ||
-          isBoundedString(value.undrawnText, 10_000)
+          (typeof value.undrawnText === "string" &&
+            value.undrawnText.length <= 10_000)
         ) ||
         !(value.contents === undefined || isElementContents(value.contents)) ||
         !isNullableBoundedString(value.elementKey, 200) ||

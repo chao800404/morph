@@ -781,6 +781,7 @@ function beginSourceText(requestId) {
   // Another selection since: the author has moved on.
   if (selectedItem?.element !== asked.element) return;
   inlineEditor.beginSourceText(asked.element, asked.text, (value, restore) => {
+    servedWhenTyped = servedPage;
     if (!value) sourceTextDraft.hold(asked.element);
     restoreSourceText = {
       id: requestId,
@@ -1702,7 +1703,7 @@ function sendSelectionReport(item, undrawnText) {
         ? {
             renderPath: elementRenderPath(item.element),
             ownText: elementOwnText(item.element),
-            ...(undrawnText ? { undrawnText } : {}),
+            ...(undrawnText === undefined ? {} : { undrawnText }),
             contents: elementContents(item.element, contentPlaces),
           }
         : {}),
@@ -2568,6 +2569,8 @@ if (documentNavigation) {
  */
 let servedPage = null;
 let servedPageRead = null;
+/** What \`servedPage\` was when a text was last typed on the page. */
+let servedWhenTyped;
 /** The content stamp of the page patched in; undefined until one was. */
 let patchedContentStamp;
 const ASTRO_SCRIPT = /[?&]astro&type=script/;
@@ -3344,6 +3347,7 @@ if (channel) {
       beginSourceText(message.requestId);
     }
     if (message?.type === "morph:storefront-preview-draft-source-text") {
+      servedWhenTyped = servedPage;
       sourceTextDraft.show(
         selectedItem?.element ?? null,
         message.text,
@@ -3577,13 +3581,18 @@ if (channel) {
     }
     if (message?.type === "morph:storefront-preview-request-selection-style") {
       if (selectedItem?.sectionId) {
-        const { writtenText } = message;
+        const { writtenText, replacedText } = message;
         sendSelectionReport(
           selectedItem,
-          writtenText &&
+          writtenText !== undefined &&
             restoreUndrawnText(
+              document,
+              { text: writtenText, replaced: replacedText },
               [selectedItem.element, ...contentPlaces.values()],
-              writtenText,
+              // Only a page sent since says what a server makes of it.
+              servedWhenTyped !== undefined && servedPage !== servedWhenTyped
+                ? servedPage?.page
+                : null,
             )
             ? writtenText
             : undefined,

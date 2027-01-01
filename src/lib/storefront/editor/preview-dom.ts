@@ -1032,6 +1032,13 @@ function unlistedCopies(
     if (held) held.push(candidate);
     else copies.set(key, [candidate]);
   }
+  // One line of code is one row, also where it draws two lists.
+  const lists = new Map<string, HTMLElement[]>();
+  for (const held of copies.values()) {
+    if (held.length < 2) continue;
+    const at = held[0]!.dataset.morphLoc!;
+    lists.set(at, [...(lists.get(at) ?? []), ...held]);
+  }
   const chosen = new Map<string, HTMLElement>();
   for (const candidate of candidates) {
     const around =
@@ -1042,13 +1049,13 @@ function unlistedCopies(
       continue;
     }
     if (!key || copies.get(key)!.length < 2) continue;
-    let choice = chosen.get(key);
+    const at = candidate.dataset.morphLoc!;
+    let choice = chosen.get(at);
     if (!choice) {
       choice =
-        (selected &&
-          copies.get(key)!.find((copy) => copy.contains(selected))) ||
+        (selected && lists.get(at)!.find((copy) => copy.contains(selected))) ||
         candidate;
-      chosen.set(key, choice);
+      chosen.set(at, choice);
       listed.add(choice);
     }
     // A component inside itself is not another item of the list.

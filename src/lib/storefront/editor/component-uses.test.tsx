@@ -5,7 +5,7 @@ import { act, Children, cloneElement, memo } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ts from "typescript";
 
 import { injectPreviewBindings } from "../ast/inject-preview-bindings";
@@ -281,33 +281,83 @@ describe("a package's component in an .astro page", () => {
   });
 });
 
-it("puts a typed text back that the page's code does not draw", () => {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
+describe("a typed text the page's code does not draw", () => {
+  const check = (text: string, replaced: string, rest: unknown[] = []) =>
+    restoreUndrawnText(document, { text, replaced }, ...(rest as [never]));
+  let root: ReturnType<typeof createRoot>;
+  beforeEach(() => {
+    document.body.innerHTML = "<div></div>";
+    root = createRoot(document.querySelector("div")!);
+  });
+  afterEach(() => act(() => root.unmount()));
   // Whatever the code does to its data, React has what it drew of it.
   const draw = (title: string, name: string) =>
     act(() => root.render(h("p", null, h("b", null, title), "Hi ", name)));
-  draw("A", "Ann");
-  const bold = host.querySelector("b")!;
-  const line = host.querySelector("p")!;
-  const title = bold.firstChild as Text;
-  const name = line.lastChild as Text;
-  title.data = "Typed";
-  draw("A", "Ann");
-  expect(title.data).toBe("Typed");
-  expect(restoreUndrawnText([bold], "Typed")).toBe(true);
-  expect(title.data).toBe("A");
-  name.data = "Typed";
-  expect(restoreUndrawnText([line], "Typed")).toBe(true);
-  expect(name.data).toBe("Ann");
+  const texts = () => [
+    document.querySelector("b")!.firstChild as Text,
+    document.querySelector("p")!.lastChild as Text,
+  ];
 
-  // Drawn as typed, or changed by another script: left alone.
-  title.data = "New";
-  draw("New", "New");
-  expect(restoreUndrawnText([bold, line], "New")).toBe(false);
-  title.data = "Other";
-  expect(restoreUndrawnText([bold], "New")).toBe(false);
-  expect(title.data).toBe("Other");
-  act(() => root.unmount());
+  it("is put back, wherever on the page it stands", () => {
+    draw("A", "Ann");
+    const [title, name] = texts();
+    title!.data = "Typed";
+    draw("A", "Ann");
+    expect(title!.data).toBe("Typed");
+    expect(check("Typed", "A")).toBe(true);
+    expect(title!.data).toBe("A");
+    name!.data = "Typed";
+    expect(check("Typed", "Ann")).toBe(true);
+    expect(name!.data).toBe("Ann");
+  });
+
+  it("is put back to the last text drawn, not one before it", () => {
+    draw("A", "First");
+    draw("A", "Second");
+    const [, name] = texts();
+    name!.data = "Typed";
+    expect(check("Typed", "Second")).toBe(true);
+    expect(name!.data).toBe("Second");
+  });
+
+  it("is put back when it was emptied", () => {
+    draw("A", "Ann");
+    const [, name] = texts();
+    name!.data = "";
+    expect(check("", "Ann")).toBe(true);
+    expect(name!.data).toBe("Ann");
+    // An empty text the page has is its own.
+    draw("A", "");
+    expect(check("", "Ann")).toBe(false);
+  });
+
+  it("is left alone when drawn, or when a script wrote something else", () => {
+    draw("New", "New");
+    expect(check("New", "A")).toBe(false);
+    texts()[0]!.data = "Other";
+    expect(check("Newer", "A")).toBe(false);
+    expect(texts()[0]!.data).toBe("Other");
+  });
+
+  it("is missed when the selection shows the old text again", () => {
+    draw("A", "Ann");
+    const selected = [document.querySelector("b")!];
+    expect(check("Typed", "A", [selected])).toBe(true);
+    expect(check("Typed", "B", [selected])).toBe(false);
+  });
+
+  it("is put back where the page served since does not say it", () => {
+    document.body.innerHTML += "<h1>Hello Typed!</h1>";
+    const heading = document.querySelector("h1")!;
+    const served = (html: string) =>
+      new DOMParser().parseFromString(html, "text/html");
+    expect(check("Typed", "World")).toBe(false);
+    expect(check("Typed", "World", [[], served("<h1>Hello Typed!</h1>")])).toBe(
+      false,
+    );
+    expect(check("Typed", "World", [[], served("<h1>Hello World!</h1>")])).toBe(
+      true,
+    );
+    expect(heading.textContent).toBe("Hello World!");
+  });
 });

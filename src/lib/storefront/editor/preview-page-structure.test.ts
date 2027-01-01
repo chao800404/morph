@@ -105,6 +105,28 @@ describe("a page without sections", () => {
     ).toEqual(["Article ×2", "Div", "Span ×3"]);
   });
 
+  it("lists one item of a component that is drawn in two lists", () => {
+    const card = (inside: string) =>
+      `<article data-morph-loc="src/a.tsx:1:1"><${inside} data-morph-loc="src/a.tsx:2:${inside.length}"></${inside}></article>`;
+    document.body.innerHTML =
+      `<section data-morph-loc="src/b.tsx:1:1">${card("b")}${card("b")}</section>` +
+      `<aside data-morph-loc="src/b.tsx:2:1">${card("em")}${card("em")}</aside>`;
+    const labels = (selected?: Element) =>
+      collectPreviewEditableNodes(document, {
+        routePath: "/levels",
+        selected,
+        drawnBy: (element: Element) =>
+          element.closest("section,aside")!.localName,
+      }).map(({ label }) => label);
+    expect(labels()).toEqual(["Section", "Article ×4", "B", "Aside"]);
+    expect(labels(document.querySelector("aside em")!)).toEqual([
+      "Section",
+      "Aside",
+      "Article ×4",
+      "Em",
+    ]);
+  });
+
   it("finds a row's element in the item that is selected", () => {
     document.body.innerHTML = LEVELS;
     const [, second] = document.querySelectorAll("b");

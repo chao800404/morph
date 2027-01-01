@@ -393,3 +393,53 @@ export default () => {
     expect(rows).toMatchObject({ start: source.indexOf("[{"), whole: true });
   }
 });
+
+it.each([
+  ["as it is written", "", "L", [0, 1, 2]],
+  ["through a variable", "const s = L;", "s", [0, 1, 2]],
+  ["copied", "const s = [...L];", "s", [0, 1, 2]],
+  ["filtered before", "const s = L.filter((n) => n !== 'a');", "s", null],
+  ["sorted before", "const s = [...L].sort();", "s", null],
+  ["cut before and copied", "const s = L.slice(1);", "[...s]", null],
+  ["sorted where it is", "L.sort();", "L", null],
+  ["swapped where it is", "[L[0], L[1]] = [L[1], L[0]];", "L", null],
+  // Only the copy is in another order.
+  ["beside a sorted copy", "const s = [...L].sort();", "L", [0, 1, 2]],
+])(
+  "takes the place on the page for the row of a list %s only when it is",
+  (_name, code, list, rows) => {
+    // Names that are shown nowhere: no text says which one it is.
+    const source = `const L = ["b", "a", "c"];
+${code}
+export default () => <ul>{${list}.map((n) => <li key={n}><hr /></li>)}</ul>;`;
+    draw({ [HERE]: source });
+    const key = readComponentElements(source)!.find(
+      ({ tag }) => tag === "li",
+    )!.key;
+    const found = [...document.querySelectorAll("li")].map(
+      (element) =>
+        mappedRows({
+          path: HERE,
+          key,
+          read: () => source,
+          renderPath: elementRenderPath(element),
+        })!.row,
+    );
+    expect(found).toEqual(rows ?? found.map(() => null));
+  },
+);
+
+it("does not take one of several things drawn for a row as the row", () => {
+  const source = `const L = ["b", "a"];
+export default () => <dl>{L.map((n) => [<dt key="t" />, <dd key="d" />])}</dl>;`;
+  draw({ [HERE]: source });
+  const element = document.querySelectorAll("dd")[1]!;
+  expect(
+    mappedRows({
+      path: HERE,
+      key: readComponentElements(source)!.find(({ tag }) => tag === "dd")!.key,
+      read: () => source,
+      renderPath: elementRenderPath(element),
+    }),
+  ).toMatchObject({ row: null, whole: false });
+});

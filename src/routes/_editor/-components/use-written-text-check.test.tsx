@@ -17,6 +17,7 @@ const EDIT = {
   label: "Text · data.ts",
   shown: false,
   text: "Hello",
+  replaced: "Hi",
 };
 
 beforeEach(() => vi.useFakeTimers());
@@ -43,7 +44,7 @@ it("offers to undo a text the page's code does not draw", () => {
   expect(ask).not.toHaveBeenCalled();
   act(() => check.confirmed());
   vi.advanceTimersByTime(WRITTEN_TEXT_CHECK_MS);
-  expect(ask).toHaveBeenCalledWith("Hello");
+  expect(ask).toHaveBeenCalledWith("Hello", "Hi");
   act(() => check.answered("Hello"));
   warning.mock.calls[0]![1].action.onClick();
   expect(commit).toHaveBeenCalledWith({
@@ -55,22 +56,58 @@ it("offers to undo a text the page's code does not draw", () => {
   });
 });
 
-it("does not ask about a text another edit has followed", () => {
-  const { ask, check } = setUp();
+it("asks about every text written, one typed further once", () => {
+  const { sources, ask, commit, check } = setUp();
+  sources["src/data.ts"] = 'a = "Hello you"; b = "Two"';
   act(() => {
     check.note(EDIT);
+    check.note({
+      ...EDIT,
+      before: "new",
+      after: "newer",
+      text: "Hello you",
+      replaced: "Hello",
+    });
+    check.note({
+      ...EDIT,
+      before: "newer",
+      after: sources["src/data.ts"]!,
+      text: "Two",
+      replaced: "One",
+    });
+    // A style, say.
+    check.note({ ...EDIT, path: "src/b.ts", text: undefined });
     check.confirmed();
-    check.note({ ...EDIT, text: undefined });
   });
-  vi.advanceTimersByTime(WRITTEN_TEXT_CHECK_MS * 2);
+  vi.advanceTimersByTime(WRITTEN_TEXT_CHECK_MS);
+  expect(ask.mock.calls).toEqual([
+    ["Hello you", "Hi"],
+    ["Two", "One"],
+  ]);
+  act(() => check.answered("Hello you"));
+  // Undoing it would undo the second one too.
+  expect(warning.mock.calls[0]![1].action).toBeUndefined();
+  act(() => check.answered("Two"));
+  warning.mock.calls[1]![1].action.onClick();
+  expect(commit).toHaveBeenCalledOnce();
+});
+
+it("does not ask about a text undone since", () => {
+  const { sources, ask, check } = setUp();
+  act(() => check.note(EDIT));
+  sources["src/data.ts"] = "old";
+  act(() => check.confirmed());
+  vi.advanceTimersByTime(WRITTEN_TEXT_CHECK_MS);
   expect(ask).not.toHaveBeenCalled();
-  act(() => check.answered("Hello"));
-  expect(warning).not.toHaveBeenCalled();
 });
 
 it("leaves a file that has changed since as it is", () => {
   const { sources, commit, check } = setUp();
-  act(() => check.note(EDIT));
+  act(() => {
+    check.note(EDIT);
+    check.confirmed();
+  });
+  vi.advanceTimersByTime(WRITTEN_TEXT_CHECK_MS);
   act(() => check.answered("Hello"));
   sources["src/data.ts"] = "newer";
   warning.mock.calls[0]![1].action.onClick();

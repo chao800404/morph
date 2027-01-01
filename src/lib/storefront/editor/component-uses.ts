@@ -223,34 +223,72 @@ function textsDrawn(node: Text): readonly string[] {
     : [];
 }
 
+/** What was typed, and the text it took the place of. */
+export type WrittenText = Readonly<{ text: string; replaced: string }>;
+
+const wordsOf = (text: string) => text.replace(/\s+/g, " ").trim();
+
 /**
  * Puts a typed text that the page's own code does not draw back to what it
  * does, and says whether there was one. React leaves a text alone that is to
  * it unchanged, so what was typed would stand there until the page is opened
  * again, as if it had been written.
+ *
+ * All of the page is looked at: the text may stand in a component of a
+ * package, and another element may have been selected since. `served` is the
+ * page as a server sent it after the write; it says what no component draws.
+ * `selected` is asked last, for a page that has drawn itself anew and shows
+ * the old text again.
  */
 export function restoreUndrawnText(
-  elements: Iterable<Element>,
-  typed: string,
+  page: Document,
+  { text, replaced }: WrittenText,
+  selected: Iterable<Element> = [],
+  served: Document | null = null,
 ): boolean {
+  const [typed, old] = [wordsOf(text), wordsOf(replaced)];
+  if (!page.body || typed === old) return false;
+  const says = (said: string) =>
+    typed ? wordsOf(said).includes(typed) : !wordsOf(said);
+  const isServed = !served?.body || says(served.body.textContent ?? "");
+  const walker = page.createTreeWalker(page.body, NodeFilter.SHOW_TEXT);
   let found = false;
-  for (const element of new Set(elements)) {
-    for (const node of Array.from(element.childNodes)) {
-      if (node.nodeType !== Node.TEXT_NODE) continue;
-      const text = node as Text;
-      if (!typed.trim() || shownText(text.data) !== shownText(typed)) continue;
-      const drawn = textsDrawn(text);
-      if (
-        drawn.length === 0 ||
-        drawn.some((said) => shownText(said) === shownText(typed))
-      ) {
+  let shown = false;
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!says(node.data) || node.parentElement?.closest("script,style")) {
+      continue;
+    }
+    const drawn = textsDrawn(node);
+    if (drawn.length > 0) {
+      const before = drawn.find((said) => old && wordsOf(said).includes(old));
+      // An empty text may be one the page has always had.
+      if (drawn.some(says) || (!typed && before === undefined)) {
+        shown = true;
         continue;
       }
-      text.data = drawn[0]!;
+      node.data = before ?? drawn[0]!;
       found = true;
+    } else if (
+      typed &&
+      old &&
+      !isServed &&
+      !node.parentElement?.closest("astro-island")
+    ) {
+      node.data = node.data.replace(text.trim(), () => replaced.trim());
+      found = true;
+    } else {
+      shown = true;
     }
   }
-  return found;
+  if (found || shown || !typed || !old) return found;
+  return [...selected].some((element) =>
+    Array.from(element.childNodes).some(
+      (node) =>
+        node.nodeType === Node.TEXT_NODE &&
+        wordsOf((node as Text).data) === old,
+    ),
+  );
 }
 
 /** One place inside the selected element that shows content. */

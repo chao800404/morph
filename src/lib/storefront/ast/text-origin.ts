@@ -134,7 +134,12 @@ export type ModuleCache = Map<string, Module | null>;
 
 export type RenderPath = readonly string[];
 
-export type Value = Readonly<{ branches?: readonly string[] }> & Known;
+export type Value = Readonly<{
+  branches?: readonly string[];
+  /** A list whose rows are drawn at other places than they are written. */
+  moved?: true;
+}> &
+  Known;
 
 type Known =
   | Readonly<{ kind: "node"; node: Node; module: Module; above: RenderPath }>
@@ -223,6 +228,10 @@ export const keyOf = (property: Node): string | null =>
     ? null
     : (property.key?.name ??
       (property.key?.type === "StringLiteral" ? property.key.value : null));
+
+/** Calls that change the places of a list's rows where it stands. */
+const MOVES_ROWS =
+  /^(?:sort|reverse|splice|shift|unshift|copyWithin|fill|pop)$/;
 
 /** Lists these make hold the same rows, though not at the same places. */
 const SAME_ROWS = new Set([
@@ -341,7 +350,8 @@ export class Resolver {
             !callee.computed &&
             SAME_ROWS.has(callee.property.name)
           ) {
-            return this.evaluate(callee.object, module, above);
+            const rows = this.evaluate(callee.object, module, above);
+            return rows && rows.map((value) => ({ ...value, moved: true }));
           }
           return this.step(this.evaluate(callee, module, above), CALLED);
         }
@@ -780,9 +790,10 @@ export class Resolver {
     if (each) {
       if (index !== each.item) return null;
       const rows = this.evaluate(each.list, module, above);
-      const row = each.inOrder
-        ? this.drawnRow(fn, each.list, module, above)
-        : null;
+      const row =
+        each.inOrder && this.inWrittenOrder(rows)
+          ? this.drawnRow(fn, module, above)
+          : null;
       return this.step(rows, row ?? EACH);
     }
     if (index !== 0) return null;
@@ -791,16 +802,14 @@ export class Resolver {
   }
 
   /**
-   * Which row of `list` the element is of, where each of its places draws one
-   * row. Null when that is not known; the text it shows then decides.
+   * Which row the element is of, where each of its places draws one row.
+   * Null when that is not known; the text it shows then decides.
    */
   private drawnRow(
     fn: Node,
-    list: Node,
     module: Module,
     above: RenderPath,
   ): number | null {
-    if (/CallExpression$/.test(unwrapped(list).type)) return null;
     for (const entry of above) {
       const [location, index] = splitEntry(entry);
       const at = this.elementAt(location);
@@ -814,6 +823,56 @@ export class Resolver {
       }
     }
     return null;
+  }
+
+  /**
+   * Whether the first thing drawn for a list is its first row in the source.
+   * Only then does the place of a thing on the page say which row it is.
+   */
+  private inWrittenOrder(values: Values): boolean {
+    return (
+      values !== null &&
+      values.every(
+        (value) =>
+          !value.moved &&
+          value.kind !== "import" &&
+          (value.kind !== "node" || !this.changedInPlace().has(value.node)),
+      )
+    );
+  }
+
+  private changed: { modules: number; lists: Set<Node> } | null = null;
+
+  /** The lists that the files read so far sort, cut or swap where they are. */
+  private changedInPlace(): ReadonlySet<Node> {
+    const modules = [...this.modules.values()].filter((module) => !!module);
+    if (this.changed?.modules === modules.length) return this.changed.lists;
+    const lists = new Set<Node>();
+    this.changed = { modules: modules.length, lists };
+    for (const module of modules) {
+      for (const node of module.parents.keys()) {
+        const target =
+          /^(?:Optional)?CallExpression$/.test(node.type) &&
+          /MemberExpression$/.test(node.callee.type) &&
+          MOVES_ROWS.test(
+            node.callee.property.name ?? node.callee.property.value ?? "",
+          )
+            ? (node.callee.object as Node)
+            : null;
+        const targets = target
+          ? [target]
+          : node.type === "AssignmentExpression"
+            ? assignedRows(node.left)
+            : [];
+        for (const list of targets) {
+          for (const value of this.evaluate(list, module, []) ?? []) {
+            // A copy made first is what is changed, not the list.
+            if (value.kind === "node" && !isCopy(list)) lists.add(value.node);
+          }
+        }
+      }
+    }
+    return lists;
   }
 
   /**
@@ -835,7 +894,8 @@ export class Resolver {
         const { list } = each;
         const around = each.around ?? fn;
         if (/CallExpression$/.test(unwrapped(list).type)) return null;
-        const values = this.evaluate(list, module, above)?.flatMap((value) =>
+        const rows = this.evaluate(list, module, above);
+        const values = rows?.flatMap((value) =>
           value.kind === "import" ? (this.follow(value) ?? [value]) : [value],
         );
         const only = values?.length === 1 ? values[0]! : null;
@@ -845,7 +905,10 @@ export class Resolver {
         return {
           path: only.module.path,
           start: only.node.start,
-          row: each.inOrder ? this.drawnRow(fn, list, module, drawnBy) : null,
+          row:
+            each.inOrder && this.inWrittenOrder(rows ?? null)
+              ? this.drawnRow(fn, module, drawnBy)
+              : null,
           whole: returnedBy(around, drawn, module),
         };
       }
@@ -1359,11 +1422,48 @@ function owningFunction(node: Node, module: Module): Node | undefined {
   return above;
 }
 
+/** `[...rows, <li />]` adds one thing; `[<dt />, <dd />]` are two. */
+const severalIn = (list: Node) =>
+  (list.elements as (Node | null)[]).filter(
+    (entry) => entry?.type !== "SpreadElement",
+  ).length > 1;
+
+/** A new list with the rows of another. */
+function isCopy(expression: Node): boolean {
+  const node = unwrapped(expression);
+  return (
+    (node.type === "ArrayExpression" &&
+      node.elements[0]?.type === "SpreadElement") ||
+    (node.type === "CallExpression" &&
+      /^(?:filter|slice|toSorted|toReversed)$/.test(
+        node.callee.property?.name ?? "",
+      )) ||
+    (node.type === "CallExpression" &&
+      /MemberExpression$/.test(node.callee.type) &&
+      isCopy(node.callee.object))
+  );
+}
+
+/** The lists `list[0] = …` and `[list[0], list[1]] = …` give a row. */
+function assignedRows(target: Node | null): Node[] {
+  if (!target) return [];
+  if (target.type === "ArrayPattern") {
+    return (target.elements as (Node | null)[]).flatMap(assignedRows);
+  }
+  return target.type === "MemberExpression" &&
+    (target.computed || target.property.name === "length")
+    ? [target.object]
+    : [];
+}
+
 /** Whether `element` itself is what `fn` answers for a row. */
 function returnedBy(fn: Node, element: Node, module: Module): boolean {
   let node: Node | undefined = module.parents.get(element);
   while (node && node !== fn) {
-    if (node.type === "JSXElement" || node.type === "JSXFragment") return false;
+    // One of several things drawn for a row is not the row's.
+    if (/^JSX(?:Element|Fragment)$|^ArrayExpression$/.test(node.type)) {
+      if (node.type !== "ArrayExpression" || severalIn(node)) return false;
+    }
     if (isFunction(node)) return false;
     node = module.parents.get(node);
   }
@@ -1393,10 +1493,11 @@ function iterated(fn: Node, module: Module): Iteration | null {
   }
   const { object, property } = call.callee;
   if (call.arguments[0] === fn) {
-    if (/^(?:map|flatMap)$/.test(property.name)) {
+    if (property.name === "map") {
       return { list: object, item: 0, inOrder: true };
     }
-    if (property.name === "forEach") {
+    // A row may be given no place, or several.
+    if (/^(?:flatMap|forEach)$/.test(property.name)) {
       return { list: object, item: 0, inOrder: false };
     }
     if (/^reduce(?:Right)?$/.test(property.name)) {

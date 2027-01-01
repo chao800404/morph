@@ -11463,15 +11463,21 @@ export function VisualEditorShell({
         .getState()
         .getWorkspaceFiles(context.storefront.id, context.theme.id)[path]
         ?.localContent,
-    ask: (writtenText) =>
+    ask: (writtenText, replacedText) =>
       postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
         type: "morph:storefront-preview-request-selection-style",
         writtenText,
+        replacedText,
       }),
     commit: (edit) => commitSourceRef.current(edit),
   });
   const confirmPreviewStyleRevision = useCallback(
-    (confirmation: { previewKey: string; styleRevision: number }) => {
+    (confirmation: {
+      previewKey: string;
+      styleRevision: number;
+      /** The page keeps what it had: a newer save of another tab. */
+      isStale?: boolean;
+    }) => {
       const initialPreviewSync = initialPreviewSyncRef.current;
       if (
         !shouldConfirmPreviewStyleRevision({
@@ -11506,7 +11512,10 @@ export function VisualEditorShell({
         type: "morph:storefront-preview-request-selection-style",
         styleRevision: confirmation.styleRevision,
       });
-      if (confirmation.styleRevision === latestStyleRevisionRef.current) {
+      if (
+        !confirmation.isStale &&
+        confirmation.styleRevision === latestStyleRevisionRef.current
+      ) {
         writtenTextConfirmed();
       }
     },
@@ -11887,6 +11896,7 @@ export function VisualEditorShell({
             // above is what says this tab's edit is not in it.
             if (targetPreviewKey) {
               confirmPreviewStyleRevision({
+                isStale: true,
                 previewKey: targetPreviewKey,
                 styleRevision: effectiveRevision(),
               });
@@ -18743,7 +18753,8 @@ export function VisualEditorShell({
         return;
       }
       if (message.type !== "morph:storefront-preview-select-section") return;
-      if (message.undrawnText) writtenTextAnswered(message.undrawnText);
+      if (message.undrawnText !== undefined)
+        writtenTextAnswered(message.undrawnText);
       // Astro (L1.5a, docs/astro-theme-plan.md 3.6.2): a click only locates.
       // It opens the clicked element's source in Code, checked against the
       // file the editor holds; it is never a Design selection, and nothing is
