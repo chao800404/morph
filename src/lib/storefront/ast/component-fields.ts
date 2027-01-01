@@ -310,6 +310,8 @@ class FieldReader {
           depth,
         );
       }
+      // A list made of another is not written in one place.
+      if (reference.from === "each") return code();
       const list = {
         path: module.path,
         start: reference.start,

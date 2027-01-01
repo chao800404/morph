@@ -14,6 +14,7 @@ import {
   type ComponentUses,
   type ComputedText,
   type ModuleCache,
+  textPlaceId,
 } from "@/lib/storefront/ast/text-origin";
 import {
   contentId,
@@ -83,6 +84,8 @@ export function isSameElement(
  */
 export function useSelectionContents(input: {
   contents: readonly ElementContent[] | undefined;
+  /** The language the page says it is in. */
+  language?: string;
   files: readonly SourceFile[];
   readSource: (path: string) => string | undefined;
   commit: Commit;
@@ -91,7 +94,7 @@ export function useSelectionContents(input: {
 }): readonly EditorContentEntry[] {
   const inputRef = useRef(input);
   inputRef.current = input;
-  const { contents, files, astro } = input;
+  const { contents, files, astro, language } = input;
   // Until the canvas shows an edit it says the text from before; `source` is
   // the file as it was then, which an Undo brings back.
   const [edits, setEdits] = useState<
@@ -212,11 +215,13 @@ export function useSelectionContents(input: {
     of: string;
     entries: readonly EditorContentEntry[];
   } | null>(null);
+  // What is read of the sources holds until one of them changes.
+  const modules = useMemo<ModuleCache>(() => new Map(), [files]);
   return useMemo(() => {
     if (!contents?.length) return [];
     const sources = new Map(files.map((file) => [file.path, file.content]));
     const read = (path: string) => sources.get(path);
-    const modules: ModuleCache = new Map();
+    const paths = files.map(({ path }) => path);
     const components = new Map<string, readonly AstroElement[] | null>();
     const seen = new Map<string, number>();
     const offered = new Set<string>();
@@ -227,8 +232,8 @@ export function useSelectionContents(input: {
       if (!places) shownAt.set(what, [id]);
       else if (!places.includes(id)) places.push(id);
     };
-    const placesOf = ({ path, start }: { path: string; start: number }) =>
-      shownAt.get(`${path}@${start}`);
+    const placesOf = (at: Parameters<typeof textPlaceId>[0]) =>
+      shownAt.get(textPlaceId(at));
     const entries: EditorContentEntry[] = [];
     const of = contents.find(({ selected }) => selected)?.at ?? contents[0]!.at;
     for (const content of contents) {
@@ -284,6 +289,8 @@ export function useSelectionContents(input: {
               uses: astro?.uses,
               shown,
               modules,
+              paths,
+              language: content.language ?? language,
             })
           : componentComputedTexts({
               path,
@@ -292,12 +299,13 @@ export function useSelectionContents(input: {
               renderPath: content.path,
               shown,
               modules,
+              language: content.language ?? language,
             })
       ).filter(({ origin }) => {
         // One literal shown in several places is one field.
         if (!origin) return true;
-        showsAt(`${origin.path}@${origin.start}`, id);
-        const literal = `${origin.path}:${origin.start}`;
+        const literal = textPlaceId(origin);
+        showsAt(literal, id);
         if (offered.has(literal) && !content.selected) return false;
         offered.add(literal);
         return true;
@@ -345,7 +353,17 @@ export function useSelectionContents(input: {
     }
     lastRef.current = { of, entries };
     return entries;
-  }, [astro, contents, edits, files, iconOf, onEditComponent, onEditComputed]);
+  }, [
+    astro,
+    contents,
+    edits,
+    files,
+    iconOf,
+    language,
+    modules,
+    onEditComponent,
+    onEditComputed,
+  ]);
 }
 
 /** A row's literals are its list's: they are offered with the first row. */

@@ -66,6 +66,7 @@ export function themePreviewBridgeEntrySource(): string {
   markComponentUsesAround,
   elementRenderPath,
   elementContents,
+  elementLanguage,
   elementOwnText,
   createTypedTexts,
   iconChoices,
@@ -809,6 +810,10 @@ const sourceTextDraft = createSourceTextDraft(
 );
 /** What was typed on the page, until the page is known to draw it. */
 const typedTexts = createTypedTexts();
+const pageLanguage = (element: Element): { language?: string } => {
+  const language = elementLanguage(element);
+  return language ? { language } : {};
+};
 /** The elements of the contents last reported, by their ids. */
 const contentPlaces = new Map<string, Element>();
 
@@ -1708,6 +1713,7 @@ function sendSelectionReport(item, undrawnWrite) {
       ...(typeof elementRenderPath === "function"
         ? {
             renderPath: elementRenderPath(item.element),
+            ...pageLanguage(item.element),
             ownText: elementOwnText(item.element),
             ...(undrawnWrite === undefined ? {} : { undrawnWrite }),
             contents: elementContents(item.element, contentPlaces),

@@ -30,6 +30,7 @@ import { readComponentElements } from "@/lib/storefront/ast/component-element-so
 import { astroComponentLevels } from "@/lib/storefront/ast/component-fields";
 import {
   astroComputedTexts,
+  type ModuleCache,
   readsComponentProps,
   type AstroComponentUse,
   type ComputedText,
@@ -602,6 +603,7 @@ export function useAstroElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const selectedPath = selected?.filePath;
+  const language = selected?.descriptor.language;
   const selectedKey = selected?.key;
   // A text given as a prop is written where the page's files use the
   // component: those between the page and this one.
@@ -638,6 +640,8 @@ export function useAstroElementEditing(input: {
     computed: ComputedText[];
   } | null>(null);
   const elementId = selected ? `${selected.filePath}:${selected.key}` : "";
+  // What is read of the sources holds until one of them changes.
+  const modules = useMemo<ModuleCache>(() => new Map(), [files]);
   const computed = useMemo(() => {
     if (!selectedPath || !element?.expressions) return [];
     // An edit changed a file: what was read of it stays until it is read
@@ -656,12 +660,25 @@ export function useAstroElementEditing(input: {
       read: (from) => contents.get(from),
       uses: uses instanceof Map ? uses : undefined,
       shown,
+      paths: [...contents.keys()],
+      modules,
+      language,
     });
     if (uses !== "pending") {
       lastComputedRef.current = { element: elementId, computed: found };
     }
     return found;
-  }, [element, elementId, files, fromProps, selectedPath, shown, uses]);
+  }, [
+    element,
+    elementId,
+    files,
+    fromProps,
+    language,
+    modules,
+    selectedPath,
+    shown,
+    uses,
+  ]);
   const lastLevelsRef = useRef<{
     element: string;
     levels: ReturnType<typeof astroComponentLevels>;
@@ -731,6 +748,9 @@ export function useAstroElementEditing(input: {
               read: readSource,
               uses: used,
               shown,
+              paths: files.map(({ path }) => path),
+              modules: new Map(),
+              language,
             }),
           ),
         });
@@ -873,6 +893,7 @@ export function useAstroElementEditing(input: {
   );
   const contentEntries = useSelectionContents({
     contents,
+    language,
     files,
     readSource: input.readSource,
     commit: input.commit,

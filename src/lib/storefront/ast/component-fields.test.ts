@@ -203,7 +203,7 @@ export const copy = (lang) => tables[lang];`,
           : [],
       }).map(({ name, fields }) => [name, ...fields.map(said)]);
     const table = `src/copy.ts:${astro["src/copy.ts"]!.indexOf("{")}`;
-    expect(levels([`${table}=fr`])).toEqual([
+    expect(levels([`${table}~=fr`])).toEqual([
       ["Button", "text Aller"],
       ["Hero", "text Aller", "text Gratuit"],
     ]);

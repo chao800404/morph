@@ -601,6 +601,7 @@ const isElementContents = (value: unknown): boolean =>
       (entry.group === null || isSafeRevision(entry.group)) &&
       (entry.empty === undefined || entry.empty === true) &&
       (entry.hidden === undefined || entry.hidden === true) &&
+      (entry.language === undefined || isBoundedString(entry.language, 40)) &&
       (entry.icon === undefined ||
         (isBoundedString(entry.icon, 8_000) && isPlainIcon(entry.icon))) &&
       (entry.selected === undefined || entry.selected === true),
@@ -639,6 +640,8 @@ export type PreviewSelectionMessage = {
   renderPath?: readonly string[];
   /** The element's own text as the page shows it (`elementOwnText`). */
   ownText?: string | null;
+  /** The language the page says it is in there, its `lang`. */
+  language?: string;
   /** The write asked about, when the page's code draws another text. */
   undrawnWrite?: number;
   /** What is inside it, or around it in its component (`elementContents`). */
@@ -2358,6 +2361,9 @@ export function parsePreviewToEditorMessage(
           isNullableBoundedString(value.ownText, 2000)
         ) ||
         !(
+          value.language === undefined || isBoundedString(value.language, 40)
+        ) ||
+        !(
           value.undrawnWrite === undefined ||
           isSafeRevision(value.undrawnWrite)
         ) ||
@@ -2414,6 +2420,9 @@ export function parsePreviewToEditorMessage(
           : {}),
         ...(typeof value.ownText === "string"
           ? { ownText: value.ownText }
+          : {}),
+        ...(typeof value.language === "string"
+          ? { language: value.language }
           : {}),
         ...(typeof value.undrawnWrite === "number"
           ? { undrawnWrite: value.undrawnWrite }

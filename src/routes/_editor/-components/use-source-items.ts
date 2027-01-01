@@ -33,7 +33,7 @@ type SourceFile = Readonly<{ path: string; content: string }>;
 
 /** An element's use of a component, where a text of the selection is given. */
 const isMarkup = ({ kind }: PlacedLiteral) =>
-  kind === "attribute" || kind === "jsx";
+  kind === "attribute" || kind === "prop" || kind === "jsx";
 
 const placesOf = ({ origin, candidates = [] }: ComputedText) =>
   origin ? [origin] : candidates;

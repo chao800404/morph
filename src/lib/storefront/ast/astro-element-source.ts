@@ -225,6 +225,21 @@ export const escapeAstroText = (value: string) =>
 export const escapeAstroAttribute = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
+/**
+ * What stands between the quotes of a component's prop in an `.astro` file is
+ * given to it as it is: `&amp;` is no `&` there, as it is on a plain tag.
+ */
+const givesAsWritten = (element: Pick<AstroElement, "jsx" | "tag">) =>
+  !element.jsx && /^[A-Z]|\./.test(element.tag);
+
+/** A text as such a prop, in braces where it holds both kinds of quotes. */
+export const astroPropText = (value: string) =>
+  !value.includes('"')
+    ? `"${value}"`
+    : !value.includes("'")
+      ? `'${value}'`
+      : `{${JSON.stringify(value)}}`;
+
 /** HTML's white space, without the no-break space an author typed. */
 const SPACE = /[ \t\r\n\f]+/g;
 const leadingSpace = (text: string) => /^[ \t\r\n\f]*/.exec(text)![0].length;
@@ -360,7 +375,8 @@ function readAttributes(
     const end = value.end!;
     const written = source.slice(start, end);
     const quoted = /^(["'])[\s\S]*\1$/.test(written);
-    const text = readAstroEntities(quoted ? written.slice(1, -1) : written);
+    const raw = quoted ? written.slice(1, -1) : written;
+    const text = givesAsWritten(element) ? raw : readAstroEntities(raw);
     read[known] =
       text === null
         ? DYNAMIC
@@ -780,7 +796,9 @@ function editAttribute(
     if (current.state === "literal" && current.value === value) {
       return { ok: true, source, elements, key: element.key };
     }
-    const written = `"${escapeAstroAttribute(value)}"`;
+    const written = givesAsWritten(element)
+      ? astroPropText(value)
+      : `"${escapeAstroAttribute(value)}"`;
     const says = writtenName(element, name);
     const nameStart =
       current.state === "literal" ? current.nameStart : element.nameEnd + 1;
@@ -794,13 +812,15 @@ function editAttribute(
             end: element.nameEnd,
             text: ` ${says}=${written}`,
           };
-    attribute = {
-      state: "literal",
-      nameStart,
-      start,
-      end: start + written.length,
-      value,
-    };
+    attribute = written.startsWith("{")
+      ? DYNAMIC
+      : {
+          state: "literal",
+          nameStart,
+          start,
+          end: start + written.length,
+          value,
+        };
   }
   const next = replaced(source, change);
   return {

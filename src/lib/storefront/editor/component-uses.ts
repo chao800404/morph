@@ -388,8 +388,16 @@ export type ElementContent = Readonly<{
   hidden?: true;
   /** An icon, as an image of it; empty when it cannot be shown alone. */
   icon?: string;
+  /** Its language, where it is not the selection's; empty for none. */
+  language?: string;
   selected?: true;
 }>;
+
+/** The language the page says an element is in. */
+export const elementLanguage = (element: Element): string => {
+  const language = element.closest("[lang]")?.getAttribute("lang")?.trim() ?? "";
+  return language.length <= 40 ? language : "";
+};
 
 /** Of any tag when React was given an empty string to draw. */
 const isEmptyText = (element: Element): boolean =>
@@ -508,6 +516,7 @@ export function elementContents(
   );
   places?.clear();
   const seen = new Map<string, number>();
+  const language = elementLanguage(selected);
   let icons = 0;
   return found.slice(from, from + MAX_CONTENTS).map(([element, text]) => {
     const place = element.getAttribute(LOCATION)!;
@@ -518,6 +527,9 @@ export function elementContents(
     return {
       at: place,
       ...(version ? { version } : {}),
+      ...(elementLanguage(element) === language
+        ? {}
+        : { language: elementLanguage(element) }),
       tag: element.localName,
       text,
       path: elementRenderPath(element),

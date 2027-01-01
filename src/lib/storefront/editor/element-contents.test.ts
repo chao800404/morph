@@ -115,3 +115,15 @@ describe("elementContents", () => {
     expect(contents.some(({ selected }) => selected)).toBe(true);
   });
 });
+
+it("says the language of a text that is in another one than the selection", () => {
+  document.body.innerHTML = `<main lang="en" data-morph-loc="a.astro:1:1">
+<p data-morph-loc="a.astro:2:1">Blog</p>
+<div lang="fr"><p data-morph-loc="a.astro:3:1">Blog</p></div>
+<div lang=""><p data-morph-loc="a.astro:4:1">Blog</p></div></main>`;
+  expect(
+    elementContents(document.querySelector("main")!).map(
+      ({ language }) => language,
+    ),
+  ).toEqual([undefined, "fr", ""]);
+});

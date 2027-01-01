@@ -12,6 +12,7 @@ import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
 import { componentLevels } from "@/lib/storefront/ast/component-fields";
 import {
   componentComputedTexts,
+  type ModuleCache,
   mappedRows,
 } from "@/lib/storefront/ast/text-origin";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
@@ -86,10 +87,13 @@ export function useComponentElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
   const renderPath = selection?.renderPath;
+  const language = selection?.language;
   const sources = useMemo(
     () => new Map(files.map((file) => [file.path, file.content])),
     [files],
   );
+  // What is read of the sources holds until one of them changes.
+  const modules = useMemo<ModuleCache>(() => new Map(), [files]);
   const computed = useMemo(() => {
     if (!path || !key || source === undefined) return [];
     return componentComputedTexts({
@@ -98,8 +102,10 @@ export function useComponentElementEditing(input: {
       read: (from) => sources.get(from),
       renderPath: renderPath ?? [],
       shown,
+      modules,
+      language,
     });
-  }, [key, path, renderPath, shown, source, sources]);
+  }, [key, language, modules, path, renderPath, shown, source, sources]);
   const levels = useMemo(
     () =>
       path
@@ -127,6 +133,7 @@ export function useComponentElementEditing(input: {
                 read: readSource,
                 renderPath: renderPath ?? [],
                 shown,
+                language,
               }),
             ),
           })
@@ -187,6 +194,7 @@ export function useComponentElementEditing(input: {
 
   const contents = useSelectionContents({
     contents: place ? selection?.contents : undefined,
+    language,
     files,
     readSource,
     commit: input.commit,

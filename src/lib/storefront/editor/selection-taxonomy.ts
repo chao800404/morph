@@ -188,6 +188,8 @@ export type EditorSelectionDescriptor = {
   styleRules?: AppliedStyleReport | null;
   /** What drew the element, inside out, as the preview says it. */
   renderPath?: readonly string[];
+  /** The language the page says it is in there. */
+  language?: string;
   /** The element's own text as the page shows it; null when not said. */
   ownText?: string | null;
   /** The texts, links and pictures in it, or around it in its component. */

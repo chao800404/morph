@@ -196,6 +196,7 @@ export {
 } from "./preview-dom";
 export {
   elementContents,
+  elementLanguage,
   elementOwnText,
   elementRenderPath,
   markComponentUses,

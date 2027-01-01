@@ -139,6 +139,7 @@
     "monaco-editor": "0.55.1",
     "motion": "^12.23.26",
     "p-limit": "^7.2.0",
+    "picomatch": "4.0.7",
     "pnpm": "^10.34.5",
     "prettier": "^3.9.6",
     "react": "^19.2.0",
@@ -160,6 +161,7 @@
     "tanstack-theme-kit": "^0.2.1",
     "tldts": "7.0.19",
     "use-debounce": "^10.0.6",
+    "yaml": "2.9.1",
     "zod": "^4.6.7",
     "zod-form-data": "^3.0.1",
     "zustand": "^5.0.9"
@@ -176,6 +178,7 @@
     "@types/file-saver": "^2.0.7",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.10.2",
+    "@types/picomatch": "^4.0.3",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.2.0",

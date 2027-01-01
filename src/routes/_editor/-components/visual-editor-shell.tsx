@@ -19093,6 +19093,7 @@ export function VisualEditorShell({
         inspectorOverride,
         styleRules: message.styleRules ?? null,
         renderPath: message.renderPath,
+        language: message.language,
         ownText: message.ownText ?? null,
         contents: message.contents,
       });
