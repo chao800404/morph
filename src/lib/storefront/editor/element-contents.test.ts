@@ -38,6 +38,7 @@ describe("elementContents", () => {
       ]),
     ).toEqual([
       [at(2), "h1", "Title", null],
+      [at(3), "i", "✦", null],
       [at(5), "img", "", null],
       [at(6), "a", "", 0],
       [at(7), "strong", "One", 0],
@@ -53,6 +54,7 @@ describe("elementContents", () => {
     expect(contentsOf("main").map(({ text, group }) => [text, group])).toEqual([
       ["H", 0],
       ["i", 0],
+      ["×", 0],
       ["Hello", null],
     ]);
   });
@@ -62,6 +64,7 @@ describe("elementContents", () => {
     const contents = contentsOf("strong");
     expect(contents.map(({ tag }) => tag)).toEqual([
       "h1",
+      "i",
       "img",
       "a",
       "strong",
@@ -72,11 +75,16 @@ describe("elementContents", () => {
     ]);
   });
 
-  it("offers decoration when it is what was selected", () => {
-    show(PAGE);
-    expect(contentsOf("i")).toContainEqual(
-      expect.objectContaining({ at: at(3), selected: true }),
-    );
+  it("lists a symbol that is all a card's picture is", () => {
+    show(`<ul @home:1><article @home:2>
+      <div @home:3 aria-hidden="true"><span @home:4>🐟</span><span @home:5>🐟</span></div>
+      <h2 @home:6>Three lives</h2>
+    </article></ul>`);
+    expect(contentsOf("article").map(({ text }) => text)).toEqual([
+      "🐟",
+      "🐟",
+      "Three lives",
+    ]);
   });
 
   it("leaves a section's own content to that section", () => {

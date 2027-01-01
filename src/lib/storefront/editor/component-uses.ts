@@ -453,16 +453,9 @@ export function elementContents(
       const media = MEDIA.test(element.localName);
       const empty = isEmptyText(element);
       if (!text && !media && !empty && element.localName !== "a") return [];
-      // Decoration says nothing to a reader; a picture may still be changed.
-      // Letters are read on the page even when hidden from a screen reader:
-      // a title drawn letter by letter is.
-      const hidden =
-        media || empty || /[\p{L}\p{N}]/u.test(text)
-          ? null
-          : element.closest('[aria-hidden="true"]');
-      return hidden && !hidden.contains(selected) && root.contains(hidden)
-        ? []
-        : [[element, text] as const];
+      // All that is seen is listed, also what is hidden from a screen reader:
+      // a symbol drawn as decoration is content to whoever edits the page.
+      return [[element, text] as const];
     });
 
   let root = selected;
