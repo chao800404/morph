@@ -324,7 +324,7 @@ export default () => (
       selected,
       drawnBy: (element) =>
         elementRenderPath(element)
-          .map((entry) => entry.replace(/@\d+$/, ""))
+          .map((entry) => entry.slice(0, entry.lastIndexOf("@")))
           .join("|"),
     });
     const depth = (id: string | null): number =>
@@ -394,52 +394,60 @@ export default () => {
   }
 });
 
+/** The row each `tag` on the page is said to be of. */
+const rowsOf = (files: Record<string, string>, tag: string) => {
+  draw(files);
+  const key = readComponentElements(files[HERE]!)!.find(
+    (element) => element.tag === tag,
+  )!.key;
+  return [...document.querySelectorAll(tag)].map(
+    (element) =>
+      mappedRows({
+        path: HERE,
+        key,
+        read: (path) => files[path],
+        renderPath: elementRenderPath(element),
+      })?.row ?? null,
+  );
+};
+
 it.each([
-  ["as it is written", "", "L", [0, 1, 2]],
-  ["through a variable", "const s = L;", "s", [0, 1, 2]],
-  ["copied", "const s = [...L];", "s", [0, 1, 2]],
-  ["filtered before", "const s = L.filter((n) => n !== 'a');", "s", null],
-  ["sorted before", "const s = [...L].sort();", "s", null],
-  ["cut before and copied", "const s = L.slice(1);", "[...s]", null],
-  ["sorted where it is", "L.sort();", "L", null],
-  ["swapped where it is", "[L[0], L[1]] = [L[1], L[0]];", "L", null],
-  // Only the copy is in another order.
-  ["beside a sorted copy", "const s = [...L].sort();", "L", [0, 1, 2]],
-])(
-  "takes the place on the page for the row of a list %s only when it is",
-  (_name, code, list, rows) => {
-    // Names that are shown nowhere: no text says which one it is.
-    const source = `const L = ["b", "a", "c"];
+  ["as it is written", "", "L.map(ROW)", [0, 1, 2]],
+  ["filtered in a variable", "const s = L.filter((n) => n !== 'a');", "s.map(ROW)", [0, 2]],
+  ["sorted in a variable", "const s = [...L].sort();", "s.map(ROW)", [1, 0, 2]],
+  ["sorted where it is", "L.sort();", "L.map(ROW)", [1, 0, 2]],
+  ["swapped where it is", "[L[0], L[1]] = [L[1], L[0]];", "L.map(ROW)", [1, 0, 2]],
+  ["turned by a helper", "const flip = (a) => a.reverse(); flip(L);", "L.map(ROW)", [2, 1, 0]],
+  ["turned once drawn", "", "L.map(ROW).reverse()", [2, 1, 0]],
+  ["cut once drawn", "", "L.map(ROW).slice(1)", [1, 2]],
+  ["drawn after another", "", "[<b key='first' />, ...L.map(ROW)]", [0, 1, 2]],
+  ["read from its end", "", "L.map((_, i) => { const n = L[L.length - 1 - i]; return <li key={n} />; })", [2, 1, 0]],
+  // No value of a row: nothing on the page says which one it is.
+  ["keyed by place", "", "[...L].reverse().map((n, i) => <li key={i} />)", [null, null, null]],
+  ["without a key", "", "L.map((n) => <li />)", [null, null, null]],
+])("knows the row of a list %s by its key", (_name, code, list, rows) => {
+  const source = `const L = ["b", "a", "c"];
 ${code}
-export default () => <ul>{${list}.map((n) => <li key={n}><hr /></li>)}</ul>;`;
-    draw({ [HERE]: source });
-    const key = readComponentElements(source)!.find(
-      ({ tag }) => tag === "li",
-    )!.key;
-    const found = [...document.querySelectorAll("li")].map(
-      (element) =>
-        mappedRows({
-          path: HERE,
-          key,
-          read: () => source,
-          renderPath: elementRenderPath(element),
-        })!.row,
-    );
-    expect(found).toEqual(rows ?? found.map(() => null));
-  },
-);
+export default () => <ul>{${list.replace("ROW", "(n) => <li key={n} />")}}</ul>;`;
+  expect(rowsOf({ [HERE]: source }, "li")).toEqual(rows);
+});
+
+it("knows a row by the id its component is keyed with, in another file", () => {
+  const files = {
+    [HERE]: `import { L } from "@/data";
+import "@/turn";
+const Card = ({ c }) => <article><h2>{c.t}</h2></article>;
+export default () => <main>{L.map((c) => <Card key={c.id} c={c} />)}</main>;`,
+    "src/data.ts": `export const L = [{ id: 2, t: "Same" }, { id: 1, t: "Same" }];`,
+    "src/turn.ts": `import { L } from "@/data";\nL.reverse();`,
+  };
+  expect(rowsOf(files, "article")).toEqual([1, 0]);
+  document.body.innerHTML = "";
+  expect(rowsOf(files, "h2")).toEqual([1, 0]);
+});
 
 it("does not take one of several things drawn for a row as the row", () => {
   const source = `const L = ["b", "a"];
-export default () => <dl>{L.map((n) => [<dt key="t" />, <dd key="d" />])}</dl>;`;
-  draw({ [HERE]: source });
-  const element = document.querySelectorAll("dd")[1]!;
-  expect(
-    mappedRows({
-      path: HERE,
-      key: readComponentElements(source)!.find(({ tag }) => tag === "dd")!.key,
-      read: () => source,
-      renderPath: elementRenderPath(element),
-    }),
-  ).toMatchObject({ row: null, whole: false });
+export default () => <dl>{L.map((n) => [<dt key={n} />, <dd key={n + n} />])}</dl>;`;
+  expect(rowsOf({ [HERE]: source }, "dd")).toEqual([null, null]);
 });

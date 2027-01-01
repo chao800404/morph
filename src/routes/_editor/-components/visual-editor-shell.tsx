@@ -11463,11 +11463,11 @@ export function VisualEditorShell({
         .getState()
         .getWorkspaceFiles(context.storefront.id, context.theme.id)[path]
         ?.localContent,
-    ask: (writtenText, replacedText) =>
+    page: search.routePath ?? null,
+    ask: (written) =>
       postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
         type: "morph:storefront-preview-request-selection-style",
-        writtenText,
-        replacedText,
+        written,
       }),
     commit: (edit) => commitSourceRef.current(edit),
   });
@@ -18753,8 +18753,9 @@ export function VisualEditorShell({
         return;
       }
       if (message.type !== "morph:storefront-preview-select-section") return;
-      if (message.undrawnText !== undefined)
-        writtenTextAnswered(message.undrawnText);
+      if (message.undrawnWrite !== undefined) {
+        writtenTextAnswered(message.undrawnWrite);
+      }
       // Astro (L1.5a, docs/astro-theme-plan.md 3.6.2): a click only locates.
       // It opens the clicked element's source in Code, checked against the
       // file the editor holds; it is never a Design selection, and nothing is

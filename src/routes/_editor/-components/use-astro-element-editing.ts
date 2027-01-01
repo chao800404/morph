@@ -68,8 +68,9 @@ export type AstroSourceCommit = Readonly<{
   shown: boolean;
   /** The text written, where the source was read for its place. */
   text?: string;
-  /** The text that stood there. */
+  /** The text that stood there, and where in `before`. */
   replaced?: string;
+  start?: number;
 }>;
 
 type Selected = Readonly<{

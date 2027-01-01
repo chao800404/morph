@@ -193,7 +193,11 @@ describe("the list a selection is in", () => {
 
   it("is the names the code draws the items for", () => {
     render(
-      <Panel clicked="<article" text="" renderPath={[`${at("<article")}@1`]} />,
+      <Panel
+        clicked="<article"
+        text=""
+        renderPath={[`${at("<article")}@0#two`]}
+      />,
     );
     expect(rows().slice(0, 3)).toEqual(["one", "two", "three"]);
     expect(document.querySelector('[aria-current="true"]')?.textContent).toBe(
@@ -203,6 +207,20 @@ describe("the list a selection is in", () => {
     expect(screen.getByText(/Add a new item in Code/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Move up" }));
     expect(source("page")).toContain('["two", "one", "three"]');
+  });
+
+  it("marks no name where the page does not say which one it is", () => {
+    render(
+      <Panel clicked="<article" text="" renderPath={[`${at("<article")}@1`]} />,
+    );
+    expect(rows().slice(0, 3)).toEqual(["one", "two", "three"]);
+    expect(document.querySelector('[aria-current="true"]')).toBeNull();
+    // Nor does a button of the element act on a guessed one.
+    for (const name of ["Move up", "Move down", "Delete element"]) {
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+      ).toBe(true);
+    }
   });
 
   it("is the elements of one kind written beside it", () => {

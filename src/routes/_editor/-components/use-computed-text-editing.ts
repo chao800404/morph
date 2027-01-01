@@ -22,6 +22,7 @@ export function commitComputedText(
       shown: boolean;
       text?: string;
       replaced?: string;
+      start?: number;
     }) => unknown;
   }>,
 ): Readonly<{ before: string; after: string }> | null {
@@ -42,6 +43,7 @@ export function commitComputedText(
     shown: false,
     text: value,
     replaced: origin.value,
+    start: origin.start,
   });
   return { before, after };
 }

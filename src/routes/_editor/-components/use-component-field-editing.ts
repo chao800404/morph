@@ -259,6 +259,9 @@ function write(held: Held, field: ComponentField, edit: ComponentFieldEdit) {
       after,
       label: `${field.label} · ${origin.path.slice(origin.path.lastIndexOf("/") + 1)}`,
       shown: false,
+      ...(field.kind === "text"
+        ? { text: value, replaced: origin.value, start: origin.start }
+        : {}),
     });
     return;
   }

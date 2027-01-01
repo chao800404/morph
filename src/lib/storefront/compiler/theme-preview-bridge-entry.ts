@@ -67,7 +67,7 @@ export function themePreviewBridgeEntrySource(): string {
   elementRenderPath,
   elementContents,
   elementOwnText,
-  restoreUndrawnText,
+  createTypedTexts,
   startPreviewHeightReporter,
   startViewportFrame,
   createPreviewSelectionOverlays,
@@ -780,8 +780,8 @@ function beginSourceText(requestId) {
   if (asked?.id !== requestId || !selectionEnabled || !asked.text) return;
   // Another selection since: the author has moved on.
   if (selectedItem?.element !== asked.element) return;
-  inlineEditor.beginSourceText(asked.element, asked.text, (value, restore) => {
-    servedWhenTyped = servedPage;
+  inlineEditor.beginSourceText(asked.element, asked.text, (value, restore, shown) => {
+    if (shown) typedTexts.put(shown.node, shown.before);
     if (!value) sourceTextDraft.hold(asked.element);
     restoreSourceText = {
       id: requestId,
@@ -802,7 +802,12 @@ function beginSourceText(requestId) {
 }
 
 // A text being typed in the Content panel, shown where the page says it.
-const sourceTextDraft = createSourceTextDraft(() => drawOverlays());
+const sourceTextDraft = createSourceTextDraft(
+  () => drawOverlays(),
+  (node, before) => typedTexts.put(node, before),
+);
+/** What was typed on the page, until the page is known to draw it. */
+const typedTexts = createTypedTexts();
 /** The elements of the contents last reported, by their ids. */
 const contentPlaces = new Map<string, Element>();
 
@@ -1652,7 +1657,7 @@ function clearSelectionAttributes() {
   }
 }
 
-function sendSelectionReport(item, undrawnText) {
+function sendSelectionReport(item, undrawnWrite) {
   if (!channel || !item?.sectionId) return;
   // A bridge that has not heard code-default-selection reports a proven
   // component default as the section it sits in: the whole report comes from
@@ -1703,7 +1708,7 @@ function sendSelectionReport(item, undrawnText) {
         ? {
             renderPath: elementRenderPath(item.element),
             ownText: elementOwnText(item.element),
-            ...(undrawnText === undefined ? {} : { undrawnText }),
+            ...(undrawnWrite === undefined ? {} : { undrawnWrite }),
             contents: elementContents(item.element, contentPlaces),
           }
         : {}),
@@ -2569,8 +2574,6 @@ if (documentNavigation) {
  */
 let servedPage = null;
 let servedPageRead = null;
-/** What \`servedPage\` was when a text was last typed on the page. */
-let servedWhenTyped;
 /** The content stamp of the page patched in; undefined until one was. */
 let patchedContentStamp;
 const ASTRO_SCRIPT = /[?&]astro&type=script/;
@@ -2670,6 +2673,7 @@ async function patchServedPage(reloads) {
     if (!apply) return false;
     apply();
     servedPage = after;
+    typedTexts.served(after.page);
     patchedContentStamp = after.content;
     console.info("[preview-hmr] outcome=patched-in-place");
     return true;
@@ -3347,7 +3351,6 @@ if (channel) {
       beginSourceText(message.requestId);
     }
     if (message?.type === "morph:storefront-preview-draft-source-text") {
-      servedWhenTyped = servedPage;
       sourceTextDraft.show(
         selectedItem?.element ?? null,
         message.text,
@@ -3581,20 +3584,11 @@ if (channel) {
     }
     if (message?.type === "morph:storefront-preview-request-selection-style") {
       if (selectedItem?.sectionId) {
-        const { writtenText, replacedText } = message;
+        const { written } = message;
         sendSelectionReport(
           selectedItem,
-          writtenText !== undefined &&
-            restoreUndrawnText(
-              document,
-              { text: writtenText, replaced: replacedText },
-              [selectedItem.element, ...contentPlaces.values()],
-              // Only a page sent since says what a server makes of it.
-              servedWhenTyped !== undefined && servedPage !== servedWhenTyped
-                ? servedPage?.page
-                : null,
-            )
-            ? writtenText
+          written && typedTexts.isUndrawn(written, selectedItem.element)
+            ? written.id
             : undefined,
         );
       }

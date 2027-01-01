@@ -220,15 +220,23 @@ export function mappedItemList(
       place.path === path && place.start >= list.start && place.end <= list.end,
   );
   const isShown = shown.length > 0;
-  // Unless the page says which row it is, the texts it shows do.
+  // The key drawn says which row it is, and so does a text that only one of
+  // them has. Where neither does, or they differ, it is not known: an edit
+  // would be made to another item than the one the author sees.
   const said = new Set(
-    shown.map((place) =>
-      list.items.findIndex(
-        ({ start, end }) => place.start >= start && place.end <= end,
-      ),
-    ),
+    shown.flatMap((place) => {
+      const written = source.slice(place.start, place.end);
+      const holding = list.items.flatMap(({ start, end }, index) =>
+        source.slice(start, end).includes(written) ? [index] : [],
+      );
+      return place.seen && holding.length === 1 ? holding : [];
+    }),
   );
-  const current = row ?? (said.size === 1 ? [...said][0]! : null);
+  const [only] = said;
+  const current =
+    said.size > 1 || (row !== null && said.size === 1 && only !== row)
+      ? null
+      : (row ?? only ?? null);
   return {
     ...list,
     items: list.items.map((item) => ({

@@ -114,6 +114,8 @@ export type PlacedLiteral = TextLiteral &
     path: string;
     /** Which entry of a table read by a varying key it was found under. */
     branches?: readonly string[];
+    /** It says the very text the page shows. */
+    seen?: true;
   }>;
 
 export type Node = { type: string; start: number; end: number } & Record<
@@ -128,10 +130,13 @@ export type Module = Readonly<{
   parents: ReadonlyMap<Node, Node>;
 }>;
 
-/** The uses and rows above an element, inside out: `src/a.tsx:3:5@0`. */
 /** The parsed sources, by path. */
 export type ModuleCache = Map<string, Module | null>;
 
+/**
+ * The uses and rows above an element, inside out: `src/a.tsx:3:5@0`, and
+ * `#key` after it where React was given one.
+ */
 export type RenderPath = readonly string[];
 
 export type Value = Readonly<{
@@ -790,15 +795,79 @@ export class Resolver {
     if (each) {
       if (index !== each.item) return null;
       const rows = this.evaluate(each.list, module, above);
+      if (this.keying.has(fn)) return this.step(rows, EACH);
       const row =
-        each.inOrder && this.inWrittenOrder(rows)
+        this.keyedRow(each.around ?? fn, rows, module, above) ??
+        (each.inOrder && this.inWrittenOrder(rows)
           ? this.drawnRow(fn, module, above)
-          : null;
+          : null);
       return this.step(rows, row ?? EACH);
     }
     if (index !== 0) return null;
     const use = this.usedAt(fn, above);
     return use && [use];
+  }
+
+  private readonly keying = new Set<Node>();
+
+  /**
+   * Which row the key on the page stands for. The source says which value of
+   * a row its key is, and the page which key was drawn, in whatever order,
+   * so this holds however the list was sorted, cut or changed before.
+   */
+  private keyedRow(
+    fn: Node,
+    rows: Values,
+    module: Module,
+    above: RenderPath,
+  ): number | null {
+    const only = rows?.length === 1 ? rows[0]! : null;
+    if (only?.kind !== "node" || only.node.type !== "ArrayExpression") {
+      return null;
+    }
+    for (const entry of above) {
+      const [location, , key] = splitEntry(entry);
+      if (key === null) continue;
+      const at = this.elementAt(location);
+      if (
+        at?.module !== module ||
+        at.element.start < fn.start ||
+        at.element.end > fn.end ||
+        !returnedBy(fn, at.element, module)
+      ) {
+        continue;
+      }
+      const given = (at.element.openingElement.attributes as Node[]).filter(
+        ({ name }) => name?.name === "key",
+      );
+      if (given.length !== 1 || this.keying.has(fn)) return null;
+      this.keying.add(fn);
+      let values: Values;
+      try {
+        values = this.given(given[0]!, module, above);
+      } finally {
+        this.keying.delete(fn);
+      }
+      const same = new Set<number>();
+      for (const value of values ?? []) {
+        if (value.kind !== "node" || value.module !== only.module) return null;
+        const { node } = value;
+        const said =
+          node.type === "NumericLiteral"
+            ? String(node.value)
+            : literalOf(node, value.module)?.value;
+        if (said === undefined) return null;
+        if (said !== key) continue;
+        same.add(
+          (only.node.elements as (Node | null)[]).findIndex(
+            (row) => row && node.start >= row.start && node.end <= row.end,
+          ),
+        );
+      }
+      const [row] = same;
+      return same.size === 1 && row! >= 0 ? row! : null;
+    }
+    return null;
   }
 
   /**
@@ -893,7 +962,6 @@ export class Resolver {
       if (each) {
         const { list } = each;
         const around = each.around ?? fn;
-        if (/CallExpression$/.test(unwrapped(list).type)) return null;
         const rows = this.evaluate(list, module, above);
         const values = rows?.flatMap((value) =>
           value.kind === "import" ? (this.follow(value) ?? [value]) : [value],
@@ -905,10 +973,7 @@ export class Resolver {
         return {
           path: only.module.path,
           start: only.node.start,
-          row:
-            each.inOrder && this.inWrittenOrder(rows ?? null)
-              ? this.drawnRow(fn, module, drawnBy)
-              : null,
+          row: this.keyedRow(around, rows ?? null, module, drawnBy),
           whole: returnedBy(around, drawn, module),
         };
       }
@@ -1394,9 +1459,16 @@ export const tagOf = (name: Node): string =>
     ? `${tagOf(name.object)}.${name.property.name}`
     : String(name.name ?? "");
 
-export const splitEntry = (entry: string): readonly [string, number] => {
+export const splitEntry = (
+  entry: string,
+): readonly [location: string, index: number, key: string | null] => {
   const at = entry.lastIndexOf("@");
-  return [entry.slice(0, at), Number(entry.slice(at + 1))];
+  const [index, key] = entry.slice(at + 1).split("#");
+  return [
+    entry.slice(0, at),
+    Number(index),
+    key ? decodeURIComponent(key) : null,
+  ];
 };
 
 function offsetAt(source: string, line: number, column: number): number {
@@ -1902,6 +1974,7 @@ const described = (
   expression: Readonly<{ start: number; end: number }>,
   origin: PlacedLiteral | null,
   read: (path: string) => string | undefined,
+  shown: string | null,
   candidates: readonly PlacedLiteral[] = [],
 ): ComputedText => {
   const lineStart = source.lastIndexOf("\n", expression.start - 1) + 1;
@@ -1914,6 +1987,9 @@ const described = (
     ),
     origin: origin && {
       ...origin,
+      ...(shown !== null && plain(shown) && plain(origin.value) === plain(shown)
+        ? { seen: true as const }
+        : {}),
       line: lineAt(read(origin.path) ?? "", origin.start),
     },
     ...(!origin && candidates.length > 0 ? { candidates } : {}),
@@ -1925,7 +2001,7 @@ export type MappedRows = Readonly<{
   path: string;
   /** Where the list starts in its file. */
   start: number;
-  /** The row that drew it; null when that is not known. */
+  /** The row its key stands for; null when that is not known. */
   row: number | null;
   /** Whether the element is all that is drawn for a row. */
   whole: boolean;
@@ -1984,6 +2060,7 @@ export function componentComputedTexts(input: {
         expression,
         shownLiteral(literals, shown),
         read,
+        shown,
         sameLiterals(literals, shown),
       );
     }),
@@ -1997,6 +2074,7 @@ export function componentComputedTexts(input: {
             shown,
           ),
           read,
+          shown,
         ),
       )
       .filter(({ origin }) => isShownProp(origin, shown)),
@@ -2032,6 +2110,7 @@ export function astroComputedTexts(input: {
             expression,
             origin,
             read,
+            shown,
             resolver.partial ? [] : sameLiterals(literals, shown),
           ),
         ];

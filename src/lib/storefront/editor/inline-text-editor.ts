@@ -75,12 +75,17 @@ export type InlineTextEditor = Readonly<{
    * where it is written. False when the page no longer shows `text`.
    * `onText` is given what was typed, also when a render took the element
    * away: the text belongs to the source, not to that rendering. The page
-   * keeps showing it; the function returned to `onText` puts it back.
+   * keeps showing it, in `node`, which said `before`; the function given to
+   * `onText` puts it back.
    */
   beginSourceText(
     element: HTMLElement,
     text: string,
-    onText: (value: string, restore: () => void) => void,
+    onText: (
+      value: string,
+      restore: () => void,
+      shown?: Readonly<{ node: Text; before: string }>,
+    ) => void,
   ): boolean;
   finish(commit: boolean): void;
   /** The element being edited, so a caller can leave its own handling alone. */
@@ -137,7 +142,11 @@ export function createInlineTextEditor({
     abortController: AbortController;
     source: {
       node: Text;
-      onText: (value: string, restore: () => void) => void;
+      onText: (
+        value: string,
+        restore: () => void,
+        shown?: Readonly<{ node: Text; before: string }>,
+      ) => void;
     } | null;
   } | null = null;
 
@@ -232,10 +241,14 @@ export function createInlineTextEditor({
         // Its own node, so the framework still owns it and draws over it.
         const after = before.replace(before.trim(), () => typed);
         node.data = after;
-        onText(typed, () => {
-          if (node.data === after) node.data = before;
-          onLayoutChanged();
-        });
+        onText(
+          typed,
+          () => {
+            if (node.data === after) node.data = before;
+            onLayoutChanged();
+          },
+          { node, before },
+        );
       }
     }
     onLayoutChanged();

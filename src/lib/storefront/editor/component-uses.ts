@@ -28,6 +28,7 @@ const MAX_RENDER_PATH = 32;
 type Fiber = {
   tag: number;
   index?: number;
+  key?: string | null;
   memoizedProps?: unknown;
   return?: Fiber | null;
   alternate?: Fiber | null;
@@ -156,10 +157,16 @@ export function markComponentUsesAround(target: EventTarget | null): void {
   for (; element; element = element.parentElement) markElement(element);
 }
 
+/** Too long a key is not said, as it could not be told from a part of it. */
+const keyPart = (key: string | null | undefined): string => {
+  const said = key ? `#${encodeURIComponent(key)}` : "";
+  return said.length > 1 && said.length <= 100 ? said : "";
+};
+
 /**
  * What drew an element, from the inside out: each component use and located
- * element above it, as `position@index` with its place among its siblings (for
- * a list, its row). It lets the editor say which use of a shared component,
+ * element above it, as `position@index` with its place among its siblings, and
+ * `#key` after it where the code gives one. It lets the editor say which use of a shared component,
  * and which row, a text came from. A hint: the editor reads the source itself.
  */
 export function elementRenderPath(element: Element): string[] {
@@ -172,7 +179,7 @@ export function elementRenderPath(element: Element): string[] {
   ) {
     const location = isHost(fiber) ? ownLocation(fiber) : useOf(fiber);
     if (location && THEME_LOCATION.test(location)) {
-      path.push(`${location}@${fiber.index ?? 0}`);
+      path.push(`${location}@${fiber.index ?? 0}${keyPart(fiber.key)}`);
     }
     fiber = fiber.return ?? undefined;
   }
@@ -224,89 +231,142 @@ function textsDrawn(node: Text): readonly string[] {
 }
 
 /**
- * What a served page says where `node` stands: another item of the same list
- * may well say what was typed. All of its text, when the place is not known.
+ * What a served page says where `element` stands: another item of the same
+ * list may well say what was typed. Null when the place is not known.
  */
-function servedTextAt(node: Text, page: Document, served: Document): string {
-  const parent = node.parentElement!;
-  const location = parent.getAttribute("data-morph-loc");
+function servedTextAt(element: Element, served: Document): string | null {
+  const location = element.getAttribute(LOCATION);
   const alike = location
-    ? `[data-morph-loc="${CSS.escape(location)}"]`
-    : parent.localName;
-  const shown = [...page.querySelectorAll(alike)];
+    ? `[${LOCATION}="${CSS.escape(location)}"]`
+    : element.localName;
+  const shown = [...element.ownerDocument.querySelectorAll(alike)];
   const sent = served.querySelectorAll(alike);
-  return (
-    (shown.length === sent.length ? sent[shown.indexOf(parent)] : served.body)
-      ?.textContent ?? ""
-  );
+  return shown.length === sent.length
+    ? (sent[shown.indexOf(element)]?.textContent ?? "")
+    : null;
 }
 
-/** What was typed, and the text it took the place of. */
-export type WrittenText = Readonly<{ text: string; replaced: string }>;
-
 const wordsOf = (text: string) => text.replace(/\s+/g, " ").trim();
+const MAX_TYPED = 50;
 
-/**
- * Puts a typed text that the page's own code does not draw back to what it
- * does, and says whether there was one. React leaves a text alone that is to
- * it unchanged, so what was typed would stand there until the page is opened
- * again, as if it had been written.
- *
- * All of the page is looked at: the text may stand in a component of a
- * package, and another element may have been selected since. `served` is the
- * page as a server sent it after the write; it says what no component draws.
- * `selected` is asked last, for a page that has drawn itself anew and shows
- * the old text again.
- */
-export function restoreUndrawnText(
-  page: Document,
-  { text, replaced }: WrittenText,
-  selected: Iterable<Element> = [],
-  served: Document | null = null,
-): boolean {
-  const [typed, old] = [wordsOf(text), wordsOf(replaced)];
-  if (!page.body || typed === old) return false;
-  const says = (said: string) =>
-    typed ? wordsOf(said).includes(typed) : !wordsOf(said);
-  const walker = page.createTreeWalker(page.body, NodeFilter.SHOW_TEXT);
-  let found = false;
-  let shown = false;
-  while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
-    if (!says(node.data) || node.parentElement?.closest("script,style")) {
-      continue;
-    }
-    const drawn = textsDrawn(node);
-    if (drawn.length > 0) {
-      const before = drawn.find((said) => old && wordsOf(said).includes(old));
-      // An empty text may be one the page has always had.
-      if (drawn.some(says) || (!typed && before === undefined)) {
-        shown = true;
-        continue;
+/** One text written to the source, and the text it took the place of. */
+export type WrittenText = Readonly<{
+  id: number;
+  text: string;
+  replaced: string;
+}>;
+
+export type TypedTexts = Readonly<{
+  /** `node` shows a text typed in the editor, where it said `own`. */
+  put(node: Text, own: string): void;
+  /** The page has been brought up to date with one a server sent. */
+  served(page: Document): void;
+  /**
+   * Whether the page's own code draws another text where this one was typed.
+   * That text is put back then: React leaves a text alone that is to it
+   * unchanged, so what was typed would stand there until the page is opened
+   * again, as if it had been written. Only what was typed is looked at, as
+   * any other text may be one that the site's own scripts have set.
+   */
+  isUndrawn(written: WrittenText, selected?: Element | null): boolean;
+}>;
+
+/** Keeps which texts of the page are typed ones, to ask what is drawn there. */
+export function createTypedTexts(): TypedTexts {
+  type Typed = {
+    own: string;
+    shown: string;
+    at: string;
+    /** How many pages had been served when it was typed. */
+    pages: number;
+  };
+  const typed = new Map<Text, Typed>();
+  let pages = 0;
+  let page: Document | null = null;
+  const placeOf = (element: Element | null) =>
+    element ? elementRenderPath(element).join("|") : "";
+
+  return {
+    put(node, own) {
+      const held = typed.get(node);
+      typed.delete(node);
+      if (node.data === own) return;
+      typed.set(node, {
+        // Typed further, it still stands where the page's own text was.
+        own: held?.shown === own ? held.own : own,
+        shown: node.data,
+        at: placeOf(node.parentElement),
+        pages,
+      });
+      for (const [first] of typed) {
+        if (typed.size <= MAX_TYPED) break;
+        typed.delete(first);
       }
-      node.data = before ?? drawn[0]!;
-      found = true;
-    } else if (
-      typed &&
-      old &&
-      served?.body &&
-      !node.parentElement?.closest("astro-island") &&
-      !says(servedTextAt(node, page, served))
-    ) {
-      node.data = node.data.replace(text.trim(), () => replaced.trim());
-      found = true;
-    } else {
-      shown = true;
-    }
-  }
-  if (found || shown || !typed || !old) return found;
-  return [...selected].some((element) =>
-    Array.from(element.childNodes).some(
-      (node) =>
-        node.nodeType === Node.TEXT_NODE &&
-        wordsOf((node as Text).data) === old,
-    ),
-  );
+    },
+    served(next) {
+      pages += 1;
+      page = next;
+    },
+    isUndrawn({ text, replaced }, selected = null) {
+      const [wanted, old] = [wordsOf(text), wordsOf(replaced)];
+      let found = false;
+      let wasDrawnAnew = false;
+      for (const [node, entry] of typed) {
+        if (wordsOf(entry.shown) !== wanted) continue;
+        const parent = node.parentElement;
+        if (!node.isConnected || !parent) {
+          typed.delete(node);
+          wasDrawnAnew ||= entry.at !== "" && entry.at === placeOf(selected);
+          continue;
+        }
+        // The page has had the last word on it since.
+        if (node.data !== entry.shown) {
+          typed.delete(node);
+          continue;
+        }
+        const drawn = textsDrawn(node);
+        let right: string | null = null;
+        if (drawn.length > 0) {
+          if (!drawn.some((said) => wordsOf(said) === wanted)) {
+            right =
+              drawn.find((said) => wordsOf(said) === old) ??
+              (drawn.includes(entry.own) ? entry.own : drawn[0]!);
+          }
+        } else if (
+          page &&
+          pages > entry.pages &&
+          !parent.closest("astro-island")
+        ) {
+          const said = wordsOf(
+            servedTextAt(parent, page) ?? page.body?.textContent ?? "",
+          );
+          const own = wordsOf(entry.own);
+          if (wanted ? !said.includes(wanted) : own && said.includes(own)) {
+            right = entry.own;
+          }
+        } else {
+          // Not known yet: another check may ask again.
+          continue;
+        }
+        typed.delete(node);
+        if (right === null) continue;
+        node.data = right;
+        found = true;
+      }
+      // Drawn anew, the page shows its own text already.
+      return (
+        found ||
+        (wasDrawnAnew &&
+          old !== "" &&
+          selected !== null &&
+          Array.from(selected.childNodes).some(
+            (node) =>
+              node.nodeType === Node.TEXT_NODE &&
+              wordsOf((node as Text).data) === old,
+          ))
+      );
+    },
+  };
 }
 
 /** One place inside the selected element that shows content. */
@@ -357,10 +417,22 @@ const MEDIA = /^(?:img|video|source|iframe)$/;
 const fileAt = (element: Element) =>
   element.getAttribute(LOCATION)?.replace(/:\d+:\d+$/, "") ?? null;
 
+/** Whether the same place of the source draws another one beside it. */
+const isListItem = (element: Element): boolean => {
+  const place = element.getAttribute(LOCATION);
+  return (
+    place !== null &&
+    [...(element.parentElement?.children ?? [])].some(
+      (other) => other !== element && other.getAttribute(LOCATION) === place,
+    )
+  );
+};
+
 /**
  * The texts, links and pictures inside an element, in the page's order. For
  * one that holds nothing further, those of the component it is written in,
- * itself among them: the editor shows it with what stands around it.
+ * itself among them: the editor shows it with what stands around it. In an
+ * item of a list that is the item, as it is when the item is selected.
  */
 export function elementContents(
   selected: Element,
@@ -405,6 +477,7 @@ export function elementContents(
       const from = fileAt(above);
       if (from === file) root = above;
       else if (from) break;
+      if (isListItem(above)) break;
     }
     if (root !== selected) found = read(root);
   }

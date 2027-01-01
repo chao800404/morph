@@ -431,9 +431,7 @@ export type EditorToPreviewMessage =
       type: "morph:storefront-preview-request-selection-style";
       styleRevision?: number;
       /** A text just written: whether the page's own code draws it now. */
-      writtenText?: string;
-      /** The text it was written over. */
-      replacedText?: string;
+      written?: Readonly<{ id: number; text: string; replaced: string }>;
     }
   | {
       type: "morph:storefront-preview-set-selection-mode";
@@ -588,7 +586,7 @@ const isElementContents = (value: unknown): boolean =>
       isBoundedString(entry.text, 2000) &&
       Array.isArray(entry.path) &&
       entry.path.length <= 32 &&
-      entry.path.every((step) => isBoundedString(step, 420)) &&
+      entry.path.every((step) => isBoundedString(step, 520)) &&
       (entry.group === null || isSafeRevision(entry.group)) &&
       (entry.empty === undefined || entry.empty === true) &&
       (entry.hidden === undefined || entry.hidden === true) &&
@@ -628,8 +626,8 @@ export type PreviewSelectionMessage = {
   renderPath?: readonly string[];
   /** The element's own text as the page shows it (`elementOwnText`). */
   ownText?: string | null;
-  /** The text asked about, when the page's code draws another one. */
-  undrawnText?: string;
+  /** The write asked about, when the page's code draws another text. */
+  undrawnWrite?: number;
   /** What is inside it, or around it in its component (`elementContents`). */
   contents?: readonly ElementContent[];
   elementKey: string | null;
@@ -1744,20 +1742,25 @@ export function parseEditorToPreviewMessage(
     case "morph:storefront-preview-request-selection-style":
       return (value.styleRevision === undefined ||
         isSafeRevision(value.styleRevision)) &&
-        (value.writtenText === undefined ||
-          (typeof value.writtenText === "string" &&
-            value.writtenText.length <= 10_000 &&
-            typeof value.replacedText === "string" &&
-            value.replacedText.length <= 10_000))
+        (value.written === undefined ||
+          (isRecord(value.written) &&
+            isSafeRevision(value.written.id) &&
+            typeof value.written.text === "string" &&
+            value.written.text.length <= 10_000 &&
+            typeof value.written.replaced === "string" &&
+            value.written.replaced.length <= 10_000))
         ? {
             type: value.type,
             styleRevision: value.styleRevision,
-            ...(value.writtenText === undefined
-              ? {}
-              : {
-                  writtenText: value.writtenText as string,
-                  replacedText: value.replacedText as string,
-                }),
+            ...(isRecord(value.written)
+              ? {
+                  written: {
+                    id: value.written.id as number,
+                    text: value.written.text as string,
+                    replaced: value.written.replaced as string,
+                  },
+                }
+              : {}),
           }
         : null;
     case "morph:storefront-preview-set-selection-mode":
@@ -2312,7 +2315,7 @@ export function parsePreviewToEditorMessage(
           (Array.isArray(value.renderPath) &&
             value.renderPath.length <= 32 &&
             value.renderPath.every(
-              (entry) => typeof entry === "string" && entry.length <= 420,
+              (entry) => typeof entry === "string" && entry.length <= 520,
             ))
         ) ||
         !(
@@ -2320,9 +2323,8 @@ export function parsePreviewToEditorMessage(
           isNullableBoundedString(value.ownText, 2000)
         ) ||
         !(
-          value.undrawnText === undefined ||
-          (typeof value.undrawnText === "string" &&
-            value.undrawnText.length <= 10_000)
+          value.undrawnWrite === undefined ||
+          isSafeRevision(value.undrawnWrite)
         ) ||
         !(value.contents === undefined || isElementContents(value.contents)) ||
         !isNullableBoundedString(value.elementKey, 200) ||
@@ -2378,8 +2380,8 @@ export function parsePreviewToEditorMessage(
         ...(typeof value.ownText === "string"
           ? { ownText: value.ownText }
           : {}),
-        ...(typeof value.undrawnText === "string"
-          ? { undrawnText: value.undrawnText }
+        ...(typeof value.undrawnWrite === "number"
+          ? { undrawnWrite: value.undrawnWrite }
           : {}),
         ...(value.contents === undefined
           ? {}

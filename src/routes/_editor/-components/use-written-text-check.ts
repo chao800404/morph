@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
 
+import type { WrittenText } from "@/lib/storefront/editor/component-uses";
 import type { AstroSourceCommit } from "./use-astro-element-editing";
 
 /** How long the page has to draw a source it has taken. */
@@ -9,15 +10,19 @@ export const WRITTEN_TEXT_CHECK_MS = 4_000;
 const MAX_WRITTEN = 20;
 const MAX_LENGTH = 10_000;
 
-type Written = Readonly<{
-  path: string;
-  /** The file before the first letter of it, and as it was last written. */
-  before: string;
-  after: string;
-  label: string;
-  text: string;
-  replaced: string;
-}>;
+type Written = WrittenText &
+  Readonly<{
+    path: string;
+    page: string | null;
+    /** The file before the first letter of it, and as it was last written. */
+    before: string;
+    after: string;
+    /** Where the text stands in it. */
+    start: number | undefined;
+    label: string;
+    /** The page runs on it, and is asked soon. */
+    isTaken: boolean;
+  }>;
 
 /**
  * Asks the page, once it runs on a source a text was written to, whether its
@@ -29,72 +34,98 @@ type Written = Readonly<{
  * page may also hold data it read before.
  */
 export function useWrittenTextCheck(input: {
+  /** The route the frame shows. */
+  page: string | null;
   readSource: (path: string) => string | undefined;
   /** Asks the frame; it answers with its next selection report. */
-  ask: (text: string, replaced: string) => void;
+  ask: (written: WrittenText) => void;
   commit: (edit: AstroSourceCommit) => unknown;
 }) {
   const inputRef = useRef(input);
   inputRef.current = input;
-  const waitingRef = useRef<Written[]>([]);
-  const askedRef = useRef<Written[]>([]);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timerRef.current), []);
+  const writtenRef = useRef<readonly Written[]>([]);
+  const lastIdRef = useRef(0);
+  // Each file as the edits seen here left it. One that says something else
+  // was undone, or changed elsewhere, and its texts are not the page's to show.
+  const sourcesRef = useRef(new Map<string, string>());
+  const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => timers.forEach(clearTimeout);
+  }, []);
+
+  const isCurrent = ({ path }: Written) =>
+    inputRef.current.readSource(path) === sourcesRef.current.get(path);
 
   /** Every edit of a source; those of a text are asked about. */
   const note = useCallback((edit: AstroSourceCommit) => {
-    clearTimeout(timerRef.current);
-    const { path, before, after, label, text, replaced } = edit;
+    const { path, before, after, label, text, replaced, start } = edit;
+    const held = sourcesRef.current.get(path);
+    if (held !== undefined && held !== before) {
+      writtenRef.current = writtenRef.current.filter(
+        (entry) => entry.path !== path,
+      );
+    }
+    sourcesRef.current.set(path, after);
     if (text === undefined || replaced === undefined) return;
     if (Math.max(text.length, replaced.length) > MAX_LENGTH) return;
-    const waiting = waitingRef.current;
-    const last = waiting.at(-1);
     // The same text, typed further.
-    const isSame =
-      last?.path === path && last.after === before && last.text === replaced;
-    waitingRef.current = [
-      ...(isSame ? waiting.slice(0, -1) : waiting),
+    const typed = writtenRef.current.find(
+      (entry) =>
+        entry.path === path &&
+        entry.start === start &&
+        entry.after === before &&
+        entry.text === replaced,
+    );
+    lastIdRef.current += 1;
+    writtenRef.current = [
+      ...writtenRef.current.filter((entry) => entry !== typed),
       {
+        id: lastIdRef.current,
         path,
-        before: isSame ? last.before : before,
+        page: inputRef.current.page,
+        before: typed?.before ?? before,
         after,
+        start,
         label,
         text,
-        replaced: isSame ? last.replaced : replaced,
+        replaced: typed?.replaced ?? replaced,
+        isTaken: false,
       },
     ].slice(-MAX_WRITTEN);
   }, []);
 
   /** The frame runs on the newest source. */
   const confirmed = useCallback(() => {
-    clearTimeout(timerRef.current);
-    if (waitingRef.current.length === 0) return;
-    timerRef.current = setTimeout(() => {
-      // One undone or written over since is not the page's to show.
-      askedRef.current = waitingRef.current.filter(
-        ({ path, after, before, text }) => {
-          const source = inputRef.current.readSource(path);
-          return (
-            source === after ||
-            (source !== undefined &&
-              source !== before &&
-              text !== "" &&
-              source.includes(text))
-          );
-        },
+    const taken = new Set(
+      writtenRef.current.flatMap(({ id, isTaken }) => (isTaken ? [] : [id])),
+    );
+    if (taken.size === 0) return;
+    writtenRef.current = writtenRef.current.map((entry) => ({
+      ...entry,
+      isTaken: true,
+    }));
+    const timer = setTimeout(() => {
+      timersRef.current.delete(timer);
+      writtenRef.current = writtenRef.current.filter(
+        (entry) =>
+          !taken.has(entry.id) ||
+          (entry.page === inputRef.current.page && isCurrent(entry)),
       );
-      waitingRef.current = [];
-      for (const { text, replaced } of askedRef.current) {
-        inputRef.current.ask(text, replaced);
+      for (const { id, text, replaced } of writtenRef.current) {
+        if (taken.has(id)) inputRef.current.ask({ id, text, replaced });
       }
     }, WRITTEN_TEXT_CHECK_MS);
+    timersRef.current.add(timer);
   }, []);
 
-  /** What the frame says its code does not draw. */
-  const answered = useCallback((undrawn: string) => {
-    const written = askedRef.current.find(({ text }) => text === undrawn);
-    if (!written) return;
-    askedRef.current = askedRef.current.filter((entry) => entry !== written);
+  /** Which write the frame says its code does not draw. */
+  const answered = useCallback((id: number) => {
+    const written = writtenRef.current.find((entry) => entry.id === id);
+    writtenRef.current = writtenRef.current.filter(
+      (entry) => entry !== written,
+    );
+    if (!written || !isCurrent(written)) return;
     const { path, before, after, label } = written;
     const canUndo = () => inputRef.current.readSource(path) === after;
     toast.warning("The page still shows the old text", {

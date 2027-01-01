@@ -34,7 +34,11 @@ export type SourceTextDraft = Readonly<{
 
 const collapsed = (text: string) => text.replace(/\s+/g, " ").trim();
 
-export function createSourceTextDraft(onShown: () => void): SourceTextDraft {
+export function createSourceTextDraft(
+  onShown: () => void,
+  /** Told of each text changed, and what it said before this change. */
+  onTyped: (node: Text, before: string) => void = () => {},
+): SourceTextDraft {
   type Shown = { node: Text; own: string; shown: string };
   let draft: { text: string; nodes: readonly Shown[] } | null = null;
 
@@ -113,7 +117,10 @@ export function createSourceTextDraft(onShown: () => void): SourceTextDraft {
             )
           : [];
       if (value === null) {
-        for (const { node, own } of current) node.data = own;
+        for (const { node, own, shown } of current) {
+          node.data = own;
+          onTyped(node, shown);
+        }
         hold(null);
         draft = null;
         onShown();
@@ -133,7 +140,9 @@ export function createSourceTextDraft(onShown: () => void): SourceTextDraft {
       for (const entry of nodes) {
         const { own, node } = entry;
         entry.shown = own.replace(own.trim(), () => value.trim());
+        const before = node.data;
         node.data = entry.shown;
+        onTyped(node, before);
         hold(value.trim() ? null : node.parentElement);
       }
       onShown();
