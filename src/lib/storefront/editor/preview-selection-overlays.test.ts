@@ -233,6 +233,26 @@ describe("the bar over the selection", () => {
     expect(button("text")!.style.display).toBe("inline-grid");
   });
 
+  it.each([
+    ["an empty cell that has a size of its own", 60, "0px", "63px"],
+    ["an emptied text with nothing but its padding left", 16, "8px", "123px"],
+    ["an emptied text with no width", 0, "0px", "123px"],
+  ])("goes around %s", (_, width, padding, drawn) => {
+    const overlays = createPreviewSelectionOverlays();
+    const state = at(200);
+    const cell = document.createElement("button");
+    cell.style.paddingLeft = padding;
+    cell.style.paddingRight = padding;
+    document.body.appendChild(cell);
+    cell.getBoundingClientRect = () =>
+      ({ top: 200, left: 10, width, height: 60 }) as DOMRect;
+    overlays.position({
+      ...state,
+      selected: { ...state.selected, element: cell, tagName: "button" },
+    });
+    expect(ringsInDocument()[0]!.style.width).toBe(drawn);
+  });
+
   it("names an element once when its name is its tag", () => {
     const overlays = createPreviewSelectionOverlays({ actions: true });
     const tag = (label: string, tagName: string) => {
@@ -275,10 +295,13 @@ describe("the bar over the selection", () => {
           constructor(callback: (entries: unknown[]) => void) {
             seen.push((intersectionRect) => callback([{ intersectionRect }]));
           }
-          observe() {}
+          observe(element: Element) {
+            if (element === document.documentElement) looks += 1;
+          }
           disconnect() {}
         },
       );
+      let looks = 0;
       const overlays = createPreviewSelectionOverlays({ actions: true });
       const bar = button("code")!.parentElement!;
       const page = seen[0]!;
@@ -292,6 +315,16 @@ describe("the bar over the selection", () => {
       // Cut at the top: under that edge, not under the page's.
       page({ left: 105, top: 50, right: 900, width: 795 });
       expect(bar.style.top).toBe("55.5px");
+      // Read while the canvas was still growing: asked again until it is done.
+      vi.useFakeTimers();
+      const asked = looks;
+      page({ left: 105, top: 50, right: 800, width: 695 });
+      vi.advanceTimersByTime(200);
+      expect(looks).toBe(asked + 1);
+      page({ left: 105, top: 50, right: 800, width: 695 });
+      vi.advanceTimersByTime(1_000);
+      expect(looks).toBe(asked + 1);
+      vi.useRealTimers();
       // Out of sight altogether: it stays where it was.
       page({ left: 0, top: 0, right: 0, width: 0 });
       expect(bar.style.left).toBe("108.5px");

@@ -178,6 +178,7 @@ import {
   inArray,
   isNull,
   max,
+  ne,
   notInArray,
   or,
 } from "drizzle-orm";
@@ -528,6 +529,8 @@ async function readOwnedTheme(storefrontId: string, themeId: string) {
         eq(storefrontThemes.id, themeId),
         isNull(storefronts.deletedAt),
         isNull(storefrontThemes.deletedAt),
+        // Deleted in Settings: kept as a backup, and not to be worked on.
+        ne(storefrontThemes.status, "archived"),
       ),
     )
     .limit(1);

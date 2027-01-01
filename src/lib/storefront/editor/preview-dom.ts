@@ -932,7 +932,10 @@ function hasBoundDescendantField(element: HTMLElement): boolean {
   return false;
 }
 
-function previewEditableNodeLabel(element: HTMLElement): string {
+function previewEditableNodeLabel(
+  element: HTMLElement,
+  fieldPath = element.dataset.storefrontFieldPath ?? "",
+): string {
   // `Div#hero-content`, or `Div` when the element was never named: the tag says
   // what it is and the id says which one. Written this way round rather than
   // the id alone so one form covers both, and so a named element still reads
@@ -945,7 +948,6 @@ function previewEditableNodeLabel(element: HTMLElement): string {
   const authoredId = element.id.trim();
   const idSuffix =
     authoredId && authoredId.length <= 200 ? `#${authoredId}` : "";
-  const fieldPath = element.dataset.storefrontFieldPath ?? "";
   const rawLabel = element.tagName.toLowerCase();
   const label = rawLabel
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -989,7 +991,7 @@ function pageElementLabel(element: HTMLElement, copies: number): string {
   const label =
     (isThemeComponentSourcePath(file) && file && file !== around
       ? sourceFileLabel(file)
-      : null) ?? previewEditableNodeLabel(element);
+      : null) ?? previewEditableNodeLabel(element, "");
   return copies > 1 ? `${label} ×${copies}`.slice(0, 200) : label;
 }
 
@@ -1015,7 +1017,7 @@ function unlistedCopies(
   candidates: readonly HTMLElement[],
   counts: ReadonlyMap<string, number>,
   { selected, drawnBy, unlisted = new Set() }: PreviewPageStructure,
-): { unlisted: ReadonlySet<Element>; listed: ReadonlySet<Element> } {
+): { unlisted: Set<Element>; listed: ReadonlySet<Element> } {
   unlisted.clear();
   const listed = new Set<Element>();
   if (!drawnBy) return { unlisted, listed };
@@ -1064,6 +1066,47 @@ function unlistedCopies(
     }
   }
   return { unlisted, listed };
+}
+
+const sourceAround = (element: Element): string =>
+  element.parentElement?.closest<HTMLElement>("[data-morph-loc]")?.dataset
+    .morphLoc ?? "";
+
+/**
+ * One piece of code may be drawn inside elements of different code: the same
+ * lines in a link and in a button. It has one row, in the element the
+ * selection is in, or else the nearest to it; without one, in the first.
+ */
+function chosenHolders(
+  candidates: readonly HTMLElement[],
+  counts: ReadonlyMap<string, number>,
+  unlisted: ReadonlySet<Element>,
+  selected: Element | null | undefined,
+): ReadonlyMap<string, HTMLElement> {
+  const held = new Map<string, HTMLElement[]>();
+  for (const candidate of candidates) {
+    const at = candidate.dataset.morphLoc ?? "";
+    if ((counts.get(at) ?? 0) < 2 || unlisted.has(candidate)) continue;
+    const copies = held.get(at);
+    if (copies) copies.push(candidate);
+    else held.set(at, [candidate]);
+  }
+  const chosen = new Map<string, HTMLElement>();
+  for (const [at, copies] of held) {
+    if (new Set(copies.map(sourceAround)).size < 2) continue;
+    let choice: HTMLElement | undefined;
+    for (
+      let around = selected;
+      around && !choice;
+      around = around.parentElement
+    ) {
+      choice = copies.find((copy) => around!.contains(copy));
+    }
+    choice ??= copies[0]!;
+    // Of a component inside itself, the outer one.
+    chosen.set(at, copies.find((copy) => copy.contains(choice!))!);
+  }
+  return chosen;
 }
 
 export function collectPreviewEditableNodes(
@@ -1177,10 +1220,50 @@ export function collectPreviewEditableNodes(
     const { unlisted, listed } = section
       ? { unlisted: new Set<Element>(), listed: new Set<Element>() }
       : unlistedCopies(candidates, sourceLocationCounts, page!);
+    const chosen = section
+      ? new Map<string, HTMLElement>()
+      : chosenHolders(
+          candidates,
+          sourceLocationCounts,
+          unlisted,
+          page!.selected,
+        );
     const elementNodeIds = new Map<HTMLElement, string>();
+    /** What is listed elsewhere, by the one that is listed for it. */
+    const listedAs = new Map<Element, HTMLElement>();
     for (const candidate of candidates) {
       if (nodes.length >= 500) return false;
       if (unlisted.has(candidate)) continue;
+      let left = listedAs.size > 0 ? candidate.parentElement : null;
+      while (left && !listedAs.has(left)) left = left.parentElement;
+      if (
+        left &&
+        listedAs
+          .get(left)!
+          .querySelector(
+            `[data-morph-loc="${CSS.escape(candidate.dataset.morphLoc ?? "")}"]`,
+          )
+      ) {
+        // Inside that one it is listed too.
+        unlisted.add(candidate);
+        continue;
+      }
+      const choice = chosen.get(candidate.dataset.morphLoc ?? "");
+      if (
+        choice &&
+        choice !== candidate &&
+        sourceAround(choice) !== sourceAround(candidate)
+      ) {
+        unlisted.add(candidate);
+        // Before the row there is; after it, what it holds is inside that one.
+        if (
+          candidate.compareDocumentPosition(choice) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ) {
+          listedAs.set(candidate, choice);
+          continue;
+        }
+      }
       // Outside every section an element is only where its source puts it, as
       // a click on it reports (`pageElement`): no field and no marker.
       const nodeId = section ? candidate.dataset.morphNode : undefined;
@@ -1674,14 +1757,17 @@ export function resolvePageStandIn(
   const component = item.element.closest<HTMLElement>(
     "[data-morph-source-file]",
   );
-  const named =
+  const isField =
     item.descendantFields.length === 0 &&
     previewFieldBinding(item.element) &&
     item.fieldKey &&
     item.fieldPath &&
-    isThemeComponentSourcePath(component?.dataset.morphSourceFile)
-      ? item
-      : pageElement(item);
+    isThemeComponentSourcePath(component?.dataset.morphSourceFile);
+  // A row is an entry of a list a section stores; no section is around it.
+  const isRow = /\.\d+(?:\.|$)/.test(item.fieldPath ?? "");
+  const named = isField
+    ? ((isRow && pageElement(item)) || item)
+    : pageElement(item);
   return named && { ...named, sectionId: routePath };
 }
 

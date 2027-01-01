@@ -194,6 +194,8 @@ export type EditorSelectionDescriptor = {
   ownText?: string | null;
   /** The texts, links and pictures in it, or around it in its component. */
   contents?: readonly ElementContent[];
+  /** Chosen in the tree: the canvas has not said yet what it holds. */
+  isAsked?: true;
 };
 
 const TEXT_KINDS = new Set<SelectionKind>([

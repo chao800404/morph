@@ -55,6 +55,68 @@ describe("editor history", () => {
     expect(history.getSnapshot().depth).toBe(0);
   });
 
+  it("takes back, and puts back, what one edit wrote in two files at once", async () => {
+    const log: string[] = [];
+    const history = createEditorHistory();
+    const group = {};
+    history.record(entry("before", log));
+    history.record({ ...entry("rule", log), group });
+    history.record({ ...entry("class", log), group });
+    await history.undo();
+    expect(log).toEqual(["undo:class", "undo:rule"]);
+    expect(history.getSnapshot()).toMatchObject({ depth: 1, busy: false });
+    await history.redo();
+    expect(log.slice(2)).toEqual(["redo:rule", "redo:class"]);
+    expect(history.getSnapshot()).toMatchObject({ depth: 3, canRedo: false });
+  });
+
+  it("is busy until all parts of an edit are taken back", async () => {
+    const history = createEditorHistory();
+    const group = {};
+    history.record({ ...entry("rule", []), group });
+    history.record({ ...entry("class", []), group });
+    const idleAt: number[] = [];
+    history.subscribe(() => {
+      const { busy, depth } = history.getSnapshot();
+      if (!busy) idleAt.push(depth);
+    });
+    const undone = history.undo();
+    expect(await history.undo()).toBe(false);
+    await undone;
+    expect(idleAt).toEqual([0]);
+  });
+
+  it("forgets an edit with all of its parts", () => {
+    const history = createEditorHistory({ limit: 2 });
+    const group = {};
+    history.record({ ...entry("rule", []), group });
+    history.record({ ...entry("class", []), group });
+    history.record(entry("next", []));
+    expect(history.getSnapshot().depth).toBe(1);
+  });
+
+  it("stops at the part of an edit that could not be taken back", async () => {
+    const log: string[] = [];
+    const history = createEditorHistory();
+    const group = {};
+    const rule = entry("rule", log);
+    let fails = true;
+    history.record({
+      ...rule,
+      group,
+      undo: () => {
+        if (fails) throw new Error("not saved");
+        rule.undo();
+      },
+    });
+    history.record({ ...entry("class", log), group });
+    await expect(history.undo()).rejects.toThrow("not saved");
+    expect(history.getSnapshot()).toMatchObject({ depth: 1, busy: false });
+    fails = false;
+    await history.undo();
+    expect(log).toEqual(["undo:class", "undo:rule"]);
+  });
+
   it("republishes when only the depth changed", async () => {
     // A subscriber that waits for the depth is the whole point of the field, so
     // a change that touches nothing else must still notify.
@@ -667,6 +729,26 @@ describe("confirming a step whose write got no answer", () => {
     await history.redo();
     await history.undo();
     expect(first.attempts).toHaveLength(3);
+  });
+
+  it("two presses at once do not both run what is left of one edit", async () => {
+    const history = createEditorHistory();
+    const confirm = confirmOf(history);
+    const group = {};
+    const rule = attempted("rule");
+    const text = attempted("text");
+    history.record({ ...rule.entry, group });
+    const textId = history.record({ ...text.entry, group });
+    text.next.push("lost");
+    await expect(history.undo()).rejects.toThrow("offline");
+    history.record(attempted("later").entry);
+    confirm(textId, "undo", text.attempts[0]!.attemptId);
+    await history.undo();
+
+    await Promise.all([history.undo(), history.undo()]);
+
+    expect(rule.attempts).toHaveLength(1);
+    expect(stack(history).depth).toBe(0);
   });
 
   it("deferred while busy: the next step moves it without running", async () => {

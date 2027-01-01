@@ -13,7 +13,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ElementContent } from "@/lib/storefront/editor/component-uses";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
-import { EditorAstroElementFields } from "./editor-astro-element-fields";
+import {
+  EditorAstroElementFields,
+  type EditorContentTree,
+} from "./editor-astro-element-fields";
 import {
   PublishedContentContext,
   type PublishedContent,
@@ -41,7 +44,13 @@ function textOf(kind: Kind) {
     case "three": return { title: "Tres" };
   }
 }
+const WORDS = {
+  en: { one: "First", two: "Second" },
+  fr: { one: "Premier", two: "Deuxième" },
+};
 export function Home() {
+  const [taken, setTaken] = useState([]);
+  const words = WORDS[useLanguage()];
   return (
     <main>
       <ul>
@@ -62,6 +71,17 @@ export function Home() {
         );
       })}
       <footer>End</footer>
+      <nav>
+        <Link to="/one"><b>{words.one}</b></Link>
+        <Link to="/two"><b>{words.two}</b></Link>
+        <Link to="/three"><i /></Link>
+      </nav>
+      <fieldset>
+        {Array.from({ length: 2 }, (_, at) => (
+          <button onClick={() => setTaken([at])}>{taken[at] ? <s>x</s> : null}</button>
+        ))}
+      </fieldset>
+      <output>{taken.length}</output>
     </main>
   );
 }
@@ -85,14 +105,18 @@ function Panel({
   text,
   contents,
   renderPath,
+  language,
   published = false,
+  tree,
   show = () => {},
 }: {
   clicked: string;
   text: string;
   contents?: ElementContent[];
   renderPath?: string[];
+  language?: string;
   published?: boolean;
+  tree?: EditorContentTree;
   show?: (...said: unknown[]) => void;
 }) {
   const [sources, setSources] = useState(SOURCES);
@@ -109,6 +133,7 @@ function Panel({
         ownText: text,
         contents,
         renderPath,
+        language,
       }) as unknown as EditorSelectionDescriptor,
   );
   const commit = ({ path, after }: { path: string; after: string }) =>
@@ -137,14 +162,21 @@ function Panel({
     <QueryClientProvider client={client}>
       <PublishedContentContext.Provider value={release}>
         <SourceTextDraftsContext.Provider
-          value={{ show, write: (_text, run) => run() }}
+          value={{
+            show,
+            write: (_text, run) => run(),
+            isTyping: () => false,
+          }}
         >
           {value ? (
             <EditorAstroElementFields
               value={value}
               pagePath={PAGE}
-              pagesOf={() => ({
-                pages: ["/", "/about", "/shop", "/blog", "/faq"],
+              tree={tree}
+              pagesOf={(paths) => ({
+                pages: paths.includes(PAGE)
+                  ? ["/"]
+                  : ["/", "/about", "/shop", "/blog", "/faq"],
                 partial: false,
               })}
             />
@@ -232,16 +264,91 @@ describe("the list a selection is in", () => {
     );
   });
 
+  const link = at('<Link to="/one"');
+  const word = at("<b>{words.one}");
+  const linkWith = (language: string) => (
+    <Panel
+      clicked="<b>{words.one}"
+      text={language === "en" ? "First" : "Premier"}
+      language={language}
+      renderPath={[`${word}@0`, `${link}@0`]}
+      contents={[
+        { at: link, path: [`${link}@0`], tag: "a", text: "", group: 0 },
+        {
+          at: word,
+          path: [`${word}@0`, `${link}@0`],
+          tag: "b",
+          text: language === "en" ? "First" : "Premier",
+          selected: true,
+          group: 0,
+        },
+      ]}
+    />
+  );
+
+  it("names each item by the text code draws in it, or where it leads", () => {
+    render(linkWith("en"));
+    expect(rows()).toEqual(["First", "Second", "/three"]);
+    cleanup();
+    render(linkWith("fr"));
+    expect(rows()).toEqual(["Premier", "Deuxième", "/three"]);
+  });
+
+  it("offers a link's address once", () => {
+    render(linkWith("en"));
+    expect(screen.getAllByText(/^(?:Link|To)$/)).toHaveLength(1);
+  });
+
   it("is not there for an element that stands alone", () => {
     render(<Panel clicked="<footer>" text="End" />);
     expect(screen.queryByRole("list", { name: "Items" })).toBeNull();
   });
 });
 
-it("says which pages a text of a shared file shows on", () => {
+it("says of what the page's state draws that it is set as the page runs", () => {
+  const board = {
+    id: "board",
+    parentId: null,
+    label: "Fieldset",
+    kind: "container",
+    tagName: "fieldset",
+    target: { sectionId: "/", sourceLocation: at("<fieldset>") },
+  } as unknown as EditorContentTree["nodes"][number];
+  const onSelect = vi.fn();
+  render(
+    <Panel
+      clicked="<button onClick"
+      text=""
+      tree={{ nodes: [board], onSelect }}
+    />,
+  );
+  expect(
+    screen.getByText(/^Set by the page as it runs\. There is no text, link/),
+  ).toBeTruthy();
+  // Nothing can be changed here, so nothing is said of where it would show.
+  expect(screen.queryByText(/Changes (?:show|apply)/)).toBeNull();
+  expect(
+    screen.getAllByRole("button", { name: "Open in Code" }).length,
+  ).toBeGreaterThan(1);
+  expect(screen.queryByText(/^No text of its own/)).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select the whole Fieldset" }),
+  );
+  expect(onSelect).toHaveBeenCalledWith(board);
+  cleanup();
+
+  render(<Panel clicked="<output>" text="0" />);
+  expect(screen.getByText(/^Text: Set by the page as it runs, /)).toBeTruthy();
+  expect(screen.queryByText(/Controlled in code/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Select the whole/ })).toBeNull();
+});
+
+it("says which pages a text of a shared file may show on", () => {
   render(<Panel clicked="<h2>" text="Third" />);
   expect(
-    screen.getByText("Changes show on 5 pages: /, /about, /shop and 2 more."),
+    screen.getByText(
+      /^Texts written in [^ ]+ may also show on \/about, \/shop, \/blog and 1 more\.$/,
+    ),
   ).toBeTruthy();
 });
 

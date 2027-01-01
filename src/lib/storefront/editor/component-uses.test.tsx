@@ -260,6 +260,30 @@ export default () => (
     ]);
     expect(elementOwnText(second)).toBe("b");
   });
+
+  it("says where it stands now, however often the page was drawn", () => {
+    const row = (line: number, titles: string[]) =>
+      h(
+        "main",
+        { "data-morph-loc": `src/a.tsx:${line}:1` },
+        titles.map((title) =>
+          h("p", { key: title, "data-morph-loc": `src/a.tsx:${line + 1}:3` }),
+        ),
+      );
+    show(row(1, ["a", "b", "c"]));
+    const last = document.querySelectorAll("p")[2]!;
+    for (const [line, titles] of [
+      [5, ["a", "c"]],
+      [6, ["c", "a"]],
+      [7, ["a", "b", "c"]],
+    ] as const) {
+      act(() => root!.render(row(line, [...titles])));
+      expect(elementRenderPath(last)).toEqual([
+        `src/a.tsx:${line + 1}:3@${titles.indexOf("c" as never)}#c`,
+        `src/a.tsx:${line}:1@0`,
+      ]);
+    }
+  });
 });
 
 describe("a package's component in an .astro page", () => {
@@ -468,4 +492,73 @@ it("shows a text of a list's item with that item, not with all of them", () => {
   expect(texts(second!)).toEqual(["Two", "About Two"]);
   // Outside every item, the component as before.
   expect(texts(document.querySelector("h1")!)).toHaveLength(5);
+});
+
+it("shows the only item a list has now alone, too", () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    root.render(
+      h("main", { [LOC]: "src/a.tsx:1:1" }, [
+        h("h1", { key: "t", [LOC]: "src/a.tsx:2:1" }, "Title"),
+        h("ul", { key: "u", [LOC]: "src/a.tsx:3:1" }, [
+          h("li", { key: "one", [LOC]: "src/a.tsx:4:1" }),
+        ]),
+      ]),
+    ),
+  );
+  expect(
+    elementContents(document.querySelector("li")!).map(({ at }) => at),
+  ).toEqual(["src/a.tsx:4:1"]);
+  act(() => root.unmount());
+});
+
+it("reads the paths of a long list in one look at it", () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const rows = Array.from({ length: 4000 }, (_, key) =>
+    h("i", { key, [LOC]: "src/a.tsx:2:1" }),
+  );
+  act(() => root.render(h("main", { [LOC]: "src/a.tsx:1:1" }, rows)));
+  const last = document.querySelector("i:last-child")!;
+  const key = Object.keys(last).find((name) => name.startsWith("__reactFiber$"))!;
+  const first = (last as unknown as Record<string, { return: { child: object } }>)[
+    key
+  ]!.return.child as { sibling: unknown };
+  const sibling = first.sibling;
+  let looks = 0;
+  Object.defineProperty(first, "sibling", {
+    configurable: true,
+    get: () => ((looks += 1), sibling),
+    set() {},
+  });
+  for (const row of document.querySelectorAll("i")) elementRenderPath(row);
+  expect(looks).toBeLessThan(5);
+  Object.defineProperty(first, "sibling", { value: sibling, writable: true });
+  act(() => root.unmount());
+});
+
+it("knows the one item of a list as React has it now", () => {
+  const Item = ({ foot }: { foot: boolean }) =>
+    h(
+      React.Fragment,
+      null,
+      h("div", { [LOC]: "src/a.tsx:4:1" }),
+      foot && h("i", { [LOC]: "src/a.tsx:6:1" }, "foot"),
+    );
+  const page = (foot: boolean) =>
+    h("section", { [LOC]: "src/a.tsx:1:1" }, [
+      h("h1", { key: "title", [LOC]: "src/a.tsx:2:1" }, "Title"),
+      [h(Item, { key: "one", foot })],
+    ]);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const seen = () =>
+    elementContents(host.querySelector("section > div")!).map(({ at }) => at);
+  act(() => root.render(page(false)));
+  // It has nothing of its own, and what stands around it is not the item's.
+  expect(seen()).toEqual([]);
+  // Now it is only a part of the item, which its first render does not say.
+  act(() => root.render(page(true)));
+  expect(seen()).toContain("src/a.tsx:6:1");
+  act(() => root.unmount());
+  host.remove();
 });

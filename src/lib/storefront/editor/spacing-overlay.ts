@@ -37,6 +37,7 @@ export const SPACING_OVERLAY_TARGET_SELECTOR = [
   "[data-storefront-component]",
   "[data-storefront-section-id]",
   "[data-morph-section]",
+  "[data-morph-loc]",
 ].join(", ");
 
 export function isPreviewSpacingOverlayMode(

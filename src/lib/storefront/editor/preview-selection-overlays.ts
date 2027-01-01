@@ -144,6 +144,11 @@ export type PreviewSelectionOverlays = Readonly<{
   dispose(): void;
 }>;
 
+/** How long after a change of the canvas the page's visible part is read again. */
+const CANVAS_STEP_MS = 150;
+/** Told at every hundredth more or less of the page that can be seen. */
+const PAGE_SHARES = Array.from({ length: 101 }, (_, index) => index / 100);
+
 /**
  * Whether a DOM mutation is only the editor's own overlays changing.
  *
@@ -171,6 +176,17 @@ export function isPreviewEditorUiMutation(
     ...Array.from(mutation.removedNodes),
   ];
   return changed.length > 0 && changed.every((node) => owns(node));
+}
+
+/** How wide a box is without its padding and border. */
+function contentWidth(element: HTMLElement, width: number): number {
+  const style = window.getComputedStyle(element);
+  return [
+    style.paddingLeft,
+    style.paddingRight,
+    style.borderLeftWidth,
+    style.borderRightWidth,
+  ].reduce((left, side) => left - (Number.parseFloat(side) || 0), width);
 }
 
 export function createPreviewSelectionOverlays({
@@ -351,6 +367,7 @@ export function createPreviewSelectionOverlays({
   let visible: { left: number; top: number; right: number } | null = null;
   let barRing: SelectionOverlayBounds | null = null;
   let hoverRing: SelectionOverlayBounds | null = null;
+  let moving: ReturnType<typeof setTimeout> | undefined;
   const pageObserver =
     typeof IntersectionObserver === "undefined"
       ? null
@@ -368,7 +385,11 @@ export function createPreviewSelectionOverlays({
           visible = { left: seen.left, top: seen.top, right: seen.right };
           if (barRing) placeActionBar(barRing);
           if (hoverRing) placeHoverLabel(hoverRing);
-        });
+          // The canvas may still be on its way to its new size, and the last
+          // step of that is not told: asked until the answer is the same.
+          clearTimeout(moving);
+          moving = setTimeout(lookAgain, CANVAS_STEP_MS);
+        }, { threshold: PAGE_SHARES });
   /** Asks again: an observer only speaks up by itself when a share changes. */
   const lookAgain = () => {
     pageObserver?.disconnect();
@@ -489,8 +510,11 @@ export function createPreviewSelectionOverlays({
           });
         }
         // Emptied, a text that is as wide as its words is no wider than a line.
+        // An empty box with a size of its own, like a cell, is what it is.
         return isEmptyTextElement(element) &&
-          !element.getAttribute(PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE)
+          !element.getAttribute(PREVIEW_EMPTY_TEXT_LINE_ATTRIBUTE) &&
+          drawn.width < drawn.height &&
+          contentWidth(element, drawn.width) < 1
           ? {
               left: drawn.left,
               top: drawn.top,
@@ -550,6 +574,7 @@ export function createPreviewSelectionOverlays({
       }
     },
     dispose() {
+      clearTimeout(moving);
       pageObserver?.disconnect();
       barObserver?.disconnect();
       selectedOverlay.remove();

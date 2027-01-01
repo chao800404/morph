@@ -105,6 +105,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
@@ -735,6 +736,11 @@ function EditableNodeRow({
 }) {
   const icon = editableNodeIcon(node, hasChildren);
   const NodeIcon = icon.component;
+  const rowRef = useRef<HTMLDivElement>(null);
+  // Picked on the canvas, a row may be far down the tree: bring it into view.
+  useEffect(() => {
+    if (selected) rowRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
   return (
     <SidebarMenuSubItem
       // Which node this row is, not just whether it is selected. Two rows can
@@ -766,6 +772,7 @@ function EditableNodeRow({
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
+              ref={rowRef}
               data-editor-tree-row=""
               className={cn(
                 "group/tree-row flex h-8 w-full min-w-0 cursor-pointer items-center",
@@ -870,6 +877,161 @@ function EditableNodeRow({
     </SidebarMenuSubItem>
   );
 }
+
+type TreeMarks = Readonly<{
+  selectedId: string | null;
+  expandedIds: ReadonlySet<string>;
+}>;
+
+/**
+ * Which row is selected and which are open, asked by each row for itself: a
+ * selection draws the row it leaves and the one it goes to, not the tree.
+ */
+function createTreeMarks(first: TreeMarks) {
+  let marks = first;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => marks,
+    set(next: TreeMarks) {
+      if (
+        next.selectedId === marks.selectedId &&
+        next.expandedIds === marks.expandedIds
+      ) {
+        return;
+      }
+      marks = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+}
+
+/** What every row is drawn from; the same one while only the marks change. */
+type EditableNodeTree = Readonly<{
+  nodesByParent: ReadonlyMap<string, readonly PreviewEditableNode[]>;
+  sharedLayoutPaths?: ReadonlySet<string>;
+  detachableSectionIds?: ReadonlySet<string>;
+  isDeletable: boolean;
+  marks: ReturnType<typeof createTreeMarks>;
+  actions: Readonly<{
+    select: (node: PreviewEditableNode) => void;
+    toggle: (node: PreviewEditableNode) => void;
+    ask: (candidate: EditorDeleteCandidate) => void;
+  }>;
+}>;
+
+const EditableNodeList = memo(function EditableNodeList({
+  tree,
+  sectionId,
+  parentId,
+  depth,
+}: {
+  tree: EditableNodeTree;
+  sectionId: string;
+  parentId: string | null;
+  depth: number;
+}) {
+  const nodes = tree.nodesByParent.get(`${sectionId}\u0000${parentId ?? ""}`);
+  if (!nodes?.length) return null;
+  return (
+    <SidebarMenuSub
+      className={cn(
+        "ml-3 w-[calc(100%-0.75rem)] gap-0 border-l border-sidebar-border/60 pl-1.5",
+        TREE_HOVERED_LINE,
+      )}
+    >
+      {nodes.map((node) => (
+        <EditableNodeBranch
+          key={node.id}
+          tree={tree}
+          sectionId={sectionId}
+          node={node}
+          depth={depth}
+        />
+      ))}
+    </SidebarMenuSub>
+  );
+});
+
+const EditableNodeBranch = memo(function EditableNodeBranch({
+  tree,
+  sectionId,
+  node,
+  depth,
+}: {
+  tree: EditableNodeTree;
+  sectionId: string;
+  node: PreviewEditableNode;
+  depth: number;
+}) {
+  const { marks, actions, sharedLayoutPaths, detachableSectionIds } = tree;
+  const isSelected = () => marks.read().selectedId === node.id;
+  const isExpanded = () => marks.read().expandedIds.has(node.id);
+  const selected = useSyncExternalStore(marks.subscribe, isSelected, isSelected);
+  const expanded = useSyncExternalStore(marks.subscribe, isExpanded, isExpanded);
+  const hasChildren =
+    (tree.nodesByParent.get(`${sectionId}\u0000${node.id}`)?.length ?? 0) > 0;
+  const sourcePath = parseThemeSourceLocation(
+    node.target.sourceLocation,
+  )?.filePath;
+  const isSharedScope =
+    sharedLayoutPaths?.has(node.target.sectionId) === true ||
+    (sourcePath !== undefined && sharedLayoutPaths?.has(sourcePath) === true);
+  const onPageItself = isPageStandInId(node.target.sectionId);
+  const canDetach =
+    isSharedScope && detachableSectionIds?.has(node.target.sectionId);
+  return (
+    <EditableNodeRow
+      node={node}
+      depth={depth}
+      selected={selected}
+      expanded={expanded}
+      hasChildren={hasChildren}
+      onSelect={() => actions.select(node)}
+      onToggleExpanded={() => actions.toggle(node)}
+      onRequestDelete={() =>
+        actions.ask({ kind: "node", node, label: node.label })
+      }
+      onRequestDetach={
+        canDetach
+          ? () =>
+              actions.ask({
+                kind: "detach",
+                sectionId: node.target.sectionId,
+                // The copy is of the whole section, not of the node the menu
+                // happened to be opened on.
+                label: node.target.sectionId,
+              })
+          : undefined
+      }
+      deleteDisabled={
+        !tree.isDeletable ||
+        (!node.target.nodeId && !node.target.sourceLocation) ||
+        isSharedScope ||
+        onPageItself
+      }
+      deleteDisabledReason={
+        isSharedScope
+          ? "Shared component; edit in Code mode or create a page-specific component first."
+          : onPageItself
+            ? "Part of the page's own code; remove it in Code mode."
+            : undefined
+      }
+    >
+      {hasChildren ? (
+        <EditableNodeList
+          tree={tree}
+          sectionId={sectionId}
+          parentId={node.id}
+          depth={depth + 1}
+        />
+      ) : null}
+    </EditableNodeRow>
+  );
+});
 
 export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   railPanel,
@@ -1139,6 +1301,35 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
       ) ?? null,
     [activeSelection, previewEditableNodes, search.section],
   );
+  const selectedNodeId = selectedEditableNode?.id ?? null;
+  const [treeMarks] = useState(() =>
+    createTreeMarks({
+      selectedId: selectedNodeId,
+      expandedIds: expandedNodeIds,
+    }),
+  );
+  // Before the browser paints, so that the row is marked with the rest.
+  useIsomorphicLayoutEffect(() => {
+    treeMarks.set({ selectedId: selectedNodeId, expandedIds: expandedNodeIds });
+  }, [treeMarks, selectedNodeId, expandedNodeIds]);
+  const selectNodeRef = useRef(onSelectEditableNode);
+  useIsomorphicLayoutEffect(() => {
+    selectNodeRef.current = onSelectEditableNode;
+  });
+  const treeActions = useMemo<EditableNodeTree["actions"]>(
+    () => ({
+      select: (node) => selectNodeRef.current?.(node.target, "field-row"),
+      toggle: (node) =>
+        setExpandedNodeIds((current) => {
+          const next = new Set(current);
+          if (next.has(node.id)) next.delete(node.id);
+          else next.add(node.id);
+          return next;
+        }),
+      ask: (candidate) => setDeleteCandidate(candidate),
+    }),
+    [],
+  );
   const updateSections = (next: EditorSection[]) => {
     sectionsRef.current = next;
     setSections(next);
@@ -1319,96 +1510,34 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
     });
   }, [editableNodeById, selectedEditableNode]);
 
-  const renderEditableNodes = (
-    sectionId: string,
-    parentId: string | null,
-    depth = 1,
-  ): React.ReactNode => {
-    const nodes =
-      nodesByParent.get(`${sectionId}\u0000${parentId ?? ""}`) ?? [];
-    if (!nodes.length) return null;
-    return (
-      <SidebarMenuSub
-        className={cn(
-          "ml-3 w-[calc(100%-0.75rem)] gap-0 border-l border-sidebar-border/60 pl-1.5",
-          TREE_HOVERED_LINE,
-        )}
-      >
-        {nodes.map((node) => {
-          const hasChildren =
-            (nodesByParent.get(`${sectionId}\u0000${node.id}`)?.length ?? 0) >
-            0;
-          const expanded = expandedNodeIds.has(node.id);
-          const sourcePath = parseThemeSourceLocation(
-            node.target.sourceLocation,
-          )?.filePath;
-          const isSharedScope =
-            sharedLayoutPaths?.has(node.target.sectionId) === true ||
-            (sourcePath !== undefined &&
-              sharedLayoutPaths?.has(sourcePath) === true);
-          const onPageItself = isPageStandInId(node.target.sectionId);
-          const canDetach =
-            isSharedScope && detachableSectionIds?.has(node.target.sectionId);
-          return (
-            <EditableNodeRow
-              key={node.id}
-              node={node}
-              depth={depth}
-              selected={selectedEditableNode?.id === node.id}
-              expanded={expanded}
-              hasChildren={hasChildren}
-              onSelect={() => onSelectEditableNode?.(node.target, "field-row")}
-              onToggleExpanded={() =>
-                setExpandedNodeIds((current) => {
-                  const next = new Set(current);
-                  if (next.has(node.id)) next.delete(node.id);
-                  else next.add(node.id);
-                  return next;
-                })
-              }
-              onRequestDelete={() =>
-                setDeleteCandidate({
-                  kind: "node",
-                  node,
-                  label: node.label,
-                })
-              }
-              onRequestDetach={
-                canDetach
-                  ? () =>
-                      setDeleteCandidate({
-                        kind: "detach",
-                        sectionId: node.target.sectionId,
-                        // The copy is of the whole section, not of the node
-                        // the menu happened to be opened on.
-                        label: node.target.sectionId,
-                      })
-                  : undefined
-              }
-              deleteDisabled={
-                isDeletePending ||
-                !onDeleteEditableNode ||
-                (!node.target.nodeId && !node.target.sourceLocation) ||
-                isSharedScope ||
-                onPageItself
-              }
-              deleteDisabledReason={
-                isSharedScope
-                  ? "Shared component; edit in Code mode or create a page-specific component first."
-                  : onPageItself
-                    ? "Part of the page's own code; remove it in Code mode."
-                    : undefined
-              }
-            >
-              {hasChildren
-                ? renderEditableNodes(sectionId, node.id, depth + 1)
-                : null}
-            </EditableNodeRow>
-          );
-        })}
-      </SidebarMenuSub>
-    );
-  };
+  const isDeleteOffered = Boolean(onDeleteEditableNode);
+  const nodeTree = useMemo<EditableNodeTree>(
+    () => ({
+      nodesByParent,
+      sharedLayoutPaths,
+      detachableSectionIds,
+      isDeletable: isDeleteOffered && !isDeletePending,
+      marks: treeMarks,
+      actions: treeActions,
+    }),
+    [
+      nodesByParent,
+      sharedLayoutPaths,
+      detachableSectionIds,
+      isDeleteOffered,
+      isDeletePending,
+      treeMarks,
+      treeActions,
+    ],
+  );
+  const renderEditableNodes = (sectionId: string, parentId: string | null) => (
+    <EditableNodeList
+      tree={nodeTree}
+      sectionId={sectionId}
+      parentId={parentId}
+      depth={1}
+    />
+  );
 
   /** A page root the template does not own: the global Header or Footer. */
   const renderLayoutRoot = (sectionId: string): React.ReactNode => {
@@ -2188,8 +2317,9 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                 </>
               ) : (
                 <div className="m-1 rounded-md border border-dashed p-3 text-xs leading-relaxed text-muted-foreground">
-                  This template has no sections yet. New sections will appear
-                  here in their storefront order.
+                  {editableNodes
+                    ? "This template has no sections yet. New sections will appear here in their storefront order."
+                    : "What is on the page appears here once the preview has loaded."}
                 </div>
               )}
             </SidebarGroup>

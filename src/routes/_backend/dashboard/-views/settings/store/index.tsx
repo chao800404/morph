@@ -25,13 +25,20 @@ import { showSetupList } from "@/server/store-setup/store-setup.serverFn";
 import { currencyQueries } from "@queries/currency.queries";
 import { storeSetupQueries } from "@queries/store-setup.queries";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import {
+  getRouteApi,
+  useNavigate,
+  useRouter,
+  useSearch,
+} from "@tanstack/react-router";
 import { CheckCircle2, Plus, Trash2, XCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { FrontEndSection } from "./front-end-section";
 
 const PAGE_SIZE = 10;
+const routeApi = getRouteApi("/_backend/dashboard/settings/$slug");
 
 const columns: DataTableColumn<StoreCurrencyDTO>[] = [
   {
@@ -183,6 +190,7 @@ const StoreGeneralSection = ({
 };
 
 const Store = () => {
+  const { session } = routeApi.useRouteContext();
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as DashboardSearch;
   const queryClient = useQueryClient();
@@ -368,6 +376,8 @@ const Store = () => {
           },
         ]}
       />
+
+      {session?.user.role === "admin" ? <FrontEndSection /> : null}
 
       <CommandBar
         open={selectedIds.size > 0}

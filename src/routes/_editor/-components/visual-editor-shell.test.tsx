@@ -9,6 +9,7 @@ import type {
 import {
   createEditorSelectionDescriptor,
   EditorCodeModeSurface,
+  useIdleCodePreload,
   EditorControls,
   EditorModeSurface,
 } from "./visual-editor-shell";
@@ -198,4 +199,27 @@ describe("createEditorSelectionDescriptor", () => {
       },
     );
   });
+});
+
+it("fetches Code mode's files once the preview is shown and nothing else runs", () => {
+  const idle: (() => void)[] = [];
+  const cancel = vi.fn();
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => idle.push(run));
+  vi.stubGlobal("cancelIdleCallback", cancel);
+  const preload = vi.fn();
+  function Host({ isReady }: { isReady: boolean }) {
+    useIdleCodePreload(isReady, preload);
+    return null;
+  }
+  const { rerender, unmount } = render(<Host isReady={false} />);
+  expect(idle).toHaveLength(0);
+  rerender(<Host isReady />);
+  rerender(<Host isReady />);
+  expect(idle).toHaveLength(1);
+  expect(preload).not.toHaveBeenCalled();
+  idle[0]!();
+  expect(preload).toHaveBeenCalledTimes(1);
+  unmount();
+  expect(cancel).toHaveBeenCalledWith(1);
+  vi.unstubAllGlobals();
 });

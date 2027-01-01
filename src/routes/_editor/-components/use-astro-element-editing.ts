@@ -65,6 +65,8 @@ export type AstroSourceCommit = Readonly<{
   before: string;
   after: string;
   label: string;
+  /** What the other files of the same edit are written with. */
+  group?: object;
   /** The canvas already shows it, so the frame need not draw the page again. */
   shown: boolean;
   /** The text written, where the source was read for its place. */
@@ -928,6 +930,8 @@ export function useAstroElementEditing(input: {
     path: selectedPath,
     key: selectedKey,
     origins,
+    uses: astroContents.uses,
+    language,
     files,
     elementsOf: itemElementsOf,
     readSource: input.readSource,

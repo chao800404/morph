@@ -237,6 +237,11 @@ type EditorAssistantPanelProps = {
   /** The Sections tree, which the selected element's contents follow. */
   contentTree?: EditorContentTree | null;
   pageElement?: EditorElementFieldsValue | null;
+  /**
+   * The element is still the one before the selection, until the page has
+   * answered: it is shown, and cannot be changed.
+   */
+  isElementHeld?: boolean;
   /** The CSS rules that style the selection, on a site without Tailwind. */
   componentCssRules?: ComponentCssRules | null;
   /**
@@ -385,6 +390,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   astroContent = null,
   astroElement = null,
   pageElement = null,
+  isElementHeld = false,
   sourceTextDrafts = null,
   iconChoices = noIconChoices,
   publishedContent = null,
@@ -792,6 +798,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         <SourcePictureUrlContext.Provider value={pictureUrl}>
         <SourceTextDraftsContext.Provider value={sourceTextDrafts}>
         <PublishedContentContext.Provider value={publishedContent}>
+        <div className="contents" inert={isElementHeld}>
         {tab === "content" && astroElement ? (
           <EditorAstroElementFields
             value={astroElement}
@@ -813,10 +820,12 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             tree={contentTree}
           />
         ) : null}
+        </div>
         </PublishedContentContext.Provider>
         </SourceTextDraftsContext.Provider>
         </SourcePictureUrlContext.Provider>
         </IconChoicesContext.Provider>
+        <div className="contents" inert={isElementHeld}>
         {tab === "styles" && astroElement && astroElementSection ? (
           <EditorStyleInspector
             resourceKey={`${context.storefront.id}:${context.theme.id}:astro-element:${astroElement.resetKey}`}
@@ -849,6 +858,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             onJumpToCode={onJumpToCode}
           />
         ) : null}
+        </div>
         {tab === "content" && collectionEntry ? collectionEntry : null}
         {tab === "content" &&
         !inspectorSection &&

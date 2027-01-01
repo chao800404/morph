@@ -3,12 +3,14 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { finish, leave, upload } = vi.hoisted(() => ({
+const { chooseSite, finish, leave, upload } = vi.hoisted(() => ({
+  chooseSite: vi.fn(),
   upload: vi.fn(),
   finish: vi.fn(),
   leave: vi.fn(),
 }));
 vi.mock("@/server/store-setup/store-setup.serverFn", () => ({
+  chooseSite,
   finishStoreSetup: finish,
   leaveStoreSetup: leave,
   getStoreSetup: vi.fn(),
@@ -314,4 +316,25 @@ it("does not go on with files that cannot be uploaded", async () => {
   await press(button("remove files"));
   await press(button("Continue"));
   expect(button("Finish")).toBeDefined();
+});
+
+it("asks only where the new site comes from, after the last was deleted", async () => {
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <SetupGuide siteOnly />
+      </QueryClientProvider>,
+    ),
+  );
+  expect(document.body.textContent).toContain(
+    "Where does your site come from?",
+  );
+  expect(document.body.textContent).not.toContain("Site name");
+  expect(document.body.textContent).not.toContain("Commerce");
+  chooseSite.mockResolvedValue({ success: true, message: "Ready", data: null });
+  await press(button("Finish"));
+  expect(chooseSite).toHaveBeenCalledWith({
+    data: { siteSource: "template", siteFramework: "tanstack-start" },
+  });
+  expect(finish).not.toHaveBeenCalled();
 });

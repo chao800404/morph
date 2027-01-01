@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import {
+  chooseSiteInputSchema,
   finishStoreSetupInputSchema,
   skipSetupTaskInputSchema,
 } from "@/lib/store-setup/store-setup";
@@ -46,6 +47,19 @@ export const finishStoreSetup = createServerFn({ method: "POST" })
     }
   });
 
+export const chooseSite = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(chooseSiteInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    const { siteSource, siteFramework } = input.data;
+    await storeSetupDal.finishSite({
+      siteSource,
+      siteFramework: siteSource === "template" ? siteFramework : null,
+    });
+    return ok("Your new site is ready to edit", null);
+  });
+
 export const skipSetupTask = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(skipSetupTaskInputSchema, data))
   .middleware([commerceAdminMiddleware])
@@ -55,7 +69,7 @@ export const skipSetupTask = createServerFn({ method: "POST" })
     return ok(input.data.skipped ? "Task removed" : "Task put back", null);
   });
 
-const leaveInputSchema = z.object({ stage: z.enum(["guide", "checklist"]) });
+const leaveInputSchema = z.object({ stage: z.enum(["guide", "site", "checklist"]) });
 
 export const leaveStoreSetup = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(leaveInputSchema, data))

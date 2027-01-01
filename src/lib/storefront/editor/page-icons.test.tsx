@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   iconChoices,
   iconMarkup,
+  isIconDrawing,
   isPlainIcon,
   matchingIconNames,
   packageAddress,
@@ -41,6 +42,81 @@ describe("iconMarkup", () => {
     expect(
       iconMarkup(svg(`<svg class="it"><use href="/a.svg#b"/></svg>`)),
     ).toBe("");
+  });
+});
+
+/** As the browser lays it out, which jsdom does not. */
+const sized = (html: string, width: number, height: number) => {
+  const it = svg(html);
+  it.getBoundingClientRect = () => ({ width, height }) as DOMRect;
+  return it;
+};
+
+describe("isIconDrawing", () => {
+  const PATH = '<path d="M1 1"/>';
+  const box = (size: string, inside = PATH) =>
+    `<svg class="it" viewBox="0 0 ${size}">${inside}</svg>`;
+
+  it.each([
+    ["small", box("512 512"), 20, 20],
+    ["drawn on an icon's grid and shown large", box("24 24"), 200, 200],
+    ["not shown now, on an icon's grid", box("24 24"), 0, 0],
+    [
+      "not shown now, with a small size of its own",
+      `<svg class="it" viewBox="0 0 512 512" style="width:16px;height:16px">${PATH}</svg>`,
+      0,
+      0,
+    ],
+    ["small, from a file of many", box("512 512", '<use href="/a.svg#b"/>'), 20, 20],
+  ])("takes one that is %s for an icon", (_, html, width, height) => {
+    expect(isIconDrawing(sized(html, width, height))).toBe(true);
+  });
+
+  it.each([
+    ["large", box("800 600"), 640, 480],
+    ["wide as a logo", box("120 30"), 60, 15],
+    ["moving", box("24 24", `<g>${PATH}<animate/></g>`), 24, 24],
+    ["moving along a path", box("24 24", "<animateMotion/>"), 24, 24],
+    [
+      "moving in what it uses",
+      `<svg><symbol id="d">${PATH}<animate/></symbol></svg>${box("24 24", '<use href="#d"/>')}`,
+      24,
+      24,
+    ],
+    [
+      "moving in what it uses by way of another, the old way",
+      `<svg><symbol id="d"><use xlink:href="#e"/></symbol><symbol id="e">${PATH}<animate/></symbol></svg>${box("24 24", '<use xlink:href="#d"/>')}`,
+      24,
+      24,
+    ],
+    ["holding a photo", box("24 24", '<image href="a.png"/>'), 24, 24],
+    ["holding a page", box("24 24", "<foreignObject/>"), 24, 24],
+    ["large and not shown now", box("800 800"), 0, 0],
+  ])("takes one that is %s for a graphic", (_, html, width, height) => {
+    expect(isIconDrawing(sized(html, width, height))).toBe(false);
+  });
+
+  it("sees what the styles move in it, not that the whole of it turns", () => {
+    const it = sized(box("24 24"), 24, 24);
+    const real = window.getComputedStyle.bind(window);
+    let moved: Element = it;
+    const spy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((element) => {
+        const style = real(element);
+        const read = style.getPropertyValue.bind(style);
+        style.getPropertyValue = (name) =>
+          name === "animation-name"
+            ? element === moved
+              ? "spin"
+              : "none"
+            : read(name);
+        return style;
+      });
+    expect(isIconDrawing(it)).toBe(true);
+    moved = it.querySelector("path")!;
+    expect(isIconDrawing(it)).toBe(false);
+    spy.mockRestore();
   });
 });
 

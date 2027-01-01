@@ -1,4 +1,4 @@
-import { iconMarkup } from "./page-icons";
+import { iconMarkup, isIconDrawing } from "./page-icons";
 import { isEmptyTextElement } from "./preview-empty-text-layout";
 
 /**
@@ -31,6 +31,9 @@ type Fiber = {
   index?: number;
   key?: string | null;
   memoizedProps?: unknown;
+  child?: Fiber | null;
+  sibling?: Fiber | null;
+  stateNode?: unknown;
   return?: Fiber | null;
   alternate?: Fiber | null;
 };
@@ -46,6 +49,66 @@ function fiberOf(element: Node): Fiber | null {
     }
   }
   return null;
+}
+
+/**
+ * What is directly below a fiber, kept until the code that asks is done: a
+ * list is looked up once, and not from its start again for each of its rows.
+ */
+let childrenOf: {
+  root: Fiber;
+  below: Map<Fiber, Readonly<{ first: unknown; all: Set<Fiber> }>>;
+} | null = null;
+
+function childrenIn(root: Fiber, above: Fiber): Set<Fiber> {
+  if (childrenOf?.root !== root) {
+    const kept = { root, below: new Map() };
+    childrenOf = kept;
+    queueMicrotask(() => {
+      if (childrenOf === kept) childrenOf = null;
+    });
+  }
+  const { below } = childrenOf!;
+  const known = below.get(above);
+  if (known && known.first === above.child) return known.all;
+  const all = new Set<Fiber>();
+  for (let child = above.child; child; child = child.sibling) all.add(child);
+  below.set(above, { first: above.child, all });
+  return all;
+}
+
+/**
+ * A fiber and what is above it, as of the last render. React keeps the tree
+ * of the render before, and an element's link may lead into that one, where
+ * its position, its place and its key are those of then.
+ */
+function currentChain(linked: Fiber | null): Fiber[] {
+  const chain: Fiber[] = [];
+  let fiber = linked;
+  while (fiber && chain.length < MAX_CLIMB) {
+    chain.push(fiber);
+    fiber = fiber.return ?? null;
+  }
+  const top = chain.at(-1);
+  const root = top?.stateNode as { current?: Fiber } | null | undefined;
+  let above = root?.current;
+  if (!above || (above !== top && above !== top?.alternate)) return chain;
+  const current = above;
+  chain[chain.length - 1] = above;
+  for (let index = chain.length - 2; index >= 0; index -= 1) {
+    const said = chain[index]!;
+    const children = childrenIn(current, above);
+    const other = said.alternate;
+    const child = children.has(said)
+      ? said
+      : other && children.has(other)
+        ? other
+        : null;
+    if (!child) break;
+    chain[index] = child;
+    above = child;
+  }
+  return chain;
 }
 
 function useOf(fiber: Fiber): string | null {
@@ -172,17 +235,12 @@ const keyPart = (key: string | null | undefined): string => {
  */
 export function elementRenderPath(element: Element): string[] {
   const path: string[] = [];
-  let fiber = fiberOf(element) ?? undefined;
-  for (
-    let step = 0;
-    fiber && step < MAX_CLIMB && path.length < MAX_RENDER_PATH;
-    step += 1
-  ) {
+  for (const fiber of currentChain(fiberOf(element))) {
+    if (path.length >= MAX_RENDER_PATH) break;
     const location = isHost(fiber) ? ownLocation(fiber) : useOf(fiber);
     if (location && THEME_LOCATION.test(location)) {
       path.push(`${location}@${fiber.index ?? 0}${keyPart(fiber.key)}`);
     }
-    fiber = fiber.return ?? undefined;
   }
   return path;
 }
@@ -466,6 +524,8 @@ export type ElementContent = Readonly<{
   hidden?: true;
   /** An icon, as an image of it; empty when it cannot be shown alone. */
   icon?: string;
+  /** The drawing is no icon: it is large, it moves or it holds a photo. */
+  graphic?: true;
   /** Its language, where it is not the selection's; empty for none. */
   language?: string;
   selected?: true;
@@ -508,9 +568,24 @@ const MEDIA = /^(?:img|video|source|iframe)$/;
 const fileAt = (element: Element) =>
   element.getAttribute(LOCATION)?.replace(/:\d+:\d+$/, "") ?? null;
 
-/** Whether the same place of the source draws another one beside it. */
+/** Whether the code gives it, or the component that is it, a key. */
+const hasKey = (element: Element): boolean => {
+  for (const [depth, fiber] of currentChain(fiberOf(element)).entries()) {
+    if (depth > 0 && isHost(fiber)) return false;
+    if (fiber.key) return true;
+    // One of several that a component draws is not all of its item.
+    if (fiber.index || fiber.sibling) return false;
+  }
+  return false;
+};
+
+/**
+ * Whether it is an item of a list: the same place of the source draws another
+ * one beside it, or it has a key, as the only one a list shows now.
+ */
 const isListItem = (element: Element): boolean => {
   const place = element.getAttribute(LOCATION);
+  if (place !== null && hasKey(element)) return true;
   return (
     place !== null &&
     [...(element.parentElement?.children ?? [])].some(
@@ -563,7 +638,11 @@ export function elementContents(
 
   let root = selected;
   let found = read(root);
-  if (!found.some(([element]) => element !== selected)) {
+  // An item of a list is a whole: what stands around it is not the item's.
+  if (
+    !isListItem(selected) &&
+    !found.some(([element]) => element !== selected)
+  ) {
     const file = fileAt(selected);
     for (
       let above = selected.parentElement;
@@ -640,6 +719,7 @@ export function elementContents(
               element === selected || (nth === 0 && (icons += 1) <= MAX_ICONS)
                 ? iconMarkup(element)
                 : "",
+            ...(isIconDrawing(element) ? {} : { graphic: true as const }),
           }
         : {}),
       ...(element === selected ? { selected: true as const } : {}),

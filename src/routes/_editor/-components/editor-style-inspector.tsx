@@ -2376,6 +2376,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
    */
   const objectPositionTarget = useMemo((): InspectorObjectPositionTarget => {
     if (documentWritesRefused) return { kind: "unavailable", reason: "hidden" };
+    // Selecting it again changes nothing where no field is declared at all.
+    const declaredFields = themeContentCapability?.fields;
+    if (!declaredFields) {
+      return { kind: "unavailable", reason: "field-not-declared" };
+    }
     if (!selectionSourceCurrent) {
       return { kind: "unavailable", reason: "source-stale" };
     }
@@ -2383,10 +2388,6 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       return { kind: "unavailable", reason: "row-unconfirmed" };
     }
     const location = parseThemeSourceLocation(activeSourceLocation);
-    const declaredFields = themeContentCapability?.fields;
-    if (!declaredFields) {
-      return { kind: "unavailable", reason: "field-not-declared" };
-    }
     // The file that declares the fields is the one whose binding is read: a
     // row drawn by another component is not followed into it.
     if (!location || location.filePath !== contentSourcePath) {

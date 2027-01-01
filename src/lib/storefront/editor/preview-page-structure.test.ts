@@ -180,3 +180,94 @@ describe("a page without sections", () => {
     );
   });
 });
+
+describe("one piece of code drawn inside different elements", () => {
+  const at = (line: number) => `data-morph-loc="src/levels.tsx:${line}:1"`;
+  const LIST = `<section ${at(1)}>
+    <a ${at(2)}><b ${at(9)}>1</b><i ${at(10)}>5</i></a>
+    <button ${at(3)}><b ${at(9)}>2</b><i ${at(10)}>5</i></button>
+    <button class="third" ${at(3)}><b ${at(9)}>3</b><i ${at(10)}>6</i></button>
+  </section>`;
+  const tree = (selected: string | null, unlisted = new Set<Element>()) => {
+    const nodes = collectPreviewEditableNodes(document, {
+      routePath: "/levels",
+      selected: selected ? document.querySelector(selected) : null,
+      drawnBy: (element) =>
+        element.parentElement?.closest("button,a")?.tagName ?? "list",
+      unlisted,
+    });
+    const names = new Map(nodes.map(({ id, tagName }) => [id, tagName]));
+    return nodes.map(
+      ({ tagName, parentId }) =>
+        `${parentId ? names.get(parentId) : ""}>${tagName}`,
+    );
+  };
+
+  it("is listed in the one the selection is in", () => {
+    document.body.innerHTML = LIST;
+    const first = [">section", "section>a", "a>b", "a>i", "section>button"];
+    expect(tree(null)).toEqual(first);
+    expect(tree("a i")).toEqual(first);
+    expect(tree(".third i")).toEqual([
+      ">section",
+      "section>a",
+      "section>button",
+      "button>b",
+      "button>i",
+    ]);
+  });
+
+  it("keeps what such a piece holds inside it", () => {
+    const piece = (text: string) =>
+      `<span ${at(9)}><b ${at(10)}>${text}</b></span>`;
+    document.body.innerHTML = `<section ${at(1)}>
+      <a ${at(2)}>${piece("1")}</a><button ${at(3)}>${piece("2")}</button>
+    </section>`;
+    const rest = ["section>button", "button>span", "span>b"];
+    expect(tree("button b")).toEqual([">section", "section>a", ...rest]);
+  });
+
+  it("says which elements are listed elsewhere, so that selecting one lists it", () => {
+    document.body.innerHTML = LIST;
+    const unlisted = new Set<Element>();
+    tree(null, unlisted);
+    expect(unlisted.has(document.querySelector("button i")!)).toBe(true);
+    tree(".third i", unlisted);
+    expect(unlisted.has(document.querySelector(".third i")!)).toBe(false);
+    expect(unlisted.has(document.querySelector("a i")!)).toBe(true);
+  });
+});
+
+describe("a row of a list that a page's own component draws", () => {
+  const BOARD = `<div data-morph-source-file="src/game/board.tsx" data-morph-loc="src/game/board.tsx:3:5">
+    <button data-storefront-field="regions" data-storefront-field-path="regions.0" data-morph-loc="src/game/board.tsx:9:9"><b data-storefront-field="regions" data-storefront-field-path="regions.0.name" data-morph-loc="src/game/board.tsx:10:9">A</b></button>
+    <button data-storefront-field="regions" data-storefront-field-path="regions.1" data-morph-loc="src/game/board.tsx:9:9"></button>
+    <h2 data-storefront-field="title" data-storefront-field-path="title" data-morph-loc="src/game/board.tsx:5:5">Title</h2>
+  </div>`;
+  const clicked = (selector: string) =>
+    resolvePageStandIn(document.querySelector(selector), {
+      routePath: "/play",
+    });
+
+  it("is what its source says it is, and no entry of a section", () => {
+    document.body.innerHTML = BOARD;
+    for (const [selector, at] of [
+      ["button", "src/game/board.tsx:9:9"],
+      ["button b", "src/game/board.tsx:10:9"],
+    ] as const) {
+      expect(clicked(selector)).toMatchObject({
+        sectionId: "/play",
+        sourceLocation: at,
+        fieldKey: null,
+        fieldPath: null,
+      });
+    }
+    // A field that is not of a row is still named.
+    expect(clicked("h2")).toMatchObject({ fieldKey: "title" });
+  });
+
+  it("is not numbered in the tree", () => {
+    const labels = page(BOARD).map(({ label }) => label);
+    expect(labels).toContain("Button ×2");
+  });
+});

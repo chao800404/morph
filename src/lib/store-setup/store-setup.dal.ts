@@ -79,13 +79,31 @@ export const storeSetupDal = {
       .where(eq(stores.id, DEFAULT_STORE_ID));
   },
 
-  /** Moves on from one stage, and only from that one: a late click is nothing. */
-  async leave(stage: "guide" | "checklist"): Promise<void> {
+  /** Where the new site comes from, once the one before was deleted. */
+  async finishSite(input: {
+    siteSource: SiteSource;
+    siteFramework: SiteFramework | null;
+  }): Promise<void> {
     const db = await getDb();
     await db
       .update(stores)
       .set({
-        setupStage: stage === "guide" ? "checklist" : "done",
+        ...input,
+        setupStage: "checklist",
+        updatedAt: new Date().toISOString(),
+      })
+      .where(
+        and(eq(stores.id, DEFAULT_STORE_ID), eq(stores.setupStage, "site")),
+      );
+  },
+
+  /** Moves on from one stage, and only from that one: a late click is nothing. */
+  async leave(stage: Exclude<StoreSetup["stage"], "done">): Promise<void> {
+    const db = await getDb();
+    await db
+      .update(stores)
+      .set({
+        setupStage: stage === "checklist" ? "done" : "checklist",
         updatedAt: new Date().toISOString(),
       })
       .where(

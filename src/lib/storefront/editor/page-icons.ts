@@ -41,10 +41,15 @@ function plainMarkup(icon: Element): string {
   return markup.length > MAX_MARKUP || !isPlainIcon(markup) ? "" : markup;
 }
 
+/** The shared drawing a `<use>` shows, when it is in the page. */
+function drawnAt(use: Element, page: Document): Element | null {
+  const link = use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? "";
+  return link.startsWith("#") ? page.getElementById(link.slice(1)) : null;
+}
+
 /** Puts a piece of a shared drawing, which stands elsewhere, in its place. */
 function placeShared(use: Element, page: Document, copy: Element): boolean {
-  const link = use.getAttribute("href") ?? use.getAttribute("xlink:href") ?? "";
-  const drawing = link.startsWith("#") && page.getElementById(link.slice(1));
+  const drawing = drawnAt(use, page);
   if (!drawing || drawing.querySelector("use")) return false;
   const group = page.createElementNS(SVG, "g");
   for (const { name, value } of [...use.attributes]) {
@@ -95,6 +100,73 @@ export function iconMarkup(icon: Element): string {
   copy.setAttribute("width", "24");
   copy.setAttribute("height", "24");
   return plainMarkup(copy);
+}
+
+/** The longest side an icon is shown with, or has as the grid it is drawn on. */
+const ICON_SIDE = 64;
+/** A logo or a banner is wider than an icon. */
+const ICON_RATIO = 2;
+/** What moves, or holds more than shapes. */
+const NOT_ICON = /^(?:animate\w*|set|script|foreignObject|image)$/i;
+
+const isIconSize = (width: number, height: number): boolean =>
+  Math.max(width, height) <= ICON_SIDE;
+
+/**
+ * Whether a drawing is an icon: a still one, about square and either shown
+ * small or drawn on a small grid, as icon sets are. Any other is a graphic,
+ * which an icon must not be offered for. One that turns as a whole, as a sign
+ * of loading does, is still an icon.
+ */
+export function isIconDrawing(drawing: Element): boolean {
+  const view = drawing.ownerDocument.defaultView;
+  if (!view) return false;
+  // With what it holds that is drawn elsewhere on the page, which may itself
+  // show another one. A set goes on with what is added to it meanwhile.
+  const all = new Set(drawing.querySelectorAll("*"));
+  for (const part of all) {
+    const shared =
+      part.localName === "use" && drawnAt(part, drawing.ownerDocument);
+    if (!shared) continue;
+    for (const one of [shared, ...shared.querySelectorAll("*")]) all.add(one);
+  }
+  const parts = [...all];
+  if (parts.some((part) => NOT_ICON.test(part.localName))) return false;
+  const [, , gridWidth = 0, gridHeight = 0] = (
+    drawing.getAttribute("viewBox") ?? ""
+  )
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const hasGrid = gridWidth > 0 && gridHeight > 0;
+  let { width, height } = drawing.getBoundingClientRect();
+  if (!(width > 0 && height > 0)) {
+    // Not shown at the moment: what its styles say of it.
+    const style = view.getComputedStyle(drawing);
+    const side = (name: string) => {
+      const value = style.getPropertyValue(name);
+      return value.endsWith("px") ? parseFloat(value) : 0;
+    };
+    [width, height] = [side("width"), side("height")];
+  }
+  const isSized = width > 0 && height > 0;
+  const [across, down] = hasGrid ? [gridWidth, gridHeight] : [width, height];
+  if (Math.max(across, down) > ICON_RATIO * Math.min(across, down)) return false;
+  if (
+    (hasGrid || isSized) &&
+    !(hasGrid && isIconSize(gridWidth, gridHeight)) &&
+    !(isSized && isIconSize(width, height))
+  ) {
+    return false;
+  }
+  return (
+    parts.length <= MAX_PARTS &&
+    parts.every((part) =>
+      /^(?:none)?$/.test(
+        view.getComputedStyle(part).getPropertyValue("animation-name"),
+      ),
+    )
+  );
 }
 
 export type IconChoice = Readonly<{ name: string; markup: string }>;

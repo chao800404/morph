@@ -44,6 +44,7 @@ import {
   type AstroElement,
 } from "./astro-element-source";
 import { astroTextTagNames } from "../theme-framework/astro-text-tags";
+import { isFilledFromState, isFromState } from "./runtime-state";
 import type { ThemePathAliasConfig } from "../compiler/theme-path-aliases";
 
 export type TextLiteral = Readonly<{
@@ -198,6 +199,8 @@ export type ComputedText = Readonly<{
   origin: (PlacedLiteral & Readonly<{ line: number }>) | null;
   /** Without an origin: the several places that say this very text. */
   candidates?: readonly PlacedLiteral[];
+  /** Without an origin: the page's own state says what it is. */
+  runtime?: true;
 }>;
 
 export type PlacedLiteral = TextLiteral &
@@ -4107,7 +4110,7 @@ export function componentComputedTexts(input: {
       const literals = resolver.literals(
         resolver.evaluate(expression, module, renderPath),
       );
-      return described(
+      const text = described(
         module.source,
         expression,
         shownLiteral(literals, own, resolver.partial, language),
@@ -4115,6 +4118,9 @@ export function componentComputedTexts(input: {
         own,
         sameLiterals(literals, own),
       );
+      return !text.origin && !text.candidates && isFromState(expression, module)
+        ? { ...text, runtime: true as const }
+        : text;
     }),
     ...htmlExpressions(element).flatMap((expression) =>
       describedRuns(
@@ -4148,6 +4154,65 @@ export function componentComputedTexts(input: {
   return shown === ""
     ? found.filter(({ origin }) => origin)
     : toldApart(found, shown);
+}
+
+/** Whether the page's own state alone says what the element has in it. */
+export function isElementFilledFromState(input: {
+  path: string;
+  key: string;
+  read: ReadFile;
+  modules?: ModuleCache;
+}): boolean {
+  const module = new Resolver(input.read, undefined, input.modules).load(
+    input.path,
+  );
+  const [line, column] = input.key.split(":").map(Number);
+  const element =
+    module &&
+    elementStartingAt(module, offsetAt(module.source, line!, column!));
+  return Boolean(module && element && isFilledFromState(element, module));
+}
+
+/**
+ * What the code draws as an element's own text, where the page is not asked:
+ * the one text there is, or the one of the page's language. Null otherwise.
+ */
+export function writtenText(input: {
+  path: string;
+  element: Readonly<{ key: string; expressions?: readonly TextExpression[] }>;
+  read: ReadFile;
+  uses?: ComponentUses;
+  renderPath?: RenderPath;
+  modules?: ModuleCache;
+  paths?: readonly string[];
+  language?: string;
+}): string | null {
+  const { path, element, read, renderPath = [], language } = input;
+  const resolver = new Resolver(read, input.uses, input.modules, input.paths);
+  const module = path.endsWith(".astro") ? null : resolver.load(path);
+  const [line, column] = element.key.split(":").map(Number);
+  const own =
+    module && elementStartingAt(module, offsetAt(module.source, line!, column!));
+  const found = path.endsWith(".astro")
+    ? (element.expressions ?? [])
+        .filter(({ html, given }) => !html && !given)
+        .map(({ references }) => () =>
+          resolver.fromReferences(references, unparsed(path)),
+        )
+    : own
+      ? textExpressions(own as unknown as { children: unknown }).map(
+          (expression) => () =>
+            resolver.evaluate(expression, module!, renderPath),
+        )
+      : [];
+  for (const valuesOf of found) {
+    const said = (resolver.literals(valuesOf()) ?? []).filter(
+      ({ value }) => plain(value) !== "",
+    );
+    const only = said.length > 1 ? inLanguage(said, language) : said[0];
+    if (only && !resolver.partial) return plain(only.value);
+  }
+  return null;
 }
 
 /** The computed texts of an `.astro` element, from what the server read. */

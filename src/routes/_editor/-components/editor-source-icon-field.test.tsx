@@ -61,7 +61,13 @@ const entry = (
 });
 
 const onOpenInCode = vi.fn();
-function Panel({ ask }: { ask: AskIconChoices }) {
+function Panel({
+  ask,
+  graphic,
+}: {
+  ask: AskIconChoices;
+  graphic?: true;
+}) {
   const [source, setSource] = useState(SOURCE);
   const [selection] = useState(
     () =>
@@ -72,7 +78,7 @@ function Panel({ ask }: { ask: AskIconChoices }) {
         ownText: "",
         contents: [
           entry("<h1>", "h1", { text: "Milo" }),
-          entry("<IconFish", "svg", { icon: svg("M1 1") }),
+          entry("<IconFish", "svg", { icon: svg("M1 1"), graphic }),
           entry("<Wave", "svg", { icon: "" }),
         ],
       }) as unknown as EditorSelectionDescriptor,
@@ -106,6 +112,18 @@ describe("icons of the selected element", () => {
     expect(wave.textContent).toContain("Drawn in code");
     fireEvent.click(screen.getByRole("button", { name: "Open icon in Code" }));
     expect(onOpenInCode).toHaveBeenCalledWith(HOME, 8, 7);
+  });
+
+  it("calls a large or moving drawing a graphic, and offers no icon for it", () => {
+    render(<Panel ask={async () => null} graphic />);
+    const fish = document.querySelector('[data-source-icon="IconFish"]')!;
+    expect(fish.textContent).toContain("Drawn in code");
+    expect(screen.getByText("Graphic")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Replace" })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open graphic in Code" }),
+    );
+    expect(onOpenInCode).toHaveBeenLastCalledWith(HOME, 7, 7);
   });
 
   it("replaces one with another of the site's own package", async () => {

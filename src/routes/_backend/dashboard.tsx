@@ -227,8 +227,9 @@ function RouteComponent() {
                 <AssetMoveDialog />
                 <AssetPostProcessDialog />
               </Suspense>
-              {setup?.stage === "guide" && session.user.role === "admin" ? (
-                <SetupGuide />
+              {(setup?.stage === "guide" || setup?.stage === "site") &&
+              session.user.role === "admin" ? (
+                <SetupGuide siteOnly={setup.stage === "site"} />
               ) : null}
 
               {/*

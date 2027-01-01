@@ -91,6 +91,8 @@ export function useSelectionContents(input: {
   commit: Commit;
   onOpenInCode: (path: string, line: number, column: number) => void;
   astro?: AstroContents;
+  /** What is read of `files`, where the caller reads them too. */
+  modules?: ModuleCache;
 }): readonly EditorContentEntry[] {
   const inputRef = useRef(input);
   inputRef.current = input;
@@ -162,11 +164,11 @@ export function useSelectionContents(input: {
       path: string,
       key: string,
       element: AstroElement,
-      markup: string,
+      { icon: markup = "", graphic }: ElementContent,
       source: string | undefined,
     ): SourceIcon => {
       const use =
-        path.endsWith(".astro") || source === undefined
+        graphic || path.endsWith(".astro") || source === undefined
           ? null
           : iconUseAt(source, element.start);
       const [line, column] = key.split(":").map(Number);
@@ -176,6 +178,7 @@ export function useSelectionContents(input: {
             ? path.slice(path.lastIndexOf("/") + 1)
             : (use?.name ?? element.tag),
         markup,
+        isGraphic: graphic === true,
         change: use && {
           file: path,
           module: use.module,
@@ -216,7 +219,8 @@ export function useSelectionContents(input: {
     entries: readonly EditorContentEntry[];
   } | null>(null);
   // What is read of the sources holds until one of them changes.
-  const modules = useMemo<ModuleCache>(() => new Map(), [files]);
+  const ownModules = useMemo<ModuleCache>(() => new Map(), [files]);
+  const modules = input.modules ?? ownModules;
   return useMemo(() => {
     if (!contents?.length) return [];
     const sources = new Map(files.map((file) => [file.path, file.content]));
@@ -334,7 +338,7 @@ export function useSelectionContents(input: {
         ...(content.hidden ? { hidden: true as const } : {}),
         ...(content.icon === undefined || repeats
           ? {}
-          : { icon: iconOf(path, key, element, content.icon, read(path)) }),
+          : { icon: iconOf(path, key, element, content, read(path)) }),
         filePath: path,
         places: shownAt.get(own)!,
         placesOf,

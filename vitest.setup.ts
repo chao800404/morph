@@ -163,6 +163,7 @@ vi.mock("./src/routes/_editor/-components/editor-code-monaco-loader", async () =
   };
   return {
     EDITOR_CODE_MONACO_TIMEOUT_MS: 20_000,
+    preloadEditorCodeMonaco: () => {},
     useEditorCodeMonaco: () => ({ state, retry: () => {} }),
   };
 });

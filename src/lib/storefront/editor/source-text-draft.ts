@@ -49,6 +49,17 @@ export function createSourceTextDraft(
 ): SourceTextDraft {
   type Shown = { node: Text; own: string; shown: string };
   let draft: { text: string; nodes: readonly Shown[] } | null = null;
+  /** Typed before the last one, and perhaps not written yet. */
+  const earlier = new Map<string, readonly Shown[]>();
+  /** A render since has the last word on what the page says. */
+  const standing = (nodes: readonly Shown[] = []) =>
+    nodes.filter(({ node, shown }) => node.isConnected && node.data === shown);
+  const putBack = (nodes: readonly Shown[]) => {
+    for (const { node, own, shown } of nodes) {
+      node.data = own;
+      onTyped(node, shown);
+    }
+  };
 
   /** The one piece of each place's own text that says it. */
   const nodesAt = (places: readonly Element[], text: string): Text[] =>
@@ -107,6 +118,17 @@ export function createSourceTextDraft(
     hold,
     show(selected, text, value, places = []) {
       const wanted = collapsed(text);
+      if (draft && draft.text !== wanted) {
+        if (value === null && earlier.has(wanted)) {
+          // Refused, while another one is being typed.
+          putBack(standing(earlier.get(wanted)));
+          earlier.delete(wanted);
+          hold(null);
+          onShown();
+          return;
+        }
+        earlier.set(draft.text, draft.nodes);
+      }
       if (!wanted) {
         draft = null;
         const known = places.filter(isEmptyTextElement);
@@ -117,18 +139,12 @@ export function createSourceTextDraft(
         onShown();
         return;
       }
-      // A render since has the last word on what the page says.
-      const current =
-        draft?.text === wanted
-          ? draft.nodes.filter(
-              ({ node, shown }) => node.isConnected && node.data === shown,
-            )
-          : [];
+      const current = standing(
+        draft?.text === wanted ? draft.nodes : earlier.get(wanted),
+      );
+      earlier.delete(wanted);
       if (value === null) {
-        for (const { node, own, shown } of current) {
-          node.data = own;
-          onTyped(node, shown);
-        }
+        putBack(current);
         hold(null);
         draft = null;
         onShown();

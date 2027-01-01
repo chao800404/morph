@@ -24,6 +24,7 @@ function bridge() {
      const appliedRoutePath = "/", overlays = null;
      const selectionStylePreview = { clear() {} };
      const previewSectionSelector = () => "[data-no-section]";
+     const isEditorNode = () => false;
      const clearSelectionAttributes = () => {}, syncDragHandle = () => {}, drawOverlays = () => {};
      ${source}
      return {

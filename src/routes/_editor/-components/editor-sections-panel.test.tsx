@@ -3,7 +3,7 @@ import {
   ASTRO_SECTIONS_UNCONFIRMED_MESSAGE,
   ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
 } from "@/lib/storefront/editor/astro-section-visibility";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
@@ -433,6 +433,24 @@ describe("EditorSectionsPanel visibility controls", () => {
     expect(onOpenThemeRoute).toHaveBeenCalledWith(route);
   });
 
+  it("does not call a page empty before the preview has said what is on it", () => {
+    const empty = {
+      context: {
+        ...context,
+        templates: context.templates.map((template) => ({
+          ...template,
+          document: { ...template.document, sections: [] },
+        })),
+      } as unknown as StorefrontThemeEditorDTO,
+    };
+    renderPanel(vi.fn(), vi.fn(), empty);
+    expect(screen.queryByText(/has no sections yet/)).toBeNull();
+    expect(screen.getByText(/once the preview has loaded/)).toBeTruthy();
+    cleanup();
+    renderPanel(vi.fn(), vi.fn(), { ...empty, editableNodes: [] });
+    expect(screen.getByText(/has no sections yet/)).toBeTruthy();
+  });
+
   it("does not paint the previous template tree while the selected route loads", () => {
     renderPanel(vi.fn(), vi.fn(), { routeStructurePending: true });
 
@@ -763,6 +781,26 @@ describe("EditorSectionsPanel editable node tree", () => {
     expect(
       container.querySelectorAll('[data-editor-tree-icon][aria-hidden="true"]'),
     ).toHaveLength(6);
+  });
+
+  it("brings the row of what is picked on the canvas into view", () => {
+    const shown: Element[] = [];
+    Element.prototype.scrollIntoView = function () {
+      shown.push(this);
+    };
+    try {
+      renderPanel(vi.fn(), vi.fn(), {
+        editableNodes,
+        activeSelection: editableNodes[1]
+          .target as EditorSectionsPanelProps["activeSelection"],
+      });
+      const row = screen
+        .getByRole("button", { name: "Heading" })
+        .closest("[data-editor-tree-row]");
+      expect(shown).toEqual([row]);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 
   it("renders the real section root once and keeps its descendants selectable", () => {
@@ -1829,4 +1867,55 @@ describe("EditorSectionsPanel preview sync status slot", () => {
     expect(statuses[0]!.getAttribute("title")).toBe(DEFAULT_TEXT);
     expect(statuses[0]!.className).toContain("truncate");
   });
+});
+
+it("draws the row a selection leaves and the one it goes to, not the tree", () => {
+  const drawn: string[] = [];
+  const nodes = Array.from({ length: 30 }, (_, index) => {
+    const node = {
+      id: `n${index}`,
+      sectionId: "section-1",
+      parentId: null,
+      kind: "text",
+      tagName: "p",
+      target: {
+        sectionId: "section-1",
+        sourceLocation: `src/a.tsx:${index + 1}:1`,
+      },
+    };
+    Object.defineProperty(node, "label", {
+      get: () => {
+        drawn.push(node.id);
+        return `Row ${index}`;
+      },
+    });
+    return node as unknown as PreviewEditableNode;
+  });
+  const client = new QueryClient();
+  const panel = (index: number) => (
+    <QueryClientProvider client={client}>
+      <EditorSectionsPanel
+        context={context}
+        search={search}
+        onSearchChange={vi.fn()}
+        onSectionOrderChange={vi.fn()}
+        onSaveStateChange={vi.fn()}
+        onToggleSectionEnabled={vi.fn()}
+        editableNodes={nodes}
+        activeSelection={
+          nodes[index]!.target as unknown as EditorSelectionDescriptor
+        }
+      />
+    </QueryClientProvider>
+  );
+  const { rerender, container } = render(panel(3));
+  const selected = () =>
+    container
+      .querySelector("[data-editor-tree-node-selected]")
+      ?.getAttribute("data-editor-tree-node-id");
+  expect(selected()).toBe("n3");
+  drawn.length = 0;
+  rerender(panel(20));
+  expect(selected()).toBe("n20");
+  expect(new Set(drawn)).toEqual(new Set(["n3", "n20"]));
 });

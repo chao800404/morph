@@ -39,16 +39,7 @@ import {
 import { createSelectionOverlaySettler } from "@/lib/storefront/editor/selection-overlay-settler";
 import { createInlineTextEditor } from "@/lib/storefront/editor/inline-text-editor";
 import { createPreviewSelectionOverlays } from "@/lib/storefront/editor/preview-selection-overlays";
-import {
-  buildSpacingOverlayStrips,
-  cssPixelValue,
-  formatSpacingOverlayValue,
-  SPACING_OVERLAY_TARGET_SELECTOR,
-  type PreviewSpacingOverlayMode,
-  type SpacingOverlayKind,
-  type SpacingOverlaySide,
-  type SpacingOverlayStrip,
-} from "@/lib/storefront/editor/spacing-overlay";
+import { createSpacingOverlays } from "@/lib/storefront/editor/spacing-overlay-layer";
 import {
   createSelectionStylePreview,
   SELECTION_STYLE_APPLIED_EVENT,
@@ -568,17 +559,7 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
           }
         : null;
 
-    const spacingOverlayLayer = document.createElement("div");
-    spacingOverlayLayer.setAttribute("aria-hidden", "true");
-    spacingOverlayLayer.dataset.storefrontEditorSpacingOverlay = "true";
-    Object.assign(spacingOverlayLayer.style, {
-      position: "fixed",
-      inset: "0",
-      zIndex: "2147483643",
-      overflow: "hidden",
-      pointerEvents: "none",
-    });
-    document.body.appendChild(spacingOverlayLayer);
+    const spacingOverlays = createSpacingOverlays();
 
     const reorderTargetOverlay = document.createElement("div");
     reorderTargetOverlay.setAttribute("aria-hidden", "true");
@@ -643,7 +624,6 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
      * for a moment and the value visibly jumps.
      */
     let selectionEnabled = false;
-    let spacingOverlayMode: PreviewSpacingOverlayMode = "off";
     const selectionStylePreview = createSelectionStylePreview();
     let overlaySettler: ReturnType<
       typeof createSelectionOverlaySettler
@@ -683,16 +663,6 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
       targetNodeId: string | null;
       targetFieldPath: string | null;
     } | null = null;
-    type SpacingOverlayVisual = {
-      root: HTMLElement;
-      strips: Map<string, HTMLElement>;
-    };
-    type SpacingOverlayMeasurement = {
-      element: HTMLElement;
-      strips: SpacingOverlayStrip[];
-      showLabels: boolean;
-    };
-    const spacingOverlayVisuals = new Map<HTMLElement, SpacingOverlayVisual>();
     let structurePublishFrame = 0;
     let lastStructureSignature = "";
 
@@ -726,182 +696,6 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
     const scheduleEditableStructure = () => {
       if (structurePublishFrame) return;
       structurePublishFrame = requestAnimationFrame(publishEditableStructure);
-    };
-
-    const spacingSides: readonly SpacingOverlaySide[] = [
-      "top",
-      "right",
-      "bottom",
-      "left",
-    ];
-    const spacingKinds: readonly SpacingOverlayKind[] = ["margin", "padding"];
-
-    const createSpacingOverlayVisual = (): SpacingOverlayVisual => {
-      const root = document.createElement("div");
-      Object.assign(root.style, {
-        position: "absolute",
-        inset: "0",
-        pointerEvents: "none",
-      });
-      const strips = new Map<string, HTMLElement>();
-      spacingKinds.forEach((kind) => {
-        spacingSides.forEach((side) => {
-          const strip = document.createElement("div");
-          strip.dataset.spacingKind = kind;
-          strip.dataset.spacingSide = side;
-          Object.assign(strip.style, {
-            position: "absolute",
-            display: "none",
-            boxSizing: "border-box",
-            pointerEvents: "none",
-          });
-          const label = document.createElement("span");
-          label.dataset.spacingLabel = "true";
-          Object.assign(label.style, {
-            position: "absolute",
-            left: "50%",
-            top: "50%",
-            zIndex: "1",
-            display: "none",
-            transform: "translate(-50%, -50%)",
-            padding: "2px 4px",
-            borderRadius: "3px",
-            background: "oklch(42% 0.2 302 / 0.94)",
-            color: "oklch(98% 0.01 302)",
-            boxShadow: "0 1px 3px oklch(18% 0.03 302 / 0.28)",
-            font: "600 9px/1 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-            letterSpacing: "0.01em",
-            whiteSpace: "nowrap",
-            pointerEvents: "none",
-          });
-          strip.appendChild(label);
-          root.appendChild(strip);
-          strips.set(`${kind}-${side}`, strip);
-        });
-      });
-      spacingOverlayLayer.appendChild(root);
-      return { root, strips };
-    };
-
-    const clearSpacingOverlays = () => {
-      spacingOverlayVisuals.forEach(({ root }) => root.remove());
-      spacingOverlayVisuals.clear();
-    };
-
-    const spacingOverlayTargets = (): HTMLElement[] => {
-      if (spacingOverlayMode === "off") return [];
-      if (spacingOverlayMode === "selected") {
-        return selectedItem?.element ? [selectedItem.element] : [];
-      }
-
-      const targets = Array.from(
-        document.querySelectorAll<HTMLElement>(SPACING_OVERLAY_TARGET_SELECTOR),
-      );
-      if (selectedItem?.element && !targets.includes(selectedItem.element)) {
-        targets.unshift(selectedItem.element);
-      }
-      return targets.slice(0, 160);
-    };
-
-    const measureSpacingOverlays = (): SpacingOverlayMeasurement[] =>
-      spacingOverlayTargets().flatMap((element) => {
-        if (!document.body.contains(element)) return [];
-        const bounds = element.getBoundingClientRect();
-        if (bounds.width <= 0 || bounds.height <= 0) return [];
-        const computed = window.getComputedStyle(element);
-        if (computed.display === "none" || computed.visibility === "hidden") {
-          return [];
-        }
-        const strips = buildSpacingOverlayStrips(
-          {
-            left: bounds.left,
-            top: bounds.top,
-            width: bounds.width,
-            height: bounds.height,
-          },
-          {
-            margin: {
-              top: cssPixelValue(computed.marginTop),
-              right: cssPixelValue(computed.marginRight),
-              bottom: cssPixelValue(computed.marginBottom),
-              left: cssPixelValue(computed.marginLeft),
-            },
-            padding: {
-              top: cssPixelValue(computed.paddingTop),
-              right: cssPixelValue(computed.paddingRight),
-              bottom: cssPixelValue(computed.paddingBottom),
-              left: cssPixelValue(computed.paddingLeft),
-            },
-            border: {
-              top: cssPixelValue(computed.borderTopWidth),
-              right: cssPixelValue(computed.borderRightWidth),
-              bottom: cssPixelValue(computed.borderBottomWidth),
-              left: cssPixelValue(computed.borderLeftWidth),
-            },
-          },
-        );
-        if (strips.length === 0) return [];
-        return [
-          {
-            element,
-            strips,
-            showLabels:
-              element === selectedItem?.element ||
-              element === hoveredItem?.element,
-          },
-        ];
-      });
-
-    const renderSpacingOverlays = (
-      measurements: SpacingOverlayMeasurement[],
-    ) => {
-      const activeElements = new Set(
-        measurements.map((measurement) => measurement.element),
-      );
-      spacingOverlayVisuals.forEach((visual, element) => {
-        if (activeElements.has(element)) return;
-        visual.root.remove();
-        spacingOverlayVisuals.delete(element);
-      });
-
-      measurements.forEach(({ element, strips, showLabels }) => {
-        const visual =
-          spacingOverlayVisuals.get(element) ?? createSpacingOverlayVisual();
-        spacingOverlayVisuals.set(element, visual);
-        visual.strips.forEach((strip) => {
-          strip.style.display = "none";
-        });
-        strips.forEach((measurement) => {
-          const strip = visual.strips.get(
-            `${measurement.kind}-${measurement.side}`,
-          );
-          if (!strip) return;
-          const isMargin = measurement.kind === "margin";
-          Object.assign(strip.style, {
-            display: "block",
-            left: `${measurement.rect.left}px`,
-            top: `${measurement.rect.top}px`,
-            width: `${measurement.rect.width}px`,
-            height: `${measurement.rect.height}px`,
-            background: isMargin
-              ? "repeating-linear-gradient(135deg, oklch(62% 0.22 302 / 0.46) 0 1px, oklch(62% 0.22 302 / 0.1) 1px 6px)"
-              : "repeating-linear-gradient(135deg, oklch(76% 0.15 302 / 0.4) 0 1px, oklch(76% 0.15 302 / 0.1) 1px 6px)",
-            outline: measurement.negative
-              ? "1px dashed oklch(68% 0.24 25 / 0.82)"
-              : `1px solid ${
-                  isMargin
-                    ? "oklch(62% 0.22 302 / 0.38)"
-                    : "oklch(76% 0.15 302 / 0.34)"
-                }`,
-          });
-          const label = strip.querySelector<HTMLElement>(
-            "[data-spacing-label]",
-          );
-          if (!label) return;
-          label.style.display = showLabels ? "block" : "none";
-          label.textContent = `${isMargin ? "M" : "P"} ${measurement.side.charAt(0).toUpperCase()} ${formatSpacingOverlayValue(measurement.value)}`;
-        });
-      });
     };
 
     const emptyTextCandidateSelector = [
@@ -1158,7 +952,6 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
     };
 
     const positionOverlays = () => {
-      const spacingMeasurements = measureSpacingOverlays();
       overlays.position({
         enabled: selectionEnabled,
         selected: toOverlayItem(selectedItem),
@@ -1166,7 +959,10 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
         selectedFrozen: Boolean(overlaySettler?.isFrozen()),
         inlineEditing: inlineEditor.editingElement() === selectedItem?.element,
       });
-      renderSpacingOverlays(spacingMeasurements);
+      spacingOverlays.position({
+        selected: selectedItem?.element ?? null,
+        hovered: hoveredItem?.element ?? null,
+      });
     };
 
     const schedulePositionOverlays = () => {
@@ -1768,7 +1564,7 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
       }
 
       if (message.type === "morph:storefront-preview-set-spacing-overlay") {
-        spacingOverlayMode = message.mode;
+        spacingOverlays.setMode(message.mode);
         positionOverlays();
         return;
       }
@@ -2155,8 +1951,7 @@ export function useStorefrontPreviewSelectionBridge(enabled: boolean) {
       overlays.dispose();
       reorderTargetOverlay.remove();
       reorderCandidateLayer.remove();
-      clearSpacingOverlays();
-      spacingOverlayLayer.remove();
+      spacingOverlays.dispose();
       hideSelectedDragHandle();
       selectedElement?.removeAttribute("data-storefront-editor-selected");
     };

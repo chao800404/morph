@@ -113,3 +113,24 @@ describe("createSourceTextDraft", () => {
     expect(element("h1").textContent?.trim()).toBe("Choose a level");
   });
 });
+
+it("puts a refused text back while the next one is being typed", () => {
+  document.body.innerHTML = "<h1>Choose</h1><p>Play</p>";
+  const draft = createSourceTextDraft(() => {});
+  draft.show(element("h1"), "Choose", "Pick");
+  draft.show(element("p"), "Play", "Sta");
+  draft.show(element("h1"), "Choose", null);
+  expect(document.body.textContent).toBe("ChooseSta");
+  draft.show(element("p"), "Play", "Start");
+  draft.show(element("p"), "Play", null);
+  expect(document.body.textContent).toBe("ChoosePlay");
+});
+
+it("goes on with a text that is typed again after another one", () => {
+  document.body.innerHTML = "<h1>Choose</h1><p>Play</p>";
+  const draft = createSourceTextDraft(() => {});
+  draft.show(element("h1"), "Choose", "Pick");
+  draft.show(element("p"), "Play", "Start");
+  draft.show(element("h1"), "Choose", "Pick one");
+  expect(document.body.textContent).toBe("Pick oneStart");
+});

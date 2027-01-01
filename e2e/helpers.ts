@@ -316,10 +316,20 @@ export async function openEditor(page: Page, editorPath = EDITOR_PATH!) {
 
 /** Turns on the pointer tool, the first thing a person does to select. */
 export async function enableSelection(page: Page) {
-  await page.getByRole("button", { name: "Enable section selection" }).click();
-  await expect(
-    page.getByRole("button", { name: "Disable section selection" }),
-  ).toBeVisible();
+  // A reload keeps the tool as it was left, and takes it up once it is ready.
+  const tool = page.getByRole("button", {
+    name: /^(?:Enable|Disable) section selection$/,
+  });
+  const isOn = page.getByRole("button", { name: "Disable section selection" });
+  await expect(async () => {
+    if ((await tool.getAttribute("aria-pressed")) !== "true") {
+      // By this name only: one that came on meanwhile is not turned off.
+      await page
+        .getByRole("button", { name: "Enable section selection" })
+        .click({ timeout: 1_000 });
+    }
+    await expect(isOn).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
   // The preview can restart its bridge while Theme source is being applied.
   // Its ready handshake must restore the active tool before a canvas click is
   // meaningful; waiting for the iframe state verifies that real protocol

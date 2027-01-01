@@ -134,8 +134,41 @@ function elementLabel(source: string, { start, end, tag }: AstroElement) {
     /\s(?:title|name|label|heading|question|alt)="([^"]+)"/.exec(
       written,
     )?.[1] ??
-    `<${tag}>`
+    unnamed(tag)
   );
+}
+
+const unnamed = (tag: string) => `<${tag}>`;
+
+/**
+ * The list with a name for each element that says nothing itself: the first
+ * text code draws in it, or else where it leads or what it shows.
+ */
+export function namedItems(
+  source: string,
+  list: SourceItemList,
+  elements: readonly AstroElement[],
+  textOf: (element: AstroElement) => string | null,
+): SourceItemList {
+  if (list.kind !== "elements") return list;
+  return {
+    ...list,
+    items: list.items.map((item) => {
+      const inside = elements.filter(
+        ({ start, end }) => start >= item.start && end <= item.end,
+      );
+      const own = inside.find(({ start }) => start === item.start);
+      if (!own || item.label !== unnamed(own.tag)) return item;
+      for (const element of inside) {
+        const text = textOf(element);
+        if (text) return { ...item, label: text };
+      }
+      const address = /\s(?:href|to|src)="([^"]+)"/.exec(
+        source.slice(item.start, item.end),
+      )?.[1];
+      return address ? { ...item, label: address } : item;
+    }),
+  };
 }
 
 /**

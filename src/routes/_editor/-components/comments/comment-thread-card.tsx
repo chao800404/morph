@@ -117,11 +117,10 @@ export const CommentThreadCard = memo(function CommentThreadCard({
         ),
       onError: (error) => toast.error(error.message),
     }),
-    onSuccess: () => {
+    onSuccess: (_, resolved) => {
       onClose();
-      toast.success(
-        thread.status === "open" ? "Thread resolved" : "Thread reopened",
-      );
+      // By now the list already shows the thread as it was asked to be.
+      toast.success(resolved ? "Thread resolved" : "Thread reopened");
     },
   });
 

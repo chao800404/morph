@@ -16,6 +16,7 @@ import type { SiteFramework, SiteSource } from "@/lib/store-setup/store-setup";
 import { cn } from "@/lib/utils";
 import type { FormField, FormFieldValue } from "@/lib/validations/form";
 import {
+  chooseSite,
   finishStoreSetup,
   leaveStoreSetup,
 } from "@/server/store-setup/store-setup.serverFn";
@@ -95,8 +96,15 @@ const strings = (value: FormFieldValue | File[]) =>
     ? value.filter((entry) => typeof entry === "string")
     : [];
 
-/** The first questions, once, after the first administrator registers. */
-export default function SetupGuide() {
+/**
+ * The first questions, once, after the first administrator registers. With
+ * `siteOnly`, just where the site comes from: its front end was deleted.
+ */
+export default function SetupGuide({
+  siteOnly = false,
+}: {
+  siteOnly?: boolean;
+}) {
   const queryClient = useQueryClient();
   const [step, setStep] = useState<0 | 1>(0);
   const [pending, setPending] = useState(false);
@@ -166,29 +174,31 @@ export default function SetupGuide() {
         ? { ...current, data: { ...current.data, stage: "checklist" as const } }
         : current,
     );
-    void leaveStoreSetup({ data: { stage: "guide" } })
+    void leaveStoreSetup({ data: { stage: siteOnly ? "site" : "guide" } })
       .then((result) => {
         if (!result.success) toast.error(result.message);
       })
       .catch(() => toast.error("Could not save that you closed the guide"));
-  }, [pending, reading, queryClient]);
+  }, [pending, reading, queryClient, siteOnly]);
   useCloseOnEscape(close);
 
-  const nameMissing = draft.name.trim() === "";
+  const nameMissing = !siteOnly && draft.name.trim() === "";
+  const filesRefused = () => {
+    if (draft.siteSource !== "import" || importStatus?.state !== "blocked") {
+      return false;
+    }
+    toast.error("Fix the files you chose, or remove them", {
+      position: "top-center",
+    });
+    return true;
+  };
   const goTo = (next: 0 | 1) => {
     if (pending || reading) return;
     if (next === 1 && nameMissing) {
       setShowIssues(true);
       return;
     }
-    if (next === 1 && draft.siteSource === "import") {
-      if (importStatus?.state === "blocked") {
-        toast.error("Fix the files you chose, or remove them", {
-          position: "top-center",
-        });
-        return;
-      }
-    }
+    if (next === 1 && filesRefused()) return;
     setShowIssues(false);
     setStep(next);
   };
@@ -199,10 +209,12 @@ export default function SetupGuide() {
       setStep(0);
       return;
     }
+    if (siteOnly && filesRefused()) return;
     const rated = taxes.flatMap(({ rate, ...tax }) =>
       rate === null ? [] : [{ ...tax, rate }],
     );
     if (
+      !siteOnly &&
       draft.commerceEnabled &&
       (!draft.storeCountry ||
         !currencyCode ||
@@ -226,20 +238,22 @@ export default function SetupGuide() {
           return;
         }
       }
-      const result = await finishStoreSetup({
-        data: draft.commerceEnabled
-          ? {
-              name,
-              siteSource,
-              siteFramework,
-              commerceEnabled: true,
-              currencyCode,
-              countryCodes: draft.countryCodes,
-              localCurrencies: foreign && draft.localCurrencies,
-              taxes: rated,
-            }
-          : { name, siteSource, siteFramework, commerceEnabled: false },
-      });
+      const result = siteOnly
+        ? await chooseSite({ data: { siteSource, siteFramework } })
+        : await finishStoreSetup({
+            data: draft.commerceEnabled
+              ? {
+                  name,
+                  siteSource,
+                  siteFramework,
+                  commerceEnabled: true,
+                  currencyCode,
+                  countryCodes: draft.countryCodes,
+                  localCurrencies: foreign && draft.localCurrencies,
+                  taxes: rated,
+                }
+              : { name, siteSource, siteFramework, commerceEnabled: false },
+          });
       if (!result.success) {
         toast.error(result.message, { position: "top-center" });
         return;
@@ -306,15 +320,20 @@ export default function SetupGuide() {
   };
 
   const siteFields: FormField[] = [
-    {
-      type: "input",
-      name: "name",
-      label: "Site name",
-      value: draft.name,
-      required: true,
-      autoFocus: true,
-      error: showIssues && nameMissing ? "Site name is required" : undefined,
-    },
+    ...(siteOnly
+      ? []
+      : ([
+          {
+            type: "input",
+            name: "name",
+            label: "Site name",
+            value: draft.name,
+            required: true,
+            autoFocus: true,
+            error:
+              showIssues && nameMissing ? "Site name is required" : undefined,
+          },
+        ] satisfies FormField[])),
     {
       type: "choice-cards",
       name: "siteSource",
@@ -424,7 +443,8 @@ export default function SetupGuide() {
       : []),
   ];
 
-  const isLastStep = step === 1;
+  const steps = siteOnly ? STEPS.slice(0, 1) : STEPS;
+  const isLastStep = step === steps.length - 1;
   return (
     <Tabs
       value={String(step)}
@@ -432,12 +452,12 @@ export default function SetupGuide() {
       className="contents"
     >
       <RouteFullscreenSurface
-        label="Set up your site"
+        label={siteOnly ? "Choose your new site" : "Set up your site"}
         onClose={close}
         bodyClassName="overflow-y-auto"
         headerLeading={
           <TabsList variant="wizard" aria-label="Setup steps">
-            {STEPS.map((label, index) => {
+            {steps.map((label, index) => {
               const isActive = index === step;
               return (
                 <TabsTrigger
@@ -469,7 +489,7 @@ export default function SetupGuide() {
           />
         }
       >
-        {STEPS.map((label, index) => (
+        {steps.map((label, index) => (
           <TabsContent
             key={label}
             value={String(index)}

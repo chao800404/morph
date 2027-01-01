@@ -58,6 +58,16 @@ describe("elementContents", () => {
     expect(second!.icon).toBe("");
   });
 
+  it("tells a graphic from an icon", () => {
+    show(`<main @home:1>
+      <svg @home:2 viewBox="0 0 24 24"><path d="M1 1"/></svg>
+      <svg @home:3 viewBox="0 0 800 600"><path d="M1 1"/></svg>
+    </main>`);
+    const [icon, graphic] = contentsOf("main");
+    expect(icon).not.toHaveProperty("graphic");
+    expect(graphic).toMatchObject({ graphic: true });
+  });
+
   it("lists a title drawn letter by letter, as one group", () => {
     show(`<main @home:1><h1 @home:2 aria-label="Hi">
       <span @home:3 aria-hidden="true"><b @home:4>H</b></span>
@@ -97,6 +107,16 @@ describe("elementContents", () => {
       "B",
       "Second",
     ]);
+  });
+
+  it("shows an item of a list alone, also when it says nothing", () => {
+    show(`<main @home:1><h1 @home:2>Level 1</h1><fieldset @home:3>
+      <button @home:4></button><button @home:4></button>
+    </fieldset><ul @home:5><li @home:6>One</li><li @home:6>Two</li></ul></main>`);
+    expect(
+      contentsOf("button + button").filter(({ text }) => text),
+    ).toEqual([]);
+    expect(contentsOf("li + li").map(({ text }) => text)).toEqual(["Two"]);
   });
 
   it("lists a symbol that is all a card's picture is", () => {

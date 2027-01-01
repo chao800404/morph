@@ -12,6 +12,7 @@ import { isPageStandInId } from "@/lib/storefront/editor/page-stand-in";
 import { componentLevels } from "@/lib/storefront/ast/component-fields";
 import {
   componentComputedTexts,
+  isElementFilledFromState,
   type ModuleCache,
   mappedRows,
 } from "@/lib/storefront/ast/text-origin";
@@ -115,9 +116,10 @@ export function useComponentElementEditing(input: {
             read: (from) => sources.get(from),
             renderPath: renderPath ?? [],
             origins: originsOf(computed),
+            modules,
           })
         : [],
-    [computed, path, renderPath, sources],
+    [computed, modules, path, renderPath, sources],
   );
   const { readSource } = input;
   const components = useComponentFieldEditing({
@@ -175,12 +177,12 @@ export function useComponentElementEditing(input: {
           edit.type === "remove"
             ? "Delete"
             : edit.type === "duplicate"
-            ? "Duplicate"
-            : edit.type === "move"
-              ? "Move"
-              : edit.type === "text" || edit.type === "content"
-                ? "Text ·"
-                : `${edit.name} ·`
+              ? "Duplicate"
+              : edit.type === "move"
+                ? "Move"
+                : edit.type === "text" || edit.type === "content"
+                  ? "Text ·"
+                  : `${edit.name} ·`
         } <${tag}>`,
         shown: false,
       });
@@ -199,6 +201,7 @@ export function useComponentElementEditing(input: {
     contents: place ? selection?.contents : undefined,
     language,
     files,
+    modules,
     readSource,
     commit: input.commit,
     onOpenInCode: input.onOpenInCode,
@@ -230,15 +233,18 @@ export function useComponentElementEditing(input: {
             key,
             read: (from) => sources.get(from),
             renderPath: renderPath ?? [],
+            modules,
           })
         : null,
-    [element, key, path, renderPath, sources],
+    [element, key, modules, path, renderPath, sources],
   );
   const items = useSourceItems({
     path,
     key,
     origins,
     mapped,
+    renderPath,
+    language,
     files,
     elementsOf,
     readSource,
@@ -251,6 +257,30 @@ export function useComponentElementEditing(input: {
       copyOfElement(source, elements ?? [], element) !== null,
     [element, elements, source],
   );
+
+  const runtime = useMemo(() => {
+    if (!path || !key || !element) return null;
+    const isFilled = isElementFilledFromState({
+      path,
+      key,
+      read: (from) => sources.get(from),
+      modules,
+    });
+    if (!isFilled && !computed.some(({ runtime: isState }) => isState)) {
+      return null;
+    }
+    // Of one of many that code draws, all of them are what is around it.
+    const around = element.repeated
+      ? (elements ?? [])
+          .filter(
+            ({ start, end, repeated }) =>
+              !repeated && start < element.start && end > element.end,
+          )
+          .sort((one, other) => other.start - one.start)
+          .map((outer) => `${path}:${outer.key}`)
+      : [];
+    return { isFilled, around };
+  }, [computed, element, elements, key, modules, path, sources]);
 
   return useMemo(() => {
     if (!path || !key || !selection) return null;
@@ -271,6 +301,7 @@ export function useComponentElementEditing(input: {
       components,
       contents,
       items,
+      runtime,
       canDuplicate,
       onOpenInCode,
     };
@@ -288,6 +319,7 @@ export function useComponentElementEditing(input: {
     onOpenComputed,
     onOpenInCode,
     path,
+    runtime,
     selection,
   ]);
 }

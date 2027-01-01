@@ -515,6 +515,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.sessionStorage.clear();
   vi.useRealTimers();
 });
 

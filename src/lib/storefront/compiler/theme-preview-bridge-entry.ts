@@ -3,7 +3,10 @@ import {
   THEME_PREVIEW_BRIDGE_READY_EVENT,
   THEME_PREVIEW_BRIDGE_STARTED_EVENT,
 } from "./theme-preview-diagnostic-script";
-import { THEME_PREVIEW_HMR_FAILED_EVENT } from "./theme-preview-dev-server";
+import {
+  THEME_PREVIEW_HMR_FAILED_EVENT,
+  THEME_PREVIEW_HMR_INVALIDATED_EVENT,
+} from "./theme-preview-dev-server";
 
 /**
  * The script a Live Preview page runs so the editor can find content in it.
@@ -80,6 +83,8 @@ export function themePreviewBridgeEntrySource(): string {
   isInlineTextSelectionKind,
   soleTextOf,
   createSourceTextDraft,
+  watchStylesheets,
+  createSpacingOverlays,
   planServedPagePatch,
   getFieldPathValue,
   setFieldPathValue,
@@ -676,6 +681,11 @@ const overlays = channel
   ? createPreviewSelectionOverlays({ actions: true })
   : null;
 
+const spacingOverlays = channel ? createSpacingOverlays() : null;
+/** Whether a node was put on the page by the editor, not by the Theme. */
+const isEditorNode = (node) =>
+  Boolean(overlays?.owns(node) || (node && spacingOverlays?.owns(node)));
+
 /** The editor's finish request being answered, while finish runs. */
 let answeringFinishRequest = null;
 /** Set only by this document's editor; a new ready clears it. */
@@ -843,14 +853,43 @@ function syncDragHandle() {
   );
 }
 
+/** The element the ring was last drawn around. */
+let drawnElement = null;
+/** The page between two looks is not measured; it is once it has its styles. */
+const stylesheets = watchStylesheets(() => {
+  drawOverlays();
+  scheduleSelectedTargetReport();
+});
+
 function drawOverlays() {
+  const element = selectedItem?.element ?? null;
+  const selectedFrozen =
+    element !== null && element === drawnElement && stylesheets.isWaiting();
+  drawnElement = element;
   overlays?.position({
     enabled: selectionEnabled,
     selected: toOverlayItem(selectedItem),
     hovered: toOverlayItem(hoveredItem),
-    selectedFrozen: false,
+    selectedFrozen,
     inlineEditing: false,
     textEditable: Boolean(selectedItem && offersText(selectedItem)),
+  });
+  // Drawn when the page has its styles again.
+  if (spacingOverlays && !stylesheets.isWaiting()) {
+    spacingOverlays.position({
+      selected: element,
+      hovered: hoveredItem?.element ?? null,
+    });
+  }
+}
+
+let spacingFrame = null;
+/** Marks on all elements follow the page also where none is selected. */
+function scheduleSpacing() {
+  if (!spacingOverlays?.marksAll() || spacingFrame !== null) return;
+  spacingFrame = window.requestAnimationFrame(() => {
+    spacingFrame = null;
+    drawOverlays();
   });
 }
 
@@ -1815,7 +1854,7 @@ function restoreSelectedTarget(target) {
     const restoredPageItem = restoredPageElement
       ? resolvePageStandIn(restoredPageElement, {
           routePath: target.sectionId,
-          owns: overlays?.owns,
+          owns: isEditorNode,
         })
       : null;
     if (restoredPageItem) {
@@ -1895,7 +1934,7 @@ function selectableAt(target) {
   if (item?.sectionId) return item;
   return resolvePageStandIn(target, {
     routePath: appliedRoutePath,
-    owns: overlays?.owns,
+    owns: isEditorNode,
   });
 }
 
@@ -2182,6 +2221,31 @@ function describePreviewApplyError(err) {
   return text.length > 200 ? text.slice(0, 200) + "..." : text;
 }
 
+/**
+ * Updates what imports a module that took an update but cannot show it, as
+ * Vite's server answers it. In turn with the written files' updates, which
+ * the module's own came with.
+ */
+async function updateImportersOf(invalidation) {
+  const response = await fetch("/__morph-theme-preview__/_morph/hmr", {
+    method: "POST",
+    cache: "no-store",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(invalidation),
+  });
+  if (!response.ok) throw new Error("PREVIEW_HMR_INVALIDATE_FAILED status=" + response.status);
+  const value = await response.json();
+  const payloads = Array.isArray(value?.payloads) ? value.payloads : [];
+  const applyPayload = globalThis.__morphApplyViteHmrPayload;
+  if (typeof applyPayload !== "function") return;
+  for (const payload of payloads) {
+    if (payload?.type === "full-reload" && documentNavigation && (await patchServedPage([payload]))) {
+      continue;
+    }
+    await applyPayload(payload);
+  }
+}
+
 function applyWrittenThemeRevision(styleRevision, fixedPage) {
   let stage = "read-hmr";
   previewHmrApplyQueue = previewHmrApplyQueue.then(async () => {
@@ -2449,6 +2513,8 @@ function scheduleSelectedTargetReport() {
     selectionReportFrame = null;
     if (!selectionEnabled || !lastRestoreTarget) return;
     restoreSelectedTarget(lastRestoreTarget);
+    // Reported once the page has its styles again.
+    if (stylesheets.isWaiting()) return;
     if (selectedItem?.sectionId) sendSelectionReport(selectedItem);
   });
 }
@@ -2466,6 +2532,13 @@ let selectionRevision = 0;
 // Fired synchronously from the patched Vite client's warnFailedUpdate, before
 // Vite resolves the update it gave up on, for circular and ordinary imports
 // alike (theme-preview-dev-server). The page's first script reloads on it.
+window.addEventListener("${THEME_PREVIEW_HMR_INVALIDATED_EVENT}", (event) => {
+  previewHmrApplyQueue = previewHmrApplyQueue
+    .then(() => updateImportersOf(event.detail))
+    .catch((err) => {
+      console.info("[preview-hmr] outcome=importers-not-updated error=" + describePreviewApplyError(err));
+    });
+});
 window.addEventListener("${THEME_PREVIEW_HMR_FAILED_EVENT}", () => {
   reloadingAfterFailedHotUpdate = true;
 });
@@ -2912,12 +2985,20 @@ if (channel) {
     }
     const mutations = overlays
       ? allMutations.filter(
-          (mutation) => !isPreviewEditorUiMutation(mutation, overlays.owns),
+          (mutation) => !isPreviewEditorUiMutation(mutation, isEditorNode),
         )
       : allMutations;
     // Nor is a text still being typed: reporting it would have the editor look
     // in the source for words that are not there yet.
-    if (mutations.every(sourceTextDraft.owns)) return;
+    const typedIn = inlineEditor.editingElement();
+    if (
+      mutations.every(
+        (mutation) =>
+          sourceTextDraft.owns(mutation) || typedIn?.contains(mutation.target),
+      )
+    ) {
+      return;
+    }
     sourceTextDraft.hold(null);
     if (
       mutations.some(
@@ -2934,6 +3015,7 @@ if (channel) {
     // attribute stays out
     // of the filter so live slider previews cannot create a report loop.
     scheduleSelectedTargetReport();
+    scheduleSpacing();
   });
   const observeStructureRoot = (target: Element) => {
     structureObserver.observe(target, {
@@ -3466,6 +3548,11 @@ if (channel) {
         reportStructure();
         drawOverlays();
       }
+      return;
+    }
+    if (message?.type === "morph:storefront-preview-set-spacing-overlay") {
+      spacingOverlays?.setMode(message.mode);
+      drawOverlays();
       return;
     }
     if (message?.type === "morph:storefront-preview-set-viewport-height") {

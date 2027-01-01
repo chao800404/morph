@@ -15,12 +15,14 @@ import type { IconChoice } from "@/lib/storefront/editor/page-icons";
 import { InspectorField } from "./editor-style-inspector";
 import { IconChoicesContext } from "./use-icon-choices";
 
-/** An icon the page draws, and how it can be changed. */
+/** An icon or another drawing of the page, and how it can be changed. */
 export type SourceIcon = Readonly<{
   /** The component's name, or the file that draws it. */
   name: string;
   /** As the page shows it; empty when it cannot be shown on its own. */
   markup: string;
+  /** A larger or moving drawing: icons are no replacement for it. */
+  isGraphic: boolean;
   /** Null when its place in the source names no icon of a package. */
   change: Readonly<{
     file: string;
@@ -51,9 +53,10 @@ const PICTURE_BOX =
 
 export function SourceIconField({ icon }: { icon: SourceIcon }) {
   const [open, setOpen] = useState(false);
-  const { change } = icon;
+  const { change, isGraphic } = icon;
+  const openLabel = `Open ${isGraphic ? "graphic" : "icon"} in Code`;
   return (
-    <InspectorField label="Icon">
+    <InspectorField label={isGraphic ? "Graphic" : "Icon"}>
       <div data-source-icon={icon.name} className="flex items-center gap-2">
         <span className={PICTURE_BOX}>
           <IconPicture markup={icon.markup} />
@@ -83,8 +86,8 @@ export function SourceIconField({ icon }: { icon: SourceIcon }) {
               variant="ghost"
               size="icon"
               className="size-7"
-              aria-label="Open icon in Code"
-              title="Open icon in Code"
+              aria-label={openLabel}
+              title={openLabel}
               onClick={icon.onOpenInCode}
             >
               <Code2 />

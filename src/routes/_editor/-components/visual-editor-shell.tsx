@@ -331,6 +331,8 @@ import {
   type PageAddPreviewFrame,
   type PageAddPreviewRouteRequest,
 } from "./page-add-preview";
+import { CanvasLoadingCover } from "./canvas-loading-cover";
+import { preloadEditorCodeMonaco } from "./editor-code-monaco-loader";
 import type { EditorCodeWorkspaceHandle } from "./editor-code-workspace";
 
 import {
@@ -798,7 +800,9 @@ import { affectedPagesReader } from "@/lib/storefront/editor/affected-pages";
 import type { PublishedContent } from "./editor-published-value";
 import { useComponentElementEditing } from "./use-component-element-editing";
 import { useCanvasTextEditing } from "./use-canvas-text-editing";
-import { useSourceTextDrafts } from "./use-source-text-drafts";
+import { useSelectionMode } from "./use-selection-mode";
+import { useHeldWhileAsked } from "./use-held-while-asked";
+import { keepTextsWhileTyping, useSourceTextDrafts } from "./use-source-text-drafts";
 import type { SheetStyleResult } from "@/lib/storefront/ast/sheet-element-style";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
@@ -1245,6 +1249,26 @@ function preloadEditorCodeWorkspace() {
   // hover/focus keeps Design's initial bundle lean while moving Monaco and the
   // managed declaration graph off the click-to-visible interaction path.
   void loadEditorCodeWorkspace().catch(() => undefined);
+  // Beside it, not after it: the workspace asks for it only once it is drawn.
+  preloadEditorCodeMonaco();
+}
+
+/**
+ * Code mode's files are fetched once the page is shown and the browser has
+ * nothing to do, so that the first switch does not wait for them. Nothing of
+ * it is drawn before it is opened.
+ */
+export function useIdleCodePreload(
+  isReady: boolean,
+  preload: () => void = preloadEditorCodeWorkspace,
+) {
+  const preloadRef = useRef(preload);
+  preloadRef.current = preload;
+  useEffect(() => {
+    if (!isReady || typeof window.requestIdleCallback !== "function") return;
+    const request = window.requestIdleCallback(() => preloadRef.current());
+    return () => window.cancelIdleCallback(request);
+  }, [isReady]);
 }
 
 export function EditorModeSurface({
@@ -1564,6 +1588,15 @@ const previewDefaultWidths = {
   tablet: 768,
   mobile: 390,
 } as const;
+
+/** A width is its own only when it is not that of the device it stands for. */
+const previewWidthSearch = (width: number) => {
+  const viewport = resolvePreviewViewport(width);
+  return {
+    canvasWidth: width === previewDefaultWidths[viewport] ? undefined : width,
+    viewport,
+  };
+};
 
 const previewDefaultHeights = {
   desktop: 900,
@@ -2034,7 +2067,7 @@ export function VisualEditorShell({
     routePath: string;
     nodes: readonly PreviewEditableNode[];
   } | null>(null);
-  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [isSelectionMode, setIsSelectionMode] = useSelectionMode();
   /** For the page-list open, which reads the mode it was asked in. */
   const isSelectionModeRef = useRef(isSelectionMode);
   isSelectionModeRef.current = isSelectionMode;
@@ -10535,6 +10568,7 @@ export function VisualEditorShell({
     preloadEditorCodeWorkspace();
     setShouldPreloadCodeWorkspace(true);
   }, []);
+  useIdleCodePreload(sectionPresentationReady);
   const workspaceKey = toWorkspaceKey(context.storefront.id, context.theme.id);
   // On first paint the server tree can be used before the Zustand workspace
   // has hydrated. Once the active workspace is ready, the same path overlays
@@ -16646,6 +16680,7 @@ export function VisualEditorShell({
           history.record({
             label,
             scope: themeFileHistoryScope(stylePath),
+            group: edit.group,
             undo: (attempt) => {
               resetPreviewSelectionStyle();
               return replayStyle(styleBefore, attempt);
@@ -16798,6 +16833,11 @@ export function VisualEditorShell({
       setActiveComputedStyleRevision(0);
     },
   });
+  const shownPageElement = useHeldWhileAsked(pageElement, editableSelection);
+  const shownAstroElement = useHeldWhileAsked(
+    astroElementEditing.inspector,
+    editableSelection,
+  );
   const canvasText = useCanvasTextEditing({
     fields: isImmutableBuildPreview
       ? null
@@ -17102,7 +17142,8 @@ export function VisualEditorShell({
         pendingSelectionStyleRef.current = null;
         const label = `Style · ${elementName}`;
         // The rule before the class that gives it an element: either alone
-        // changes nothing on the page, and undoing the class undoes the style.
+        // changes nothing on the page, and both are taken back as one edit.
+        const group = {};
         const ruleRevision =
           ruleEdit && ruleEdit.after !== ruleEdit.before
             ? commitThemeSourceEdit({
@@ -17110,6 +17151,7 @@ export function VisualEditorShell({
                 before: ruleEdit.before,
                 after: ruleEdit.after,
                 label,
+                group,
                 shown: canKeepPreviewTree,
               })
             : undefined;
@@ -17119,6 +17161,7 @@ export function VisualEditorShell({
           before: targetCurrentSource,
           after: updatedContent,
           label,
+          group,
           shown: canKeepPreviewTree,
         });
       }
@@ -19070,7 +19113,7 @@ export function VisualEditorShell({
             )?.type ??
             "custom");
 
-      setActiveSelection({
+      const reported: EditorSelectionDescriptor = {
         sectionId,
         kind: selectionKind,
         componentType,
@@ -19099,7 +19142,11 @@ export function VisualEditorShell({
         language: message.language,
         ownText: message.ownText ?? null,
         contents: message.contents,
-      });
+      };
+      const isTyping = sourceTextDrafts.isTyping();
+      setActiveSelection((current) =>
+        keepTextsWhileTyping(current, reported, isTyping),
+      );
       setActiveComputedStyleRevision(message.styleRevision);
 
       if (sectionId !== search.section) {
@@ -19175,6 +19222,7 @@ export function VisualEditorShell({
     setPageAddPreview,
     settleRouteChange,
     stepCanvasDeferral,
+    sourceTextDrafts,
   ]);
 
   // Keyed by the id, not the template: every fetch of the Theme hands over a
@@ -19535,7 +19583,7 @@ export function VisualEditorShell({
         target,
         row === "section-root" ? "layers-single-root" : "layers-field-row",
       );
-      setActiveSelection(nextSelection);
+      setActiveSelection({ ...nextSelection, isAsked: true });
       setActiveComputedStyleRevision(0);
       if (target.sectionId !== search.section) {
         onSearchChange({ section: target.sectionId });
@@ -25721,7 +25769,9 @@ export function VisualEditorShell({
   useEffect(() => {
     if (!previewKey) return;
     syncPreviewSpacingOverlay();
-  }, [previewKey, syncPreviewSpacingOverlay]);
+    // Said again to each page that reports ready: a page loaded after the
+    // choice was made has not heard it.
+  }, [previewKey, previewFrameReady?.sequence, syncPreviewSpacingOverlay]);
 
   const syncPreviewViewportHeight = useCallback(() => {
     if (viewportSession.active) return;
@@ -26262,10 +26312,7 @@ export function VisualEditorShell({
     (width: number, skipGroupSync = false) => {
       const nextWidth = clampPreviewWidth(Math.round(width));
       updatePreviewWidth(nextWidth);
-      onSearchChange({
-        canvasWidth: nextWidth,
-        viewport: resolvePreviewViewport(nextWidth),
-      });
+      onSearchChange(previewWidthSearch(nextWidth));
       if (!isCommentMode) {
         lastNormalWidthRef.current = nextWidth;
         if (typeof window !== "undefined" && normalWidthSessionKey) {
@@ -26419,10 +26466,7 @@ export function VisualEditorShell({
       event.stopPropagation();
       resizeOriginRef.current = null;
       const finalWidth = previewWidthRef.current;
-      onSearchChange({
-        canvasWidth: finalWidth,
-        viewport: resolvePreviewViewport(finalWidth),
-      });
+      onSearchChange(previewWidthSearch(finalWidth));
       if (!isCommentMode) {
         lastNormalWidthRef.current = finalWidth;
         if (typeof window !== "undefined" && normalWidthSessionKey) {
@@ -27576,14 +27620,9 @@ export function VisualEditorShell({
           {railPanel === "comments" &&
             (activeTemplate ? (
               <div className="grid h-full grid-rows-[auto_minmax(0,1fr)] border-r bg-component">
-                <Button
-                  variant="ghost"
-                  disabled={createGroupMutation.isPending}
-                  onClick={() => createGroupMutation.mutate()}
-                  aria-label="Create comment group"
-                >
-                  New comment group
-                </Button>
+                <h2 className="border-b px-4 py-3 text-sm font-medium">
+                  Comments
+                </h2>
                 <EditorCommentsSidebar
                   storefrontId={context.storefront.id}
                   themeId={context.theme.id}
@@ -27782,15 +27821,14 @@ export function VisualEditorShell({
             <div
               // Kept mounted for the bridge, out of reach while an added
               // page's preview has not shown it (the panel below says so).
-              inert={pageAddShielded}
+              inert={pageAddShielded || (isPreviewLoading && !heldFrameShown)}
               className={cn(
-                "absolute left-1/2 will-change-transform transition-opacity duration-200 z-30",
+                "absolute left-1/2 will-change-transform z-30",
                 viewportLayout.active ? "top-0" : "top-4",
-                // Hidden while loading, with or without a URL yet: an empty
-                // frame would show as a dark box behind the status text.
-                isPreviewLoading && !heldFrameShown
-                  ? "pointer-events-none opacity-0"
-                  : "opacity-100",
+                // Out of reach while loading, with or without a URL yet, but
+                // not see-through: a browser paints nothing it need not show,
+                // and the page would come up white once the cover is gone.
+                isPreviewLoading && !heldFrameShown && "pointer-events-none",
               )}
               style={{
                 width: previewWidth,
@@ -28045,15 +28083,11 @@ export function VisualEditorShell({
                 ) : null}
               </div>
             ) : null}
-            {isPreviewLoading && !heldFrameShown ? (
-              <div
-                className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center gap-2 text-sm text-muted-foreground"
-                role="status"
-              >
-                <LoaderCircle className="size-7 animate-spin text-muted-foreground" />
-                <span>{previewLifecycleStatus}</span>
-              </div>
-            ) : (
+            <CanvasLoadingCover
+              isLoading={isPreviewLoading && !heldFrameShown}
+              label={previewLifecycleStatus}
+            />
+            {isPreviewLoading && !heldFrameShown ? null : (
               <>
                 {!isWidthLocked ? (
                   <>
@@ -28511,9 +28545,13 @@ export function VisualEditorShell({
           astroDesignNotice={astroDesignNotice}
           astroContent={astroInspectorContent}
           astroElement={
-            isImmutableBuildPreview ? null : astroElementEditing.inspector
+            isImmutableBuildPreview ? null : shownAstroElement
           }
-          pageElement={isImmutableBuildPreview ? null : pageElement}
+          pageElement={isImmutableBuildPreview ? null : shownPageElement}
+          isElementHeld={
+            shownPageElement !== pageElement ||
+            shownAstroElement !== astroElementEditing.inspector
+          }
           componentCssRules={componentCssRules.selected}
           collectionEntry={
             editorMode === "design" &&

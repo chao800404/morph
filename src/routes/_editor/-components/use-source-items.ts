@@ -11,13 +11,17 @@ import {
   editItemList,
   elementItemList,
   mappedItemList,
+  namedItems,
   type SourceItemEdit,
   type SourceItemList,
 } from "@/lib/storefront/ast/source-item-list";
-import type {
-  ComputedText,
-  MappedRows,
-  PlacedLiteral,
+import {
+  type ComponentUses,
+  type ComputedText,
+  type MappedRows,
+  type ModuleCache,
+  type PlacedLiteral,
+  writtenText,
 } from "@/lib/storefront/ast/text-origin";
 import type { EditorContentEntry } from "./editor-astro-element-fields";
 
@@ -136,6 +140,10 @@ export function useSourceItems(input: {
   origins: readonly PlacedLiteral[];
   /** The list the source draws the element for, if it says so. */
   mapped?: MappedRows | null;
+  /** What drew the element, and the page's language, to name the items by. */
+  renderPath?: readonly string[];
+  uses?: ComponentUses;
+  language?: string;
   files: readonly SourceFile[];
   /** Null while a file's elements are read. */
   elementsOf: (path: string) => readonly AstroElement[] | null;
@@ -153,17 +161,58 @@ export function useSourceItems(input: {
   const inputRef = useRef(input);
   inputRef.current = input;
   const { path, key, origins, mapped = null, files, elementsOf } = input;
+  const { renderPath, uses, language } = input;
   const list = useMemo(() => {
     if (!path || !key) return null;
-    return findList({
+    const sourceOf = (from: string) =>
+      files.find((file) => file.path === from)?.content;
+    const found = findList({
       path,
       key,
       origins,
       mapped,
-      sourceOf: (from) => files.find((file) => file.path === from)?.content,
+      sourceOf,
       elementsOf,
     });
-  }, [elementsOf, files, key, mapped, origins, path]);
+    if (found?.kind !== "elements") return found;
+    const source = sourceOf(found.path)!;
+    const lines = astroLineStarts(source);
+    // What is inside the selected item drew nothing of the others.
+    const above = (renderPath ?? []).filter((entry) => {
+      const at = /^(.+):(\d+):(\d+)@/.exec(entry);
+      if (at?.[1] !== found.path) return true;
+      const offset = (lines[Number(at[2]) - 1] ?? 0) + Number(at[3]) - 1;
+      return offset < found.start || offset >= found.end;
+    });
+    const modules: ModuleCache = new Map();
+    const paths = files.map((file) => file.path);
+    return namedItems(
+      source,
+      found,
+      elementsOf(found.path) ?? [],
+      (element) =>
+        writtenText({
+          path: found.path,
+          element,
+          read: sourceOf,
+          uses,
+          renderPath: above,
+          modules,
+          paths,
+          language,
+        }),
+    );
+  }, [
+    elementsOf,
+    files,
+    key,
+    language,
+    mapped,
+    origins,
+    path,
+    renderPath,
+    uses,
+  ]);
 
   // The same list, still, while the file an edit changed is read again.
   const isRead = Boolean(path && elementsOf(path));

@@ -604,6 +604,7 @@ const isElementContents = (value: unknown): boolean =>
       (entry.language === undefined || isBoundedString(entry.language, 40)) &&
       (entry.icon === undefined ||
         (isBoundedString(entry.icon, 8_000) && isPlainIcon(entry.icon))) &&
+      (entry.graphic === undefined || entry.graphic === true) &&
       (entry.selected === undefined || entry.selected === true),
   );
 

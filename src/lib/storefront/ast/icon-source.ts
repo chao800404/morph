@@ -92,10 +92,32 @@ type Use = Readonly<{
   declared: ReadonlySet<string>;
 }>;
 
+type File = Readonly<{
+  nodes: readonly Node[];
+  declared: ReadonlySet<string>;
+  labelled: ReadonlySet<unknown>;
+}>;
+
+/** One file is asked about once for each of its icons. */
+let last: Readonly<{ source: string; file: File | null }> | null = null;
+
+function readFile(source: string): File | null {
+  if (last?.source === source) return last.file;
+  const ast = parseSource(source) as unknown as { program: unknown } | null;
+  const nodes = ast && [...nodesOf(ast.program)];
+  const file = nodes && {
+    nodes,
+    declared: declaredNames(nodes),
+    labelled: labels(nodes),
+  };
+  last = { source, file };
+  return file;
+}
+
 function readUse(source: string, start: number): Use | null {
-  const ast = parseSource(source);
-  if (!ast) return null;
-  const nodes = [...nodesOf((ast as unknown as { program: unknown }).program)];
+  const file = readFile(source);
+  if (!file) return null;
+  const { nodes, declared, labelled } = file;
   const element = nodes.find(
     (node) => node.type === "JSXElement" && node.start === start,
   );
@@ -128,9 +150,7 @@ function readUse(source: string, start: number): Use | null {
   }
   if (!found) return null;
   // Said anew anywhere, the name may be of something else here.
-  const declared = declaredNames(nodes);
   if (declared.has(name)) return null;
-  const labelled = labels(nodes);
   const closing = element!.closingElement as Node | null;
   const end = closing?.name as Node | undefined;
   return {

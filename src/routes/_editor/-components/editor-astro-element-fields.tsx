@@ -138,6 +138,12 @@ export type EditorAstroElement = Readonly<{
   contents?: readonly EditorContentEntry[];
   /** The list it is an item of; null when it is in none. */
   items?: EditorSourceItems | null;
+  /**
+   * The page sets what the element shows as it runs: all there is in it, or
+   * a text of its own. `around` holds all of what it is one of, the nearest
+   * first.
+   */
+  runtime?: Readonly<{ isFilled: boolean; around: readonly string[] }> | null;
   /** Whether a copy of it can stand beside it. */
   canDuplicate?: boolean;
   onPreviewStyle: (
@@ -167,6 +173,7 @@ export type EditorElementFieldsValue = Pick<
   | "components"
   | "contents"
   | "items"
+  | "runtime"
   | "canDuplicate"
   | "onOpenInCode"
 >;
@@ -307,6 +314,21 @@ export function EditorAstroElementFields({
         )
       : null) ?? entries.map((entry) => ({ entry }));
   const placesOf = contents[0]?.placesOf;
+  const isFilled = Boolean(value.runtime?.isFilled) && count === 0;
+  /** Nothing of it, and nothing in it, can be changed in this panel. */
+  const isOnlyFilled =
+    isFilled &&
+    !hasList &&
+    attributes.length === 0 &&
+    !components &&
+    !value.items;
+  const whole = tree && value.runtime
+    ? value.runtime.around
+        .map((at) =>
+          tree.nodes.find(({ target }) => target.sourceLocation === at),
+        )
+        .find(Boolean)
+    : undefined;
   // Of an element that is a whole item, the item is moved and copied: its
   // place in the source draws every item.
   const { items } = value;
@@ -393,25 +415,61 @@ export function EditorAstroElementFields({
           {value.unavailable}
         </p>
       ) : null}
-      <SharedNote
-        filePath={shared ? value.filePath : null}
-        dataPaths={computed.flatMap(({ origin }) =>
-          origin && origin.path !== value.filePath && origin.path !== pagePath
-            ? [origin.path]
-            : [],
-        )}
-        pagesOf={pagesOf}
-      />
+      {isOnlyFilled ? null : (
+        <SharedNote
+          filePath={shared ? value.filePath : null}
+          ownPath={value.filePath}
+          dataPaths={computed.flatMap(({ origin }) =>
+            origin && origin.path !== value.filePath && origin.path !== pagePath
+              ? [origin.path]
+              : [],
+          )}
+          pagesOf={pagesOf}
+        />
+      )}
       {element?.repeated ? (
         <p
           data-astro-element-repeated
           className="text-xs text-muted-foreground"
         >
           {/* A text of a row's own data is that row's; the element is not. */}
-          {rowActions || computed.some(({ origin }) => origin)
+          {isOnlyFilled || rowActions || computed.some(({ origin }) => origin)
             ? "Part of a list. Style changes apply to every item."
             : "Part of a list. Changes apply to every item."}
         </p>
+      ) : null}
+      {isFilled || whole ? (
+        <div data-element-runtime className="space-y-2">
+          {isFilled ? (
+            <p className="text-xs text-muted-foreground">
+              {isOnlyFilled
+                ? "Set by the page as it runs. There is no text, link or picture to edit here. Change its look in Styles, or the rest in Code."
+                : "Set by the page as it runs. Edit it in Code."}
+            </p>
+          ) : null}
+          {isOnlyFilled ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="mr-2"
+              onClick={value.onOpenInCode}
+            >
+              <Code2 />
+              Open in Code
+            </Button>
+          ) : null}
+          {whole ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => tree!.onSelect(whole)}
+            >
+              {`Select the whole ${whole.label}`}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {value.items ? (
         <EditorSourceItemList value={value.items} />
@@ -433,6 +491,7 @@ export function EditorAstroElementFields({
             {!hasList &&
             count === 0 &&
             attributes.length === 0 &&
+            !isFilled &&
             !components ? (
               <p className="text-xs text-muted-foreground">
                 No text of its own. Select an element inside it, or use Styles.
@@ -460,15 +519,25 @@ export function EditorAstroElementFields({
           pages={linkPages ?? []}
           isShown={(field) =>
             "text" in field &&
-            field.text.origin?.path === value.filePath &&
-            attributes.some(([name]) => {
-              const attribute = element!.attributes[name];
-              return (
-                attribute.state === "literal" &&
-                field.text.origin!.start >= attribute.nameStart &&
-                field.text.origin!.end <= attribute.end
-              );
-            })
+            [
+              { filePath: value.filePath, element: element!, attributes },
+              ...entries.map(({ entry, attributes: offered }) => ({
+                filePath: entry.filePath,
+                element: entry.element,
+                attributes: offered,
+              })),
+            ].some(
+              (shown) =>
+                field.text.origin?.path === shown.filePath &&
+                shown.attributes.some(([name]) => {
+                  const attribute = shown.element.attributes[name];
+                  return (
+                    attribute.state === "literal" &&
+                    field.text.origin!.start >= attribute.nameStart &&
+                    field.text.origin!.end <= attribute.end
+                  );
+                }),
+            )
           }
         />
       ) : null}
@@ -484,45 +553,70 @@ const MAX_PAGES_SAID = 3;
 /** That a change shows on other pages too, and on which. */
 function SharedNote({
   filePath,
+  ownPath,
   dataPaths,
   pagesOf,
 }: {
   /** The shared part's own file. */
   filePath: string | null;
+  /** The file it is written in, which is the page's own or a shared part's. */
+  ownPath: string;
   /** Shared files its texts are written in. */
   dataPaths: readonly string[];
   pagesOf?: (paths: readonly string[]) => AffectedPages;
 }) {
-  const paths = [...(filePath ? [filePath] : []), ...dataPaths];
-  const key = paths.join("\n");
-  const affected = useMemo(
-    () => (key && pagesOf ? pagesOf(key.split("\n")) : null),
-    [key, pagesOf],
+  const dataKey = [...new Set(dataPaths)].join("\n");
+  const own = useMemo(
+    () => pagesOf?.([ownPath]) ?? null,
+    [ownPath, pagesOf],
   );
-  if (!key) return null;
-  const part = filePath
-    ? `Part of ${filePath.slice(filePath.lastIndexOf("/") + 1)}. `
-    : "";
-  const pages = affected?.pages ?? [];
-  const said = pages.slice(0, MAX_PAGES_SAID).join(", ");
-  const more = pages.length - MAX_PAGES_SAID;
-  const where =
-    pages.length === 0 || affected?.partial
-      ? pages.length > 1
-        ? `Changes show on at least ${pages.length} pages: ${said}${more > 0 ? ` and ${more} more` : ""}.`
-        : "Changes apply wherever it is used."
-      : pages.length === 1
-        ? `Changes show only on ${said}.`
-        : `Changes show on ${pages.length} pages: ${said}${more > 0 ? ` and ${more} more` : ""}.`;
-  // A text's own file is said beside it; here only when it reaches further.
-  if (!filePath && pages.length < 2) return null;
+  const data = useMemo(
+    () => (dataKey && pagesOf ? pagesOf(dataKey.split("\n")) : null),
+    [dataKey, pagesOf],
+  );
+  const named = (pages: readonly string[]) => {
+    const more = pages.length - MAX_PAGES_SAID;
+    return (
+      pages.slice(0, MAX_PAGES_SAID).join(", ") +
+      (more > 0 ? ` and ${more} more` : "")
+    );
+  };
+  const ownPages = own?.pages ?? [];
+  const sentences: string[] = [];
+  if (filePath) {
+    sentences.push(
+      `Part of ${filePath.slice(filePath.lastIndexOf("/") + 1)}.`,
+      ownPages.length === 0 || own?.partial
+        ? ownPages.length > 1
+          ? `Changes show on at least ${ownPages.length} pages: ${named(ownPages)}.`
+          : "Changes apply wherever it is used."
+        : ownPages.length === 1
+          ? `Changes show only on ${named(ownPages)}.`
+          : `Changes show on ${ownPages.length} pages: ${named(ownPages)}.`,
+    );
+  }
+  // A shared file of texts is read by more pages than show any one text of it:
+  // which of them show this one is not known, so it is said as a possibility.
+  const dataPages = data?.pages ?? [];
+  const elsewhere = dataPages.filter((page) => !ownPages.includes(page));
+  if (elsewhere.length > 0 && dataPages.length > 1) {
+    const files = dataKey
+      .split("\n")
+      .map((path) => path.slice(path.lastIndexOf("/") + 1))
+      .join(", ");
+    sentences.push(
+      `Texts written in ${files} may also show on ${named(elsewhere)}.`,
+    );
+  }
+  if (sentences.length === 0) return null;
+  const pages = [...new Set([...ownPages, ...dataPages])];
   return (
     <p
       data-astro-element-shared
       className="text-xs text-muted-foreground"
       title={pages.length > 1 ? pages.join("\n") : undefined}
     >
-      {part + where}
+      {sentences.join(" ")}
     </p>
   );
 }
@@ -1065,7 +1159,7 @@ function ComputedTextField({
           >
             {origin
               ? `Written in ${place}`
-              : `${label}: Controlled in code, ${place}`}
+              : `${label}: ${text.runtime ? "Set by the page as it runs" : "Controlled in code"}, ${place}`}
           </p>
           <ElementAction label={`Open ${place} in Code`} onClick={onOpen}>
             <Code2 />

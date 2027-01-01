@@ -43,6 +43,7 @@ import { requiresPublicAssetUpload } from "../theme-public-files";
 import { paginationOf, type Pagination } from "@/lib/db/server-result";
 import { firstOrNull } from "@/lib/db/single-row";
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
+import { themeRevisionMessage } from "../theme-revision-message";
 import type { ThemeSourceIndex } from "../theme-source-index";
 import {
   routeSourceContentTarget,
@@ -2469,7 +2470,10 @@ export const storefrontThemeFileDal = {
           revisionId: crypto.randomUUID(),
           message:
             options.revisionMessage ??
-            `Batch mutation of ${files.length} saved and ${deletions.length} deleted files`,
+            themeRevisionMessage(
+              files.map(({ path }) => path),
+              deletions.map(({ path }) => path),
+            ),
           inheritExternalAssets: options.sourceImport !== true,
           source: "manual",
           createdBy: options.createdBy,

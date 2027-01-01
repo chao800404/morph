@@ -19,7 +19,7 @@ import { themePreviewBridgeEntrySource } from "./theme-preview-bridge-entry";
 
 const BRIDGE = themePreviewBridgeEntrySource();
 
-function structureWatcher() {
+function structureWatcher(editing: () => Element | null = () => null) {
   const rootStart = BRIDGE.indexOf("  const ensurePreviewRoot = () => {");
   const rootEnd = BRIDGE.indexOf("  ensurePreviewRoot();", rootStart);
   const watchStart = BRIDGE.indexOf("  const resolveStructureRoot = () => {");
@@ -41,6 +41,7 @@ function structureWatcher() {
   ).outputText;
 
   let reports = 0;
+  let selectionReports = 0;
   const build = new Function(
     "document",
     "MutationObserver",
@@ -50,6 +51,7 @@ function structureWatcher() {
     "isPreviewEditorUiMutation",
     "scheduleStructureReport",
     "scheduleSelectedTargetReport",
+    "scheduleSpacing",
     `${source}
     return () => {
       documentObserver.disconnect();
@@ -59,17 +61,21 @@ function structureWatcher() {
   const disconnect = build(
     document,
     MutationObserver,
-    { editingElement: () => null, finish: () => {} },
+    { editingElement: editing, finish: () => {} },
     { owns: () => false, hold: () => {} },
     null,
     () => false,
     () => {
       reports += 1;
     },
+    () => {
+      selectionReports += 1;
+    },
     () => {},
   ) as () => void;
   return {
     reports: () => reports,
+    selectionReports: () => selectionReports,
     resetReports: () => {
       reports = 0;
     },
@@ -150,6 +156,35 @@ describe("watching the page for structure changes", () => {
     served.replaceChildren(page("home-card"));
     await settle();
     expect(watcher.reports()).toBeGreaterThan(0);
+  });
+
+  it("says nothing of a text while it is typed over, and then what it is", async () => {
+    const served = document.createElement("div");
+    served.id = "root";
+    served.innerHTML = "<p>Before</p><p>Other</p>";
+    document.body.replaceChildren(served);
+    const [typed, other] = Array.from(served.querySelectorAll("p"));
+    let editing: Element | null = typed!;
+    const watcher = structureWatcher(() => editing);
+    stop = watcher.disconnect;
+    await settle();
+    const before = watcher.selectionReports();
+
+    (typed!.firstChild as Text).data = "Typ";
+    await settle();
+    typed!.replaceChildren(document.createTextNode("Typed"));
+    await settle();
+    expect(watcher.selectionReports()).toBe(before);
+
+    // What changes beside it is the page's own doing.
+    (other!.firstChild as Text).data = "Changed";
+    await settle();
+    expect(watcher.selectionReports()).toBe(before + 1);
+
+    editing = null;
+    (typed!.firstChild as Text).data = "Typed!";
+    await settle();
+    expect(watcher.selectionReports()).toBe(before + 2);
   });
 
   it("reports nothing when nothing on the page changed", async () => {

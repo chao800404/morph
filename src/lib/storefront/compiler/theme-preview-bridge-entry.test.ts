@@ -2386,7 +2386,7 @@ describe("a field outside every section (the page stand-in)", () => {
     // click refuses with the editor's message.
     expect(BRIDGE).toContain("function selectableAt(target)");
     expect(BRIDGE).toContain("resolvePageStandIn(target, {");
-    expect(BRIDGE).toContain("owns: overlays?.owns,");
+    expect(BRIDGE).toContain("owns: isEditorNode,");
     expect(BRIDGE.match(/selectableAt\(event\.target\)/g)).toHaveLength(2);
     expect(BRIDGE).toContain("const item = selectableAt(target);");
   });

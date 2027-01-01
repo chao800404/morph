@@ -5,9 +5,10 @@ import { countryCodeSchema } from "@/lib/validations/commerce";
 /**
  * Where a new store is in its first setup. `guide` opens the setup guide by
  * itself; `checklist` shows what is left on the dashboard; `done` shows
- * nothing. Stores from before the guide are `done`.
+ * nothing. Stores from before the guide are `done`. `site` asks again where the
+ * site comes from, after its front end was deleted.
  */
-export type StoreSetupStage = "guide" | "checklist" | "done";
+export type StoreSetupStage = "guide" | "site" | "checklist" | "done";
 
 export const SITE_SOURCES = ["template", "import", "api"] as const;
 export type SiteSource = (typeof SITE_SOURCES)[number];
@@ -24,6 +25,13 @@ export type StoreSetup = {
   siteFramework: SiteFramework | null;
   commerceEnabled: boolean;
 };
+
+/** The answer to `site`: the guide's first step without the store's name. */
+export const chooseSiteInputSchema = z.object({
+  siteSource: z.enum(SITE_SOURCES),
+  siteFramework: z.enum(SITE_FRAMEWORKS),
+});
+export type ChooseSiteInput = z.infer<typeof chooseSiteInputSchema>;
 
 export const finishStoreSetupInputSchema = z.discriminatedUnion(
   "commerceEnabled",

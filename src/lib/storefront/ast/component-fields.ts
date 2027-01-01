@@ -39,6 +39,7 @@ import {
   type ComponentUses,
   type ComputedText,
   type Module,
+  type ModuleCache,
   type Node,
   type PlacedLiteral,
   type RenderPath,
@@ -523,9 +524,11 @@ export function componentLevels(input: {
   renderPath: RenderPath;
   /** Where the clicked element's own texts were found. */
   origins: readonly PlacedLiteral[];
+  /** Shared by the calls for one state of the sources. */
+  modules?: ModuleCache;
 }): ComponentLevel[] {
   const { read, renderPath, origins } = input;
-  const resolver = new Resolver(read);
+  const resolver = new Resolver(read, undefined, input.modules);
   const reader = new FieldReader(resolver, read, branchesOf(origins));
   const levels: ComponentLevel[] = [];
   const seen = new Set<string>();

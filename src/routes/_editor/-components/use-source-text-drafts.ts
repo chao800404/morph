@@ -23,6 +23,11 @@ export type SourceTextDrafts = Readonly<{
     onRefused: () => void,
     places?: TextPlaces,
   ) => void;
+  /**
+   * Whether what the page says of a text is what is being typed, and not yet
+   * what its source says.
+   */
+  isTyping: () => boolean;
 }>;
 
 /** Which of the selection's contents show one text of the source. */
@@ -51,15 +56,30 @@ export function useSourceTextDrafts(input: {
   const inputRef = useRef(input);
   inputRef.current = input;
   return useMemo(() => {
-    const show: SourceTextDrafts["show"] = (text, value, places) =>
+    let isOpen = false;
+    /** Set while it is not known whether the typed text was written. */
+    let hasWritten: (() => boolean) | null = null;
+    /** Which text was typed last: an earlier one's end is not that one's. */
+    let latest = 0;
+    const post: SourceTextDrafts["show"] = (text, value, places) =>
       inputRef.current.post({
         type: "morph:storefront-preview-draft-source-text",
         text,
         value,
         ...(places?.length ? { places } : {}),
       });
+    const show: SourceTextDrafts["show"] = (text, value, places) => {
+      latest += 1;
+      isOpen = value !== null;
+      hasWritten = null;
+      post(text, value, places);
+    };
     return {
       show,
+      isTyping: () => {
+        if (hasWritten?.()) isOpen = false;
+        return isOpen;
+      },
       write: (text, run, onRefused, places) => {
         const before = inputRef.current.readFiles();
         const isWritten = () => {
@@ -69,11 +89,21 @@ export function useSourceTextDrafts(input: {
             now.some((content, index) => content !== before[index])
           );
         };
+        const written = latest;
+        const close = () => {
+          if (latest !== written) return;
+          isOpen = false;
+          hasWritten = null;
+        };
+        hasWritten = isWritten;
         run();
-        if (isWritten()) return;
+        // Kept as known: an Undo makes the files what they were before.
+        if (isWritten()) return close();
         setTimeout(() => {
-          if (isWritten()) return;
-          show(text, null, places);
+          if (isWritten()) return close();
+          if (latest === written) show(text, null, places);
+          // Another text is being typed by now, and only this one goes back.
+          else post(text, null, places);
           onRefused();
         }, WRITE_WAIT_MS);
       },
@@ -125,8 +155,12 @@ export function useSourceTextField({
       page?.show(value, null, places);
     },
     commit: () => {
+      const wasOpen = openRef.current !== null;
       openRef.current = null;
-      if (draft === value) return;
+      if (draft === value) {
+        if (wasOpen) page?.show(value, null, places);
+        return;
+      }
       setCommitted(draft);
       if (page) {
         page.write(
@@ -138,4 +172,32 @@ export function useSourceTextField({
       } else onCommit(draft);
     },
   };
+}
+
+type SelectedTexts = Readonly<{
+  sourceLocation?: string | null;
+  renderPath?: readonly string[];
+  ownText?: unknown;
+  contents?: unknown;
+}>;
+
+/**
+ * A selection the page reported while a text of it is being typed. Something
+ * else on the page changed, a clock for one: the typed words are in no file
+ * yet, or stand in another place of it, so the texts stay as they were read.
+ */
+export function keepTextsWhileTyping<T extends SelectedTexts>(
+  current: T | null,
+  next: T,
+  isTyping: boolean,
+): T {
+  if (
+    !isTyping ||
+    !current?.sourceLocation ||
+    current.sourceLocation !== next.sourceLocation ||
+    current.renderPath?.join("|") !== next.renderPath?.join("|")
+  ) {
+    return next;
+  }
+  return { ...next, ownText: current.ownText, contents: current.contents };
 }

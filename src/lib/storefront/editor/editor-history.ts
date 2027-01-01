@@ -50,6 +50,11 @@ export type EditorHistoryEntry = Readonly<{
    * scope lets those writes retire the entries they invalidate.
    */
   scope?: string;
+  /**
+   * The edit this is a part of, when one edit writes more than one file. Its
+   * parts are recorded one after the other, and go back and forth together.
+   */
+  group?: object;
   /** Re-applies the value that was in place before the edit. */
   undo: EditorHistoryAction;
   /** Re-applies the edit. */
@@ -239,7 +244,6 @@ export function createEditorHistory(
    * order.
    */
   async function step(direction: "undo" | "redo"): Promise<boolean> {
-    if (busy) return false;
     const entry = (direction === "undo" ? past : future).at(-1);
     if (!entry) return false;
 
@@ -249,7 +253,6 @@ export function createEditorHistory(
     if (open?.landed && open.attempt.direction === direction) {
       openAttempts.delete(entry.id);
       move(entry, direction);
-      publish();
       return true;
     }
 
@@ -270,8 +273,6 @@ export function createEditorHistory(
       // The entry stays where it is. Moving it would leave the stack claiming a
       // reversal that storage rejected.
       running = null;
-      busy = false;
-      publish();
       throw error;
     }
     running = null;
@@ -280,9 +281,26 @@ export function createEditorHistory(
       openAttempts.delete(entry.id);
       move(entry, direction);
     }
-    busy = false;
-    publish();
     return true;
+  }
+
+  /** One step, and the other parts of the same edit after it. */
+  async function steps(direction: "undo" | "redo"): Promise<boolean> {
+    if (busy) return false;
+    const next = () => (direction === "undo" ? past : future).at(-1);
+    if (!next()) return false;
+    const group = next()?.group;
+    // Before the first part, which may have nothing to run any more.
+    busy = true;
+    try {
+      if (!(await step(direction))) return false;
+      while (group && next()?.group === group && (await step(direction)));
+      return true;
+    } finally {
+      // Said once all parts are done: between two of them nothing is.
+      busy = false;
+      publish();
+    }
   }
 
   return {
@@ -290,8 +308,12 @@ export function createEditorHistory(
       const stored: StoredEntry = { ...entry, id: nextId++ };
       past.push(stored);
       if (past.length > limit) {
-        forgetRuns(past.slice(0, past.length - limit));
-        past = past.slice(past.length - limit);
+        let kept = past.length - limit;
+        // An edit leaves the history with all of its parts.
+        const group = past[kept - 1]!.group;
+        while (group && past[kept]?.group === group) kept += 1;
+        forgetRuns(past.slice(0, kept));
+        past = past.slice(kept);
       }
       // A new edit invalidates everything that was undone: those changes are no
       // longer the ones that follow this state. A redo running now keeps its
@@ -315,8 +337,8 @@ export function createEditorHistory(
       future = future.filter((entry) => entry.scope !== scope);
       if (past.length + future.length !== before) publish();
     },
-    undo: () => step("undo"),
-    redo: () => step("redo"),
+    undo: () => steps("undo"),
+    redo: () => steps("redo"),
     confirm(entryId, direction, attemptId) {
       const open = openAttempts.get(entryId);
       if (

@@ -76,6 +76,8 @@ const MODULES = [
   "inline-text-edit",
   "inline-text-editor",
   "source-text-draft",
+  "stylesheet-watch",
+  "spacing-overlay-layer",
   "served-page-patch",
   "array-item-field-path",
   "source-location-key",
@@ -218,6 +220,8 @@ export {
 export { createInlineTextEditor, soleTextOf } from "./inline-text-editor";
 export { isInlineTextSelectionKind } from "./inline-text-edit";
 export { createSourceTextDraft } from "./source-text-draft";
+export { createSpacingOverlays } from "./spacing-overlay-layer";
+export { watchStylesheets } from "./stylesheet-watch";
 export { planServedPagePatch } from "./served-page-patch";
 export {
   getFieldPathValue,

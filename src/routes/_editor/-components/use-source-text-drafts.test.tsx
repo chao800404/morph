@@ -10,6 +10,8 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  keepTextsWhileTyping,
+  type SourceTextDrafts,
   SourceTextDraftsContext,
   useSourceTextDrafts,
   useSourceTextField,
@@ -17,6 +19,7 @@ import {
 
 const post = vi.fn();
 let refuses = false;
+let typing: SourceTextDrafts["isTyping"];
 
 function Field({
   value,
@@ -44,6 +47,7 @@ function Panel() {
     readFiles: () => [written],
     post: ({ text, value }) => post(text, value),
   });
+  typing = drafts.isTyping;
   return (
     <SourceTextDraftsContext.Provider value={drafts}>
       {open ? (
@@ -90,6 +94,26 @@ describe("a source text typed in the Content panel", () => {
     expect(post).toHaveBeenLastCalledWith("New", "Newer");
   });
 
+  it("is being typed until it is written, or taken back", () => {
+    expect(typing()).toBe(false);
+    type("New");
+    expect(typing()).toBe(true);
+    fireEvent.blur(input());
+    expect(typing()).toBe(false);
+
+    type("Newer");
+    type("New");
+    fireEvent.blur(input());
+    expect(typing()).toBe(false);
+
+    refuses = true;
+    type("Newer");
+    fireEvent.blur(input());
+    expect(typing()).toBe(true);
+    act(() => void vi.advanceTimersByTime(5_000));
+    expect(typing()).toBe(false);
+  });
+
   it("is taken back by Escape", () => {
     type("New");
     fireEvent.keyDown(input(), { key: "Escape" });
@@ -119,5 +143,73 @@ describe("a source text typed in the Content panel", () => {
     type("New");
     fireEvent.click(screen.getByText("Close"));
     expect(post).toHaveBeenLastCalledWith("Old", null);
+  });
+});
+
+describe("a selection reported while one of its texts is typed", () => {
+  const selected = (text: string, renderPath = ["src/a.tsx:3:5"]) => ({
+    sourceLocation: "src/a.tsx:3:5",
+    renderPath,
+    ownText: text,
+    contents: [text],
+    className: text,
+  });
+
+  it("keeps the texts its fields were made from", () => {
+    expect(
+      keepTextsWhileTyping(selected("Old"), selected("Cat"), true),
+    ).toEqual({ ...selected("Old"), className: "Cat" });
+  });
+
+  it("is taken as it is once nothing is typed, or for another element", () => {
+    const next = selected("Cat");
+    expect(keepTextsWhileTyping(selected("Old"), next, false)).toBe(next);
+    expect(
+      keepTextsWhileTyping(selected("Old", ["src/b.tsx:1:1"]), next, true),
+    ).toBe(next);
+    expect(keepTextsWhileTyping(null, next, true)).toBe(next);
+  });
+});
+
+describe("two texts typed one after the other", () => {
+  const shown = vi.fn();
+  let files = ["Old"];
+  let drafts: SourceTextDrafts;
+  function Host() {
+    drafts = useSourceTextDrafts({
+      readFiles: () => files,
+      post: ({ text, value }) => shown(text, value),
+    });
+    return null;
+  }
+  beforeEach(() => {
+    vi.useFakeTimers();
+    shown.mockClear();
+    files = ["Old"];
+    render(<Host />);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("the refused first does not end the second", () => {
+    const refused = vi.fn();
+    drafts.show("A", "A ");
+    drafts.write("A", () => {}, refused);
+    drafts.show("B", "B1");
+    vi.advanceTimersByTime(5_000);
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(drafts.isTyping()).toBe(true);
+    // The page takes back the first alone.
+    expect(shown).toHaveBeenLastCalledWith("A", null);
+    expect(shown).not.toHaveBeenCalledWith("B", null);
+  });
+
+  it("is over once written, also when an Undo follows at once", () => {
+    drafts.show("Old", "New");
+    drafts.write("Old", () => void (files = ["New"]), vi.fn());
+    files = ["Old"];
+    expect(drafts.isTyping()).toBe(false);
   });
 });

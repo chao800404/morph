@@ -82,6 +82,7 @@ export * from "./types";
 import { render } from "@react-email/components";
 import PasswordResetEmail from "./templates/password-reset";
 import UserInviteEmail from "./templates/user-invite";
+import FrontEndChangedEmail from "./templates/front-end-changed";
 
 export type AuthOtpType = "sign-in" | "email-verification";
 
@@ -188,6 +189,22 @@ export async function sendUserInviteEmail({
     to: email,
     subject: `You have been invited to ${config.server.appName}`,
     html: emailHtml,
+  });
+}
+
+/** Tells the administrator what was done with their password. */
+export async function sendFrontEndChangedEmail({
+  email,
+  change,
+}: {
+  email: string;
+  change: "deleted" | "restored";
+}) {
+  const { appName } = getConfig().server;
+  return sendEmail({
+    to: email,
+    subject: `The front end of ${appName} was ${change}`,
+    html: await render(FrontEndChangedEmail({ appName, change })),
   });
 }
 
