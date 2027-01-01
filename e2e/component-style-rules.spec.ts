@@ -350,9 +350,11 @@ test.describe("styles of a component on a site without Tailwind", () => {
 
     await select(page, second);
     await contentTab.click();
-    await expect(text).toHaveValue("Second word");
-    await text.fill("Another word");
-    await text.press("Enter");
+    // An item of a list shows alone: its one text needs no mark.
+    const word = page.getByRole("textbox", { name: "Text", exact: true });
+    await expect(word).toHaveValue("Second word");
+    await word.fill("Another word");
+    await word.press("Enter");
     await stored(
       page,
       ROUTE,

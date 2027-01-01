@@ -358,7 +358,9 @@ describe("a module that cannot show its own update", () => {
       configFile: false,
       logLevel: "silent",
       cacheDir: join(root, ".cache"),
-      server: { port: 0, host: "127.0.0.1", watch: { usePolling: true, interval: 50 } },
+      // The test itself says what changed: a busy machine's watcher can miss a
+      // write made right after the start.
+      server: { port: 0, host: "127.0.0.1", watch: null },
       plugins: [new Function(`return ${previewHttpHmrPluginSource()};`)() as Plugin],
     });
     await server.listen();
@@ -378,6 +380,7 @@ describe("a module that cannot show its own update", () => {
     expect(await ask(question)).toEqual({ status: 200, payloads: [] });
 
     writeFileSync(join(root, "src/list.js"), `export const a = 1234;\n${accepts}`);
+    server.watcher.emit("change", join(root, "src/list.js"));
     const journal = async () =>
       (await (await fetch(`${address}?after=0`)).json()) as {
         sequence: number;
