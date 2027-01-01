@@ -7,6 +7,11 @@ import type {
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { themeBinaryFileUrl } from "../-queries/theme-binary-files";
 import { SourcePictureUrlContext } from "./editor-source-value-fields";
+import {
+  IconChoicesContext,
+  noIconChoices,
+  type AskIconChoices,
+} from "./use-icon-choices";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { decidingStyleValue } from "@/lib/storefront/ast/applied-style-source";
@@ -222,6 +227,8 @@ type EditorAssistantPanelProps = {
    */
   /** Shows a text on the page while it is typed here. */
   sourceTextDrafts?: SourceTextDrafts | null;
+  /** Asks the page which icons a package of the site has. */
+  iconChoices?: AskIconChoices;
   /** The live release's own values, to go back to one of them. */
   publishedContent?: PublishedContent | null;
   /** Where the selected section's published values are kept. */
@@ -379,6 +386,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   astroElement = null,
   pageElement = null,
   sourceTextDrafts = null,
+  iconChoices = noIconChoices,
   publishedContent = null,
   publishedTemplateId = null,
   pagesOf,
@@ -780,6 +788,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         {tab === "content" && astroContent ? (
           <EditorAstroContentFields content={astroContent} />
         ) : null}
+        <IconChoicesContext.Provider value={iconChoices}>
         <SourcePictureUrlContext.Provider value={pictureUrl}>
         <SourceTextDraftsContext.Provider value={sourceTextDrafts}>
         <PublishedContentContext.Provider value={publishedContent}>
@@ -807,6 +816,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         </PublishedContentContext.Provider>
         </SourceTextDraftsContext.Provider>
         </SourcePictureUrlContext.Provider>
+        </IconChoicesContext.Provider>
         {tab === "styles" && astroElement && astroElementSection ? (
           <EditorStyleInspector
             resourceKey={`${context.storefront.id}:${context.theme.id}:astro-element:${astroElement.resetKey}`}

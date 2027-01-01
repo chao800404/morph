@@ -68,6 +68,7 @@ export function themePreviewBridgeEntrySource(): string {
   elementContents,
   elementOwnText,
   createTypedTexts,
+  iconChoices,
   startPreviewHeightReporter,
   startViewportFrame,
   createPreviewSelectionOverlays,
@@ -3580,6 +3581,19 @@ if (channel) {
       if (selectionStylePreviewNeedsOverlayUpdate(previewStyles)) {
         drawOverlays();
       }
+      return;
+    }
+    if (message?.type === "morph:storefront-preview-request-icons") {
+      const { requestId, file, module, name, query } = message;
+      const base = import.meta.env?.BASE_URL;
+      void iconChoices({ file, module, name, query, base })
+        .catch(() => null)
+        .then((icons) =>
+          postPreviewToEditorMessage(
+            { type: "morph:storefront-preview-icons", requestId, icons },
+            channel,
+          ),
+        );
       return;
     }
     if (message?.type === "morph:storefront-preview-request-selection-style") {

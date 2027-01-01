@@ -68,6 +68,7 @@ import {
 } from "./content-fields/content-field-controls";
 import { editableNodeIcon } from "./editor-node-icon";
 import { UsePublishedValue } from "./editor-published-value";
+import { SourceIconField, type SourceIcon } from "./editor-source-icon-field";
 import { EditorSourceItemList } from "./editor-source-items";
 import type { EditorSourceItems } from "./use-source-items";
 import {
@@ -89,6 +90,7 @@ export type EditorContentEntry = Readonly<{
   empty?: true;
   /** A picture the page does not show at the moment. */
   hidden?: true;
+  icon?: SourceIcon;
   filePath: string;
   element: AstroElement;
   computed: readonly ComputedText[];
@@ -286,7 +288,7 @@ export function EditorAstroElementFields({
     };
     return shown.computed.length +
       shown.attributes.length +
-      (own.element.rich ? 1 : 0) +
+      (own.element.rich || entry.icon ? 1 : 0) +
       own.element.texts.filter(
         (text) => entry.selected || entry.empty || text.value,
       ).length >
@@ -294,7 +296,7 @@ export function EditorAstroElementFields({
       ? [shown]
       : [];
   });
-  const hasList = entries.some(({ entry }) => !entry.selected);
+  const hasList = entries.some(({ entry }) => !entry.selected || entry.icon);
   const outline: readonly OutlineItem<ShownContent>[] =
     (hasList && tree
       ? outlineContents(
@@ -720,6 +722,7 @@ function ContentEntry({
           <span className="shrink-0">Hidden right now</span>
         </p>
       ) : null}
+      {entry.icon ? <SourceIconField icon={entry.icon} /> : null}
       <ElementFields
         entry={entry}
         computed={computed}

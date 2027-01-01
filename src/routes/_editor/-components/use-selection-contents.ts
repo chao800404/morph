@@ -19,7 +19,9 @@ import {
   contentId,
   type ElementContent,
 } from "@/lib/storefront/editor/component-uses";
+import { iconUseAt, replaceIcon } from "@/lib/storefront/ast/icon-source";
 import type { EditorContentEntry } from "./editor-astro-element-fields";
+import type { SourceIcon } from "./editor-source-icon-field";
 import { commitComputedText } from "./use-computed-text-editing";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
@@ -152,6 +154,60 @@ export function useSelectionContents(input: {
     [],
   );
 
+  const iconOf = useCallback(
+    (
+      path: string,
+      key: string,
+      element: AstroElement,
+      markup: string,
+      source: string | undefined,
+    ): SourceIcon => {
+      const use =
+        path.endsWith(".astro") || source === undefined
+          ? null
+          : iconUseAt(source, element.start);
+      const [line, column] = key.split(":").map(Number);
+      return {
+        name:
+          element.tag === "svg"
+            ? path.slice(path.lastIndexOf("/") + 1)
+            : (use?.name ?? element.tag),
+        markup,
+        change: use && {
+          file: path,
+          module: use.module,
+          to: (name) => {
+            const { readSource, commit } = inputRef.current;
+            const before = readSource(path);
+            const now =
+              before === undefined
+                ? null
+                : findAstroElement(readComponentElements(before) ?? [], key);
+            const after =
+              now?.tag === element.tag
+                ? replaceIcon(before!, now.start, name)
+                : null;
+            if (after === null) {
+              toast.warning("This content has changed. Select it again.");
+              return;
+            }
+            if (after === before) return;
+            commit({
+              path,
+              before: before!,
+              after,
+              label: `Icon · ${name}`,
+              shown: false,
+            });
+          },
+        },
+        onOpenInCode: () =>
+          inputRef.current.onOpenInCode(path, line!, column!),
+      };
+    },
+    [],
+  );
+
   const lastRef = useRef<{
     of: string;
     entries: readonly EditorContentEntry[];
@@ -257,6 +313,9 @@ export function useSelectionContents(input: {
         group: content.group,
         ...(content.empty ? { empty: true as const } : {}),
         ...(content.hidden ? { hidden: true as const } : {}),
+        ...(content.icon === undefined || repeats
+          ? {}
+          : { icon: iconOf(path, key, element, content.icon, read(path)) }),
         filePath: path,
         places: shownAt.get(own)!,
         placesOf,
@@ -286,7 +345,7 @@ export function useSelectionContents(input: {
     }
     lastRef.current = { of, entries };
     return entries;
-  }, [astro, contents, edits, files, onEditComponent, onEditComputed]);
+  }, [astro, contents, edits, files, iconOf, onEditComponent, onEditComputed]);
 }
 
 /** A row's literals are its list's: they are offered with the first row. */

@@ -66,6 +66,7 @@ const MODULES = [
   "preview-sizing-css",
   "preview-height-reporter",
   "preview-viewport-frame",
+  "page-icons",
   "component-uses",
   "preview-dom",
   "preview-empty-text-layout",
@@ -201,6 +202,7 @@ export {
   markComponentUsesAround,
   createTypedTexts,
 } from "./component-uses";
+export { iconChoices } from "./page-icons";
 export { appliedStyleRules } from "./preview-style-rules";
 export { startPreviewHeightReporter } from "./preview-height-reporter";
 export { startViewportFrame } from "./preview-viewport-frame";

@@ -791,6 +791,7 @@ import {
   useAstroElementEditing,
   type AstroSourceCommit,
 } from "./use-astro-element-editing";
+import { useIconChoices } from "./use-icon-choices";
 import { useWrittenTextCheck } from "./use-written-text-check";
 import { useComponentCssRules } from "./use-component-css-rules";
 import { affectedPagesReader } from "@/lib/storefront/editor/affected-pages";
@@ -11471,6 +11472,13 @@ export function VisualEditorShell({
       }),
     commit: (edit) => commitSourceRef.current(edit),
   });
+  const { ask: askIconChoices, answered: iconsAnswered } = useIconChoices(
+    (question) =>
+      postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+        type: "morph:storefront-preview-request-icons",
+        ...question,
+      }),
+  );
   const confirmPreviewStyleRevision = useCallback(
     (confirmation: {
       previewKey: string;
@@ -18016,6 +18024,11 @@ export function VisualEditorShell({
       if (message.type === "morph:storefront-preview-request-source-text") {
         if (refuseOtherPageEdit()) return;
         canvasTextRef.current.request(message.requestId, message.text);
+        return;
+      }
+
+      if (message.type === "morph:storefront-preview-icons") {
+        iconsAnswered(message.requestId, message.icons);
         return;
       }
 
@@ -28463,6 +28476,7 @@ export function VisualEditorShell({
           }}
         >
           <EditorAssistantPanel
+            iconChoices={askIconChoices}
             sourceTextDrafts={sourceTextDrafts}
             pagesOf={pagesOf}
             publishedContent={isImmutableBuildPreview ? null : publishedContent}

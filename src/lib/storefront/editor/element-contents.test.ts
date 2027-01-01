@@ -46,6 +46,18 @@ describe("elementContents", () => {
     ]);
   });
 
+  it("lists an icon with its picture, once for one place", () => {
+    show(`<main @home:1>
+      <svg @home:2 class="x"><title>Fish</title><path d="M1 1"/></svg>
+      <svg @home:2><path d="M1 1"/></svg>
+    </main>`);
+    const [first, second] = contentsOf("main");
+    expect(first).toMatchObject({ at: at(2), tag: "svg", text: "" });
+    expect(first!.icon).toContain('d="M1 1"');
+    expect(first!.icon).not.toMatch(/class=|data-morph/);
+    expect(second!.icon).toBe("");
+  });
+
   it("lists a title drawn letter by letter, as one group", () => {
     show(`<main @home:1><h1 @home:2 aria-label="Hi">
       <span @home:3 aria-hidden="true"><b @home:4>H</b></span>

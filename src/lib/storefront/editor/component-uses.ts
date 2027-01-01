@@ -1,3 +1,4 @@
+import { iconMarkup } from "./page-icons";
 import { isEmptyTextElement } from "./preview-empty-text-layout";
 
 /**
@@ -385,6 +386,8 @@ export type ElementContent = Readonly<{
   empty?: true;
   /** A picture or a film that cannot be seen on the page at the moment. */
   hidden?: true;
+  /** An icon, as an image of it; empty when it cannot be shown alone. */
+  icon?: string;
   selected?: true;
 }>;
 
@@ -412,6 +415,8 @@ const isUnseen = (element: Element): boolean => {
 export const contentId = (at: string, nth: number) => `${at}#${nth}`;
 
 const MAX_CONTENTS = 120;
+/** Icons drawn for one report; the others are named only. */
+const MAX_ICONS = 40;
 const SECTION = "[data-storefront-section-id],[data-morph-section]";
 const MEDIA = /^(?:img|video|source|iframe)$/;
 const fileAt = (element: Element) =>
@@ -449,8 +454,9 @@ export function elementContents(
       ) {
         return [];
       }
-      const text = elementOwnText(element);
-      const media = MEDIA.test(element.localName);
+      const icon = element.localName === "svg";
+      const text = icon ? "" : elementOwnText(element);
+      const media = icon || MEDIA.test(element.localName);
       const empty = isEmptyText(element);
       if (!text && !media && !empty && element.localName !== "a") return [];
       // All that is seen is listed, also what is hidden from a screen reader:
@@ -502,6 +508,7 @@ export function elementContents(
   );
   places?.clear();
   const seen = new Map<string, number>();
+  let icons = 0;
   return found.slice(from, from + MAX_CONTENTS).map(([element, text]) => {
     const place = element.getAttribute(LOCATION)!;
     const nth = seen.get(place) ?? 0;
@@ -518,6 +525,15 @@ export function elementContents(
       ...(isEmptyText(element) ? { empty: true as const } : {}),
       ...(/^(?:img|video)$/.test(element.localName) && isUnseen(element)
         ? { hidden: true as const }
+        : {}),
+      // One place of the source is one icon, however often it is drawn.
+      ...(element.localName === "svg"
+        ? {
+            icon:
+              element === selected || (nth === 0 && (icons += 1) <= MAX_ICONS)
+                ? iconMarkup(element)
+                : "",
+          }
         : {}),
       ...(element === selected ? { selected: true as const } : {}),
     };

@@ -8,6 +8,7 @@ import {
   type SelectionKind,
 } from "./selection-taxonomy";
 import type { ElementContent } from "./component-uses";
+import { isPlainIcon, type IconChoice } from "./page-icons";
 import type { StorefrontPageDocument } from "@/db/storefront.schema";
 import type { JsonValue } from "@/db/json";
 import {
@@ -434,6 +435,16 @@ export type EditorToPreviewMessage =
       written?: Readonly<{ id: number; text: string; replaced: string }>;
     }
   | {
+      /** Which icons the package has that `file` has one from. */
+      type: "morph:storefront-preview-request-icons";
+      requestId: number;
+      file: string;
+      module: string;
+      /** The icon that is there now. */
+      name: string;
+      query: string;
+    }
+  | {
       type: "morph:storefront-preview-set-selection-mode";
       enabled: boolean;
       restoreTarget?: PreviewSelectionRestoreTarget;
@@ -590,6 +601,8 @@ const isElementContents = (value: unknown): boolean =>
       (entry.group === null || isSafeRevision(entry.group)) &&
       (entry.empty === undefined || entry.empty === true) &&
       (entry.hidden === undefined || entry.hidden === true) &&
+      (entry.icon === undefined ||
+        (isBoundedString(entry.icon, 8_000) && isPlainIcon(entry.icon))) &&
       (entry.selected === undefined || entry.selected === true),
   );
 
@@ -1017,6 +1030,12 @@ export type PreviewToEditorMessage =
       type: "morph:storefront-preview-request-source-text";
       requestId: number;
       text: string | null;
+    }
+  | {
+      /** Null when the page cannot say which icons there are. */
+      type: "morph:storefront-preview-icons";
+      requestId: number;
+      icons: readonly IconChoice[] | null;
     }
   | {
       /** What was typed over the text `requestId` asked for. */
@@ -1737,6 +1756,22 @@ export function parseEditorToPreviewMessage(
             text: value.text,
             value: value.value,
             ...(value.places ? { places: value.places as string[] } : {}),
+          }
+        : null;
+    case "morph:storefront-preview-request-icons":
+      return isSafeRevision(value.requestId) &&
+        isBoundedString(value.file, 400) &&
+        value.file.startsWith("src/") &&
+        isBoundedString(value.module, 200) &&
+        isBoundedString(value.name, 100) &&
+        isBoundedString(value.query, 100)
+        ? {
+            type: value.type,
+            requestId: value.requestId,
+            file: value.file,
+            module: value.module,
+            name: value.name,
+            query: value.query,
           }
         : null;
     case "morph:storefront-preview-request-selection-style":
@@ -2475,6 +2510,29 @@ export function parsePreviewToEditorMessage(
       return isSafeRevision(value.requestId) &&
         (value.text === null || isBoundedString(value.text, 10_000))
         ? { type: value.type, requestId: value.requestId, text: value.text }
+        : null;
+    case "morph:storefront-preview-icons":
+      return isSafeRevision(value.requestId) &&
+        (value.icons === null ||
+          (Array.isArray(value.icons) &&
+            value.icons.length <= 48 &&
+            value.icons.every(
+              (icon) =>
+                isRecord(icon) &&
+                typeof icon.name === "string" &&
+                /^[A-Z][A-Za-z0-9]{0,99}$/.test(icon.name) &&
+                isBoundedString(icon.markup, 8_000) &&
+                isPlainIcon(icon.markup),
+            )))
+        ? {
+            type: value.type,
+            requestId: value.requestId,
+            icons:
+              value.icons?.map(({ name, markup }: IconChoice) => ({
+                name,
+                markup,
+              })) ?? null,
+          }
         : null;
     case "morph:storefront-preview-commit-source-text":
       return isSafeRevision(value.requestId) &&
