@@ -1,0 +1,242 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useMemo, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ElementContent } from "@/lib/storefront/editor/component-uses";
+import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
+import { EditorAstroElementFields } from "./editor-astro-element-fields";
+import {
+  PublishedContentContext,
+  type PublishedContent,
+} from "./editor-published-value";
+import { useComponentElementEditing } from "./use-component-element-editing";
+import { SourceTextDraftsContext } from "./use-source-text-drafts";
+
+const readPublishedThemeFile = vi.hoisted(() => vi.fn());
+vi.mock("@/server/storefront/published-content.serverFn", () => ({
+  readPublishedThemeFile,
+  readPublishedSection: vi.fn(),
+}));
+
+afterEach(cleanup);
+
+const PAGE = "src/routes/index.tsx";
+const COPY = "src/copy.ts";
+const SOURCES: Record<string, string> = {
+  [PAGE]: `import { CARDS } from "../copy";
+export function Home() {
+  return (
+    <main>
+      <ul>
+        {CARDS.map((card) => (
+          <li key={card.id}>
+            <h2>{card.title}</h2>
+          </li>
+        ))}
+      </ul>
+      <p>Alpha</p>
+      <p>Beta</p>
+      <footer>End</footer>
+    </main>
+  );
+}
+`,
+  [COPY]: `export const CARDS = [
+  { id: "a", title: "Same" },
+  { id: "b", title: "Same" },
+  { id: "c", title: "Third" },
+];
+`,
+};
+
+const at = (snippet: string) => {
+  const before = SOURCES[PAGE]!.slice(0, SOURCES[PAGE]!.indexOf(snippet));
+  const lines = before.split("\n");
+  return `${PAGE}:${lines.length}:${lines.at(-1)!.length + 1}`;
+};
+
+function Panel({
+  clicked,
+  text,
+  contents,
+  published = false,
+  show = () => {},
+}: {
+  clicked: string;
+  text: string;
+  contents?: ElementContent[];
+  published?: boolean;
+  show?: (...said: unknown[]) => void;
+}) {
+  const [sources, setSources] = useState(SOURCES);
+  const files = useMemo(
+    () => Object.entries(sources).map(([path, content]) => ({ path, content })),
+    [sources],
+  );
+  const [selection] = useState(
+    () =>
+      ({
+        sectionId: "/",
+        tagName: /\w+/.exec(clicked)![0],
+        sourceLocation: at(clicked),
+        ownText: text,
+        contents,
+      }) as unknown as EditorSelectionDescriptor,
+  );
+  const commit = ({ path, after }: { path: string; after: string }) =>
+    setSources((held) => ({ ...held, [path]: after }));
+  const value = useComponentElementEditing({
+    files,
+    selection,
+    readSource: (path) => sources[path],
+    commit,
+    onOpenInCode: () => {},
+    pictures: [],
+    onDeselected: () => {},
+  });
+  const release: PublishedContent | null = published
+    ? {
+        storefrontId: "s",
+        themeId: "t",
+        releaseId: "r",
+        shownSource: (path) => sources[path],
+        readSource: (path) => sources[path],
+        commit,
+      }
+    : null;
+  const [client] = useState(() => new QueryClient());
+  return (
+    <QueryClientProvider client={client}>
+      <PublishedContentContext.Provider value={release}>
+        <SourceTextDraftsContext.Provider
+          value={{ show, write: (_text, run) => run() }}
+        >
+          {value ? (
+            <EditorAstroElementFields
+              value={value}
+              pagePath={PAGE}
+              pagesOf={() => ({
+                pages: ["/", "/about", "/shop", "/blog", "/faq"],
+                partial: false,
+              })}
+            />
+          ) : null}
+        </SourceTextDraftsContext.Provider>
+      </PublishedContentContext.Provider>
+      <pre data-testid="copy">{sources[COPY]}</pre>
+      <pre data-testid="page">{sources[PAGE]}</pre>
+    </QueryClientProvider>
+  );
+}
+
+const rows = () =>
+  within(screen.getByRole("list", { name: "Items" }))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
+const source = (of: "copy" | "page") => screen.getByTestId(of).textContent!;
+
+describe("the list a selection is in", () => {
+  it("is its rows of data: moved, copied and removed in the source", () => {
+    render(<Panel clicked="<h2>" text="Third" />);
+    expect(rows()).toEqual(["Same", "Same", "Third"]);
+    expect(document.querySelector('[aria-current="true"]')?.textContent).toBe(
+      "Third",
+    );
+    fireEvent.keyDown(screen.getByRole("button", { name: "Move item 3" }), {
+      key: "ArrowUp",
+    });
+    expect(source("copy")).toMatch(/"a"[\s\S]*"c"[\s\S]*"b"/);
+    expect(rows()).toEqual(["Same", "Third", "Same"]);
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate item 2" }));
+    expect(source("copy")).toContain('{ id: "c-2", title: "Third" }');
+    expect(rows()).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "Remove item 1" }));
+    expect(source("copy")).not.toContain('"a"');
+    expect(source("page")).toBe(SOURCES[PAGE]);
+  });
+
+  it("is there, no row marked, for a text that several rows say", () => {
+    render(<Panel clicked="<h2>" text="Same" />);
+    expect(rows()).toEqual(["Same", "Same", "Third"]);
+    expect(document.querySelector('[aria-current="true"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate item 2" }));
+    expect(source("copy")).toMatch(/"a"[\s\S]*"b"[\s\S]*"b-2"[\s\S]*"c"/);
+  });
+
+  it("is the elements of one kind written beside it", () => {
+    render(<Panel clicked="<p>Alpha" text="Alpha" />);
+    expect(rows()).toEqual(["Alpha", "Beta"]);
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate element" }));
+    expect(source("page")).toContain(
+      "      <p>Alpha</p>\n      <p>Alpha</p>\n      <p>Beta</p>\n",
+    );
+  });
+
+  it("is not there for an element that stands alone", () => {
+    render(<Panel clicked="<footer>" text="End" />);
+    expect(screen.queryByRole("list", { name: "Items" })).toBeNull();
+  });
+});
+
+it("says which pages a text of a shared file shows on", () => {
+  render(<Panel clicked="<h2>" text="Third" />);
+  expect(
+    screen.getByText("Changes show on 5 pages: /, /about, /shop and 2 more."),
+  ).toBeTruthy();
+});
+
+it("brings one text back to what was published, and nothing else", async () => {
+  readPublishedThemeFile.mockImplementation(
+    async ({ data }: { data: { path: string } }) => ({
+      success: true,
+      data: {
+        content: SOURCES[data.path]!.replace("Alpha", "Once").replace(
+          "End",
+          "Fin",
+        ),
+      },
+    }),
+  );
+  render(<Panel clicked="<p>Alpha" text="Alpha" published />);
+  expect(await screen.findByText("Published: Once")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Use published Text" }));
+  expect(source("page")).toContain("<p>Once</p>");
+  expect(source("page")).toContain("<footer>End</footer>");
+  await waitFor(() => expect(screen.queryByText("Published: Once")).toBeNull());
+});
+
+it("shows a typed text at every place of the page it is written for", () => {
+  const show = vi.fn();
+  const content = (text: string, selected = false): ElementContent => ({
+    at: at("<h2>"),
+    tag: "h2",
+    text,
+    path: [],
+    group: null,
+    ...(selected ? { selected: true as const } : {}),
+  });
+  render(
+    <Panel
+      clicked="<h2>"
+      text="Third"
+      contents={[content("Third", true), content("Third"), content("Same")]}
+      show={show}
+    />,
+  );
+  fireEvent.change(screen.getByDisplayValue("Third"), {
+    target: { value: "Thir" },
+  });
+  expect(show).toHaveBeenLastCalledWith("Third", "Thir", [
+    `${at("<h2>")}#0`,
+    `${at("<h2>")}#1`,
+  ]);
+});

@@ -4,9 +4,10 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -25,7 +26,14 @@ import {
   asEventName,
   CLICK_EVENT_ATTRIBUTE,
 } from "@/lib/google-insights/google-tag-settings";
-import type { ComputedText } from "@/lib/storefront/ast/text-origin";
+import {
+  readAstroEntities,
+} from "@/lib/storefront/ast/astro-element-source";
+import {
+  isOriginText,
+  type ComputedText,
+} from "@/lib/storefront/ast/text-origin";
+import type { AffectedPages } from "@/lib/storefront/editor/affected-pages";
 import type { AppliedStyleSource } from "@/lib/storefront/ast/applied-style-source";
 import type { AppliedStyleRule } from "@/lib/storefront/editor/preview-style-rules";
 import type { ParsedComponentMeta } from "@/lib/storefront/ast/theme-ast-transformer";
@@ -42,7 +50,11 @@ import {
 } from "@/lib/storefront/theme-content-values";
 import type { ThemeLinkValue } from "@/lib/storefront/theme-link";
 import { cn } from "@/lib/utils";
-import { useSourceTextField } from "./use-source-text-drafts";
+import {
+  SourceTextPlacesContext,
+  useSourceTextField,
+  type TextPlaces,
+} from "./use-source-text-drafts";
 import {
   componentFieldsHold,
   EditorComponentFields,
@@ -55,6 +67,9 @@ import {
   type InternalLinkPage,
 } from "./content-fields/content-field-controls";
 import { editableNodeIcon } from "./editor-node-icon";
+import { UsePublishedValue } from "./editor-published-value";
+import { EditorSourceItemList } from "./editor-source-items";
+import type { EditorSourceItems } from "./use-source-items";
 import {
   SourceLinkField,
   SourceMediaField,
@@ -77,6 +92,12 @@ export type EditorContentEntry = Readonly<{
   filePath: string;
   element: AstroElement;
   computed: readonly ComputedText[];
+  /** Every one of the contents that shows its own texts, itself among them. */
+  places?: TextPlaces;
+  /** The same for a text written elsewhere. */
+  placesOf?: (
+    origin: Readonly<{ path: string; start: number }>,
+  ) => TextPlaces | undefined;
   onEdit: (edit: AstroElementEdit) => void;
   onEditComputed: (text: ComputedText, value: string) => void;
   onOpenComputed: (text: ComputedText) => void;
@@ -113,6 +134,10 @@ export type EditorAstroElement = Readonly<{
   components: EditorComponentFieldsValue | null;
   /** What is inside it, or around it in its component, itself among them. */
   contents?: readonly EditorContentEntry[];
+  /** The list it is an item of; null when it is in none. */
+  items?: EditorSourceItems | null;
+  /** Whether a copy of it can stand beside it. */
+  canDuplicate?: boolean;
   onPreviewStyle: (
     styles: Record<string, string>,
     targetElement: string,
@@ -139,6 +164,8 @@ export type EditorElementFieldsValue = Pick<
   | "onOpenComputed"
   | "components"
   | "contents"
+  | "items"
+  | "canDuplicate"
   | "onOpenInCode"
 >;
 
@@ -174,6 +201,7 @@ export function EditorAstroElementFields({
   showComponents = true,
   tracksClicks = false,
   tree = null,
+  pagesOf,
   className,
 }: {
   value: EditorElementFieldsValue;
@@ -186,6 +214,8 @@ export function EditorAstroElementFields({
   /** Whether the site has the Google tag, which counts named clicks. */
   tracksClicks?: boolean;
   tree?: EditorContentTree | null;
+  /** Which pages show what these files say. */
+  pagesOf?: (paths: readonly string[]) => AffectedPages;
   className?: string;
 }) {
   const { element } = value;
@@ -274,7 +304,9 @@ export function EditorAstroElementFields({
           value.selection.sourceLocation,
         )
       : null) ?? entries.map((entry) => ({ entry }));
+  const placesOf = contents[0]?.placesOf;
   return (
+    <SourceTextPlacesContext.Provider value={placesOf ?? NO_PLACES}>
     <section
       data-astro-element={value.selection.sourceLocation ?? ""}
       aria-label="Selected element"
@@ -303,6 +335,13 @@ export function EditorAstroElementFields({
             <ArrowDown />
           </ElementAction>
           <ElementAction
+            label="Duplicate element"
+            disabled={!value.canDuplicate}
+            onClick={() => value.onEdit({ type: "duplicate" })}
+          >
+            <Copy />
+          </ElementAction>
+          <ElementAction
             label="Delete element"
             disabled={!element?.removable}
             onClick={() => value.onEdit({ type: "remove" })}
@@ -319,11 +358,15 @@ export function EditorAstroElementFields({
           {value.unavailable}
         </p>
       ) : null}
-      {shared ? (
-        <p data-astro-element-shared className="text-xs text-muted-foreground">
-          {`Part of ${value.filePath.slice(value.filePath.lastIndexOf("/") + 1)}. Changes apply wherever it is used.`}
-        </p>
-      ) : null}
+      <SharedNote
+        filePath={shared ? value.filePath : null}
+        dataPaths={computed.flatMap(({ origin }) =>
+          origin && origin.path !== value.filePath && origin.path !== pagePath
+            ? [origin.path]
+            : [],
+        )}
+        pagesOf={pagesOf}
+      />
       {element?.repeated ? (
         <p
           data-astro-element-repeated
@@ -332,12 +375,18 @@ export function EditorAstroElementFields({
           Part of a list. Changes apply to every item.
         </p>
       ) : null}
+      {value.items ? (
+        <EditorSourceItemList value={value.items} />
+      ) : null}
       {element ? (
         <InspectorCodeDefaultContext.Provider value={value.filePath}>
           <div key={value.resetKey} className="space-y-3">
             {hasList ? null : (
               <ElementFields
-                entry={value as OwnFields}
+                entry={{
+                  ...(value as OwnFields),
+                  places: contents.find(({ selected }) => selected)?.places,
+                }}
                 computed={computed}
                 attributes={attributes}
                 pages={linkPages}
@@ -386,8 +435,66 @@ export function EditorAstroElementFields({
         />
       ) : null}
     </section>
+    </SourceTextPlacesContext.Provider>
   );
 }
+
+const NO_PLACES = () => undefined;
+
+const MAX_PAGES_SAID = 3;
+
+/** That a change shows on other pages too, and on which. */
+function SharedNote({
+  filePath,
+  dataPaths,
+  pagesOf,
+}: {
+  /** The shared part's own file. */
+  filePath: string | null;
+  /** Shared files its texts are written in. */
+  dataPaths: readonly string[];
+  pagesOf?: (paths: readonly string[]) => AffectedPages;
+}) {
+  const paths = [...(filePath ? [filePath] : []), ...dataPaths];
+  const key = paths.join("\n");
+  const affected = useMemo(
+    () => (key && pagesOf ? pagesOf(key.split("\n")) : null),
+    [key, pagesOf],
+  );
+  if (!key) return null;
+  const part = filePath
+    ? `Part of ${filePath.slice(filePath.lastIndexOf("/") + 1)}. `
+    : "";
+  const pages = affected?.pages ?? [];
+  const said = pages.slice(0, MAX_PAGES_SAID).join(", ");
+  const more = pages.length - MAX_PAGES_SAID;
+  const where =
+    pages.length === 0 || affected?.partial
+      ? pages.length > 1
+        ? `Changes show on at least ${pages.length} pages: ${said}${more > 0 ? ` and ${more} more` : ""}.`
+        : "Changes apply wherever it is used."
+      : pages.length === 1
+        ? `Changes show only on ${said}.`
+        : `Changes show on ${pages.length} pages: ${said}${more > 0 ? ` and ${more} more` : ""}.`;
+  // A text's own file is said beside it; here only when it reaches further.
+  if (!filePath && pages.length < 2) return null;
+  return (
+    <p
+      data-astro-element-shared
+      className="text-xs text-muted-foreground"
+      title={pages.length > 1 ? pages.join("\n") : undefined}
+    >
+      {part + where}
+    </p>
+  );
+}
+
+/** What stands between the quotes, or the text, as a field shows it. */
+const shownValue = (written: string) => {
+  const quoted = /^(["'])([\s\S]*)\1$/.exec(written);
+  return readAstroEntities(quoted ? quoted[2]! : written)
+    ?.replace(/[ \t\r\n\f]+/g, " ");
+};
 
 const isInside = (inner: AstroElement, outer: AstroElement) =>
   inner.start > outer.start && inner.end < outer.end;
@@ -396,7 +503,7 @@ type OwnFields = Pick<
   EditorContentEntry,
   "filePath" | "onEdit" | "onEditComputed" | "onOpenComputed"
 > &
-  Readonly<{ element: AstroElement; empty?: true }>;
+  Readonly<{ element: AstroElement; empty?: true; places?: TextPlaces }>;
 
 type ShownContent = Readonly<{
   entry: EditorContentEntry;
@@ -628,20 +735,38 @@ function ElementFields({
           commitOnLeave
           onChange={(value) => onEdit({ type: "content", value })}
         />
+        <UsePublishedValue
+          path={filePath}
+          start={element.rich.start}
+          end={element.rich.end}
+          label={textName}
+          holds={() => true}
+        />
       </InspectorField>
     );
   }
   return (
     <>
       {texts.map((text, index) => (
+        <div key={`text-${index}`} className="space-y-1">
         <LiteralField
-          key={`text-${index}`}
           name={`text-${index}`}
           label={count > 1 ? `${textName} ${index + 1}` : textName}
           value={text.value}
+          places={entry.places}
           multiline={text.value.length > 40}
           onCommit={(next) => onEdit({ type: "text", index, value: next })}
         />
+        <UsePublishedValue
+          path={filePath}
+          start={text.start}
+          end={text.end}
+          label={textName}
+          holds={(written) =>
+            shownValue(written) === text.value.replace(/\s+/g, " ")
+          }
+        />
+        </div>
       ))}
       {computed.map((text, index) => (
         <ComputedTextField
@@ -782,6 +907,20 @@ function ElementFields({
           />
         );
       })}
+      {attributes.map(([name, label]) => {
+        const attribute = element.attributes[name];
+        return attribute.state === "literal" &&
+          attribute.start < attribute.end ? (
+          <UsePublishedValue
+            key={name}
+            path={filePath}
+            start={attribute.start}
+            end={attribute.end}
+            label={label}
+            holds={(written) => shownValue(written) === attribute.value}
+          />
+        ) : null;
+      })}
     </>
   );
 }
@@ -854,6 +993,7 @@ function ComputedTextField({
   onOpen: () => void;
 }) {
   const { origin } = text;
+  const placesOf = useContext(SourceTextPlacesContext);
   const path = origin?.path ?? filePath;
   const place = `${path.slice(path.lastIndexOf("/") + 1)}:${origin?.line ?? text.line}`;
   return (
@@ -863,8 +1003,18 @@ function ComputedTextField({
           name={name}
           label={label}
           value={origin.value}
+          places={placesOf(origin)}
           multiline={origin.value.length > 40}
           onCommit={onCommit}
+        />
+      ) : null}
+      {origin ? (
+        <UsePublishedValue
+          path={origin.path}
+          start={origin.start}
+          end={origin.end}
+          label={label}
+          holds={(written) => isOriginText(written, origin)}
         />
       ) : null}
       {compact && origin ? null : (
@@ -893,6 +1043,7 @@ function LiteralField({
   value,
   multiline = false,
   shown = true,
+  places,
   onCommit,
 }: {
   name: string;
@@ -901,10 +1052,11 @@ function LiteralField({
   multiline?: boolean;
   /** False for an attribute, which the page does not say as text. */
   shown?: boolean;
+  places?: TextPlaces;
   onCommit: (value: string) => void;
 }) {
   const id = useId();
-  const field = useSourceTextField({ value, onCommit, shown });
+  const field = useSourceTextField({ value, onCommit, shown, places });
   const shared = {
     id,
     "aria-label": label,

@@ -111,6 +111,36 @@ describe("readDocumentsForDraft", () => {
       }),
     ).toBeNull();
   });
+  it("reads one section's values from a publication, for its Theme only", async () => {
+    fixture();
+    sqlite.exec(
+      `CREATE TABLE storefront_content_publication_items (id text, publication_id text, item_type text, content_id text, revision_id text, metadata text, deleted_at text); INSERT INTO storefront_content_publication_items VALUES ('item', 'pub', 'template', 'target', 'selected', NULL, NULL);`,
+    );
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_template_revisions SET document = ? WHERE id = 'selected'",
+      )
+      .run(
+        JSON.stringify({
+          version: 1,
+          sections: [
+            { id: "hero", type: "hero", enabled: true, props: { heading: "Old" } },
+          ],
+        }),
+      );
+    const read = (asked: object) =>
+      storefrontContentPublicationDal.readPublishedSectionProps({
+        publicationId: "pub",
+        themeId: "theme-a",
+        templateId: "target",
+        sectionId: "hero",
+        ...asked,
+      });
+    expect(await read({})).toEqual({ heading: "Old" });
+    expect(await read({ sectionId: "other" })).toBeNull();
+    expect(await read({ themeId: "theme-b" })).toBeNull();
+    expect(await read({ publicationId: "other" })).toBeNull();
+  });
   function fixture(itemType: "template" | "page" = "template") {
     const document = JSON.stringify({
       version: 1,

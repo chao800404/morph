@@ -309,7 +309,7 @@ function write(held: Held, field: ComponentField, edit: ComponentFieldEdit) {
     path,
     before,
     after,
-    label: `${{ literal: "Edit", picture: "Image", add: "Add", remove: "Remove", move: "Move" }[edit.type]} · ${field.label}`,
+    label: `${{ literal: "Edit", picture: "Image", add: "Add", duplicate: "Duplicate", remove: "Remove", move: "Move" }[edit.type]} · ${field.label}`,
     shown: false,
   });
 }

@@ -240,6 +240,9 @@ const isUnseen = (element: Element): boolean => {
   return false;
 };
 
+/** One of the contents, among those drawn by the same place of the source. */
+export const contentId = (at: string, nth: number) => `${at}#${nth}`;
+
 const MAX_CONTENTS = 120;
 const SECTION = "[data-storefront-section-id],[data-morph-section]";
 const MEDIA = /^(?:img|video|source|iframe)$/;
@@ -251,7 +254,11 @@ const fileAt = (element: Element) =>
  * one that holds nothing further, those of the component it is written in,
  * itself among them: the editor shows it with what stands around it.
  */
-export function elementContents(selected: Element): ElementContent[] {
+export function elementContents(
+  selected: Element,
+  /** Takes each one's element, by its place and which of that place it is. */
+  places?: Map<string, Element>,
+): ElementContent[] {
   const section = selected.closest(SECTION);
   const read = (root: Element): readonly (readonly [Element, string])[] =>
     [root, ...root.querySelectorAll(`[${LOCATION}]`)].flatMap((element) => {
@@ -319,10 +326,16 @@ export function elementContents(selected: Element): ElementContent[] {
     0,
     Math.min(at - MAX_CONTENTS / 2, found.length - MAX_CONTENTS),
   );
+  places?.clear();
+  const seen = new Map<string, number>();
   return found.slice(from, from + MAX_CONTENTS).map(([element, text]) => {
+    const place = element.getAttribute(LOCATION)!;
+    const nth = seen.get(place) ?? 0;
+    seen.set(place, nth + 1);
+    places?.set(contentId(place, nth), element);
     const version = element.getAttribute(`${LOCATION}-v`);
     return {
-      at: element.getAttribute(LOCATION)!,
+      at: place,
       ...(version ? { version } : {}),
       tag: element.localName,
       text,

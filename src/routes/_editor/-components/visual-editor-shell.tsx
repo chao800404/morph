@@ -792,6 +792,8 @@ import {
   type AstroSourceCommit,
 } from "./use-astro-element-editing";
 import { useComponentCssRules } from "./use-component-css-rules";
+import { affectedPagesReader } from "@/lib/storefront/editor/affected-pages";
+import type { PublishedContent } from "./editor-published-value";
 import { useComponentElementEditing } from "./use-component-element-editing";
 import { useCanvasTextEditing } from "./use-canvas-text-editing";
 import { useSourceTextDrafts } from "./use-source-text-drafts";
@@ -16778,6 +16780,46 @@ export function VisualEditorShell({
         message,
       ),
   });
+  /** Which pages show what some files say; read when a panel asks. */
+  const pagesOf = useMemo(() => {
+    let read: ReturnType<typeof affectedPagesReader> | null = null;
+    return (paths: readonly string[]) =>
+      (read ??= affectedPagesReader(
+        effectiveThemeFiles,
+        themeRouteRegistry.routes,
+      ))(paths);
+  }, [effectiveThemeFiles, themeRouteRegistry]);
+  const publishedReleaseId = context.theme.activeRelease?.id ?? null;
+  const publishedContent = useMemo<PublishedContent | null>(
+    () =>
+      publishedReleaseId
+        ? {
+            storefrontId: context.storefront.id,
+            themeId: context.theme.id,
+            releaseId: publishedReleaseId,
+            shownSource: (path) =>
+              effectiveThemeFiles.find((file) => file.path === path)?.content,
+            readSource: (path) =>
+              useThemeWorkspaceStore
+                .getState()
+                .getWorkspaceFiles(
+                  workspaceScope.storefrontId,
+                  workspaceScope.themeId,
+                )[path]?.localContent ??
+              effectiveThemeFilesRef.current.find((file) => file.path === path)
+                ?.content,
+            commit: commitThemeSourceEdit,
+          }
+        : null,
+    [
+      commitThemeSourceEdit,
+      context.storefront.id,
+      context.theme.id,
+      effectiveThemeFiles,
+      publishedReleaseId,
+      workspaceScope,
+    ],
+  );
   const canvasTextRef = useRef(canvasText);
   canvasTextRef.current = canvasText;
 
@@ -28378,6 +28420,13 @@ export function VisualEditorShell({
         >
           <EditorAssistantPanel
             sourceTextDrafts={sourceTextDrafts}
+            pagesOf={pagesOf}
+            publishedContent={isImmutableBuildPreview ? null : publishedContent}
+            publishedTemplateId={
+              editableSelection?.sectionId
+                ? templateIdForSection(editableSelection.sectionId)
+                : null
+            }
             contentTree={contentTree}
           contentResetEpoch={contentResetEpoch}
           sectionsNotOnPage={sectionsNotOnPage}

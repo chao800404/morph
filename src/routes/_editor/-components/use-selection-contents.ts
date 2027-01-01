@@ -15,7 +15,10 @@ import {
   type ComputedText,
   type ModuleCache,
 } from "@/lib/storefront/ast/text-origin";
-import type { ElementContent } from "@/lib/storefront/editor/component-uses";
+import {
+  contentId,
+  type ElementContent,
+} from "@/lib/storefront/editor/component-uses";
 import type { EditorContentEntry } from "./editor-astro-element-fields";
 import { commitComputedText } from "./use-computed-text-editing";
 
@@ -161,12 +164,21 @@ export function useSelectionContents(input: {
     const components = new Map<string, readonly AstroElement[] | null>();
     const seen = new Map<string, number>();
     const offered = new Set<string>();
+    // Every place that shows an element's own text, or one literal.
+    const shownAt = new Map<string, string[]>();
+    const showsAt = (what: string, id: string) => {
+      const places = shownAt.get(what);
+      if (!places) shownAt.set(what, [id]);
+      else if (!places.includes(id)) places.push(id);
+    };
+    const placesOf = ({ path, start }: { path: string; start: number }) =>
+      shownAt.get(`${path}@${start}`);
     const entries: EditorContentEntry[] = [];
     const of = contents.find(({ selected }) => selected)?.at ?? contents[0]!.at;
     for (const content of contents) {
       const nth = seen.get(content.at) ?? 0;
       seen.set(content.at, nth + 1);
-      const id = `${content.at}#${nth}`;
+      const id = contentId(content.at, nth);
       const place = placeOf(content.at);
       if (!place) continue;
       const { path } = place;
@@ -228,12 +240,14 @@ export function useSelectionContents(input: {
       ).filter(({ origin }) => {
         // One literal shown in several places is one field.
         if (!origin) return true;
+        showsAt(`${origin.path}@${origin.start}`, id);
         const literal = `${origin.path}:${origin.start}`;
         if (offered.has(literal) && !content.selected) return false;
         offered.add(literal);
         return true;
       });
       const own = `${path}:${key}`;
+      showsAt(own, id);
       const repeats = offered.has(own) && !content.selected;
       offered.add(own);
       const elementKey = key;
@@ -244,6 +258,8 @@ export function useSelectionContents(input: {
         ...(content.empty ? { empty: true as const } : {}),
         ...(content.hidden ? { hidden: true as const } : {}),
         filePath: path,
+        places: shownAt.get(own)!,
+        placesOf,
         element: repeats
           ? {
               ...element,

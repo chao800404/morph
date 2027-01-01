@@ -11,6 +11,7 @@ import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-t
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { decidingStyleValue } from "@/lib/storefront/ast/applied-style-source";
 import { cn } from "@/lib/utils";
+import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
@@ -21,6 +22,12 @@ import {
   SourceTextDraftsContext,
   type SourceTextDrafts,
 } from "./use-source-text-drafts";
+import type { AffectedPages } from "@/lib/storefront/editor/affected-pages";
+import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
+import {
+  PublishedContentContext,
+  type PublishedContent,
+} from "./editor-published-value";
 import {
   EditorAstroElementFields,
   type EditorContentTree,
@@ -215,6 +222,11 @@ type EditorAssistantPanelProps = {
    */
   /** Shows a text on the page while it is typed here. */
   sourceTextDrafts?: SourceTextDrafts | null;
+  /** The live release's own values, to go back to one of them. */
+  publishedContent?: PublishedContent | null;
+  /** Where the selected section's published values are kept. */
+  publishedTemplateId?: string | null;
+  pagesOf?: (paths: readonly string[]) => AffectedPages;
   /** The Sections tree, which the selected element's contents follow. */
   contentTree?: EditorContentTree | null;
   pageElement?: EditorElementFieldsValue | null;
@@ -367,6 +379,9 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   astroElement = null,
   pageElement = null,
   sourceTextDrafts = null,
+  publishedContent = null,
+  publishedTemplateId = null,
+  pagesOf,
   contentTree = null,
   componentCssRules = null,
   collectionEntry = null,
@@ -649,6 +664,22 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
     setTab("content");
   }, [astroContentKey]);
   // Only what the Style panel reads of a section: where its source is.
+  const { data: publishedProps } = useQuery({
+    ...storefrontThemeQueries.publishedSection(
+      context.storefront.id,
+      context.theme.id,
+      publishedContent?.releaseId ?? "",
+      publishedTemplateId ?? "",
+      inspectorSection?.id ?? "",
+    ),
+    enabled: Boolean(
+      tab === "content" &&
+        publishedContent &&
+        publishedTemplateId &&
+        inspectorSection &&
+        contentStore === "document",
+    ),
+  });
   const offersLinks = Boolean(astroElement ?? pageElement);
   const linkPages = useMemo(
     () =>
@@ -751,11 +782,13 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         ) : null}
         <SourcePictureUrlContext.Provider value={pictureUrl}>
         <SourceTextDraftsContext.Provider value={sourceTextDrafts}>
+        <PublishedContentContext.Provider value={publishedContent}>
         {tab === "content" && astroElement ? (
           <EditorAstroElementFields
             value={astroElement}
             pagePath={routeSourcePath}
             linkPages={linkPages}
+            pagesOf={pagesOf}
             tracksClicks={tracksClicks}
             tree={contentTree}
             showComponents={!astroContent}
@@ -766,10 +799,12 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             value={pageElement}
             pagePath={routeSourcePath}
             linkPages={linkPages}
+            pagesOf={pagesOf}
             tracksClicks={tracksClicks}
             tree={contentTree}
           />
         ) : null}
+        </PublishedContentContext.Provider>
         </SourceTextDraftsContext.Provider>
         </SourcePictureUrlContext.Provider>
         {tab === "styles" && astroElement && astroElementSection ? (
@@ -876,6 +911,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
               onPromoteText={onPromoteText}
               onCreatePageCopy={onCreatePageCopy}
               onResetContentFields={onResetContentFields}
+              publishedProps={publishedProps}
               selection={selection}
               editableNodes={editableNodes}
               activeComputedStyleRevision={activeComputedStyleRevision}

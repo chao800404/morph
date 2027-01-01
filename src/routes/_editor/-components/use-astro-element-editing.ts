@@ -9,6 +9,7 @@ import { toast } from "sonner";
 
 import {
   astroElementsAsComponentMeta,
+  copyOfElement,
   editAstroElement,
   findAstroElement,
   importGraph,
@@ -25,6 +26,7 @@ import {
   appliedStyleSources,
   removeAppliedDeclaration,
 } from "@/lib/storefront/ast/applied-style-source";
+import { readComponentElements } from "@/lib/storefront/ast/component-element-source";
 import { astroComponentLevels } from "@/lib/storefront/ast/component-fields";
 import {
   astroComputedTexts,
@@ -52,6 +54,7 @@ import {
   useSelectionContents,
   type AstroContents,
 } from "./use-selection-contents";
+import { itemOrigins, itemUsePath, useSourceItems } from "./use-source-items";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
@@ -406,6 +409,8 @@ export function useAstroElementEditing(input: {
           ? "Delete"
           : edit.type === "move"
             ? "Move"
+            : edit.type === "duplicate"
+            ? "Duplicate"
             : edit.type === "text" || edit.type === "content"
               ? "Text ·"
               : edit.name === "class" || edit.name === "style"
@@ -869,6 +874,65 @@ export function useAstroElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
     astro: astroContents,
   });
+  const origins = useMemo(
+    () => itemOrigins(element, selectedPath, computed, contentEntries),
+    [computed, contentEntries, element, selectedPath],
+  );
+  const usePath = itemUsePath(origins, selectedPath);
+  const useSource = usePath
+    ? files.find((file) => file.path === usePath)?.content
+    : undefined;
+  const useElements =
+    useQuery({
+      ...queryFor(usePath ?? "", useSource ?? ""),
+      enabled: usePath !== null && useSource !== undefined,
+    }).data?.elements ?? null;
+  const itemElementsOf = useCallback(
+    (path: string): readonly AstroElement[] | null => {
+      if (path === selectedPath) return elements;
+      if (path === usePath) return useElements;
+      const text = path.endsWith(".astro")
+        ? undefined
+        : inputRef.current.readSource(path);
+      return text === undefined ? null : readComponentElements(text);
+    },
+    [elements, selectedPath, useElements, usePath],
+  );
+  const items = useSourceItems({
+    path: selectedPath,
+    key: selectedKey,
+    origins,
+    files,
+    elementsOf: itemElementsOf,
+    readSource: input.readSource,
+    commit: input.commit,
+    onMoved: (path, key) => {
+      if (key === null) {
+        clear();
+        inputRef.current.onDeselected();
+        return;
+      }
+      setSelected((held) =>
+        held?.filePath === path
+          ? {
+              ...held,
+              key,
+              descriptor: {
+                ...held.descriptor,
+                sourceLocation: `${path}:${key}`,
+              },
+            }
+          : held,
+      );
+    },
+  });
+  const canDuplicate = useMemo(
+    () =>
+      element !== null &&
+      source !== undefined &&
+      copyOfElement(source, elements ?? [], element) !== null,
+    [element, elements, source],
+  );
   const inspector = useMemo<EditorAstroElement | null>(
     () =>
       selected
@@ -889,6 +953,8 @@ export function useAstroElementEditing(input: {
             onOpenComputed,
             components,
             contents: contentEntries,
+            items,
+            canDuplicate,
             onPreviewStyle: previewStyle,
             onUpdateStyle: updateStyle,
             onOpenInCode: openInCode,
@@ -897,9 +963,11 @@ export function useAstroElementEditing(input: {
     [
       appliedStyles,
       apply,
+      canDuplicate,
       components,
       computed,
       contentEntries,
+      items,
       onEditComputed,
       onOpenComputed,
       element,

@@ -731,6 +731,57 @@ export const storefrontContentPublicationDal = {
     });
   },
 
+  /**
+   * The values one section has in a publication; null when the publication has
+   * no such template of the Theme, or the template no such section.
+   */
+  async readPublishedSectionProps(data: {
+    publicationId: string;
+    themeId: string;
+    templateId: string;
+    sectionId: string;
+  }): Promise<Record<string, unknown> | null> {
+    const db = await getDb();
+    const [revision] = await db
+      .select({ document: storefrontThemeTemplateRevisions.document })
+      .from(storefrontContentPublicationItems)
+      .innerJoin(
+        storefrontThemeTemplateRevisions,
+        and(
+          eq(
+            storefrontThemeTemplateRevisions.id,
+            storefrontContentPublicationItems.revisionId,
+          ),
+          eq(
+            storefrontThemeTemplateRevisions.templateId,
+            storefrontContentPublicationItems.contentId,
+          ),
+        ),
+      )
+      .innerJoin(
+        storefrontThemeTemplates,
+        eq(
+          storefrontThemeTemplateRevisions.templateId,
+          storefrontThemeTemplates.id,
+        ),
+      )
+      .where(
+        and(
+          eq(
+            storefrontContentPublicationItems.publicationId,
+            data.publicationId,
+          ),
+          eq(storefrontContentPublicationItems.itemType, "template"),
+          eq(storefrontContentPublicationItems.contentId, data.templateId),
+          isNull(storefrontContentPublicationItems.deletedAt),
+          eq(storefrontThemeTemplates.themeId, data.themeId),
+        ),
+      )
+      .limit(1);
+    const sections = revision?.document.sections ?? [];
+    return sections.find(({ id }) => id === data.sectionId)?.props ?? null;
+  },
+
   async isRevisionReferenced(revisionId: string): Promise<boolean> {
     const db = await getDb();
     const [reference] = await db

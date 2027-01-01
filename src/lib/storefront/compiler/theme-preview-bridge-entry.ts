@@ -801,6 +801,8 @@ function beginSourceText(requestId) {
 
 // A text being typed in the Content panel, shown where the page says it.
 const sourceTextDraft = createSourceTextDraft(() => drawOverlays());
+/** The elements of the contents last reported, by their ids. */
+const contentPlaces = new Map<string, Element>();
 
 const toOverlayItem = (item) =>
   item
@@ -1672,7 +1674,7 @@ function sendSelectionReport(item) {
         ? {
             renderPath: elementRenderPath(item.element),
             ownText: elementOwnText(item.element),
-            contents: elementContents(item.element),
+            contents: elementContents(item.element, contentPlaces),
           }
         : {}),
       isSection: item.element === item.section,
@@ -3317,6 +3319,10 @@ if (channel) {
         selectedItem?.element ?? null,
         message.text,
         message.value,
+        (message.places ?? []).flatMap((id) => {
+          const element = contentPlaces.get(id);
+          return element?.isConnected ? [element] : [];
+        }),
       );
       return;
     }

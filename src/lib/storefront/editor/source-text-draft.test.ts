@@ -43,6 +43,38 @@ describe("createSourceTextDraft", () => {
     expect(document.body.textContent).not.toContain("Start");
   });
 
+  it("changes every place that shows the same text of the source", () => {
+    const draft = createSourceTextDraft(() => {});
+    const [one, other] = document.querySelectorAll("p");
+    draft.show(document.body, "Play", "Start", [one!, other!]);
+    expect([one!.textContent, other!.textContent]).toEqual(["Start", "Start"]);
+    expect(
+      draft.owns({
+        type: "characterData",
+        target: other!.firstChild!,
+      } as unknown as MutationRecord),
+    ).toBe(true);
+    draft.show(document.body, "Play", null, [one!, other!]);
+    expect([one!.textContent, other!.textContent]).toEqual(["Play", "Play"]);
+  });
+
+  it("changes only the place meant when another says the same words", () => {
+    const [one, other] = document.querySelectorAll("p");
+    createSourceTextDraft(() => {}).show(document.body, "Play", "Start", [
+      other!,
+    ]);
+    expect([one!.textContent, other!.textContent]).toEqual(["Play", "Start"]);
+  });
+
+  it("fills the one meant of several emptied texts", () => {
+    const line = "data-storefront-editor-empty-text-line";
+    const [one, other] = document.querySelectorAll("p");
+    one!.textContent = other!.textContent = "";
+    createSourceTextDraft(() => {}).show(document.body, "", "Again", [other!]);
+    expect(one!.hasAttribute(line)).toBe(false);
+    expect(other!.getAttribute(line)).toBe("Again");
+  });
+
   it("leaves a text rendered since alone", () => {
     const draft = createSourceTextDraft(() => {});
     draft.show(element("h1"), "Choose a level", "Pick");

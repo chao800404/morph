@@ -134,11 +134,13 @@ import {
   InspectorCodeDefaultContext,
   InspectorField,
   InspectorLinkField,
+  UsePublishedButton,
   inspectorContentCardClassName,
   inspectorFieldControlGroupClassName,
   inspectorFieldHintClassName,
   inspectorFieldLabelClassName,
   type InternalLinkPage,
+  type PublishedFieldValue,
 } from "./content-fields/content-field-controls";
 import { RxPadding } from "react-icons/rx";
 import { InspectorColorField } from "./style-inspector/inspector-color-field";
@@ -380,6 +382,8 @@ type EditorStyleInspectorProps = {
     sectionId: string,
   ) => Promise<{ success: boolean; message?: string }>;
   /** Removes this page's value for fields, so the code default renders. */
+  /** The section's values as the live site has them; null when unknown. */
+  publishedProps?: Readonly<Record<string, unknown>> | null;
   onResetContentFields?: (
     sectionId: string,
     fieldKeys: string[],
@@ -1005,6 +1009,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   onPromoteText,
   onCreatePageCopy,
   onResetContentFields,
+  publishedProps = null,
   selection,
   editableNodes,
   activeComputedStyleRevision = 0,
@@ -2140,6 +2145,32 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           );
         },
       );
+    };
+  };
+  /** What the live site says for a field this page says otherwise now. */
+  const publishedValueFor = (
+    fieldKey: string,
+  ): PublishedFieldValue | undefined => {
+    if (
+      !publishedProps ||
+      disabled ||
+      contentStore !== "document" ||
+      !Object.prototype.hasOwnProperty.call(publishedProps, fieldKey) ||
+      nestedFieldPath(fieldKey)?.includes(".")
+    ) {
+      return undefined;
+    }
+    const value = publishedProps[fieldKey];
+    if (JSON.stringify(value) === JSON.stringify(props[fieldKey])) {
+      return undefined;
+    }
+    return {
+      ...(typeof value === "string" ? { value } : {}),
+      onClick: () => {
+        handleFieldChange(fieldKey, value);
+        // The inputs hold their own value; they start again with this one.
+        setResetEpoch((epoch) => epoch + 1);
+      },
     };
   };
   const hasDirectContentField = DIRECT_CONTENT_FIELD_KEYS.some(
@@ -4479,6 +4510,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             label={label}
                             isFocused={activeFieldKey === fieldKey}
                             onReset={resetHandlerFor(fieldKey)}
+                            published={publishedValueFor(fieldKey)}
                           >
                             {definition.type === "textarea" ? (
                               <Textarea
@@ -4585,6 +4617,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           )}
                           isFocused={activeFieldKey === "eyebrow"}
                           onReset={resetHandlerFor("eyebrow")}
+                          published={publishedValueFor("eyebrow")}
                         >
                           <Input
                             key={contentFieldInputKey("eyebrow")}
@@ -4626,6 +4659,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           label={declaredContentFieldLabel("label", "Label")}
                           isFocused={activeFieldKey === "label"}
                           onReset={resetHandlerFor("label")}
+                          published={publishedValueFor("label")}
                         >
                           <Input
                             key={contentFieldInputKey("label")}
@@ -4668,6 +4702,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           )}
                           isFocused={activeFieldKey === "heading"}
                           onReset={resetHandlerFor("heading")}
+                          published={publishedValueFor("heading")}
                         >
                           <Textarea
                             key={contentFieldInputKey("heading")}
@@ -4711,6 +4746,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           )}
                           isFocused={activeFieldKey === "description"}
                           onReset={resetHandlerFor("description")}
+                          published={publishedValueFor("description")}
                         >
                           <Textarea
                             key={contentFieldInputKey("description")}
@@ -4754,6 +4790,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           label={declaredContentFieldLabel("body", "Body text")}
                           isFocused={activeFieldKey === "body"}
                           onReset={resetHandlerFor("body")}
+                          published={publishedValueFor("body")}
                         >
                           <Textarea
                             key={contentFieldInputKey("body")}
@@ -4793,6 +4830,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                       ("actionLabel" in props ||
                         descendantFieldKeys.has("actionLabel")) &&
                       (hasLegacyActionHrefField ? (
+                        <>
                         <InspectorLinkField
                           key={`${contentFieldInputKey("actionLabel")}:${contentFieldInputKey("actionHref")}`}
                           label="Action Button"
@@ -4922,6 +4960,19 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             ) : undefined
                           }
                         />
+                          {(["actionLabel", "actionHref"] as const).map(
+                            (fieldKey) =>
+                              publishedValueFor(fieldKey) ? (
+                                <UsePublishedButton
+                                  key={fieldKey}
+                                  label={
+                                    fieldKey === "actionHref" ? "Link" : "Label"
+                                  }
+                                  {...publishedValueFor(fieldKey)!}
+                                />
+                              ) : null,
+                          )}
+                        </>
                       ) : (
                         <InspectorField
                           label={declaredContentFieldLabel(
@@ -4930,6 +4981,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           )}
                           isFocused={activeFieldKey === "actionLabel"}
                           onReset={resetHandlerFor("actionLabel")}
+                          published={publishedValueFor("actionLabel")}
                         >
                           {actionLabelInput}
                         </InspectorField>
@@ -5009,6 +5061,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                         }
                       };
                       return (
+                        <>
                         <EditorMediaField
                           key={contentFieldInputKey(imageFieldKey)}
                           label={declaredContentFieldLabel(
@@ -5055,6 +5108,13 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             if (value !== undefined) commitImage(value);
                           }}
                         />
+                          {publishedValueFor(imageFieldKey) ? (
+                            <UsePublishedButton
+                              label="Media Image"
+                              {...publishedValueFor(imageFieldKey)!}
+                            />
+                          ) : null}
+                        </>
                       );
                     })(),
                   },

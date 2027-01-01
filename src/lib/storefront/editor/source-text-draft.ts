@@ -12,11 +12,17 @@ import {
  */
 export type SourceTextDraft = Readonly<{
   /**
-   * Shows `value` where the page says `text`, in or nearest around the
-   * selected element; null puts the page's own text back. Said in several
-   * places there, it is not known which one is meant and none is changed.
+   * Shows `value` where the page says `text`; null puts the page's own text
+   * back. `places` are the elements that show this very text of the source,
+   * all of them changed. Without them it is looked for in or nearest around
+   * the selected element, and none is changed where it stands several times.
    */
-  show(selected: Element | null, text: string, value: string | null): void;
+  show(
+    selected: Element | null,
+    text: string,
+    value: string | null,
+    places?: readonly Element[],
+  ): void;
   /**
    * Gives an emptied element the height of a line, so it can still be seen
    * and clicked; one that says something again loses it.
@@ -29,8 +35,18 @@ export type SourceTextDraft = Readonly<{
 const collapsed = (text: string) => text.replace(/\s+/g, " ").trim();
 
 export function createSourceTextDraft(onShown: () => void): SourceTextDraft {
-  let draft: { text: string; node: Text; own: string; shown: string } | null =
-    null;
+  type Shown = { node: Text; own: string; shown: string };
+  let draft: { text: string; nodes: readonly Shown[] } | null = null;
+
+  /** The one piece of each place's own text that says it. */
+  const nodesAt = (places: readonly Element[], text: string): Text[] =>
+    places.flatMap((place) => {
+      const found = Array.from(place.childNodes)
+        .filter((node) => node.nodeType === 3)
+        .map((node) => node as unknown as Text)
+        .filter((node) => collapsed(node.data) === text);
+      return found.length === 1 ? found : [];
+    });
 
   const nodeSaying = (selected: Element, text: string): Text | null => {
     for (
@@ -77,48 +93,58 @@ export function createSourceTextDraft(onShown: () => void): SourceTextDraft {
 
   return {
     hold,
-    show(selected, text, value) {
+    show(selected, text, value, places = []) {
       const wanted = collapsed(text);
       if (!wanted) {
         draft = null;
+        const known = places.filter(isEmptyTextElement);
         const empty = selected && emptyIn(selected);
-        if (empty) hold(empty, value?.trim() ?? "");
+        for (const one of known.length > 0 ? known : empty ? [empty] : []) {
+          hold(one, value?.trim() ?? "");
+        }
         onShown();
         return;
       }
       // A render since has the last word on what the page says.
       const current =
-        draft?.text === wanted &&
-        draft.node.isConnected &&
-        draft.node.data === draft.shown
-          ? draft
-          : null;
+        draft?.text === wanted
+          ? draft.nodes.filter(
+              ({ node, shown }) => node.isConnected && node.data === shown,
+            )
+          : [];
       if (value === null) {
-        if (current) current.node.data = current.own;
+        for (const { node, own } of current) node.data = own;
         hold(null);
         draft = null;
         onShown();
         return;
       }
-      if (!current) {
-        const node = selected && wanted ? nodeSaying(selected, wanted) : null;
-        draft = node && {
-          text: wanted,
-          node,
-          own: node.data,
-          shown: node.data,
-        };
+      let nodes = current;
+      if (nodes.length === 0) {
+        let found = nodesAt(places, wanted);
+        if (found.length === 0) {
+          const node = selected && nodeSaying(selected, wanted);
+          found = node ? [node] : [];
+        }
+        nodes = found.map((node) => ({ node, own: node.data, shown: node.data }));
       }
+      draft = nodes.length > 0 ? { text: wanted, nodes } : null;
       if (!draft) return;
-      const { own, node } = draft;
-      draft.shown = own.replace(own.trim(), () => value.trim());
-      node.data = draft.shown;
-      hold(value.trim() ? null : node.parentElement);
+      for (const entry of nodes) {
+        const { own, node } = entry;
+        entry.shown = own.replace(own.trim(), () => value.trim());
+        node.data = entry.shown;
+        hold(value.trim() ? null : node.parentElement);
+      }
       onShown();
     },
     owns: (mutation) =>
       mutation.type === "characterData" &&
-      mutation.target === draft?.node &&
-      draft.node.data === draft.shown,
+      Boolean(
+        draft?.nodes.some(
+          ({ node, shown }) =>
+            mutation.target === node && node.data === shown,
+        ),
+      ),
   };
 }

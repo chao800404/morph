@@ -126,6 +126,8 @@ export type AstroElementEdit =
   /** All of `rich`, in the form `isInlineRichTextValue` accepts. */
   | Readonly<{ type: "content"; value: string }>
   | Readonly<{ type: "remove" }>
+  /** A copy of it, right after it. */
+  | Readonly<{ type: "duplicate" }>
   | Readonly<{ type: "move"; direction: "up" | "down" }>;
 
 export type AstroElementEditResult =
@@ -861,6 +863,71 @@ function editText(
   };
 }
 
+/** Attributes that name an element, and those that say such a name. */
+const NAMING = /^(?:id|key|transition:name|transition:persist)$/;
+const REFERRING =
+  /^(?:for|htmlFor|form|list|href|aria-(?:labelledby|describedby|controls|owns|details|activedescendant))$/;
+
+/**
+ * An element's source for a second one beside it, its ids new ones. Null when
+ * it is not known that no id would be there twice: one that code says, or
+ * that a spread may hold.
+ */
+export function copyOfElement(
+  source: string,
+  elements: readonly AstroElement[],
+  element: AstroElement,
+): string | null {
+  if (!element.removable) return null;
+  const inside = elements.filter(
+    ({ start, end }) => start >= element.start && end <= element.end,
+  );
+  if (inside.some(({ tag }) => tag === "script")) return null;
+  type Said = Readonly<{ name: string; start: number; value: string }>;
+  const said: Said[] = [];
+  for (const { nameEnd, openingEnd } of inside) {
+    const opening = source.slice(nameEnd, openingEnd);
+    if (/\{\s*\.\.\.|\s(?:id|transition:name|transition:persist)\s*=\s*[{`]|\{\s*id\s*\}/.test(opening)) {
+      return null;
+    }
+    for (const match of opening.matchAll(
+      /(\s)([\w:-]+)=(["'])([^"']*)\3/g,
+    )) {
+      said.push({
+        name: match[2]!,
+        start: nameEnd + match.index + match[1]!.length + match[2]!.length + 2,
+        value: match[4]!,
+      });
+    }
+  }
+  const renamed = new Map<string, string>();
+  for (const { name, value } of said) {
+    if (!NAMING.test(name) || !value || renamed.has(value)) continue;
+    let count = 2;
+    while (source.includes(`${value}-${count}`)) count += 1;
+    renamed.set(value, `${value}-${count}`);
+  }
+  let copy = source.slice(element.start, element.end);
+  for (const { name, start, value } of said.reverse()) {
+    const next = NAMING.test(name)
+      ? renamed.get(value)
+      : name === "href"
+        ? value.startsWith("#") && renamed.has(value.slice(1))
+          ? `#${renamed.get(value.slice(1))}`
+          : undefined
+        : REFERRING.test(name)
+          ? value
+              .split(" ")
+              .map((id) => renamed.get(id) ?? id)
+              .join(" ")
+          : undefined;
+    if (next === undefined) continue;
+    const at = start - element.start;
+    copy = copy.slice(0, at) + next + copy.slice(at + value.length);
+  }
+  return copy;
+}
+
 /**
  * Changes one element of `source`, which `elements` is the view of. The
  * caller holds the two together; a key the view does not have is refused.
@@ -925,6 +992,22 @@ export function editAstroElement(
       }),
       elements: null,
       key: null,
+    };
+  }
+  if (edit.type === "duplicate") {
+    const copy = copyOfElement(source, elements, element);
+    if (copy === null) return { ok: false, reason: "not-editable" };
+    const lineStart = source.lastIndexOf("\n", element.start - 1) + 1;
+    const indent = source.slice(lineStart, element.start);
+    return {
+      ok: true,
+      source: replaced(source, {
+        start: element.end,
+        end: element.end,
+        text: (indent.trim() === "" ? `\n${indent}` : "") + copy,
+      }),
+      elements: null,
+      key: element.key,
     };
   }
   const other = edit.direction === "up" ? element.before : element.after;

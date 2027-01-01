@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 import {
+  copyOfElement,
   editAstroElement,
   findAstroElement,
   type AstroElementEdit,
@@ -18,6 +19,7 @@ import {
 } from "./use-component-field-editing";
 import { useComputedTextEditing } from "./use-computed-text-editing";
 import { useSelectionContents } from "./use-selection-contents";
+import { itemOrigins, useSourceItems } from "./use-source-items";
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
@@ -159,6 +161,8 @@ export function useComponentElementEditing(input: {
         label: `${
           edit.type === "remove"
             ? "Delete"
+            : edit.type === "duplicate"
+            ? "Duplicate"
             : edit.type === "move"
               ? "Move"
               : edit.type === "text" || edit.type === "content"
@@ -186,9 +190,43 @@ export function useComponentElementEditing(input: {
     onOpenInCode: input.onOpenInCode,
   });
 
+  const element = useMemo(
+    () => findAstroElement(elements ?? [], key) ?? null,
+    [elements, key],
+  );
+  const origins = useMemo(
+    () => itemOrigins(element, path, computed, contents),
+    [computed, contents, element, path],
+  );
+  const elementsOf = useCallback(
+    (from: string) => {
+      if (from === path) return elements;
+      const text = sources.get(from);
+      return text === undefined ? null : readComponentElements(text);
+    },
+    [elements, path, sources],
+  );
+  // The frame draws the page from the new source and says where the selected
+  // element stands in it.
+  const items = useSourceItems({
+    path,
+    key,
+    origins,
+    files,
+    elementsOf,
+    readSource,
+    commit: input.commit,
+  });
+  const canDuplicate = useMemo(
+    () =>
+      element !== null &&
+      source !== undefined &&
+      copyOfElement(source, elements ?? [], element) !== null,
+    [element, elements, source],
+  );
+
   return useMemo(() => {
     if (!path || !key || !selection) return null;
-    const element = findAstroElement(elements ?? [], key) ?? null;
     return {
       resetKey: `${path}:${key}`,
       filePath: path,
@@ -205,13 +243,18 @@ export function useComponentElementEditing(input: {
       onOpenComputed,
       components,
       contents,
+      items,
+      canDuplicate,
       onOpenInCode,
     };
   }, [
+    canDuplicate,
     components,
     computed,
     contents,
+    element,
     elements,
+    items,
     key,
     onEdit,
     onEditComputed,

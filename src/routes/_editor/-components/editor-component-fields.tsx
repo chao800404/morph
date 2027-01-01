@@ -3,16 +3,18 @@ import {
   ArrowUp,
   ChevronRight,
   Code2,
+  Copy,
   Plus,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ComponentField } from "@/lib/storefront/ast/component-fields";
+import { isOriginText } from "@/lib/storefront/ast/text-origin";
 import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
 import { ContentFieldControl } from "./content-fields/content-field-control";
 import {
@@ -20,6 +22,8 @@ import {
   inspectorFieldHintClassName,
   type InternalLinkPage,
 } from "./content-fields/content-field-controls";
+import { UsePublishedValue } from "./editor-published-value";
+import { SortableRows } from "./sortable-rows";
 import {
   SourceLinkField,
   SourceMediaField,
@@ -33,7 +37,10 @@ import type {
   ComponentFieldEdit,
   EditorComponentFieldsValue,
 } from "./use-component-field-editing";
-import { useSourceTextField } from "./use-source-text-drafts";
+import {
+  SourceTextPlacesContext,
+  useSourceTextField,
+} from "./use-source-text-drafts";
 
 const fileOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
@@ -282,9 +289,35 @@ function Field({
         <SourceText
           label={field.label}
           value={field.text.origin!.value}
+          origin={field.text.origin!}
           onCommit={(next) => onEdit(field.id, { type: "value", value: next })}
         />
       )}
+      {"text" in field && field.text.origin ? (
+        <UsePublishedValue
+          path={field.text.origin.path}
+          start={field.text.origin.start}
+          end={field.text.origin.end}
+          label={field.label}
+          holds={(written) => isOriginText(written, field.text.origin!)}
+        />
+      ) : field.kind === "picture" ? (
+        <UsePublishedValue
+          path={field.picture.path}
+          start={field.picture.start}
+          end={field.picture.end}
+          label={field.label}
+          holds={(written) => written.slice(1, -1) === field.picture.specifier}
+        />
+      ) : "literal" in field ? (
+        <UsePublishedValue
+          path={field.literal.path}
+          start={field.literal.start}
+          end={field.literal.end}
+          label={field.label}
+          holds={(written) => written === field.literal.value}
+        />
+      ) : null}
       <div className="flex items-center justify-between gap-2">
         <p
           className="min-w-0 truncate text-xs text-muted-foreground"
@@ -350,9 +383,16 @@ function SourceListField({
         data-component-list={field.id}
         className="flex flex-col gap-2"
       >
-        {rows.map((row, index) => (
+        <SortableRows
+          label={label}
+          count={rows.length}
+          className="space-y-2"
+          disabled={!movable || list.rows.length !== rows.length}
+          onMove={(index, to) => onEdit({ type: "move", index, to })}
+          renderRow={(index, handle) => {
+            const row = rows[index]!;
+            return (
           <details
-            key={row.id}
             open={holds(row, value.origins) || undefined}
             className="rounded-md border p-2"
           >
@@ -360,6 +400,7 @@ function SourceListField({
               <span
                 className={`${inspectorFieldHintClassName} flex min-w-0 items-center gap-2`}
               >
+                <span onClick={(event) => event.preventDefault()}>{handle}</span>
                 {pictureIn(row) ? (
                   <img
                     src={pictureIn(row)!}
@@ -386,6 +427,10 @@ function SourceListField({
                   index === (list?.rows.length ?? 0) - 1,
                   { type: "move", index, to: index + 1 },
                 )}
+                {action("Duplicate", <Copy />, false, {
+                  type: "duplicate",
+                  index,
+                })}
                 {action("Remove", <Trash2 />, rows.length === 1, {
                   type: "remove",
                   index,
@@ -394,7 +439,9 @@ function SourceListField({
             </summary>
             <div className="mt-2 space-y-3">{renderRow(row)}</div>
           </details>
-        ))}
+            );
+          }}
+        />
         {movable ? (
           <Button
             type="button"
@@ -479,13 +526,19 @@ function PictureSelect({
 function SourceText({
   label,
   value,
+  origin,
   onCommit,
 }: {
   label: string;
   value: string;
+  origin: Readonly<{ path: string; start: number }>;
   onCommit: (value: string) => void;
 }) {
-  const field = useSourceTextField({ value, onCommit });
+  const field = useSourceTextField({
+    value,
+    onCommit,
+    places: useContext(SourceTextPlacesContext)(origin),
+  });
   // Kept while it is edited: a smaller field would move the ones below it.
   const [multiline] = useState(value.length > 40);
   const shared = {

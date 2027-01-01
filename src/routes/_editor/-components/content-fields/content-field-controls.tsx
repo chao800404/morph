@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select, SelectValue } from "@/components/ui/select";
@@ -8,7 +9,7 @@ import {
   type ThemeLinkValue,
 } from "@/lib/storefront/theme-link";
 import { cn } from "@/lib/utils";
-import { Link } from "lucide-react";
+import { History, Link } from "lucide-react";
 import { createContext, useContext, useId, useState } from "react";
 import { InspectorSegmentedSwitch } from "../style-inspector/inspector-segmented-switch";
 import {
@@ -519,10 +520,13 @@ export function InspectorField({
   label,
   isFocused = false,
   onReset,
+  published,
   children,
 }: {
   label: string;
   isFocused?: boolean;
+  /** Offered when the live site says something else for it. */
+  published?: PublishedFieldValue;
   /** Offered when this page stores a value the component has a default for. */
   onReset?: () => void;
   children: React.ReactNode;
@@ -577,6 +581,46 @@ export function InspectorField({
         labelElement
       )}
       <div className="w-full min-w-0">{children}</div>
+      {published ? <UsePublishedButton label={label} {...published} /> : null}
+    </div>
+  );
+}
+
+export type PublishedFieldValue = Readonly<{
+  value?: string;
+  onClick: () => void;
+}>;
+
+/** The one control for it, wherever the value is stored. */
+export function UsePublishedButton({
+  label,
+  value,
+  onClick,
+}: {
+  label: string;
+  /** What it goes back to. */
+  value?: string;
+  onClick: () => void;
+}) {
+  const said = value?.replace(/^(["'`])([\s\S]*)\1$/, "$2").trim();
+  return (
+    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <span className="min-w-0 truncate" title={said}>
+        {said === undefined
+          ? "Changed since publishing"
+          : `Published: ${said || "empty"}`}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={`Use published ${label}`}
+        title={`Use the published ${label.toLowerCase()}`}
+        onClick={onClick}
+        className="size-6 shrink-0"
+      >
+        <History />
+      </Button>
     </div>
   );
 }

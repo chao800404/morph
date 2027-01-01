@@ -105,6 +105,8 @@ export type ComputedText = Readonly<{
   column: number;
   expression: string;
   origin: (PlacedLiteral & Readonly<{ line: number }>) | null;
+  /** Without an origin: the several places that say this very text. */
+  candidates?: readonly PlacedLiteral[];
 }>;
 
 export type PlacedLiteral = TextLiteral &
@@ -1606,6 +1608,10 @@ export function withTextExpressions(
 
 const plain = (text: string) => text.replace(/[ \t\r\n\f]+/g, " ").trim();
 
+/** Whether what is written at a literal's place is still that literal. */
+export const isOriginText = (written: string, origin: PlacedLiteral) =>
+  holdsTextLiteral(written, { ...origin, start: 0, end: written.length });
+
 export const lineAt = (source: string, offset: number) =>
   source.slice(0, offset).split("\n").length;
 
@@ -1644,11 +1650,26 @@ function shownLiteral<Literal extends PlacedLiteral>(
   return held.length === 1 ? held[0]! : null;
 }
 
+/** The places that all say the text, when it cannot be told which is shown. */
+function sameLiterals(
+  literals: readonly PlacedLiteral[] | null,
+  shown: string | null,
+): readonly PlacedLiteral[] {
+  if (!literals || !shown || !plain(shown)) return [];
+  const same = new Map(
+    literals
+      .filter(({ value }) => plain(value) === plain(shown))
+      .map((literal) => [`${literal.path}:${literal.start}`, literal]),
+  );
+  return same.size > 1 ? [...same.values()] : [];
+}
+
 const described = (
   source: string,
   expression: Readonly<{ start: number; end: number }>,
   origin: PlacedLiteral | null,
   read: (path: string) => string | undefined,
+  candidates: readonly PlacedLiteral[] = [],
 ): ComputedText => {
   const lineStart = source.lastIndexOf("\n", expression.start - 1) + 1;
   return {
@@ -1662,6 +1683,7 @@ const described = (
       ...origin,
       line: lineAt(read(origin.path) ?? "", origin.start),
     },
+    ...(!origin && candidates.length > 0 ? { candidates } : {}),
   };
 };
 
@@ -1689,17 +1711,18 @@ export function componentComputedTexts(input: {
   if (!module || !element) return [];
   const texts = textExpressions(element as unknown as { children: unknown });
   const found = [
-    ...texts.map((expression) =>
-      described(
+    ...texts.map((expression) => {
+      const literals = resolver.literals(
+        resolver.evaluate(expression, module, renderPath),
+      );
+      return described(
         module.source,
         expression,
-        shownLiteral(
-          resolver.literals(resolver.evaluate(expression, module, renderPath)),
-          shown,
-        ),
+        shownLiteral(literals, shown),
         read,
-      ),
-    ),
+        sameLiterals(literals, shown),
+      );
+    }),
     ...givenTexts(element)
       .map((attribute) =>
         described(
@@ -1739,7 +1762,15 @@ export function astroComputedTexts(input: {
     const origin = shownLiteral(literals, shown, resolver.partial);
     return expression.given && !isShownProp(origin, shown)
       ? []
-      : [described(source, expression, origin, read)];
+      : [
+          described(
+            source,
+            expression,
+            origin,
+            read,
+            resolver.partial ? [] : sameLiterals(literals, shown),
+          ),
+        ];
   });
   return shown === "" ? found.filter(({ origin }) => origin) : found;
 }

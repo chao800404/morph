@@ -424,6 +424,8 @@ export type EditorToPreviewMessage =
       type: "morph:storefront-preview-draft-source-text";
       text: string;
       value: string | null;
+      /** Which of the selection's contents say it (`contentId`), if known. */
+      places?: readonly string[];
     }
   | {
       type: "morph:storefront-preview-request-selection-style";
@@ -1721,8 +1723,17 @@ export function parseEditorToPreviewMessage(
         : null;
     case "morph:storefront-preview-draft-source-text":
       return isBoundedString(value.text, 10_000) &&
-        (value.value === null || isBoundedString(value.value, 10_000))
-        ? { type: value.type, text: value.text, value: value.value }
+        (value.value === null || isBoundedString(value.value, 10_000)) &&
+        (value.places === undefined ||
+          (Array.isArray(value.places) &&
+            value.places.length <= 200 &&
+            value.places.every((place) => isBoundedString(place, 1_000))))
+        ? {
+            type: value.type,
+            text: value.text,
+            value: value.value,
+            ...(value.places ? { places: value.places as string[] } : {}),
+          }
         : null;
     case "morph:storefront-preview-request-selection-style":
       return value.styleRevision === undefined ||
