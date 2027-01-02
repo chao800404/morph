@@ -2063,6 +2063,8 @@ export function VisualEditorShell({
     height: number;
   } | null>(null);
   const [previewStructure, setPreviewStructure] = useState<{
+    layerView?:readonly PreviewEditableNode[];
+    unavailable?:boolean;
     key: string;
     routePath: string;
     nodes: readonly PreviewEditableNode[];
@@ -18572,11 +18574,13 @@ export function VisualEditorShell({
           key: previewKey,
           routePath: search.routePath ?? "/",
           nodes: message.nodes,
+          layerView: message.layerView,
+          unavailable: message.unavailable,
         };
         // Reports repeat on every DOM commit; most say nothing new, and one
         // that does not must not render the editor again.
         setPreviewStructure((current) =>
-          keepSamePreviewStructure(current, reported),
+          reported.layerView || current?.layerView || current?.unavailable!==reported.unavailable ? reported : keepSamePreviewStructure(current, reported),
         );
         {
           const traceScope = presentationTraceScopeFields(
@@ -19559,6 +19563,12 @@ export function VisualEditorShell({
       row: EditableNodeSelectRow,
     ) => {
       reportAuthenticatedUserActivity();
+      if (target.sectionId === "source:astro-tree") {
+        setIsSelectionMode(true);
+        postSelectionMessage({type:"morph:storefront-preview-set-selection-mode",enabled:true});
+        postSelectionMessage({type:"morph:storefront-preview-set-section",sectionId:target.sectionId,restoreTarget:target});
+        return;
+      }
       const previewNodes =
         previewStructure?.key === previewKey ? previewStructure.nodes : [];
       const selectedNode =
@@ -19591,7 +19601,10 @@ export function VisualEditorShell({
       setIsSelectionMode(true);
       // Only a selection made here brings the canvas to it. Clicking something
       // on the canvas means the author is already looking at it.
-      previewSelection.askForSelection({ target, reveal: true });
+      const layerRevision=previewStructure?.key===previewKey
+        ? (previewStructure.layerView??previewStructure.nodes).find(n=>n.target===target)?.branch?.revision
+        :undefined;
+      previewSelection.askForSelection({ target, reveal: true, ...(layerRevision?{layerRevision}:{}) });
     },
     [
       activeRouteSections,
@@ -19599,6 +19612,7 @@ export function VisualEditorShell({
       onSearchChange,
       previewKey,
       previewStructure,
+      postSelectionMessage,
       search.section,
     ],
   );
@@ -27690,9 +27704,13 @@ export function VisualEditorShell({
             sharedLayoutPaths={sharedLayoutPaths}
             detachableSectionIds={detachableSectionIds}
             sourceLayoutRoots={sourceLayoutRoots}
+            layersUnavailable={previewStructure?.key===previewKey && previewStructure.unavailable}
+            onBranch={(node,action)=>{
+              if(node.branch?.revision)postSelectionMessage({type:"morph:storefront-preview-layers",id:node.id,revision:node.branch.revision,action});
+            }}
             editableNodes={
               previewStructure?.key === previewKey
-                ? previewStructure.nodes
+                ? previewStructure.layerView ?? previewStructure.nodes
                 : undefined
             }
             activeSelection={editableSelection}

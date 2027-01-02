@@ -308,6 +308,8 @@ export type PreviewSelectionRestoreTarget = Readonly<{
 }>;
 
 export type PreviewEditableNode = Readonly<{
+  branch?:Readonly<{children:boolean;open:boolean;more?:number;next?:string;omitted?:number;trail?:readonly string[];revision?:string}>;
+  astroLayer?: Readonly<{ count: number; index: number; selected: boolean; limited?: boolean }>;
   id: string;
   parentId: string | null;
   sectionId: string;
@@ -329,6 +331,7 @@ export type PreviewEditableNode = Readonly<{
 }>;
 
 export type EditorToPreviewMessage =
+ | { type:"morph:storefront-preview-layers"; revision:string; id:string; action:"expand"|"collapse"|"more" }
   | {
       type: "morph:storefront-preview-sample-pin";
       previewDocument: string;
@@ -446,6 +449,7 @@ export type EditorToPreviewMessage =
     }
   | {
       type: "morph:storefront-preview-set-selection-mode";
+      layerRevision?:string;
       enabled: boolean;
       restoreTarget?: PreviewSelectionRestoreTarget;
       /** Monotonically increasing editor intent, used to reject stale replies. */
@@ -699,6 +703,7 @@ export type PreviewSelectionMessage = {
  *   `sourceDigest`, and does so only once the editor names the same token.
  */
 export const PREVIEW_CAPABILITIES = [
+  "layer-window-v1",
   "viewport-frame",
   "selection-field-section",
   "code-default-selection",
@@ -720,6 +725,7 @@ export type PreviewCapability = (typeof PREVIEW_CAPABILITIES)[number];
  * editor nor Core treats an identity as confirmed because of it.
  */
 export const EDITOR_CAPABILITIES = [
+  "layer-window-v1",
   "code-default-selection",
   "astro-identity-v2",
 ] as const;
@@ -920,6 +926,8 @@ export type PreviewToEditorMessage =
     }
   | {
       type: "morph:storefront-preview-structure";
+      layerView?: readonly PreviewEditableNode[];
+      unavailable?:boolean;
       nodes: readonly PreviewEditableNode[];
       /**
        * The route pattern the page was rendering when it reported, as its
@@ -1494,6 +1502,28 @@ function parsePreviewEditableNodes(
     ) {
       return null;
     }
+    const branch=item.branch;
+    if(branch!==undefined&&(!isRecord(branch)||typeof branch.children!=="boolean"||typeof branch.open!=="boolean"||
+    (branch.revision!==undefined&&!isBoundedString(branch.revision,100))||
+    (branch.next!==undefined&&!isBoundedString(branch.next,500))||
+    (branch.more!==undefined&&!isSafeRevision(branch.more))||
+    (branch.trail!==undefined&&(!Array.isArray(branch.trail)||branch.trail.length>1024||branch.trail.some(x=>!isBoundedString(x,200))))||
+    (branch.omitted!==undefined&&!isSafeRevision(branch.omitted)))) return null;
+    const layer = item.astroLayer;
+    if (
+      layer !== undefined &&
+      (!isRecord(layer) ||
+        item.sectionId !== "source:astro-tree" ||
+        typeof layer.count !== "number" ||
+        !Number.isSafeInteger(layer.count) ||
+        layer.count < 1 ||
+        typeof layer.index !== "number" ||
+        !Number.isSafeInteger(layer.index) ||
+        layer.index < 0 ||
+        layer.index >= layer.count ||
+        (layer.limited !== undefined && typeof layer.limited !== "boolean") || typeof layer.selected !== "boolean")
+    )
+      return null;
     const target = parsePreviewSelectionRestoreTarget(item.target);
     if (
       !target ||
@@ -1506,6 +1536,21 @@ function parsePreviewEditableNodes(
     ids.add(item.id);
     result.push({
       id: item.id,
+      ...(branch ? {branch:{
+        children:branch.children as boolean,open:branch.open as boolean,
+        revision:branch.revision as string|undefined,more:branch.more as number|undefined,
+        next:branch.next as string|undefined,omitted:branch.omitted as number|undefined,
+        trail:branch.trail as string[]|undefined,
+      }}:{}),
+      ...(layer
+        ? {
+            astroLayer: {
+              count: layer.count as number,
+              index: layer.index as number,
+              selected: layer.selected as boolean, ...(layer.limited === true ? { limited: true } : {}),
+            },
+          }
+        : {}),
       parentId: item.parentId,
       sectionId: item.sectionId,
       label: item.label,
@@ -1805,6 +1850,7 @@ export function parseEditorToPreviewMessage(
           }
         : null;
     case "morph:storefront-preview-set-selection-mode":
+      if(value.layerRevision!==undefined&&!isBoundedString(value.layerRevision,100))return null;
       if (
         typeof value.enabled !== "boolean" ||
         (value.selectionRevision !== undefined &&
@@ -1820,6 +1866,7 @@ export function parseEditorToPreviewMessage(
           type: value.type,
           enabled: value.enabled,
           ...(restoreTarget === undefined ? {} : { restoreTarget }),
+          ...(value.layerRevision!==undefined?{layerRevision:value.layerRevision}:{}),
           ...(value.selectionRevision === undefined
             ? {}
             : { selectionRevision: value.selectionRevision }),
@@ -1857,6 +1904,8 @@ export function parseEditorToPreviewMessage(
               : { followEpoch: value.followEpoch }),
           }
         : null;
+    case "morph:storefront-preview-layers":
+      return isBoundedString(value.revision,100) && isBoundedString(value.id,500) && (value.action==="expand"||value.action==="collapse"||value.action==="more") ? {type:value.type,revision:value.revision,id:value.id,action:value.action}:null;
     case "morph:storefront-preview-set-section":
       if (value.sectionId !== null && !isBoundedString(value.sectionId, 100)) {
         return null;
@@ -2253,6 +2302,8 @@ export function parsePreviewToEditorMessage(
     case "morph:storefront-preview-diagnostic":
       return parsePreviewDiagnostic(value);
     case "morph:storefront-preview-structure": {
+      const layerView=value.layerView===undefined?undefined:parsePreviewEditableNodes(value.layerView);
+      if(layerView===null)return null;
       const nodes = parsePreviewEditableNodes(value.nodes);
       if (!nodes) return null;
       if (
@@ -2272,6 +2323,8 @@ export function parsePreviewToEditorMessage(
       return {
         type: value.type,
         nodes,
+        ...(layerView?{layerView}:{}),
+        ...(value.unavailable===true?{unavailable:true}:{}),
         ...(value.routePath === undefined
           ? {}
           : { routePath: value.routePath }),

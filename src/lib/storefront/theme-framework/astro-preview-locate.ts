@@ -505,7 +505,7 @@ export function astroPreviewLocatePluginSource(
   // \`sourceId\` names, or null for a file the compiler cannot parse. \`hide\`
   // is the file's entry in the Hide plan, or null. \`uncovered\` is null for a
   // file the plan was made of, else every route path the plan lists.
-  function annotate(parse, source, relativePath, sourceId, hide, uncovered) {
+  async function annotate(parse, source, relativePath, sourceId, hide, uncovered, resolve) {
     const { ast, diagnostics } = parse(source);
     if ((diagnostics || []).some((diagnostic) => diagnostic.severity === "error" || diagnostic.severity === 1)) {
       return null;
@@ -530,6 +530,23 @@ export function astroPreviewLocatePluginSource(
       textTagNames((ast.frontmatter && ast.frontmatter.program && ast.frontmatter.program.body) || []),
     );
     const edits = [];
+    const local = new Set();
+    for (const statement of ast.frontmatter?.program?.body ?? []) {
+      if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
+      const specifier = statement.source.value;
+      // Ask the active Vite pipeline (including Astro's ts/jsconfig resolver).
+      // Resolution is only a label hint. Never change package use or Hide markers.
+      if (!/^(?:[./#]|[@~]\\/|src\\/)/.test(specifier)) {
+        if (!resolve || !statement.specifiers.some(s => packaged.has(s.local.name))) continue;
+        try {
+          const resolved = await resolve(specifier, sourceId, { skipSelf: true });
+          if (!resolved || resolved.external || !path.isAbsolute(resolved.id)) continue;
+          const parts = path.relative(workspaceRoot, resolved.id.split("?")[0]).split(path.sep);
+          if (parts[0] !== "src" || parts.includes("node_modules")) continue;
+        } catch { continue; }
+      }
+      for (const spec of statement.specifiers) if (spec.importKind !== "type") local.add(spec.local.name);
+    }
     const components = [];
     const uses = [];
     const visit = (node, inChildren, insideHead) => {
@@ -555,6 +572,11 @@ export function astroPreviewLocatePluginSource(
           while (owner.type === "JSXMemberExpression") owner = owner.object;
           if (packaged.has(owner.name) && !insideHead && !attributeNamed(node, "slot")) {
             uses.push({ start: node.start, end: node.end, inChildren });
+          }
+          if (local.has(owner.name) && !insideHead && !attributeNamed(node, "slot") && !relativePath.includes("--")) {
+            const label = components[components.length - 1].tag;
+            if (/^[a-zA-Z_$][a-zA-Z0-9_$.]*$/.test(label))
+              uses.push({ start: node.start, end: node.end, inChildren, label });
           }
         }
         if (
@@ -610,10 +632,11 @@ export function astroPreviewLocatePluginSource(
         const at = relativePath + ":" + line + ":" + column;
         const comment = (text) => "<" + ALIAS + " set:html={" + JSON.stringify("<!--" + text + "-->") + "} />";
         const nested = use.inChildren || ids.has(use.start + ":" + use.end);
-        const open = comment("morph:u " + at + " " + sourceHash + " " + sourceDigest);
-        const close = comment("/morph:u " + at);
-        edits.push({ at: use.start, end: use.start, order: 2, text: nested ? open : "<>" + open });
-        edits.push({ at: use.end, end: use.end, order: -1, text: nested ? close : close + "</>" });
+        const layer = "morph:c " + use.label + " " + at + " " + sourceHash + " " + NONCE;
+        const open = use.label ? comment(layer) : comment("morph:u " + at + " " + sourceHash + " " + sourceDigest);
+        const close = use.label ? comment("/" + layer) : comment("/morph:u " + at);
+        edits.push({ at: use.start, end: use.start, order: use.label ? 3 : 2, text: nested ? open : "<>" + open });
+        edits.push({ at: use.end, end: use.end, order: use.label ? -2 : -1, text: nested ? close : close + "</>" });
       }
     }
     const lines = ids.size > 0 || usePlace ? [ALIAS_IMPORT] : [];
@@ -755,7 +778,7 @@ export function astroPreviewLocatePluginSource(
         };
         // { code, map }: Vite starts the module's map chain with this map,
         // so Astro's compile map composes onto the author's file.
-        const annotated = annotate(compiler.parse, source, relativePath, id, hide, uncovered);
+        const annotated = await annotate(compiler.parse, source, relativePath, id, hide, uncovered, this?.resolve?.bind(this));
         if (annotated === null && (hide || uncovered)) {
           throw hideFailure(relativePath + " could not be parsed, so its Hide check cannot be added");
         }

@@ -60,7 +60,7 @@ function withoutInsertions(annotated: string): string {
     .replace(new RegExp(`^---\\n${aliasImport}---\\n`), "")
     .replace(new RegExp(aliasImport), "")
     .replace(
-      /(<>)?<MorphBoundary\$[0-9a-f]{16} set:html=\{"<!--\/?morph:s2 [^"]+-->"\} \/>(<\/>)?/g,
+      /(<>)?<MorphBoundary\$[0-9a-f]{16} set:html=\{"<!--\/?morph:(?:s2|c) [^"]+-->"\} \/>(<\/>)?/g,
       "",
     )
     .replace(
@@ -319,7 +319,7 @@ describe("the plugin on compiler-rs 0.5.1 (P1, P4, P6)", () => {
       '---\nimport Badge from "./Badge.astro";\n---\n<section data-morph-loc-s="forged"><Badge /><h1>t</h1></section>\n';
     const annotated = (await annotate(component, "src/components/Hero.astro"))!;
     expect(markerIds(annotated)).toEqual([]);
-    expect(annotated).not.toContain(ALIAS);
+    expect(annotated).toContain("<!--morph:c Badge ");
     expect(annotated).not.toContain("forged");
     const digests = [...annotated.matchAll(/data-morph-loc-s="([^"]*)"/g)].map(
       (match) => match[1],
@@ -591,7 +591,7 @@ describe("Q11: the Fragment preview distortion, before and after", () => {
       expect(
         calls.filter((call) => call === `${ALIAS} -> ${ALIAS}`),
         name,
-      ).toHaveLength(2 * expected);
+      ).toHaveLength(2 * expected + [...v2.code.matchAll(/<!--\/?morph:c /g)].length);
       expect(
         calls.filter((call) => call === "Fragment -> Fragment"),
         name,
@@ -906,9 +906,23 @@ describe("Q9: positions through the preview copy's source map", () => {
         entry.annotated === null
           ? null
           : entry.annotated.split(old).join('"astro/compiler-runtime"');
-      expect(result?.code ?? null, `${entry.group} ${entry.file}`).toBe(
-        expected,
+      // The frozen fixture predates the layer-only comment pair. Compare
+      // every other byte, including the original s2 and use markers.
+      let legacy = result?.code.replace(
+        /(<>)?<MorphBoundary\$[0-9a-f]{16} set:html=\{"<!--\/?morph:c [^"]+-->"\} \/>(<\/>)?/g,
+        "",
       );
+      if (
+        legacy &&
+        !expected?.includes(ALIAS) &&
+        result?.code.includes("<!--morph:c ")
+      ) {
+        legacy = legacy.replace(
+          /import \{ Fragment as MorphBoundary\$[0-9a-f]{16} \} from "astro\/compiler-runtime";\n/,
+          "",
+        );
+      }
+      expect(legacy ?? null, `${entry.group} ${entry.file}`).toBe(expected);
       if (!result) continue;
       // Each copy's map sends every author line's first character home.
       const lines = entry.source.split("\n");
@@ -949,3 +963,29 @@ describe("Q9: positions through the preview copy's source map", () => {
     ).not.toThrow();
   });
 });
+
+it("marks nested local calls without creating Hide boundaries or moving lines", async () => {
+  const source =
+    '---\nimport Card from "./Card.astro";\n---\n<section><Card /></section>';
+  const result = (await annotate(source, "src/components/List.astro"))!;
+  expect(result).toContain("<!--morph:c Card src/components/List.astro:4:");
+  expect(result).toContain("<!--/morph:c Card ");
+  expect(markerIds(result)).toEqual([]);
+});
+
+it("keeps layer comments out of head, named slots and dynamic tags",async()=>{
+ const source='---\nimport Part from "./Part.astro";\nimport * as UI from "./ui";\nconst Tag = Astro.props.tag;\n---\n<head><Part /></head><Part slot="x"/><Tag/><UI.Card/><Astro.self/><table><tbody><tr><td><Part /></td></tr></tbody></table><select><Part /></select><div set:html={Astro.props.html}/>';
+ const annotated=(await annotate(source,"src/components/Box.astro"))!;
+ expect([...annotated.matchAll(/<!--morph:c ([\w$.]+) /g)].map(m=>m[1])).toEqual(["UI.Card","Part","Part"]);
+ expect(compileAstroInNode(annotated).diagnostics).toEqual([]);
+});
+
+it("uses Vite resolution for project aliases while keeping package markers",async()=>{
+ const {previewLocatePlugin}=await import("../../test-utils/astro-compiler-node");
+ const source='---\nimport Hero from "@components/Hero.astro";\nimport Docs from "@astrojs/starlight";\n---\n<Hero/><Docs/>';
+ const plugin=previewLocatePlugin(source,NONCE,loadMagicStringForTests);
+ const out=await Object.assign(plugin,{resolve:async(s:string)=>({id:s.startsWith("@components/")?"/ws/src/components/Hero.astro":"/ws/node_modules/starlight/index.js"})}).load("/ws/src/pages/index.astro");
+ expect(out?.code).toContain("<!--morph:c Hero ");
+ expect(out?.code).not.toContain("<!--morph:c Docs ");
+ expect(markerIds(out!.code)).toEqual(markerIds((await annotate(source))!))
+})

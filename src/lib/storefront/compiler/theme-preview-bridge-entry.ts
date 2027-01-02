@@ -25,6 +25,7 @@ import {
  */
 export const THEME_PREVIEW_BRIDGE_CAPABILITIES = [
   "viewport-frame",
+  "layer-window-v1",
   "selection-field-section",
   "code-default-selection",
   "astro-identity-v2",
@@ -49,6 +50,10 @@ export function themePreviewBridgeEntrySource(): string {
   takeBootstrapNonce,
   astroBasisAckVerdict,
   previewBoundaryNonce,
+  restoreAstroCopy,
+  resolveAstroLayer,
+  clearAstroLayerChoice,
+  layerWindow,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
   onDisabledControlPress,
@@ -1402,6 +1407,11 @@ function drawnByPath(element) {
 
 /** Lists the item of a list that is selected, where another one was. */
 function listSelectedCopy(element) {
+  if (typeof windowEnabled!=="undefined" && windowEnabled){reportStructure();return;}
+  if (element?.dataset?.morphLoc && selectedItem?.sectionId?.startsWith("source:")) {
+    reportStructure();
+    return;
+  }
   for (let around = element; around; around = around.parentElement) {
     if (!unlistedCopies.has(around)) continue;
     reportStructure();
@@ -1409,12 +1419,45 @@ function listSelectedCopy(element) {
   }
 }
 
+let windowEnabled=false;
+let layerRevision="";
+let layerRows=[];
+let lastStartElements=new Map();
+const layerPages=new Map();
+// Only display preferences survive document navigation. No DOM or source
+// data, channel credentials, write IDs or selection authority is persisted.
+function layerState(){
+ const path=location.pathname;
+ if(!layerPages.has(path)){
+   const open=new Map();
+   const storageKey="morph-layer-view:"+path;
+   try{
+    const saved=sessionStorage.getItem(storageKey);
+    if(saved && saved.length<=64000){
+      for(const pair of JSON.parse(saved)){
+        if(Array.isArray(pair)&&typeof pair[0]==="string"&&pair[0].length<=500&&typeof pair[1]==="boolean")open.set(pair[0],pair[1]);
+      }
+    }
+   }catch{}
+   layerPages.set(path,{open,storageKey,focus:undefined});
+ }
+ return layerPages.get(path);
+}
 function reportStructure() {
   if (!channel) return;
   const epoch = syncFrameNavigationEpoch();
   const routePath = currentRoutePattern();
   if (typeof markComponentUses === "function") markComponentUses();
-  const nodes = collectPreviewEditableNodes(document, {
+  const paging=typeof layerWindow==="function" && windowEnabled;
+  let currentId;
+  const startElements=new Map();
+  let unavailable=false;
+  let nodes = collectPreviewEditableNodes(document, {
+    ...(paging ? {
+      layers:true,
+      onUnrepresentable(){unavailable=true;},
+      onLayer(id,element){startElements.set(id,element);if(element===selectedItem?.element)currentId=id;}
+    }:{}),
     routePath: appliedRoutePath,
     ...(typeof drawnByPath === "function"
       ? {
@@ -1424,11 +1467,33 @@ function reportStructure() {
         }
       : {}),
   });
+  let layerView;
+  if(paging && nodes.length){
+    const state=layerState();
+    const astro=!!nodes[0].astroLayer;
+    if(astro)layerRevision=nodes[0].target.nodeId;
+    else if(!layerRevision || startElements.size!==lastStartElements.size ||
+            nodes.some(n=>lastStartElements.get(n.id)!==startElements.get(n.id)))layerRevision=crypto.randomUUID();
+    lastStartElements=startElements;
+    const selected=astro?nodes.find(n=>n.astroLayer?.selected)?.id:currentId;
+    if(selected!==state.selected){state.selected=selected;state.focus=undefined;}
+    layerRows=layerWindow(nodes,state.open,selected,state.focus).map(n=>({...n,branch:{...n.branch,revision:layerRevision}}));
+    // Existing section metadata is also the editor's content/drag index.
+    // Never allow collapsing a UI row to change that index.
+    if(!astro && nodes.some(n=>!n.sectionId.startsWith("/"))){
+      layerView=layerRows;
+      nodes=nodes.slice(0,500);
+    }else nodes=layerRows;
+  }else if(paging){
+    layerRows=[];layerRevision="";lastStartElements.clear();
+  }
   pageStructureOwed = nodes.length === 0 && appliedRoutePath === null;
   postPreviewToEditorMessage(
     {
       type: "morph:storefront-preview-structure",
       nodes,
+      ...(layerView ? {layerView}:{}),
+      ...(unavailable?{unavailable:true}:{}),
       ...(routePath ? { routePath } : {}),
       frameNavigationEpoch: epoch,
     },
@@ -1882,8 +1947,9 @@ function restoreSelectedTarget(target) {
         ? selectedItem?.element?.isConnected &&
           selectedItem.element.dataset.morphLoc === target.sourceLocation
           ? selectedItem.element
-          : document.querySelector(
-              '[data-morph-loc="' + CSS.escape(target.sourceLocation) + '"]',
+          : restoreAstroCopy(
+              document.querySelectorAll('[data-morph-loc="' + CSS.escape(target.sourceLocation) + '"]'),
+              selectedItem?.element,
             )
         : null;
     selectedItem = located ? resolveSelectable(located) : null;
@@ -2835,6 +2901,7 @@ function reportReady() {
   if (!channel) return;
   // A capability belongs to the ready that carried it: a new document starts
   // without it until its editor names one again.
+  if(typeof windowEnabled!=="undefined")windowEnabled=false;
   editorSupportsCodeDefault = false;
   editorSupportsAstroIdentity = false;
   const servedInstance = servedInstanceReport();
@@ -3112,6 +3179,7 @@ if (channel) {
     }
     // The rest of the bar only names the selection.
     if (overlays?.owns(event.target)) return;
+    if(typeof clearAstroLayerChoice==="function")clearAstroLayerChoice();
     reportSelection(event.target);
   };
   window.addEventListener("click", takeClick, { capture: true });
@@ -3426,6 +3494,24 @@ if (channel) {
       );
       editorSupportsCodeDefault = accepted.includes("code-default-selection");
       editorSupportsAstroIdentity = accepted.includes("astro-identity-v2");
+      if(accepted.includes("layer-window-v1") && typeof layerWindow==="function" && !windowEnabled){
+        windowEnabled=true;
+        reportStructure();
+      }
+    }
+    if(message?.type==="morph:storefront-preview-layers"){
+      const row=layerRows.find(n=>n.id===message.id);
+      if(windowEnabled && row && message.revision===layerRevision){
+        const state=layerState();
+        if(message.action==="more")state.focus=row.branch.next;
+        else {
+          state.open.set(row.id,message.action==="expand");
+          state.focus=undefined;
+          try{sessionStorage.setItem(state.storageKey,JSON.stringify([...state.open].slice(-500)))}catch{}
+        }
+      }
+      reportStructure();
+      return;
     }
     if (message?.type === "morph:storefront-preview-finish-inline-text") {
       // The author chose, in the editor, what happens to the open edit. The
@@ -3575,6 +3661,10 @@ if (channel) {
       return;
     }
     if (message?.type === "morph:storefront-preview-set-selection-mode") {
+      if(message.layerRevision!==undefined && message.layerRevision!==layerRevision){
+        reportStructure();
+        return;
+      }
       // Taken forward, never back: the editor and this page each move the
       // count, and the higher of the two is the one both have seen.
       if (message.selectionRevision !== undefined) {
@@ -3621,6 +3711,15 @@ if (channel) {
           selectionRevision,
           message.selectionRevision,
         );
+      }
+      if (message.restoreTarget?.sectionId === "source:astro-tree") {
+        const [id, index] = (message.restoreTarget.nodeId || "").split(":");
+        const element = resolveAstroLayer(id, Number(index), selectionEnabled);
+        if (element?.isConnected && selectionEnabled) {
+          element.scrollIntoView({block:"center",inline:"nearest"});
+          reportSelection(element);
+        } else reportStructure();
+        return;
       }
       lastRestoreTarget = message.restoreTarget ?? null;
       selectedSectionId = message.sectionId;

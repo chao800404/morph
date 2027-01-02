@@ -160,7 +160,7 @@ export type AstroPreviewLocateResult = {
 };
 
 /** The plugin's `load` hook, created exactly as the integration creates it. */
-function previewLocatePlugin(
+export function previewLocatePlugin(
   source: string,
   nonce: string,
   loadMagicString: () => unknown,
