@@ -101,7 +101,7 @@ export function usePreviewSelection({
    * already looking at what they clicked.
    */
   const askForSelection = useCallback(
-    (args: { target: PreviewSelectionRestoreTarget; reveal: boolean }) => {
+    (args: { target: PreviewSelectionRestoreTarget; reveal: boolean; layerRevision?:string }) => {
       const revision = nextRevision();
       pendingRef.current = { target: args.target, revision };
       // Armed only when asked, and never cleared here: a section click requests
@@ -116,7 +116,8 @@ export function usePreviewSelection({
         args.target,
         revision,
       )) {
-        post(message);
+        post(args.layerRevision && message.type==="morph:storefront-preview-set-selection-mode"
+          ? {...message,layerRevision:args.layerRevision}:message);
       }
     },
     [nextRevision, post, previewKey],

@@ -70,7 +70,7 @@ export function AstroLayerTree({
           <div key={node.id}>
             {node.branch?.omitted && (
               <p role="status">
-                {node.branch.omitted} ancestor layers not shown
+                {node.branch.omitted} parent layers · {node.branch.trail?.join(" › ")}
               </p>
             )}
             <div

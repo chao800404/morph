@@ -61,3 +61,14 @@ it("negotiates layer requests and keeps old structure messages readable", () => 
     }),
   ).toBeTruthy();
 });
+it("only carries a bounded structure revision on a fresh Start click",()=>{
+ const click={type:"morph:storefront-preview-set-selection-mode",enabled:true,restoreTarget:{sectionId:"hero",nodeId:"title"},layerRevision:"rev1"};
+ expect(parseEditorToPreviewMessage(click)).toMatchObject(click);
+ expect(parseEditorToPreviewMessage({...click,layerRevision:"x".repeat(101)})).toBeNull()
+})
+it("preserves a page's full selected path even when more than 500 ancestors need a separate response",()=>{
+ const rows:PreviewEditableNode[]=Array.from({length:700},(_,i)=>({id:String(i),parentId:i?String(i-1):null,sectionId:"hero",label:"Item",kind:"custom",tagName:"p",target:{sectionId:"hero",nodeId:String(i)}}));
+ const page=layerWindow(rows,new Map(),"649");
+ expect(page.length).toBeLessThanOrEqual(500);
+ expect(page[0]?.branch?.trail?.length).toBe(150)
+})

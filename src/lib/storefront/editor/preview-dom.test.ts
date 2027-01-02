@@ -336,3 +336,12 @@ describe("a proven code default and an editor without the capability", () => {
     expect(selectionForEditor(field, true)).toBe(field);
   });
 });
+
+it("keeps legacy reports bounded but exposes Start row 650 to negotiated pagination",()=>{
+ const root=document.createElement("main");
+ root.innerHTML='<section data-storefront-section-id="hero">'+Array.from({length:700},(_,i)=>'<p data-morph-node="row'+i+'">Item</p>').join("")+'</section>';
+ expect(collectPreviewEditableNodes(root)).toHaveLength(500);
+ const rows=collectPreviewEditableNodes(root,{routePath:"/",layers:true,selected:root.querySelectorAll("p")[649]});
+ expect(rows).toHaveLength(700);
+ expect(rows[649]?.target.nodeId).toBe("row649");
+})

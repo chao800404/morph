@@ -308,7 +308,7 @@ export type PreviewSelectionRestoreTarget = Readonly<{
 }>;
 
 export type PreviewEditableNode = Readonly<{
-  branch?:Readonly<{children:boolean;open:boolean;more?:number;next?:string;omitted?:number;revision?:string}>;
+  branch?:Readonly<{children:boolean;open:boolean;more?:number;next?:string;omitted?:number;trail?:readonly string[];revision?:string}>;
   astroLayer?: Readonly<{ count: number; index: number; selected: boolean; limited?: boolean }>;
   id: string;
   parentId: string | null;
@@ -449,6 +449,7 @@ export type EditorToPreviewMessage =
     }
   | {
       type: "morph:storefront-preview-set-selection-mode";
+      layerRevision?:string;
       enabled: boolean;
       restoreTarget?: PreviewSelectionRestoreTarget;
       /** Monotonically increasing editor intent, used to reject stale replies. */
@@ -925,6 +926,8 @@ export type PreviewToEditorMessage =
     }
   | {
       type: "morph:storefront-preview-structure";
+      layerView?: readonly PreviewEditableNode[];
+      unavailable?:boolean;
       nodes: readonly PreviewEditableNode[];
       /**
        * The route pattern the page was rendering when it reported, as its
@@ -1504,6 +1507,7 @@ function parsePreviewEditableNodes(
     (branch.revision!==undefined&&!isBoundedString(branch.revision,100))||
     (branch.next!==undefined&&!isBoundedString(branch.next,500))||
     (branch.more!==undefined&&!isSafeRevision(branch.more))||
+    (branch.trail!==undefined&&(!Array.isArray(branch.trail)||branch.trail.length>1024||branch.trail.some(x=>!isBoundedString(x,200))))||
     (branch.omitted!==undefined&&!isSafeRevision(branch.omitted)))) return null;
     const layer = item.astroLayer;
     if (
@@ -1532,7 +1536,12 @@ function parsePreviewEditableNodes(
     ids.add(item.id);
     result.push({
       id: item.id,
-      ...(branch ? {branch:branch as PreviewEditableNode["branch"]}:{}),
+      ...(branch ? {branch:{
+        children:branch.children as boolean,open:branch.open as boolean,
+        revision:branch.revision as string|undefined,more:branch.more as number|undefined,
+        next:branch.next as string|undefined,omitted:branch.omitted as number|undefined,
+        trail:branch.trail as string[]|undefined,
+      }}:{}),
       ...(layer
         ? {
             astroLayer: {
@@ -1841,6 +1850,7 @@ export function parseEditorToPreviewMessage(
           }
         : null;
     case "morph:storefront-preview-set-selection-mode":
+      if(value.layerRevision!==undefined&&!isBoundedString(value.layerRevision,100))return null;
       if (
         typeof value.enabled !== "boolean" ||
         (value.selectionRevision !== undefined &&
@@ -1856,6 +1866,7 @@ export function parseEditorToPreviewMessage(
           type: value.type,
           enabled: value.enabled,
           ...(restoreTarget === undefined ? {} : { restoreTarget }),
+          ...(value.layerRevision!==undefined?{layerRevision:value.layerRevision}:{}),
           ...(value.selectionRevision === undefined
             ? {}
             : { selectionRevision: value.selectionRevision }),
@@ -2291,6 +2302,8 @@ export function parsePreviewToEditorMessage(
     case "morph:storefront-preview-diagnostic":
       return parsePreviewDiagnostic(value);
     case "morph:storefront-preview-structure": {
+      const layerView=value.layerView===undefined?undefined:parsePreviewEditableNodes(value.layerView);
+      if(layerView===null)return null;
       const nodes = parsePreviewEditableNodes(value.nodes);
       if (!nodes) return null;
       if (
@@ -2310,6 +2323,8 @@ export function parsePreviewToEditorMessage(
       return {
         type: value.type,
         nodes,
+        ...(layerView?{layerView}:{}),
+        ...(value.unavailable===true?{unavailable:true}:{}),
         ...(value.routePath === undefined
           ? {}
           : { routePath: value.routePath }),

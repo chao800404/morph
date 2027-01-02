@@ -1000,6 +1000,8 @@ function pageElementLabel(element: HTMLElement, copies: number): string {
 /** What lists a page without sections needs to know of it. */
 export type PreviewPageStructure = Readonly<{
   layers?:boolean;
+  onLayer?:(id:string,element:HTMLElement)=>void;
+  onUnrepresentable?:()=>void;
   routePath: string | null;
   /** The copy of a repeated element the selection is in is the one listed. */
   selected?: Element | null;
@@ -1134,6 +1136,7 @@ export function collectPreviewEditableNodes(
   )
     return astroLayers(root.body, page?.selected, sourceMode.nonce,page?.layers);
   const nodeIds = new Set<string>();
+  const shortIds=new Map<string,string>();
   // An HTML id is only an identity while it is the document's. The same
   // component rendered twice writes the same id twice without anyone asking
   // for it, and a selection restored by a duplicate would land on whichever
@@ -1242,7 +1245,7 @@ export function collectPreviewEditableNodes(
     /** What is listed elsewhere, by the one that is listed for it. */
     const listedAs = new Map<Element, HTMLElement>();
     for (const candidate of candidates) {
-      if (nodes.length >= 500) return false;
+      if (!page?.layers && nodes.length >= 500) return false;
       if (unlisted.has(candidate)) continue;
       let left = listedAs.size > 0 ? candidate.parentElement : null;
       while (left && !listedAs.has(left)) left = left.parentElement;
@@ -1293,6 +1296,7 @@ export function collectPreviewEditableNodes(
         (elementKey?.length ?? 0) > 200 ||
         htmlId.length > 200
       ) {
+        page?.onUnrepresentable?.();
         continue;
       }
       const sourceLocation = candidate.dataset.morphLoc;
@@ -1344,8 +1348,14 @@ export function collectPreviewEditableNodes(
               : fieldKey
                 ? `field:${fieldKey}`
                 : `loc:${sourceLocation}`;
-      const id = `${sectionId}:${identity}`;
-      if (id.length > 500) continue;
+      let id = `${sectionId}:${identity}`;
+      if (id.length > 500) {
+        if(!page?.layers)continue;
+        // The long address stays in the frame. Only compact the UI grouping
+        // key, never the target or the selection/restore evidence.
+        if(!shortIds.has(id))shortIds.set(id,"long."+shortIds.size);
+        id=shortIds.get(id)!;
+      }
       if (nodeIds.has(id)) {
         // What only a later copy holds is still inside that one row.
         if (!section) elementNodeIds.set(candidate, id);
@@ -1406,6 +1416,7 @@ export function collectPreviewEditableNodes(
         stableId: nodeId || elementKey || undefined,
         target,
       });
+      page?.onLayer?.(id,candidate);
       nodeIds.add(id);
       elementNodeIds.set(candidate, id);
     }

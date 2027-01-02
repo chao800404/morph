@@ -1407,6 +1407,7 @@ function drawnByPath(element) {
 
 /** Lists the item of a list that is selected, where another one was. */
 function listSelectedCopy(element) {
+  if (typeof windowEnabled!=="undefined" && windowEnabled){reportStructure();return;}
   if (element?.dataset?.morphLoc && selectedItem?.sectionId?.startsWith("source:")) {
     reportStructure();
     return;
@@ -1421,6 +1422,7 @@ function listSelectedCopy(element) {
 let windowEnabled=false;
 let layerRevision="";
 let layerRows=[];
+let lastStartElements=new Map();
 const layerPages=new Map();
 // Only display preferences survive document navigation. No DOM or source
 // data, channel credentials, write IDs or selection authority is persisted.
@@ -1447,8 +1449,15 @@ function reportStructure() {
   const routePath = currentRoutePattern();
   if (typeof markComponentUses === "function") markComponentUses();
   const paging=typeof layerWindow==="function" && windowEnabled;
+  let currentId;
+  const startElements=new Map();
+  let unavailable=false;
   let nodes = collectPreviewEditableNodes(document, {
-    ...(paging ? {layers:true}:{}),
+    ...(paging ? {
+      layers:true,
+      onUnrepresentable(){unavailable=true;},
+      onLayer(id,element){startElements.set(id,element);if(element===selectedItem?.element)currentId=id;}
+    }:{}),
     routePath: appliedRoutePath,
     ...(typeof drawnByPath === "function"
       ? {
@@ -1458,19 +1467,33 @@ function reportStructure() {
         }
       : {}),
   });
-  if(paging && nodes[0]?.astroLayer){
+  let layerView;
+  if(paging && nodes.length){
     const state=layerState();
-    layerRevision=nodes[0].target.nodeId;
-    const selected=nodes.find(n=>n.astroLayer?.selected)?.id;
+    const astro=!!nodes[0].astroLayer;
+    if(astro)layerRevision=nodes[0].target.nodeId;
+    else if(!layerRevision || startElements.size!==lastStartElements.size ||
+            nodes.some(n=>lastStartElements.get(n.id)!==startElements.get(n.id)))layerRevision=crypto.randomUUID();
+    lastStartElements=startElements;
+    const selected=astro?nodes.find(n=>n.astroLayer?.selected)?.id:currentId;
     if(selected!==state.selected){state.selected=selected;state.focus=undefined;}
-    nodes=layerWindow(nodes,state.open,selected,state.focus).map(n=>({...n,branch:{...n.branch,revision:layerRevision}}));
-    layerRows=nodes;
+    layerRows=layerWindow(nodes,state.open,selected,state.focus).map(n=>({...n,branch:{...n.branch,revision:layerRevision}}));
+    // Existing section metadata is also the editor's content/drag index.
+    // Never allow collapsing a UI row to change that index.
+    if(!astro && nodes.some(n=>!n.sectionId.startsWith("/"))){
+      layerView=layerRows;
+      nodes=nodes.slice(0,500);
+    }else nodes=layerRows;
+  }else if(paging){
+    layerRows=[];layerRevision="";lastStartElements.clear();
   }
   pageStructureOwed = nodes.length === 0 && appliedRoutePath === null;
   postPreviewToEditorMessage(
     {
       type: "morph:storefront-preview-structure",
       nodes,
+      ...(layerView ? {layerView}:{}),
+      ...(unavailable?{unavailable:true}:{}),
       ...(routePath ? { routePath } : {}),
       frameNavigationEpoch: epoch,
     },
@@ -2878,6 +2901,7 @@ function reportReady() {
   if (!channel) return;
   // A capability belongs to the ready that carried it: a new document starts
   // without it until its editor names one again.
+  if(typeof windowEnabled!=="undefined")windowEnabled=false;
   editorSupportsCodeDefault = false;
   editorSupportsAstroIdentity = false;
   const servedInstance = servedInstanceReport();
@@ -3637,6 +3661,10 @@ if (channel) {
       return;
     }
     if (message?.type === "morph:storefront-preview-set-selection-mode") {
+      if(message.layerRevision!==undefined && message.layerRevision!==layerRevision){
+        reportStructure();
+        return;
+      }
       // Taken forward, never back: the editor and this page each move the
       // count, and the higher of the two is the one both have seen.
       if (message.selectionRevision !== undefined) {

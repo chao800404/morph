@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { AstroLayerTree } from "./astro-layer-tree";
 import { editableNodeIcon } from "./editor-node-icon";
 import { Badge } from "@/components/ui/badge";
@@ -161,6 +162,7 @@ export type EditorSectionsPanelProps = {
   documentPresentationReady?: boolean;
   /** Said instead of "syncing" when the preview cannot confirm presentation. */
   documentPresentationPausedReason?: string | null;
+  layersUnavailable?: boolean;
   onBranch?:(node:PreviewEditableNode,action:"expand"|"collapse"|"more")=>void;
   editableNodes?: readonly PreviewEditableNode[];
   activeSelection?: EditorSelectionDescriptor | null;
@@ -920,6 +922,7 @@ type EditableNodeTree = Readonly<{
   marks: ReturnType<typeof createTreeMarks>;
   actions: Readonly<{
     select: (node: PreviewEditableNode) => void;
+    more: (node: PreviewEditableNode) => void;
     toggle: (node: PreviewEditableNode) => void;
     ask: (candidate: EditorDeleteCandidate) => void;
   }>;
@@ -946,6 +949,8 @@ const EditableNodeList = memo(function EditableNodeList({
       )}
     >
       {nodes.map((node) => (
+        <Fragment key={node.id}>
+        {node.branch?.omitted ? <li role="status">{node.branch.omitted} parent layers · {node.branch.trail?.join(" › ")}</li>:null}
         <EditableNodeBranch
           key={node.id}
           tree={tree}
@@ -953,6 +958,8 @@ const EditableNodeList = memo(function EditableNodeList({
           node={node}
           depth={depth}
         />
+        {node.branch?.more ? <li><Button type="button" size="sm" variant="ghost" onClick={()=>tree.actions.more(node)}>Show {node.branch.more} more</Button></li>:null}
+        </Fragment>
       ))}
     </SidebarMenuSub>
   );
@@ -973,8 +980,9 @@ const EditableNodeBranch = memo(function EditableNodeBranch({
   const isSelected = () => marks.read().selectedId === node.id;
   const isExpanded = () => marks.read().expandedIds.has(node.id);
   const selected = useSyncExternalStore(marks.subscribe, isSelected, isSelected);
-  const expanded = useSyncExternalStore(marks.subscribe, isExpanded, isExpanded);
-  const hasChildren =
+  const legacyExpanded = useSyncExternalStore(marks.subscribe, isExpanded, isExpanded);
+  const expanded=node.branch?.open ?? legacyExpanded;
+  const hasChildren = node.branch?.children ??
     (tree.nodesByParent.get(`${sectionId}\u0000${node.id}`)?.length ?? 0) > 0;
   const sourcePath = parseThemeSourceLocation(
     node.target.sourceLocation,
@@ -1049,6 +1057,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   documentPresentationReady = true,
   documentPresentationPausedReason = null,
   onBranch,
+  layersUnavailable,
   editableNodes,
   activeSelection,
   onSelectEditableNode,
@@ -1315,6 +1324,8 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   useIsomorphicLayoutEffect(() => {
     treeMarks.set({ selectedId: selectedNodeId, expandedIds: expandedNodeIds });
   }, [treeMarks, selectedNodeId, expandedNodeIds]);
+  const branchRef=useRef(onBranch);
+  useIsomorphicLayoutEffect(()=>{branchRef.current=onBranch},[onBranch]);
   const selectNodeRef = useRef(onSelectEditableNode);
   useIsomorphicLayoutEffect(() => {
     selectNodeRef.current = onSelectEditableNode;
@@ -1322,7 +1333,8 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   const treeActions = useMemo<EditableNodeTree["actions"]>(
     () => ({
       select: (node) => selectNodeRef.current?.(node.target, "field-row"),
-      toggle: (node) =>
+      more: (node)=>branchRef.current?.(node,"more"),
+      toggle: (node) => node.branch ? branchRef.current?.(node,node.branch.open?"collapse":"expand") :
         setExpandedNodeIds((current) => {
           const next = new Set(current);
           if (next.has(node.id)) next.delete(node.id);
@@ -1994,6 +2006,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
               aria-label="Theme structure"
               inert={Boolean(designPausedReason)}
             >
+              {layersUnavailable && <p role="status">Some elements exceed the supported address length.</p>}
               {structureOff ? (
                 <>
                   {previewEditableNodes[0]?.astroLayer && onSelectEditableNode ? (

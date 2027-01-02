@@ -73,6 +73,15 @@ export function layerWindow(
     }
     const omitted =
       n.parentId && !visible.has(n.parentId) ? depth.get(n.id) : undefined;
+    const trail:string[]=[];
+    if(omitted){
+      let parent=n.parentId?byId.get(n.parentId):undefined;
+      while(parent && trail.length<1024){
+        trail.push(parent.label);
+        parent=parent.parentId?byId.get(parent.parentId):undefined;
+      }
+      trail.reverse();
+    }
     last.set(n.parentId, result.length);
     result.push({
       ...n,
@@ -80,7 +89,7 @@ export function layerWindow(
       branch: {
         children: parents.has(n.id),
         open: open.has(n.id),
-        ...(omitted ? { omitted } : {}),
+        ...(omitted ? { omitted,trail } : {}),
       },
     });
   }
