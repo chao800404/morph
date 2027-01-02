@@ -27,7 +27,9 @@ it("switches copies and expands to reveal a canvas selection", () => {
     />,
   );
   expect(
-    screen.getByRole("button", { name: "H1" }).getAttribute("aria-pressed"),
+    screen
+      .getByRole("button", { name: "Select layer H1" })
+      .getAttribute("aria-pressed"),
   ).toBe("true");
 });
 it("scopes collapsed branches to a page and preserves them across insertions", () => {
@@ -67,4 +69,18 @@ it("requests children only on demand, announces sibling overflow and labels cont
   expect(onBranch).toHaveBeenCalledWith(nodes[0], "expand");
   fireEvent.click(screen.getByText("Show 200 more"));
   expect(onBranch).toHaveBeenCalledWith(nodes[0], "more");
+});
+it("does not shadow the Canvas toolbar control with a canvas layer", () => {
+  const root = document.createElement("main");
+  root.innerHTML = '<canvas data-morph-loc="src/Home.astro:1:1"></canvas>';
+  render(
+    <>
+      <button type="button">Canvas</button>
+      <AstroLayerTree nodes={astroLayers(root)} select={vi.fn()} />
+    </>,
+  );
+  expect(screen.getAllByRole("button", { name: "Canvas" })).toHaveLength(1);
+  expect(
+    screen.getByRole("button", { name: "Select layer Canvas" }),
+  ).toBeTruthy();
 });

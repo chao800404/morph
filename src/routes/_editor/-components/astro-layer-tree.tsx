@@ -70,7 +70,8 @@ export function AstroLayerTree({
           <div key={node.id}>
             {node.branch?.omitted && (
               <p role="status">
-                {node.branch.omitted} parent layers · {node.branch.trail?.join(" › ")}
+                {node.branch.omitted} parent layers ·{" "}
+                {node.branch.trail?.join(" › ")}
               </p>
             )}
             <div
@@ -121,6 +122,12 @@ export function AstroLayerTree({
                 size="sm"
                 ref={layer.selected ? selectedRef : null}
                 aria-pressed={layer.selected}
+                aria-label={
+                  "Select layer " +
+                  node.label +
+                  (layer.count > 1 ? " ×" + layer.count : "")
+                }
+                title={"Select layer " + node.label}
                 className="min-w-0 flex-1 justify-start gap-2 px-1 text-xs hover:bg-transparent group-hover/tree-row:text-sidebar-accent-foreground"
                 onClick={() => pick(layer.index)}
               >
