@@ -62,23 +62,28 @@ export function layerWindow(
   const last = new Map<string | null, number>();
   const gaps = new Map<string | null, { more: number; next: string }>();
   const result: PreviewEditableNode[] = [];
-  for (const n of eligible) {
+  // Advance past the current page before wrapping to earlier siblings.
+  const forward = new Set<string | null>();
+  for (const [index, n] of eligible.entries()) {
     if (!visible.has(n.id)) {
       if (!n.parentId || visible.has(n.parentId)) {
         const gap = gaps.get(n.parentId);
-        if (gap) gap.more++;
-        else gaps.set(n.parentId, { more: 1, next: n.id });
+        if (gap) {
+          gap.more++;
+          if (index >= start && !forward.has(n.parentId)) gap.next = n.id;
+        } else gaps.set(n.parentId, { more: 1, next: n.id });
+        if (index >= start) forward.add(n.parentId);
       }
       continue;
     }
     const omitted =
       n.parentId && !visible.has(n.parentId) ? depth.get(n.id) : undefined;
-    const trail:string[]=[];
-    if(omitted){
-      let parent=n.parentId?byId.get(n.parentId):undefined;
-      while(parent && trail.length<1024){
+    const trail: string[] = [];
+    if (omitted) {
+      let parent = n.parentId ? byId.get(n.parentId) : undefined;
+      while (parent && trail.length < 1024) {
         trail.push(parent.label);
-        parent=parent.parentId?byId.get(parent.parentId):undefined;
+        parent = parent.parentId ? byId.get(parent.parentId) : undefined;
       }
       trail.reverse();
     }
@@ -89,7 +94,7 @@ export function layerWindow(
       branch: {
         children: parents.has(n.id),
         open: open.has(n.id),
-        ...(omitted ? { omitted,trail } : {}),
+        ...(omitted ? { omitted, trail } : {}),
       },
     });
   }
