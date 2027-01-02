@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
-import { astroPreviewBoundaryAlias } from "./astro-preview-locate";
+import { astroPreviewBoundaryAlias, astroPreviewSourceHash } from "./astro-preview-locate";
 import {
   EMPTY_ASTRO_HIDE_PLAN_TEXT,
   compileAstroInNode,
@@ -71,8 +71,9 @@ describe("the Astro preview locate pass applies the Hide plan (D3)", () => {
       planText(guardedEntry()),
     );
     if (code === null) throw new Error("not annotated");
+    const layer = `morph:c Hero ${FILE}:7:26 ${astroPreviewSourceHash(PAGE)} ${NONCE}`;
     expect(code).toContain(
-      `{${GATE}.pages.isHidden(MorphGatePage$${NONCE}, "hero") ? <${ALIAS} set:html={"<!--morph:h2 ${ID}-->"} /> : (<><${ALIAS} set:html={"<!--morph:s2 ${ID}-->"} />${MOUNT}<${ALIAS} set:html={"<!--/morph:s2 ${ID}-->"} /></>)}`,
+      `{${GATE}.pages.isHidden(MorphGatePage$${NONCE}, "hero") ? <${ALIAS} set:html={"<!--morph:h2 ${ID}-->"} /> : (<><${ALIAS} set:html={"<!--morph:s2 ${ID}-->"} /><${ALIAS} set:html={"<!--${layer}-->"} />${MOUNT}<${ALIAS} set:html={"<!--/${layer}-->"} /><${ALIAS} set:html={"<!--/morph:s2 ${ID}-->"} /></>)}`,
     );
     expect(code).toContain(
       `import { morph as ${GATE} } from "@morph/sdk/astro";\nconst MorphGatePage$${NONCE} = await ${GATE}.pages.get("/");\n`,
