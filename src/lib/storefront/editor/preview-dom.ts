@@ -1,5 +1,5 @@
 import { astroLayers } from "./astro-layers";
-export { resolveAstroLayer } from "./astro-layers";
+export { resolveAstroLayer, restoreAstroCopy } from "./astro-layers";
 import {
   isContentBindingState,
   selectionKindFromElement,

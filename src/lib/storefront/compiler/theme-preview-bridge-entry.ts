@@ -49,6 +49,7 @@ export function themePreviewBridgeEntrySource(): string {
   takeBootstrapNonce,
   astroBasisAckVerdict,
   previewBoundaryNonce,
+  restoreAstroCopy,
   resolveAstroLayer,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
@@ -1887,8 +1888,9 @@ function restoreSelectedTarget(target) {
         ? selectedItem?.element?.isConnected &&
           selectedItem.element.dataset.morphLoc === target.sourceLocation
           ? selectedItem.element
-          : document.querySelector(
-              '[data-morph-loc="' + CSS.escape(target.sourceLocation) + '"]',
+          : restoreAstroCopy(
+              document.querySelectorAll('[data-morph-loc="' + CSS.escape(target.sourceLocation) + '"]'),
+              selectedItem?.element,
             )
         : null;
     selectedItem = located ? resolveSelectable(located) : null;

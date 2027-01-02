@@ -6,6 +6,17 @@ type Layer = {
   element?: HTMLElement;
   children: Layer[];
 };
+// The element may be disconnected by the time the mutation observer runs.
+// This hint is scoped to that old DOM object and never becomes a write key.
+const previousCopies = new WeakMap<Element, { count: number; index: number }>();
+export function restoreAstroCopy(
+  copies: ArrayLike<Element>,
+  previous?: Element | null,
+) {
+  const hint = previous && previousCopies.get(previous);
+  if (!hint) return copies[0] ?? null;
+  return copies.length === hint.count ? (copies[hint.index] ?? null) : null;
+}
 const targets = new Map<string, HTMLElement[]>();
 export function resolveAstroLayer(id: string, index: number) {
   return targets.get(id)?.[index] ?? null;
@@ -90,6 +101,16 @@ export function astroLayers(
 ): PreviewEditableNode[] {
   const nodes: PreviewEditableNode[] = [];
   targets.clear();
+  const loc = selected?.getAttribute("data-morph-loc");
+  if (selected && loc && root.contains(selected)) {
+    const copies = Array.from(root.querySelectorAll("[data-morph-loc]")).filter(
+      (el) => el.getAttribute("data-morph-loc") === loc,
+    );
+    previousCopies.set(selected, {
+      count: copies.length,
+      index: copies.indexOf(selected),
+    });
+  }
   const contains = (layer: Layer): boolean =>
     layer.element
       ? !!selected && layer.element.contains(selected)

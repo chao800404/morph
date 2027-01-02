@@ -54,3 +54,16 @@ it("separates nested ranges and rejects stale frames", () => {
     astroLayers(root, null, "1111111111111111").map((n) => n.label),
   ).toEqual(["Article"]);
 });
+
+it("keeps the same copy after element replacement and does not guess after removal", async () => {
+  const { restoreAstroCopy } = await import("./astro-layers");
+  const root = document.createElement("main");
+  const loc = "src/Thing.astro:4:2";
+  root.innerHTML = ('<p data-morph-loc="' + loc + '">Item</p>').repeat(5);
+  const picked = root.children[3]!;
+  astroLayers(root, picked);
+  root.innerHTML = root.innerHTML;
+  const copies = Array.from(root.children);
+  expect(restoreAstroCopy(copies, picked)).toBe(copies[3]);
+  expect(restoreAstroCopy(copies.slice(1), picked)).toBeNull();
+});

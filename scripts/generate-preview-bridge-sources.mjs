@@ -179,6 +179,7 @@ export {
 } from "./preview-protocol";
 export { takeBootstrapNonce } from "./preview-channel-bootstrap";
 export {
+  restoreAstroCopy,
   resolveAstroLayer,
   astroBasisAckVerdict,
   previewBoundaryNonce,
