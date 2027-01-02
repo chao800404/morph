@@ -49,6 +49,7 @@ export function themePreviewBridgeEntrySource(): string {
   takeBootstrapNonce,
   astroBasisAckVerdict,
   previewBoundaryNonce,
+  resolveAstroLayer,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
   onDisabledControlPress,
@@ -1402,6 +1403,10 @@ function drawnByPath(element) {
 
 /** Lists the item of a list that is selected, where another one was. */
 function listSelectedCopy(element) {
+  if (element?.dataset?.morphLoc && selectedItem?.sectionId?.startsWith("source:")) {
+    reportStructure();
+    return;
+  }
   for (let around = element; around; around = around.parentElement) {
     if (!unlistedCopies.has(around)) continue;
     reportStructure();
@@ -3621,6 +3626,15 @@ if (channel) {
           selectionRevision,
           message.selectionRevision,
         );
+      }
+      if (message.restoreTarget?.sectionId === "source:astro-tree") {
+        const [id, index] = (message.restoreTarget.nodeId || "").split(":");
+        const element = resolveAstroLayer(id, Number(index));
+        if (element?.isConnected && selectionEnabled) {
+          element.scrollIntoView({block:"center",inline:"nearest"});
+          reportSelection(element);
+        }
+        return;
       }
       lastRestoreTarget = message.restoreTarget ?? null;
       selectedSectionId = message.sectionId;

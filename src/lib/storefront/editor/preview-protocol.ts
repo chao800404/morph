@@ -308,6 +308,7 @@ export type PreviewSelectionRestoreTarget = Readonly<{
 }>;
 
 export type PreviewEditableNode = Readonly<{
+  astroLayer?: Readonly<{ count: number; index: number; selected: boolean }>;
   id: string;
   parentId: string | null;
   sectionId: string;
@@ -1494,6 +1495,21 @@ function parsePreviewEditableNodes(
     ) {
       return null;
     }
+    const layer = item.astroLayer;
+    if (
+      layer !== undefined &&
+      (!isRecord(layer) ||
+        item.sectionId !== "source:astro-tree" ||
+        typeof layer.count !== "number" ||
+        !Number.isSafeInteger(layer.count) ||
+        layer.count < 1 ||
+        typeof layer.index !== "number" ||
+        !Number.isSafeInteger(layer.index) ||
+        layer.index < 0 ||
+        layer.index >= layer.count ||
+        typeof layer.selected !== "boolean")
+    )
+      return null;
     const target = parsePreviewSelectionRestoreTarget(item.target);
     if (
       !target ||
@@ -1506,6 +1522,15 @@ function parsePreviewEditableNodes(
     ids.add(item.id);
     result.push({
       id: item.id,
+      ...(layer
+        ? {
+            astroLayer: {
+              count: layer.count as number,
+              index: layer.index as number,
+              selected: layer.selected as boolean,
+            },
+          }
+        : {}),
       parentId: item.parentId,
       sectionId: item.sectionId,
       label: item.label,

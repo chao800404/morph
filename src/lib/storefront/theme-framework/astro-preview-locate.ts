@@ -530,6 +530,11 @@ export function astroPreviewLocatePluginSource(
       textTagNames((ast.frontmatter && ast.frontmatter.program && ast.frontmatter.program.body) || []),
     );
     const edits = [];
+    const local = new Set();
+    for (const statement of ast.frontmatter?.program?.body ?? []) {
+      if (statement.type !== "ImportDeclaration" || statement.importKind === "type" || !/^(?:[./#]|[@~]\\/|src\\/)/.test(statement.source.value)) continue;
+      for (const spec of statement.specifiers) if (spec.importKind !== "type") local.add(spec.local.name);
+    }
     const components = [];
     const uses = [];
     const visit = (node, inChildren, insideHead) => {
@@ -555,6 +560,10 @@ export function astroPreviewLocatePluginSource(
           while (owner.type === "JSXMemberExpression") owner = owner.object;
           if (packaged.has(owner.name) && !insideHead && !attributeNamed(node, "slot")) {
             uses.push({ start: node.start, end: node.end, inChildren });
+          } else if (local.has(owner.name) && !insideHead && !attributeNamed(node, "slot") && !relativePath.includes("--")) {
+            const label = components[components.length - 1].tag;
+            if (/^[a-zA-Z_$][a-zA-Z0-9_$.]*$/.test(label))
+              uses.push({ start: node.start, end: node.end, inChildren, label });
           }
         }
         if (
@@ -610,8 +619,9 @@ export function astroPreviewLocatePluginSource(
         const at = relativePath + ":" + line + ":" + column;
         const comment = (text) => "<" + ALIAS + " set:html={" + JSON.stringify("<!--" + text + "-->") + "} />";
         const nested = use.inChildren || ids.has(use.start + ":" + use.end);
-        const open = comment("morph:u " + at + " " + sourceHash + " " + sourceDigest);
-        const close = comment("/morph:u " + at);
+        const layer = "morph:c " + use.label + " " + at + " " + sourceHash + " " + NONCE;
+        const open = use.label ? comment(layer) : comment("morph:u " + at + " " + sourceHash + " " + sourceDigest);
+        const close = use.label ? comment("/" + layer) : comment("/morph:u " + at);
         edits.push({ at: use.start, end: use.start, order: 2, text: nested ? open : "<>" + open });
         edits.push({ at: use.end, end: use.end, order: -1, text: nested ? close : close + "</>" });
       }

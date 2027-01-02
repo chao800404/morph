@@ -1,3 +1,5 @@
+import { astroLayers } from "./astro-layers";
+export { resolveAstroLayer } from "./astro-layers";
 import {
   isContentBindingState,
   selectionKindFromElement,
@@ -1123,6 +1125,13 @@ export function collectPreviewEditableNodes(
   page?: PreviewPageStructure,
 ): PreviewEditableNode[] {
   const nodes: PreviewEditableNode[] = [];
+  const sourceMode = previewSourceSelection();
+  if (
+    sourceMode &&
+    "body" in root &&
+    root.body instanceof HTMLElement
+  )
+    return astroLayers(root.body, page?.selected, sourceMode.nonce);
   const nodeIds = new Set<string>();
   // An HTML id is only an identity while it is the document's. The same
   // component rendered twice writes the same id twice without anyone asking

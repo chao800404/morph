@@ -68,6 +68,7 @@ const MODULES = [
   "preview-viewport-frame",
   "page-icons",
   "component-uses",
+  "astro-layers",
   "preview-dom",
   "preview-empty-text-layout",
   "selection-overlay-geometry",
@@ -178,6 +179,7 @@ export {
 } from "./preview-protocol";
 export { takeBootstrapNonce } from "./preview-channel-bootstrap";
 export {
+  resolveAstroLayer,
   astroBasisAckVerdict,
   previewBoundaryNonce,
   collectPreviewEditableNodes,

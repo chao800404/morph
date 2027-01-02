@@ -1,3 +1,4 @@
+import { AstroLayerTree } from "./astro-layer-tree";
 import { editableNodeIcon } from "./editor-node-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1993,12 +1994,19 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
             >
               {structureOff ? (
                 <>
-                  <div
-                    className="m-1 rounded-md border border-dashed p-3 text-xs leading-relaxed text-muted-foreground"
-                    role="status"
-                  >
-                    {SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE}
-                  </div>
+                  {previewEditableNodes[0]?.astroLayer && onSelectEditableNode ? (
+                    <AstroLayerTree
+                      nodes={previewEditableNodes}
+                      select={(target) => onSelectEditableNode(target, "field-row")}
+                    />
+                  ) : (
+                    <div
+                      className="m-1 rounded-md border border-dashed p-3 text-xs leading-relaxed text-muted-foreground"
+                      role="status"
+                    >
+                      {SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE}
+                    </div>
+                  )}
                   {/* Others add nothing to the line above. */}
                   {astroSectionsOnPage.length > 0 ? (
                     <SidebarMenu aria-label="Page sections">

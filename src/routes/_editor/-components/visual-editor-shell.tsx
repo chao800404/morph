@@ -19559,6 +19559,12 @@ export function VisualEditorShell({
       row: EditableNodeSelectRow,
     ) => {
       reportAuthenticatedUserActivity();
+      if (target.sectionId === "source:astro-tree") {
+        setIsSelectionMode(true);
+        postSelectionMessage({type:"morph:storefront-preview-set-selection-mode",enabled:true});
+        postSelectionMessage({type:"morph:storefront-preview-set-section",sectionId:target.sectionId,restoreTarget:target});
+        return;
+      }
       const previewNodes =
         previewStructure?.key === previewKey ? previewStructure.nodes : [];
       const selectedNode =
@@ -19599,6 +19605,7 @@ export function VisualEditorShell({
       onSearchChange,
       previewKey,
       previewStructure,
+      postSelectionMessage,
       search.section,
     ],
   );
