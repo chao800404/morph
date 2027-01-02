@@ -979,3 +979,13 @@ it("keeps layer comments out of head, named slots and dynamic tags",async()=>{
  expect([...annotated.matchAll(/<!--morph:c ([\w$.]+) /g)].map(m=>m[1])).toEqual(["UI.Card","Part","Part"]);
  expect(compileAstroInNode(annotated).diagnostics).toEqual([]);
 });
+
+it("uses Vite resolution for project aliases while keeping package markers",async()=>{
+ const {previewLocatePlugin}=await import("../../test-utils/astro-compiler-node");
+ const source='---\nimport Hero from "@components/Hero.astro";\nimport Docs from "@astrojs/starlight";\n---\n<Hero/><Docs/>';
+ const plugin=previewLocatePlugin(source,NONCE,loadMagicStringForTests);
+ const out=await Object.assign(plugin,{resolve:async(s:string)=>({id:s.startsWith("@components/")?"/ws/src/components/Hero.astro":"/ws/node_modules/starlight/index.js"})}).load("/ws/src/pages/index.astro");
+ expect(out?.code).toContain("<!--morph:c Hero ");
+ expect(out?.code).not.toContain("<!--morph:c Docs ");
+ expect(markerIds(out!.code)).toEqual(markerIds((await annotate(source))!))
+})

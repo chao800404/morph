@@ -25,6 +25,7 @@ import {
  */
 export const THEME_PREVIEW_BRIDGE_CAPABILITIES = [
   "viewport-frame",
+  "layer-window-v1",
   "selection-field-section",
   "code-default-selection",
   "astro-identity-v2",
@@ -51,6 +52,8 @@ export function themePreviewBridgeEntrySource(): string {
   previewBoundaryNonce,
   restoreAstroCopy,
   resolveAstroLayer,
+  clearAstroLayerChoice,
+  layerWindow,
   collectPreviewEditableNodes,
   createSelectionFieldRefusalLog,
   onDisabledControlPress,
@@ -1415,12 +1418,37 @@ function listSelectedCopy(element) {
   }
 }
 
+let windowEnabled=false;
+let layerRevision="";
+let layerRows=[];
+const layerPages=new Map();
+// Only display preferences survive document navigation. No DOM or source
+// data, channel credentials, write IDs or selection authority is persisted.
+function layerState(){
+ const path=location.pathname;
+ if(!layerPages.has(path)){
+   const open=new Map();
+   const storageKey="morph-layer-view:"+path;
+   try{
+    const saved=sessionStorage.getItem(storageKey);
+    if(saved && saved.length<=64000){
+      for(const pair of JSON.parse(saved)){
+        if(Array.isArray(pair)&&typeof pair[0]==="string"&&pair[0].length<=500&&typeof pair[1]==="boolean")open.set(pair[0],pair[1]);
+      }
+    }
+   }catch{}
+   layerPages.set(path,{open,storageKey,focus:undefined});
+ }
+ return layerPages.get(path);
+}
 function reportStructure() {
   if (!channel) return;
   const epoch = syncFrameNavigationEpoch();
   const routePath = currentRoutePattern();
   if (typeof markComponentUses === "function") markComponentUses();
-  const nodes = collectPreviewEditableNodes(document, {
+  const paging=typeof layerWindow==="function" && windowEnabled;
+  let nodes = collectPreviewEditableNodes(document, {
+    ...(paging ? {layers:true}:{}),
     routePath: appliedRoutePath,
     ...(typeof drawnByPath === "function"
       ? {
@@ -1430,6 +1458,14 @@ function reportStructure() {
         }
       : {}),
   });
+  if(paging && nodes[0]?.astroLayer){
+    const state=layerState();
+    layerRevision=nodes[0].target.nodeId;
+    const selected=nodes.find(n=>n.astroLayer?.selected)?.id;
+    if(selected!==state.selected){state.selected=selected;state.focus=undefined;}
+    nodes=layerWindow(nodes,state.open,selected,state.focus).map(n=>({...n,branch:{...n.branch,revision:layerRevision}}));
+    layerRows=nodes;
+  }
   pageStructureOwed = nodes.length === 0 && appliedRoutePath === null;
   postPreviewToEditorMessage(
     {
@@ -3119,6 +3155,7 @@ if (channel) {
     }
     // The rest of the bar only names the selection.
     if (overlays?.owns(event.target)) return;
+    if(typeof clearAstroLayerChoice==="function")clearAstroLayerChoice();
     reportSelection(event.target);
   };
   window.addEventListener("click", takeClick, { capture: true });
@@ -3433,6 +3470,24 @@ if (channel) {
       );
       editorSupportsCodeDefault = accepted.includes("code-default-selection");
       editorSupportsAstroIdentity = accepted.includes("astro-identity-v2");
+      if(accepted.includes("layer-window-v1") && typeof layerWindow==="function" && !windowEnabled){
+        windowEnabled=true;
+        reportStructure();
+      }
+    }
+    if(message?.type==="morph:storefront-preview-layers"){
+      const row=layerRows.find(n=>n.id===message.id);
+      if(windowEnabled && row && message.revision===layerRevision){
+        const state=layerState();
+        if(message.action==="more")state.focus=row.branch.next;
+        else {
+          state.open.set(row.id,message.action==="expand");
+          state.focus=undefined;
+          try{sessionStorage.setItem(state.storageKey,JSON.stringify([...state.open].slice(-500)))}catch{}
+        }
+      }
+      reportStructure();
+      return;
     }
     if (message?.type === "morph:storefront-preview-finish-inline-text") {
       // The author chose, in the editor, what happens to the open edit. The
@@ -3631,11 +3686,11 @@ if (channel) {
       }
       if (message.restoreTarget?.sectionId === "source:astro-tree") {
         const [id, index] = (message.restoreTarget.nodeId || "").split(":");
-        const element = resolveAstroLayer(id, Number(index));
+        const element = resolveAstroLayer(id, Number(index), selectionEnabled);
         if (element?.isConnected && selectionEnabled) {
           element.scrollIntoView({block:"center",inline:"nearest"});
           reportSelection(element);
-        }
+        } else reportStructure();
         return;
       }
       lastRestoreTarget = message.restoreTarget ?? null;

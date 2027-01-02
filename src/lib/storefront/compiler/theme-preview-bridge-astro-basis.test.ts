@@ -22,6 +22,7 @@ describe("the bridge's basis ack", () => {
   it("adds viewport activation to both navigation modes without granting Astro basis", () => {
     expect(THEME_PREVIEW_BRIDGE_CAPABILITIES).toEqual([
       "viewport-frame",
+      "layer-window-v1",
       "selection-field-section",
       "code-default-selection",
       "astro-identity-v2",

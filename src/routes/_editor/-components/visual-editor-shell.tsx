@@ -27697,6 +27697,9 @@ export function VisualEditorShell({
             sharedLayoutPaths={sharedLayoutPaths}
             detachableSectionIds={detachableSectionIds}
             sourceLayoutRoots={sourceLayoutRoots}
+            onBranch={(node,action)=>{
+              if(node.branch?.revision)postSelectionMessage({type:"morph:storefront-preview-layers",id:node.id,revision:node.branch.revision,action});
+            }}
             editableNodes={
               previewStructure?.key === previewKey
                 ? previewStructure.nodes

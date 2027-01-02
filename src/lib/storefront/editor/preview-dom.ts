@@ -1,5 +1,5 @@
 import { astroLayers } from "./astro-layers";
-export { resolveAstroLayer, restoreAstroCopy } from "./astro-layers";
+export { clearAstroLayerChoice, resolveAstroLayer, restoreAstroCopy } from "./astro-layers";
 import {
   isContentBindingState,
   selectionKindFromElement,
@@ -999,6 +999,7 @@ function pageElementLabel(element: HTMLElement, copies: number): string {
 
 /** What lists a page without sections needs to know of it. */
 export type PreviewPageStructure = Readonly<{
+  layers?:boolean;
   routePath: string | null;
   /** The copy of a repeated element the selection is in is the one listed. */
   selected?: Element | null;
@@ -1131,7 +1132,7 @@ export function collectPreviewEditableNodes(
     "body" in root &&
     root.body instanceof HTMLElement
   )
-    return astroLayers(root.body, page?.selected, sourceMode.nonce);
+    return astroLayers(root.body, page?.selected, sourceMode.nonce,page?.layers);
   const nodeIds = new Set<string>();
   // An HTML id is only an identity while it is the document's. The same
   // component rendered twice writes the same id twice without anyone asking

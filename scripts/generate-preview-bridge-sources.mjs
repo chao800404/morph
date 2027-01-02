@@ -69,6 +69,7 @@ const MODULES = [
   "page-icons",
   "component-uses",
   "astro-layers",
+  "layer-window",
   "preview-dom",
   "preview-empty-text-layout",
   "selection-overlay-geometry",
@@ -177,10 +178,12 @@ export {
   PREVIEW_SERVED_WRITES_TIMING,
   previewServedWritesFromEntries,
 } from "./preview-protocol";
+export { layerWindow } from "./layer-window";
 export { takeBootstrapNonce } from "./preview-channel-bootstrap";
 export {
   restoreAstroCopy,
   resolveAstroLayer,
+  clearAstroLayerChoice,
   astroBasisAckVerdict,
   previewBoundaryNonce,
   collectPreviewEditableNodes,

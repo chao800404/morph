@@ -308,7 +308,8 @@ export type PreviewSelectionRestoreTarget = Readonly<{
 }>;
 
 export type PreviewEditableNode = Readonly<{
-  astroLayer?: Readonly<{ count: number; index: number; selected: boolean }>;
+  branch?:Readonly<{children:boolean;open:boolean;more?:number;next?:string;omitted?:number;revision?:string}>;
+  astroLayer?: Readonly<{ count: number; index: number; selected: boolean; limited?: boolean }>;
   id: string;
   parentId: string | null;
   sectionId: string;
@@ -330,6 +331,7 @@ export type PreviewEditableNode = Readonly<{
 }>;
 
 export type EditorToPreviewMessage =
+ | { type:"morph:storefront-preview-layers"; revision:string; id:string; action:"expand"|"collapse"|"more" }
   | {
       type: "morph:storefront-preview-sample-pin";
       previewDocument: string;
@@ -700,6 +702,7 @@ export type PreviewSelectionMessage = {
  *   `sourceDigest`, and does so only once the editor names the same token.
  */
 export const PREVIEW_CAPABILITIES = [
+  "layer-window-v1",
   "viewport-frame",
   "selection-field-section",
   "code-default-selection",
@@ -721,6 +724,7 @@ export type PreviewCapability = (typeof PREVIEW_CAPABILITIES)[number];
  * editor nor Core treats an identity as confirmed because of it.
  */
 export const EDITOR_CAPABILITIES = [
+  "layer-window-v1",
   "code-default-selection",
   "astro-identity-v2",
 ] as const;
@@ -1495,6 +1499,12 @@ function parsePreviewEditableNodes(
     ) {
       return null;
     }
+    const branch=item.branch;
+    if(branch!==undefined&&(!isRecord(branch)||typeof branch.children!=="boolean"||typeof branch.open!=="boolean"||
+    (branch.revision!==undefined&&!isBoundedString(branch.revision,100))||
+    (branch.next!==undefined&&!isBoundedString(branch.next,500))||
+    (branch.more!==undefined&&!isSafeRevision(branch.more))||
+    (branch.omitted!==undefined&&!isSafeRevision(branch.omitted)))) return null;
     const layer = item.astroLayer;
     if (
       layer !== undefined &&
@@ -1507,7 +1517,7 @@ function parsePreviewEditableNodes(
         !Number.isSafeInteger(layer.index) ||
         layer.index < 0 ||
         layer.index >= layer.count ||
-        typeof layer.selected !== "boolean")
+        (layer.limited !== undefined && typeof layer.limited !== "boolean") || typeof layer.selected !== "boolean")
     )
       return null;
     const target = parsePreviewSelectionRestoreTarget(item.target);
@@ -1522,12 +1532,13 @@ function parsePreviewEditableNodes(
     ids.add(item.id);
     result.push({
       id: item.id,
+      ...(branch ? {branch:branch as PreviewEditableNode["branch"]}:{}),
       ...(layer
         ? {
             astroLayer: {
               count: layer.count as number,
               index: layer.index as number,
-              selected: layer.selected as boolean,
+              selected: layer.selected as boolean, ...(layer.limited === true ? { limited: true } : {}),
             },
           }
         : {}),
@@ -1882,6 +1893,8 @@ export function parseEditorToPreviewMessage(
               : { followEpoch: value.followEpoch }),
           }
         : null;
+    case "morph:storefront-preview-layers":
+      return isBoundedString(value.revision,100) && isBoundedString(value.id,500) && (value.action==="expand"||value.action==="collapse"||value.action==="more") ? {type:value.type,revision:value.revision,id:value.id,action:value.action}:null;
     case "morph:storefront-preview-set-section":
       if (value.sectionId !== null && !isBoundedString(value.sectionId, 100)) {
         return null;

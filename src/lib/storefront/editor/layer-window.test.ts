@@ -1,0 +1,63 @@
+import { it, expect } from "vitest";
+import { layerWindow } from "./layer-window";
+import {
+  parseEditorToPreviewMessage,
+  parsePreviewToEditorMessage,
+  type PreviewEditableNode,
+} from "./preview-protocol";
+for (const astro of [true, false]) {
+  const sectionId = astro ? "source:astro-tree" : "hero";
+  function rows(deep = false): PreviewEditableNode[] {
+    return Array.from({ length: 700 }, (_, i) => ({
+      id: String(i),
+      parentId: deep && i ? String(i - 1) : null,
+      sectionId,
+      label: "Item",
+      kind: "custom",
+      tagName: "p",
+      target: { sectionId, nodeId: String(i) },
+      ...(astro ? { astroLayer: { count: 1, index: 0, selected: false } } : {}),
+    }));
+  }
+  it(sectionId + " pages 700 siblings without losing #650", () => {
+    const window = layerWindow(rows(), new Map(), "649");
+    expect(window).toHaveLength(500);
+    expect(window.some((n) => n.id === "649")).toBe(true);
+    expect(window.at(-1)?.branch?.more).toBe(200);
+    expect(layerWindow(rows(), new Map(), undefined, "500").at(-1)?.id).toBe(
+      "699",
+    );
+  });
+  it(sectionId + " loads two levels then expands and follows selection", () => {
+    const list = rows(true);
+    expect(layerWindow(list, new Map()).length).toBe(2);
+    expect(layerWindow(list, new Map([["1", true]])).length).toBe(3);
+    const page = layerWindow(list, new Map(), "649");
+    expect(page.some((n) => n.id === "649")).toBe(true);
+    expect(page[0]?.branch?.omitted).toBeGreaterThan(0);
+    expect(
+      parsePreviewToEditorMessage({
+        type: "morph:storefront-preview-structure",
+        nodes: page,
+      }),
+    ).toBeTruthy();
+  });
+}
+it("negotiates layer requests and keeps old structure messages readable", () => {
+  const request = {
+    type: "morph:storefront-preview-layers",
+    revision: "v1",
+    id: "row",
+    action: "expand",
+  };
+  expect(parseEditorToPreviewMessage(request)).toEqual(request);
+  expect(
+    parseEditorToPreviewMessage({ ...request, action: "write" }),
+  ).toBeNull();
+  expect(
+    parsePreviewToEditorMessage({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+    }),
+  ).toBeTruthy();
+});

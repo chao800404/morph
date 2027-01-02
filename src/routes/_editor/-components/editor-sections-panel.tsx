@@ -161,6 +161,7 @@ export type EditorSectionsPanelProps = {
   documentPresentationReady?: boolean;
   /** Said instead of "syncing" when the preview cannot confirm presentation. */
   documentPresentationPausedReason?: string | null;
+  onBranch?:(node:PreviewEditableNode,action:"expand"|"collapse"|"more")=>void;
   editableNodes?: readonly PreviewEditableNode[];
   activeSelection?: EditorSelectionDescriptor | null;
   onSelectEditableNode?: (
@@ -786,7 +787,7 @@ function EditableNodeRow({
                 <CollapsibleTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`${expanded ? "Collapse" : "Expand"} ${node.label}`}
+                    title={`${expanded ? "Collapse" : "Expand"} ${node.label}`} aria-label={`${expanded ? "Collapse" : "Expand"} ${node.label}`}
                     className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/60 group-hover/tree-row:text-sidebar-accent-foreground hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={(event) => event.stopPropagation()}
                   >
@@ -1047,6 +1048,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   onToggleSectionEnabled,
   documentPresentationReady = true,
   documentPresentationPausedReason = null,
+  onBranch,
   editableNodes,
   activeSelection,
   onSelectEditableNode,
@@ -1996,7 +1998,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                 <>
                   {previewEditableNodes[0]?.astroLayer && onSelectEditableNode ? (
                     <AstroLayerTree
-                      nodes={previewEditableNodes}
+                      onBranch={onBranch} nodes={previewEditableNodes}
                       select={(target) => onSelectEditableNode(target, "field-row")}
                     />
                   ) : (
